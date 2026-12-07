@@ -15,11 +15,11 @@ fn jev_transport(entries: Vec<(&str, Json)>) -> Json {
 
 fn jev(base: Option<&str>, key: Option<&str>, model: &str) -> Json {
     let mut entries = vec![("model", text(model))];
-    if let Some(base) = base {
-        entries.push(("api_base", text(base)));
+    if let Some(base_url) = base {
+        entries.push(("api_base", text(base_url)));
     }
-    if let Some(key) = key {
-        entries.push(("api_key", text(key)));
+    if let Some(api_key) = key {
+        entries.push(("api_key", text(api_key)));
     }
     jev_transport(entries)
 }

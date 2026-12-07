@@ -37,9 +37,9 @@ where
         .can_make_model_call(teams.caller, patch_team_id, ModelCall::TeamAction)
         .await?;
     check_team_ptu(db_model, patch, sources.attribution).await?;
-    let Some(patch_team_id) = patch_team_id else {
+    let Some(team_id) = patch_team_id else {
         let update = update_db_model(db_model, patch, sources).await?;
-        return Ok(context.writer.update(&db_model.model_id, &update).await?);
+        return context.writer.update(&db_model.model_id, &update).await;
     };
     let public = get_public_model_name(patch, db_model);
     let mut effective = patch.clone();
@@ -50,18 +50,14 @@ where
     );
     effective.model_info = Some(info);
     let db_team_id = text_field(&db_model.model_info, "team_id");
-    let is_new = db_team_id != Some(patch_team_id);
-    effective.model_name = if is_new {
-        Some(format!("model_name_{patch_team_id}_{}", Uuid::new_v4()))
-    } else {
-        None
-    };
+    let is_new = db_team_id != Some(team_id);
+    effective.model_name = is_new.then(|| format!("model_name_{team_id}_{}", Uuid::new_v4()));
     let update = update_db_model(db_model, &effective, sources).await?;
     let row = context.writer.update(&db_model.model_id, &update).await?;
     if is_new {
-        setup_team_model_assignment(patch_team_id, &public, teams).await?;
+        setup_team_model_assignment(team_id, &public, teams).await?;
     } else {
-        update_existing_assignment(patch_team_id, &public, db_model, teams).await?;
+        update_existing_assignment(team_id, &public, db_model, teams).await?;
     }
     Ok(row)
 }
@@ -98,11 +94,11 @@ pub fn get_public_model_name(patch: &UpdateDeployment, db_model: &StoredDeployme
         .filter(|team_id| !team_id.is_empty())
         .or_else(|| text_field(&db_model.model_info, "team_id"));
     let incoming = patch.model_name.as_deref().filter(|name| !name.is_empty());
-    if let Some(incoming) = incoming
-        && !is_internal_shape(team_id, incoming)
-        && incoming != db_model.model_name
+    if let Some(rename) = incoming
+        && !is_internal_shape(team_id, rename)
+        && rename != db_model.model_name
     {
-        return incoming.to_owned();
+        return rename.to_owned();
     }
     if let Some(public) =
         text_field(&db_model.model_info, "team_public_model_name").filter(|name| !name.is_empty())
@@ -113,8 +109,8 @@ pub fn get_public_model_name(patch: &UpdateDeployment, db_model: &StoredDeployme
 }
 
 fn is_internal_shape(team_id: Option<&str>, name: &str) -> bool {
-    let Some(team_id) = team_id else {
+    let Some(id) = team_id else {
         return false;
     };
-    !name.is_empty() && name.starts_with(&format!("model_name_{team_id}_"))
+    !name.is_empty() && name.starts_with(&format!("model_name_{id}_"))
 }

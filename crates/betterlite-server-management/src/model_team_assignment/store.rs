@@ -62,7 +62,7 @@ impl<'db> PostgresModelTable<'db> {
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
-        deployment_from_row(ProxyModelTable::try_from(row)?).map(Some)
+        deployment_from_row(&ProxyModelTable::try_from(row)?).map(Some)
     }
 }
 
@@ -74,7 +74,7 @@ impl ModelTable for PostgresModelTable<'_> {
     ) -> Result<StoredDeployment, ModelTeamAssignmentError> {
         let table = self.repository.table()?;
         let row = table.create(row_write(model)?).await?;
-        deployment_from_row(ProxyModelTable::try_from(row)?)
+        deployment_from_row(&ProxyModelTable::try_from(row)?)
     }
 
     async fn update(
@@ -86,10 +86,10 @@ impl ModelTable for PostgresModelTable<'_> {
         let row = table
             .update(update_write(update)?, model_id.to_owned())
             .await?;
-        let row = row.ok_or_else(|| ModelTeamAssignmentError::Failure {
+        let updated = row.ok_or_else(|| ModelTeamAssignmentError::Failure {
             message: format!("model {model_id} was not updated"),
         })?;
-        deployment_from_row(ProxyModelTable::try_from(row)?)
+        deployment_from_row(&ProxyModelTable::try_from(updated)?)
     }
 }
 
@@ -176,7 +176,9 @@ fn owned_by_team(model_info: Option<&str>, team_id: &str) -> bool {
         .is_some_and(|stored| matches!(stored, Json::Text(found) if found == team_id))
 }
 
-fn deployment_from_row(row: ProxyModelTable) -> Result<StoredDeployment, ModelTeamAssignmentError> {
+fn deployment_from_row(
+    row: &ProxyModelTable,
+) -> Result<StoredDeployment, ModelTeamAssignmentError> {
     let encode = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
     let encoded = serde_json::to_string(&row.fields).map_err(encode)?;
     let mut deployment: StoredDeployment = serde_json::from_str(&encoded).map_err(encode)?;

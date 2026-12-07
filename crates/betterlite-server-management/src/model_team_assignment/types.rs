@@ -136,6 +136,6 @@ pub trait ConfigChangePublisher: Send + Sync {
     async fn publish(&self, object_type: &str) -> Result<(), ModelTeamAssignmentError>;
 }
 
-pub trait AutoRouterCatalog {
+pub trait AutoRouterCatalog: Send + Sync {
     fn remove_catalog_entries(&mut self, model_ids: &BTreeSet<String>);
 }

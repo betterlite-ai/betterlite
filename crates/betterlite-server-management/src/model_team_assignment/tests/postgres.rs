@@ -23,6 +23,7 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use crate::model_reconcile_lock::ModelReconcileLock;
@@ -182,8 +183,8 @@ fn model_row(
     public: Option<&str>,
 ) -> (String, String, JsonObject, JsonObject) {
     let mut info = object(vec![("team_id", text(team_id))]);
-    if let Some(public) = public {
-        info.insert("team_public_model_name".to_owned(), text(public));
+    if let Some(public_name) = public {
+        info.insert("team_public_model_name".to_owned(), text(public_name));
     }
     (
         id.to_owned(),
@@ -200,8 +201,8 @@ async fn seed(db: &Database, id: &str, team_id: &str, public: Option<&str>) {
 
 fn deployment(id: &str, model_name: &str, team: Option<&str>) -> JsonObject {
     let mut info = object(vec![("id", text(id))]);
-    if let Some(team) = team {
-        info.insert("team_id".to_owned(), text(team));
+    if let Some(owner) = team {
+        info.insert("team_id".to_owned(), text(owner));
     }
     object(vec![
         ("model_name", text(model_name)),
@@ -439,6 +440,11 @@ pub(crate) async fn empty_public_name_no_grant(db: &Database) {
 }
 
 pub(crate) async fn internal_name_follows_the_team(db: &Database) {
+    a_team_move_rewrites_the_internal_name(db).await;
+    a_same_team_update_keeps_the_internal_name(db).await;
+}
+
+async fn a_team_move_rewrites_the_internal_name(db: &Database) {
     // a move to another team rewrites the internal name and registers the public one there
     seed(db, "move-1", "team-from", Some("public-move")).await;
     let moved = stored_row(db, "move-1").await;
@@ -467,6 +473,9 @@ pub(crate) async fn internal_name_follows_the_team(db: &Database) {
         Some(&text("team-to")),
         "the row moves to the new team"
     );
+}
+
+async fn a_same_team_update_keeps_the_internal_name(db: &Database) {
     // an update within the same team keeps the row's internal name and adds no grant
     seed(db, "same-1", "team-same", Some("public-same")).await;
     let kept = stored_row(db, "same-1").await;
@@ -599,6 +608,14 @@ pub(crate) async fn mirror_pricing_on_read(db: &Database) {
 }
 
 pub(crate) async fn multi_team_delete_ids(db: &Database) {
+    seed_multi_team_rows(db).await;
+    let deleted = delete_two_teams(db).await;
+    assert_eq!(deleted, vec![String::from("del-1"), String::from("del-2")]);
+    assert_deleted_rows(db).await;
+    assert_untouched_rows(db).await;
+}
+
+async fn seed_multi_team_rows(db: &Database) {
     seed(db, "del-1", "team-m1", Some("public-m1")).await;
     db.insert(
         "del-foreign",
@@ -609,6 +626,9 @@ pub(crate) async fn multi_team_delete_ids(db: &Database) {
     .await;
     seed(db, "del-2", "team-m2", Some("public-m2")).await;
     seed(db, "del-3", "team-m3", Some("public-m3")).await;
+}
+
+async fn delete_two_teams(db: &Database) -> Vec<String> {
     let deletion = db.deletion();
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
@@ -627,14 +647,20 @@ pub(crate) async fn multi_team_delete_ids(db: &Database) {
     )
     .await
     .expect("the rows delete");
-    assert_eq!(deleted, vec![String::from("del-1"), String::from("del-2")]);
-    assert_eq!(db.count("del-1").await, 0);
-    assert_eq!(db.count("del-2").await, 0);
-    assert_eq!(db.count("del-foreign").await, 1);
-    assert_eq!(db.count("del-3").await, 1);
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
     let recorded = removals.lock().expect("the removals open");
     assert_eq!(recorded[0], set(&["del-1", "del-2"]));
+    deleted
+}
+
+async fn assert_deleted_rows(db: &Database) {
+    assert_eq!(db.count("del-1").await, 0);
+    assert_eq!(db.count("del-2").await, 0);
+}
+
+async fn assert_untouched_rows(db: &Database) {
+    assert_eq!(db.count("del-foreign").await, 1);
+    assert_eq!(db.count("del-3").await, 1);
 }
 
 pub(crate) async fn cipher_failure_no_write(db: &Database) {
@@ -659,6 +685,11 @@ pub(crate) async fn cipher_failure_no_write(db: &Database) {
 }
 
 pub(crate) async fn failed_writes_keep_the_row(db: &Database) {
+    a_duplicate_row_writes_no_grant(db).await;
+    a_failed_grant_append_keeps_the_row(db).await;
+}
+
+async fn a_duplicate_row_writes_no_grant(db: &Database) {
     // a duplicate row write fails and writes no grant
     db.insert(
         "dup-1",
@@ -679,6 +710,9 @@ pub(crate) async fn failed_writes_keep_the_row(db: &Database) {
     assert_eq!(stored_row(db, "dup-1").await.model_name, "existing-name");
     assert!(world.store.appended().is_empty());
     assert_eq!(db.count("dup-1").await, 1);
+}
+
+async fn a_failed_grant_append_keeps_the_row(db: &Database) {
     // a failed grant append leaves the row it already wrote
     let missing = AssignmentWorld::new(db, FakeStore::absent("team-grant"));
     let grant_error = add_team_model_to_db(
@@ -844,7 +878,7 @@ pub(crate) async fn reconcile_lock_before_router_removal(db: &Database) {
     let team_ids = [String::from("team-locked")];
     let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut future)
+        timeout(Duration::from_millis(100), &mut future)
             .await
             .is_err(),
         "the delete waits for the reconcile lock"

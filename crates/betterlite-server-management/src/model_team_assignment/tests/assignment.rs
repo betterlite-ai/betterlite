@@ -369,13 +369,7 @@ async fn a_new_team_gets_an_internal_name() {
         model_info: Some(object(vec![("team_id", text("team-b"))])),
         blocked: None,
     };
-    let teams = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&deployments),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let write_access = ModelWriteAccess {
         teams: &rows,
         team_access: &team_access,
@@ -411,13 +405,7 @@ async fn the_same_team_keeps_its_internal_name() {
         model_info: Some(object(vec![("team_id", text("team-a"))])),
         blocked: None,
     };
-    let teams = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&deployments),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let write_access = ModelWriteAccess {
         teams: &rows,
         team_access: &team_access,
@@ -451,13 +439,7 @@ async fn authorization_runs_before_any_write() {
         model_info: Some(object(vec![("team_id", text("team-x"))])),
         blocked: None,
     };
-    let teams = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&deployments),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let write_access = ModelWriteAccess {
         teams: &rows,
         team_access: &team_access,
@@ -498,13 +480,7 @@ async fn ptu_validation_runs_before_the_write() {
         ])),
         blocked: None,
     };
-    let teams = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&deployments),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let write_access = ModelWriteAccess {
         teams: &rows,
         team_access: &team_access,
@@ -536,13 +512,8 @@ async fn no_patch_team_merges_only() {
         model_info: None,
         blocked: None,
     };
-    let teams = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&FakeDeployments::of(vec![])),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
+    let deployments = FakeDeployments::of(vec![]);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let write_access = ModelWriteAccess {
         teams: &rows,
         team_access: &team_access,
@@ -562,7 +533,7 @@ fn public_name_patch(model_name: &str, team_id: Option<&str>) -> UpdateDeploymen
     UpdateDeployment {
         model_name: Some(model_name.to_owned()),
         litellm_params: None,
-        model_info: team_id.map(|team_id| object(vec![("team_id", text(team_id))])),
+        model_info: team_id.map(|id| object(vec![("team_id", text(id))])),
         blocked: None,
     }
 }
@@ -665,7 +636,7 @@ fn empty_names_fall_through_to_the_db_name() {
     );
 }
 
-fn rename_world<'world>(
+fn team_world<'world>(
     store: &'world FakeStore,
     deployments: &'world FakeDeployments,
     cache: &'world FakeCache,
@@ -697,7 +668,7 @@ async fn a_missing_old_public_name_adds_the_new_one() {
             ("team_public_model_name", text("")),
         ]),
     );
-    let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     update_existing_assignment("team-1", "public-new", &db_model, &teams)
         .await
         .expect("the grant is added");
@@ -722,7 +693,7 @@ async fn an_unchanged_name_does_nothing() {
         object(vec![]),
         object(vec![("team_public_model_name", text("public"))]),
     );
-    let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     update_existing_assignment("team-1", "public", &db_model, &teams)
         .await
         .expect("the unchanged name is a no-op");
@@ -756,7 +727,7 @@ async fn a_sibling_keeps_the_old_grant() {
             ("team_public_model_name", text("public")),
         ]),
     );
-    let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect("the new grant is added");
@@ -782,7 +753,7 @@ async fn a_lone_rename_retires_the_old_grant() {
             ("team_public_model_name", text("public")),
         ]),
     );
-    let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect("the old grant is retired");
@@ -834,7 +805,7 @@ async fn a_failed_delete_keeps_the_added_grant() {
             ("team_public_model_name", text("public")),
         ]),
     );
-    let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
     let error = update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect_err("the delete fails");

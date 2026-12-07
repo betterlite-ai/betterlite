@@ -22,13 +22,13 @@ where
 {
     let old_public =
         text_field(&db_model.model_info, "team_public_model_name").filter(|name| !name.is_empty());
-    let Some(old_public) = old_public else {
+    let Some(previous) = old_public else {
         if !public_model_name.is_empty() {
             setup_team_model_assignment(team_id, public_model_name, teams).await?;
         }
         return Ok(());
     };
-    if public_model_name == old_public {
+    if public_model_name == previous {
         return Ok(());
     }
     let Some(rows) = teams.deployments else {
@@ -37,10 +37,10 @@ where
         );
         return Ok(());
     };
-    let siblings = sibling_rows(rows, team_id, db_model, old_public).await?;
+    let siblings = sibling_rows(rows, team_id, db_model, previous).await?;
     setup_team_model_assignment(team_id, public_model_name, teams).await?;
     if siblings.is_empty() {
-        delete_grant(teams, team_id, old_public).await?;
+        delete_grant(teams, team_id, previous).await?;
     }
     Ok(())
 }

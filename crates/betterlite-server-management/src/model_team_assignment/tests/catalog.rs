@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::io;
 
 use betterlite_models::decisions::Json;
@@ -19,12 +20,12 @@ struct Source {
 impl ModelMetadataSource for Source {
     type Error = Infallible;
 
-    async fn get_model_info(
+    fn get_model_info(
         &self,
         model: &str,
         _keys: &mut ModelCostKeys,
-    ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.entries.get(model).cloned())
+    ) -> impl Future<Output = Result<Option<JsonObject>, Infallible>> + Send {
+        ready(Ok(self.entries.get(model).cloned()))
     }
 }
 
@@ -33,12 +34,12 @@ struct FailingSource;
 impl ModelMetadataSource for FailingSource {
     type Error = io::Error;
 
-    async fn get_model_info(
+    fn get_model_info(
         &self,
         _model: &str,
         _keys: &mut ModelCostKeys,
-    ) -> Result<Option<JsonObject>, io::Error> {
-        Err(io::Error::other("the catalog read failed"))
+    ) -> impl Future<Output = Result<Option<JsonObject>, io::Error>> + Send {
+        ready(Err(io::Error::other("the catalog read failed")))
     }
 }
 

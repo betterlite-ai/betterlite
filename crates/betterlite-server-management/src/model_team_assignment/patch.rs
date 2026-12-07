@@ -79,7 +79,7 @@ impl MergedBlobs {
         }
     }
 
-    fn blobs(&self) -> DeploymentBlobs<'_> {
+    const fn blobs(&self) -> DeploymentBlobs<'_> {
         DeploymentBlobs {
             model_info: &self.model_info,
             litellm_params: &self.litellm_params,
@@ -183,7 +183,7 @@ async fn merge_model_info(
     }
     for field in echoed {
         let differs = match (merged.model_info.get(&field), supplied.get(&field)) {
-            (Some(stored), Some(supplied)) => !json_equal(stored, supplied),
+            (Some(stored), Some(submitted)) => !json_equal(stored, submitted),
             (Some(_), None) | (None, _) => false,
         };
         if differs {

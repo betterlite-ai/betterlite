@@ -13,8 +13,9 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_repository::decoder::TeamRecord;
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
+use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase, TeamFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -38,6 +39,7 @@ use crate::model_reload::cache::{PublishedModel, ReconcileOutcome, ReloadFailure
 use crate::model_write_fields::teams::TeamRows;
 use crate::team_fields::rows::TeamObjectCache;
 use crate::team_model_cleanup::deployments::{DeploymentRow, DeploymentRows};
+use crate::team_model_cleanup::error::CleanupError;
 use crate::team_models::store::{TeamModelStore, TeamModelStoreError};
 
 pub(crate) const KEY: &str = "model-team-assignment-tests-key";
@@ -399,6 +401,7 @@ impl TeamModelStore for FakeStore {
             }
         }
         *guard = Some(merged);
+        drop(guard);
         Ok(())
     }
 
@@ -415,10 +418,11 @@ impl TeamModelStore for FakeStore {
             .write_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *calls += 1;
+        *calls = calls.saturating_add(1);
         if self.fail_write || self.fail_write_call == Some(*calls) {
             return Err(TeamModelStoreError::Database(DbError::NoDbConnected));
         }
+        drop(calls);
         self.writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -510,7 +514,7 @@ pub(crate) struct FakeTeamRows {
 impl FakeTeamRows {
     pub(crate) fn with_team(team_id: &str) -> Self {
         let table = LiteLLMTeamTable {
-            fields: betterlite_db::team_rows::team::TeamFields {
+            fields: TeamFields {
                 base: TeamBase {
                     team_id: team_id.to_owned(),
                     ..serde_json::from_str("{}").expect("the empty team base decodes")
@@ -526,11 +530,7 @@ impl FakeTeamRows {
 
 #[async_trait]
 impl TeamRows for FakeTeamRows {
-    async fn find_team(
-        &self,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamTable>, betterlite_db::team_repository::repository::TeamQueryError>
-    {
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamQueryError> {
         Ok(self.teams.get(team_id).cloned())
     }
 }
@@ -554,7 +554,7 @@ impl DeploymentRows for FakeDeployments {
     async fn deployments_with_prefix(
         &self,
         prefix: &str,
-    ) -> Result<Vec<DeploymentRow>, crate::team_model_cleanup::error::CleanupError> {
+    ) -> Result<Vec<DeploymentRow>, CleanupError> {
         self.prefixes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

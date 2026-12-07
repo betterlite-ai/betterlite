@@ -19,7 +19,7 @@ pub async fn add_model_to_db(
     let prepared =
         prepare_encrypted_model(model, writer.cipher, writer.new_master_key, writer.actor)?;
     let target = writer.slot.unwrap_or(writer.table);
-    Ok(target.create(&prepared).await?)
+    target.create(&prepared).await
 }
 
 // _add_team_model_to_db: a team deployment stores an internal UUID name and registers the public one on the team.
@@ -44,9 +44,9 @@ where
     };
     let mut record = deployment.clone();
     if !original.is_empty()
-        && let Some(Json::Object(info)) = record.get_mut("model_info")
+        && let Some(Json::Object(stored_info)) = record.get_mut("model_info")
     {
-        info.insert(
+        stored_info.insert(
             "team_public_model_name".to_owned(),
             Json::Text(original.clone()),
         );

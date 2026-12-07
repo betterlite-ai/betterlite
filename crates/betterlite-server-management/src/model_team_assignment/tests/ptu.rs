@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -98,30 +98,26 @@ async fn disabled_attribution_leaves_stored_ptu_alone() {
 #[tokio::test]
 async fn ptu_fields_need_attribution() {
     let supplied = object(vec![("ptu_count", number(2)), ("team_id", text("team-1"))]);
-    assert!(
-        check_ptu_fields_allowed(&supplied, &Flag { enabled: true })
-            .await
-            .is_ok()
-    );
+    check_ptu_fields_allowed(&supplied, &Flag { enabled: true })
+        .await
+        .unwrap();
     let error = check_ptu_fields_allowed(&supplied, &Flag { enabled: false })
         .await
         .expect_err("the disabled flag refuses the terms");
     assert!(matches!(
         error,
-        ModelTeamAssignmentError::PtuDisabled { supplied } if supplied == vec!["ptu_count"]
+        ModelTeamAssignmentError::PtuDisabled { supplied: refused } if refused == vec!["ptu_count"]
     ));
     let cleared = object(vec![("ptu_count", Json::Null)]);
-    assert!(
-        check_ptu_fields_allowed(&cleared, &Flag { enabled: false })
-            .await
-            .is_ok()
-    );
+    check_ptu_fields_allowed(&cleared, &Flag { enabled: false })
+        .await
+        .unwrap();
 }
 
 #[test]
 fn ptu_validation_reads_the_merged_terms() {
-    assert!(check_ptu_model_info(&ptu_model_info()).is_ok());
-    assert!(check_ptu_model_info(&object(vec![])).is_ok());
+    check_ptu_model_info(&ptu_model_info()).unwrap();
+    check_ptu_model_info(&object(vec![])).unwrap();
     let unpaired = object(vec![("ptu_count", number(2))]);
     let unpaired_error = check_ptu_model_info(&unpaired).expect_err("a lone count is refused");
     assert!(matches!(
@@ -156,7 +152,7 @@ fn scalars_read_every_shape() {
     assert_eq!(scalars.len(), 5);
     assert!(matches!(
         scalars.get("ptu_count"),
-        Some(Scalar::Number(count)) if *count == serde_json::Number::from(2)
+        Some(Scalar::Number(count)) if *count == serde_json::Number::from(2_i32)
     ));
     assert!(matches!(
         scalars.get("cost_per_ptu_per_hour"),
@@ -249,22 +245,18 @@ async fn a_supplied_price_is_refused() {
 async fn a_non_ptu_deployment_may_be_priced() {
     let model_info = object(vec![("team_id", text("team-1"))]);
     let supplied = object(vec![("input_cost_per_token", half())]);
-    assert!(
-        check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: true })
-            .await
-            .is_ok()
-    );
+    check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: true })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn disabled_attribution_ignores_ptu_pricing() {
     let model_info = ptu_model_info();
     let supplied = object(vec![("input_cost_per_token", half())]);
-    assert!(
-        check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: false })
-            .await
-            .is_ok()
-    );
+    check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: false })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -274,11 +266,9 @@ async fn supplied_zero_and_empty_tiers_are_free() {
         ("input_cost_per_token", zero()),
         ("tiered_pricing", Json::List(vec![])),
     ]);
-    assert!(
-        check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: true })
-            .await
-            .is_ok()
-    );
+    check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: true })
+        .await
+        .unwrap();
     let tiers = object(vec![("tiered_pricing", Json::List(vec![number(1)]))]);
     assert!(
         check_ptu_unpriced(&model_info, &tiers, &Flag { enabled: true })
@@ -289,28 +279,36 @@ async fn supplied_zero_and_empty_tiers_are_free() {
 
 #[test]
 fn price_shapes_read_as_free_or_charged() {
+    zero_shapes_read_as_free();
+    nonzero_shapes_read_as_charged();
+}
+
+fn zero_shapes_read_as_free() {
     let all_zero = Json::Object(object(vec![
         ("search_context_size_low", zero()),
         ("search_context_size_high", zero()),
     ]));
     assert!(!is_nonzero_price(&all_zero));
     assert!(is_zero_price(&all_zero));
+    assert!(!is_zero_price(&Json::Object(object(vec![]))));
+    assert!(is_zero_price(&zero()));
+    assert!(is_zero_price(&Json::List(vec![])));
+    assert!(!is_zero_price(&Json::Null));
+    assert!(!is_zero_price(&text("0")));
+    assert!(!is_nonzero_price(&zero()));
+    assert!(!is_nonzero_price(&text("0.5")));
+}
+
+fn nonzero_shapes_read_as_charged() {
     let nonzero_table = Json::Object(object(vec![("search_context_size_low", half())]));
     assert!(is_nonzero_price(&nonzero_table));
     assert!(!is_zero_price(&nonzero_table));
-    assert!(!is_zero_price(&Json::Object(object(vec![]))));
-    assert!(is_zero_price(&zero()));
     assert!(!is_zero_price(&half()));
-    assert!(is_zero_price(&Json::List(vec![])));
     assert!(!is_zero_price(&Json::List(vec![number(1)])));
-    assert!(!is_zero_price(&Json::Null));
-    assert!(!is_zero_price(&text("0")));
     assert!(is_nonzero_price(&half()));
-    assert!(!is_nonzero_price(&zero()));
-    assert!(!is_nonzero_price(&text("0.5")));
-    let tiny: Json = Json::Number(serde_json::from_str("0e-30").expect("the exponent parses"));
+    let tiny = Json::Number(serde_json::from_str("0e-30").expect("the exponent parses"));
     assert!(!is_nonzero_price(&tiny));
-    let huge: Json = Json::Number(serde_json::from_str("1e40").expect("the exponent parses"));
+    let huge = Json::Number(serde_json::from_str("1e40").expect("the exponent parses"));
     assert!(is_nonzero_price(&huge));
 }
 
@@ -487,9 +485,7 @@ async fn no_priced_pair_means_no_derived_numbers() {
 fn a_zero_serializes_as_a_float() {
     let mut blob = object(vec![]);
     let pricing = PtuZeroedPricing {
-        entries: [("cost_per_second", PtuZero::Rate(Decimal::ZERO))]
-            .into_iter()
-            .collect(),
+        entries: BTreeMap::from([("cost_per_second", PtuZero::Rate(Decimal::ZERO))]),
     };
     write_ptu_pricing(&pricing, &mut blob).expect("the zero serializes");
     assert_eq!(blob.get("cost_per_second"), Some(&zero()));

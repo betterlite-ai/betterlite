@@ -26,7 +26,7 @@ where
 }
 
 // GetModelCostMap.loaded_model_cost_map: the catalog as loaded, before the router rewrites an entry with a deployment's overrides.
-pub trait LoadedCatalog {
+pub trait LoadedCatalog: Send + Sync {
     fn entry(&self, key: &str) -> Option<JsonObject>;
 }
 

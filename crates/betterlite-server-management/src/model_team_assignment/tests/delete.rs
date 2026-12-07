@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tokio::time::timeout;
+
 use super::super::delete::{CONFIG_OBJECT_TYPE, delete_team_models};
 use super::super::error::ModelTeamAssignmentError;
 use super::super::types::DeleteEffects;
@@ -78,6 +80,7 @@ async fn an_empty_delete_does_not_publish() {
     let recorded = removals.lock().expect("the removals open");
     assert_eq!(recorded.len(), 1);
     assert!(recorded[0].is_empty());
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -158,7 +161,7 @@ async fn the_reconcile_lock_precedes_removal() {
     let team_ids = ids(&["team-1"]);
     let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut future)
+        timeout(Duration::from_millis(100), &mut future)
             .await
             .is_err(),
         "the delete waits for the reconcile lock"
