@@ -26,3 +26,5 @@ pub fn classify_strategy_router_model(model: &str) -> Option<StrategyRouterKind>
     }
     Some(StrategyRouterKind::Semantic)
 }
+
+mod tests;

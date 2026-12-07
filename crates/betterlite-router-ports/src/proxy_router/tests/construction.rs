@@ -237,6 +237,28 @@ fn a_credential_for_another_provider_warns() {
 }
 
 #[test]
+fn a_custom_provider_that_ignores_credentials_warns() {
+    let mut litellm_params = params("no-such-provider/mystery");
+    litellm_params.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("openai".to_owned()),
+    );
+    litellm_params.insert(
+        "aws_region_name".to_owned(),
+        Json::Text("us-east-1".to_owned()),
+    );
+    let (logs, _guard) = capture_logs();
+    let _router = build(vec![entry(
+        "custom-chat",
+        litellm_params,
+        JsonObject::new(),
+    )]);
+    assert!(logs.contents().contains(
+        "Deployment 'custom-chat' sets [\"aws_region_name\"] but 'model=no-such-provider/mystery' resolves to provider 'openai', which ignores them."
+    ));
+}
+
+#[test]
 fn the_skip_log_line() {
     let (logs, _guard) = capture_logs();
     let mut unsupported = params("mystery");
