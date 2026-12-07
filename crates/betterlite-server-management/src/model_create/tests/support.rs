@@ -38,7 +38,7 @@ use crate::team_models::store::{TeamModelStore, TeamModelStoreError};
 
 use crate::model_create::checks::ModelWriteChecks;
 use crate::model_create::error::CheckRefusal;
-use crate::model_create::slack::{AddedAlert, ModelAddedAlerts};
+use crate::model_create::slack::{AddedAlert, ModelAddedAlerts, SlackAlertError};
 
 const KEY: &str = "model-create-tests-key";
 
@@ -422,7 +422,7 @@ impl FakeAlerts {
 
 #[async_trait]
 impl ModelAddedAlerts for FakeAlerts {
-    async fn model_added_alert(&self, alert: &AddedAlert<'_>) -> Result<(), String> {
+    async fn model_added_alert(&self, alert: &AddedAlert<'_>) -> Result<(), SlackAlertError> {
         self.sent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -431,7 +431,7 @@ impl ModelAddedAlerts for FakeAlerts {
                 alert.litellm_model_name.to_owned(),
             ));
         if self.fail {
-            return Err(String::from("the slack alert failed"));
+            return Err(SlackAlertError::NotDelivered);
         }
         Ok(())
     }

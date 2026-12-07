@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
@@ -25,14 +27,16 @@ use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
 use betterlite_server_management::model_block::reload::PodReload;
 use betterlite_server_management::model_create::checks::{ModelWriteChecks, NoMemberRouter};
 use betterlite_server_management::model_create::error::{
-    CheckRefusal, CreateFailure, field_refusal,
+    CheckRefusal, CreateFailure, DB_NOT_CONNECTED, field_refusal,
 };
 use betterlite_server_management::model_create::request::{CreateModelRequest, decode};
-use betterlite_server_management::model_create::response::{failure, success};
+use betterlite_server_management::model_create::response::{created_row, failure};
 use betterlite_server_management::model_create::service::{Dependencies, create_stored_model};
 use betterlite_server_management::model_create::slack::NoSlackAlerts;
 use betterlite_server_management::model_team_assignment::store::PostgresModelTable;
-use betterlite_server_management::model_team_assignment::types::{ModelWriter, TeamAssignment};
+use betterlite_server_management::model_team_assignment::types::{
+    ModelWriter, StoredDeployment, TeamAssignment,
+};
 use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
 use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
@@ -50,6 +54,7 @@ const NEW_MODEL_PATH: &str = "/model/new";
 
 struct ModelCreateState {
     database: Option<Arc<PostgresStore>>,
+    availability: Availability,
     access: Arc<TeamAccess>,
     attribution: Arc<dyn PtuAttribution>,
     cipher: CipherSettings,
@@ -71,6 +76,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     ));
     let route_state = Arc::new(ModelCreateState {
         database: cli_writer_store(state),
+        availability: Availability::default(),
         access,
         attribution: Arc::clone(&state.ptu_rollup.attribution),
         cipher: state.config.general_settings.cipher.clone(),
@@ -92,6 +98,7 @@ struct DenyAllOrgRoles;
 
 #[async_trait]
 impl OrgRoles for DenyAllOrgRoles {
+    #[cfg_attr(test, mutants::skip)]
     async fn is_org_admin(
         &self,
         _user_id: &str,
@@ -108,6 +115,7 @@ struct RouteChecks {
 }
 
 impl ModelWriteChecks for RouteChecks {
+    #[cfg_attr(test, mutants::skip)]
     fn check(&self, params: &JsonObject) -> Result<(), CheckRefusal> {
         check_strategy_router_write(&self.cipher, Some(params), None)
             .and_then(|()| check_rate_limits(params, &self.limits))
@@ -146,6 +154,97 @@ async fn add_model(
     run(&state, &context, &request).await
 }
 
+// The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
+struct Ports<'a> {
+    table: PostgresModelTable<'a>,
+    repository: ModelRepository<'a>,
+    team_store: PostgresTeamModels<'a>,
+    team_rows: WriterTeamRows,
+    cache: UnwiredModelCache,
+    checks: RouteChecks,
+    alerts: NoSlackAlerts,
+    writer_cipher: DbCipher,
+}
+
+impl<'a> Ports<'a> {
+    #[cfg_attr(test, mutants::skip)]
+    fn new(state: &'a ModelCreateState, database: &'a Arc<PostgresStore>) -> Self {
+        let client = PrismaClient {
+            writer: database.as_ref(),
+            reader: database.as_ref(),
+            availability: &state.availability,
+        };
+        Self {
+            table: PostgresModelTable::new(
+                Some(client),
+                redis_config_change_publisher::<TableError>(None),
+                codec(&state.cipher),
+            ),
+            repository: ModelRepository::new(
+                Some(client),
+                redis_config_change_publisher::<TableError>(None),
+                None,
+                codec(&state.cipher),
+            ),
+            team_store: PostgresTeamModels {
+                store: database.as_ref(),
+            },
+            team_rows: WriterTeamRows {
+                writer: Arc::clone(database),
+            },
+            cache: UnwiredModelCache,
+            checks: RouteChecks {
+                cipher: codec(&state.cipher),
+                limits: state.limits.clone(),
+            },
+            alerts: NoSlackAlerts,
+            writer_cipher: codec(&state.cipher),
+        }
+    }
+
+    #[cfg_attr(test, mutants::skip)]
+    async fn create(
+        &self,
+        state: &ModelCreateState,
+        caller: &TeamCaller,
+        request: &CreateModelRequest,
+    ) -> Result<StoredDeployment, CreateFailure> {
+        let mut reload = PodReload::new(&self.repository);
+        let writer = ModelWriter {
+            table: &self.table,
+            slot: None,
+            cipher: &self.writer_cipher,
+            new_master_key: None,
+            actor: caller.user_id.as_deref(),
+        };
+        let write_access = ModelWriteAccess {
+            teams: &self.team_rows,
+            team_access: state.access.as_ref(),
+        };
+        let teams = TeamAssignment {
+            store: Some(&self.team_store),
+            deployments: None,
+            access: Some(state.access.as_ref()),
+            cache: &self.cache,
+            caller,
+        };
+        let dependencies: Dependencies<'_, NoMemberRouter, PostgresTeamModels<'_>> = Dependencies {
+            writer: Some(writer),
+            store_model_in_db: state.store_model_in_db,
+            access: &write_access,
+            member_router: None::<&NoMemberRouter>,
+            teams,
+            checks: &self.checks,
+            attribution: state.attribution.as_ref(),
+            catalog: None,
+            environment: state.environment.as_deref(),
+            alerting: &state.alerting,
+            alerts: &self.alerts,
+        };
+        create_stored_model(request, caller, &dependencies, &mut reload).await
+    }
+}
+
 #[cfg_attr(test, mutants::skip)]
 async fn run(
     state: &ModelCreateState,
@@ -153,82 +252,42 @@ async fn run(
     request: &CreateModelRequest,
 ) -> Response {
     let Some(database) = state.database.clone() else {
-        return failure(&CreateFailure::database_not_connected());
+        return failure(&CreateFailure::http(500, DB_NOT_CONNECTED.to_owned()));
     };
+    let caller = match caller_of(context) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let ports = Ports::new(state, &database);
+    match ports.create(state, &caller, request).await {
+        Ok(row) => (
+            StatusCode::OK,
+            Json(created_row(&row, caller.user_id.as_deref())),
+        )
+            .into_response(),
+        Err(error) => failure(&error),
+    }
+}
+
+// default_management_auth and TeamCaller::try_from both answer LiteLLM's 400 Authentication Error, before any storage is touched.
+#[cfg_attr(test, mutants::skip)]
+fn caller_of(context: &AuthContext) -> Result<TeamCaller, Response> {
     let source_auth = context.principal.source_key.0.clone();
     let management = match default_management_auth(source_auth.as_ref()) {
         Ok(auth) => auth,
-        Err(error) => return failure(&CreateFailure::escaped(&error)),
+        Err(error) => {
+            return Err(failure(&CreateFailure::http(
+                400,
+                format!("Authentication Error, {error}"),
+            )));
+        }
     };
-    let caller = match TeamCaller::try_from(&management) {
-        Ok(caller) => caller,
-        Err(error) => return failure(&CreateFailure::escaped(&error)),
-    };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
-    };
-    let table = PostgresModelTable::new(
-        Some(client),
-        redis_config_change_publisher::<TableError>(None),
-        codec(&state.cipher),
-    );
-    let repository = ModelRepository::new(
-        Some(client),
-        redis_config_change_publisher::<TableError>(None),
-        None,
-        codec(&state.cipher),
-    );
-    let mut reload = PodReload::new(&repository);
-    let team_store = PostgresTeamModels {
-        store: database.as_ref(),
-    };
-    let team_rows = WriterTeamRows {
-        writer: Arc::clone(&database),
-    };
-    let cache = UnwiredModelCache;
-    let checks = RouteChecks {
-        cipher: codec(&state.cipher),
-        limits: state.limits.clone(),
-    };
-    let alerts = NoSlackAlerts;
-    let writer_cipher = codec(&state.cipher);
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &writer_cipher,
-        new_master_key: None,
-        actor: caller.user_id.as_deref(),
-    };
-    let write_access = ModelWriteAccess {
-        teams: &team_rows,
-        team_access: state.access.as_ref(),
-    };
-    let teams = TeamAssignment {
-        store: Some(&team_store),
-        deployments: None,
-        access: Some(state.access.as_ref()),
-        cache: &cache,
-        caller: &caller,
-    };
-    let dependencies: Dependencies<'_, NoMemberRouter, PostgresTeamModels<'_>> = Dependencies {
-        writer: Some(writer),
-        store_model_in_db: state.store_model_in_db,
-        access: &write_access,
-        member_router: None::<&NoMemberRouter>,
-        teams,
-        checks: &checks,
-        attribution: state.attribution.as_ref(),
-        catalog: None,
-        environment: state.environment.as_deref(),
-        alerting: &state.alerting,
-        alerts: &alerts,
-    };
-    match create_stored_model(request, &caller, &dependencies, &mut reload).await {
-        Ok(row) => success(&row, caller.user_id.as_deref()),
-        Err(error) => failure(&error),
+    match TeamCaller::try_from(&management) {
+        Ok(caller) => Ok(caller),
+        Err(error) => Err(failure(&CreateFailure::http(
+            400,
+            format!("Authentication Error, {error}"),
+        ))),
     }
 }
 

@@ -164,18 +164,6 @@ impl Database {
             .map(|row| row.get(0))
     }
 
-    async fn rows_with_name_prefix(&self, prefix: &str) -> i64 {
-        let client = self.pool.get().await.expect("the database connection");
-        client
-            .query_one(
-                "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
-                &[&prefix],
-            )
-            .await
-            .expect("the prefix count runs")
-            .get(0)
-    }
-
     pub(crate) async fn teardown(self) {
         self.pool.close();
         self.postgres
@@ -383,7 +371,17 @@ async fn failure_cipher_writes_no_row() {
         .await
         .expect_err("the secret cannot be sealed");
     assert_eq!(db.count("m-sealed").await, 0);
-    assert_eq!(db.rows_with_name_prefix("model_name_team-db_").await, 0);
+    let prefix = "model_name_team-db_";
+    let client = db.pool.get().await.expect("the database connection");
+    let prefix_rows: i64 = client
+        .query_one(
+            "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
+            &[&prefix],
+        )
+        .await
+        .expect("the prefix count runs")
+        .get(0);
+    assert_eq!(prefix_rows, 0);
     assert_eq!(db.team_models("team-db").await, None);
     db.teardown().await;
 }
@@ -413,7 +411,17 @@ async fn failure_write_leaves_no_grant() {
         db.field("model_name", "m-dup").await.as_deref(),
         Some("seeded-row")
     );
-    assert_eq!(db.rows_with_name_prefix("model_name_team-db_").await, 0);
+    let prefix = "model_name_team-db_";
+    let client = db.pool.get().await.expect("the database connection");
+    let prefix_rows: i64 = client
+        .query_one(
+            "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
+            &[&prefix],
+        )
+        .await
+        .expect("the prefix count runs")
+        .get(0);
+    assert_eq!(prefix_rows, 0);
     assert_eq!(db.team_models("team-db").await, None);
     db.teardown().await;
 }

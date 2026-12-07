@@ -376,8 +376,20 @@ async fn a_failed_write_answers_the_db_error() {
 #[tokio::test]
 async fn a_failing_cipher_is_a_swallowed_write_failure() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
         cipher: failing_cipher(),
-        ..Harness::default()
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness

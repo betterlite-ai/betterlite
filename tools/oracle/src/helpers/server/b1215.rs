@@ -36,8 +36,7 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Builder;
-// add_new_model driven with a fake model table and a canned reload outcome: the stored row, the
-// sealed credential and the reload verdict are observable without a Postgres or a serving router.
+// add_new_model driven with a fake table and a canned reload outcome: the stored row and the reload verdict need no Postgres.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {

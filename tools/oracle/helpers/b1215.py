@@ -41,6 +41,22 @@ class ApiKeyParams(TypedDict, total=False):
     api_key: str
 
 
+class StoredData(TypedDict):
+    model_id: str
+    model_name: str
+    litellm_params: str
+    model_info: str
+    created_by: str
+    updated_by: str
+
+
+class StoredRow(TypedDict):
+    model_id: str
+    model_name: str
+    litellm_params: dict[str, JsonValue]
+    model_info: dict[str, JsonValue]
+
+
 class RowReport(TypedDict):
     model_name: str
     model_info: dict[str, JsonValue]
@@ -67,16 +83,35 @@ AddModelCall = Callable[
 ADD_MODEL: Final[AddModelCall] = cast(AddModelCall, add_new_model)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2357
 API_KEY_PARAMS: Final = TypeAdapter(ApiKeyParams)
 JSON_OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+STORED_DATA: Final = TypeAdapter(StoredData)
 
 
 class FakeModelTable:
     row: LiteLLM_ProxyModelTable | None
+    record: StoredRow | None
 
     def __init__(self) -> None:
         self.row = None
+        self.record = None
 
     async def create(self, *, data: Mapping[str, str]) -> LiteLLM_ProxyModelTable:
-        created = LiteLLM_ProxyModelTable.model_validate(data)
+        parsed = STORED_DATA.validate_python(data)
+        params = JSON_OBJECT.validate_json(parsed["litellm_params"])
+        info = JSON_OBJECT.validate_json(parsed["model_info"])
+        self.record = StoredRow(
+            model_id=parsed["model_id"],
+            model_name=parsed["model_name"],
+            litellm_params=params,
+            model_info=info,
+        )
+        created = LiteLLM_ProxyModelTable(
+            model_id=parsed["model_id"],
+            model_name=parsed["model_name"],
+            litellm_params=params,
+            model_info=info,
+            created_by=parsed["created_by"],
+            updated_by=parsed["updated_by"],
+        )
         self.row = created
         return created
 
@@ -112,8 +147,10 @@ class ReloadConfig:
         self, *, prisma_client: FakePrismaClient, proxy_logging_obj: logging.Logger
     ) -> ReconcileOutcome:
         del prisma_client, proxy_logging_obj
-        created = self.table.row
-        desired = frozenset() if created is None else frozenset([created.model_id])
+        record = self.table.record
+        desired: frozenset[str] = (
+            frozenset() if record is None else frozenset([record["model_id"]])
+        )
         return ReconcileOutcome(
             still_desired=desired,
             live_after=desired if self.written_live else frozenset(),
@@ -169,27 +206,22 @@ def request_body(input_value: Input) -> RequestBody:
     return body
 
 
-def model_info_report(row: LiteLLM_ProxyModelTable) -> dict[str, JsonValue]:
-    if row.model_info is None:
-        return {}
-    info = JSON_OBJECT.validate_python(row.model_info)
+def model_info_report(info: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return {key: value for key, value in info.items() if key != "id"}
 
 
-def row_report(
-    row: LiteLLM_ProxyModelTable | None, sent: ApiKeyParams
-) -> RowReport | None:
-    if row is None:
+def row_report(record: StoredRow | None, sent: ApiKeyParams) -> RowReport | None:
+    if record is None:
         return None
-    stored_params = API_KEY_PARAMS.validate_python(row.litellm_params)
+    stored_params = API_KEY_PARAMS.validate_python(record["litellm_params"])
     sent_key = sent.get("api_key")
     stored_key = stored_params.get("api_key")
     encrypted: bool | None = None
     if sent_key is not None:
         encrypted = stored_key is not None and stored_key != sent_key
     return RowReport(
-        model_name=row.model_name,
-        model_info=model_info_report(row),
+        model_name=record["model_name"],
+        model_info=model_info_report(record["model_info"]),
         api_key_encrypted=encrypted,
     )
 
@@ -208,22 +240,23 @@ async def answer(input_value: Input) -> Report:
     table = FakeModelTable()
     database = FakePrismaClient(FakeDatabase(table))
     config = ReloadConfig(table, written_live=input_value["written_live"])
-    deployment = Deployment.model_validate(request_body(input_value))
+    deployment = Deployment.model_validate(request_body(input_value))  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L647
     auth = UserAPIKeyAuth(
         user_role=LitellmUserRoles.PROXY_ADMIN,
         user_id="oracle-admin",
     )
     sent = API_KEY_PARAMS.validate_python(input_value["litellm_params"])
     refusal: ErrorReport | None = None
-    created: LiteLLM_ProxyModelTable | None = None
+    completed = False
     with fake_proxy(database, config):
         try:
-            created = await ADD_MODEL(deployment, auth)
+            await ADD_MODEL(deployment, auth)
+            completed = True
         except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
             refusal = error_report(raised)
-    stored = row_report(table.row, sent)
+    stored = row_report(table.record, sent)
     return Report(
-        row=None if refusal is not None else row_report(created, sent),
+        row=stored if completed else None,
         stored=stored,
         error=refusal,
     )

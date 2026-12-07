@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
-use crate::model_block::error::DB_NOT_CONNECTED;
+pub use crate::model_block::error::DB_NOT_CONNECTED;
 use crate::model_effective_fields::error::{ModelFieldError, Refusal};
 use crate::model_ptu_pricing::error::PtuPricingError;
 use crate::model_write_fields::error::{Detail, ModelWriteError};
@@ -20,8 +20,7 @@ pub struct CheckRefusal {
     pub refusal: Refusal,
 }
 
-// add_new_model's outer catch: every failure leaves as a ProxyException. An HTTPException becomes an
-// auth_error with param "None", while a ProxyException is re-raised verbatim.
+// add_new_model's outer catch: an HTTPException becomes an auth_error with param "None", a ProxyException is re-raised verbatim.
 #[derive(Debug)]
 pub struct CreateFailure {
     pub exception: Box<ProxyException>,
@@ -59,33 +58,11 @@ impl CreateFailure {
         )
     }
 
-    #[must_use]
-    pub fn database_not_connected() -> Self {
-        Self::http(500, DB_NOT_CONNECTED.to_owned())
-    }
-
-    #[must_use]
-    pub fn storage_disabled() -> Self {
-        Self::http(500, STORAGE_DISABLED.to_owned())
-    }
-
-    #[must_use]
-    pub fn write_failed() -> Self {
-        Self::http(500, WRITE_FAILED.to_owned())
-    }
-
-    // a failed read LiteLLM lets escape as a generic exception, which the last branch prefixes and keeps at 400
-    #[must_use]
-    pub fn escaped(error: &impl std::fmt::Display) -> Self {
-        Self::http(400, format!("Authentication Error, {error}"))
-    }
-
-    // can_user_make_model_call and the credential checks raise HTTPExceptions (or a ProxyException for
-    // an admin-only field, which the outer catch re-raises verbatim).
+    // can_user_make_model_call and the credential checks raise HTTPExceptions; an admin-only field is a ProxyException the outer catch re-raises verbatim.
     #[must_use]
     pub fn rejection(error: &ModelWriteError) -> Self {
         let Some(rejection) = error.rejection() else {
-            return Self::escaped(error);
+            return Self::http(400, format!("Authentication Error, {error}"));
         };
         match rejection.detail {
             Detail::Proxy(exception) => Self {
@@ -97,8 +74,7 @@ impl CreateFailure {
         }
     }
 
-    // The strategy and rate-limit raisers are ProxyExceptions and are re-raised verbatim; the PTU raisers
-    // are HTTPExceptions and take the auth_error conversion.
+    // The strategy and rate-limit raisers are ProxyExceptions; the PTU raisers are HTTPExceptions that take the auth_error conversion.
     #[must_use]
     pub fn refusal(check: CheckRefusal) -> Self {
         match check.refusal.error_type {
@@ -110,11 +86,6 @@ impl CreateFailure {
             ),
             None => Self::http(i64::from(check.refusal.status), check.message),
         }
-    }
-
-    #[must_use]
-    pub fn degraded(exception: Box<ProxyException>) -> Self {
-        Self { exception }
     }
 }
 

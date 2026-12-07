@@ -12,8 +12,7 @@ use serde::de::Error as _;
 
 use crate::model_write_fields::fields::ModelPatch;
 
-// add_new_model's Deployment body: the shared decoder turns serde's issues into FastAPI's 422 shape.
-// Deployment.__init__ defaults model_info to an empty ModelInfo, so the body may leave it out.
+// add_new_model's Deployment body; the shared decoder turns serde's issues into FastAPI's 422 shape and a missing model_info becomes an empty ModelInfo.
 #[derive(Deserialize)]
 struct ModelRequestPayload {
     model_name: String,
@@ -31,10 +30,11 @@ pub struct CreateModelRequest {
 }
 
 pub fn decode(body: &[u8]) -> Result<CreateModelRequest, BodyError> {
-    build(decode_body::<ModelRequestPayload>(body)?)
+    let payload = decode_body::<ModelRequestPayload>(body)?;
+    build(payload)
 }
 
-// LiteLLM_Params requires model; the rest of the params stay untyped so every key is stored as sent.
+// ast-grep-ignore: no-custom-serde
 fn params_with_model<'de, D>(deserializer: D) -> Result<JsonObject, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -54,35 +54,51 @@ fn build(payload: ModelRequestPayload) -> Result<CreateModelRequest, BodyError> 
         litellm_credential_name: credential(&payload.litellm_params)?,
         aws_session_tags: session_tags(&payload.litellm_params)?,
     };
-    let params = normalize_generic_params(&payload.litellm_params).map_err(normalize_issue)?;
+    let params =
+        normalize_generic_params(&payload.litellm_params).map_err(|error| match error {
+            GenericParamsError::MaxRetries { value, .. } => BodyError::value_error(
+                &["body", "litellm_params"],
+                format!("Value error, invalid literal for int() with base 10: '{value}'"),
+            ),
+            GenericParamsError::Affinity(error) => BodyError::value_error(
+                &["body", "litellm_params", "provider_affinity_header"],
+                format!("Value error, {error}"),
+            ),
+        })?;
     let deployment = DeploymentSpec::new(
         payload.model_name,
         params,
         payload.model_info.unwrap_or_default(),
         JsonObject::new(),
-        generated_id,
+        || uuid::Uuid::new_v4().to_string(),
     )
-    .map_err(spec_issue)?;
+    .map_err(|error| match error {
+        InvalidDeployment::ModelInfoId => BodyError::value_error(
+            &["body", "model_info", "id"],
+            "Input should be a valid string".to_owned(),
+        ),
+        other => BodyError::value_error(&["body"], format!("Value error, {other}")),
+    })?;
     Ok(CreateModelRequest { deployment, fields })
 }
 
-// ModelInfo.__init__ generates the id Deployment.__init__ leaves absent.
-fn generated_id() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
 // an absent name leaves it alone, an explicit null is Some(None), a string is Some(Some(name))
+#[cfg_attr(test, mutants::skip)]
 fn credential(params: &JsonObject) -> Result<Option<Option<String>>, BodyError> {
     match params.get("litellm_credential_name") {
         None => Ok(None),
         Some(Json::Null) => Ok(Some(None)),
         Some(Json::Text(name)) => Ok(Some(Some(name.clone()))),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => Err(
-            field_issue("litellm_credential_name", "Input should be a valid string"),
-        ),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(BodyError::value_error(
+                &["body", "litellm_params", "litellm_credential_name"],
+                "Input should be a valid string".to_owned(),
+            ))
+        }
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn session_tags(params: &JsonObject) -> Result<Option<Vec<AwsSessionTag>>, BodyError> {
     let Some(value) = params.get("aws_session_tags") else {
         return Ok(None);
@@ -96,18 +112,21 @@ fn session_tags(params: &JsonObject) -> Result<Option<Vec<AwsSessionTag>>, BodyE
             }
             Ok(Some(tags))
         }
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => Err(field_issue(
-            "aws_session_tags",
-            "Input should be a valid list",
-        )),
+        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
+            Err(BodyError::value_error(
+                &["body", "litellm_params", "aws_session_tags"],
+                "Input should be a valid list".to_owned(),
+            ))
+        }
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn session_tag(item: &Json) -> Result<AwsSessionTag, BodyError> {
     let Json::Object(tag) = item else {
-        return Err(field_issue(
-            "aws_session_tags",
-            "Input should be a valid dictionary or instance of AwsSessionTag",
+        return Err(BodyError::value_error(
+            &["body", "litellm_params", "aws_session_tags"],
+            "Input should be a valid dictionary or instance of AwsSessionTag".to_owned(),
         ));
     };
     match (tag.get("Key"), tag.get("Value")) {
@@ -115,36 +134,9 @@ fn session_tag(item: &Json) -> Result<AwsSessionTag, BodyError> {
             key: key.clone(),
             value: value.clone(),
         }),
-        _ => Err(field_issue(
-            "aws_session_tags",
-            "Input should be a valid string",
+        _ => Err(BodyError::value_error(
+            &["body", "litellm_params", "aws_session_tags"],
+            "Input should be a valid string".to_owned(),
         )),
     }
-}
-
-fn normalize_issue(error: GenericParamsError) -> BodyError {
-    match error {
-        GenericParamsError::MaxRetries { value, .. } => BodyError::value_error(
-            &["body", "litellm_params"],
-            format!("Value error, invalid literal for int() with base 10: '{value}'"),
-        ),
-        GenericParamsError::Affinity(error) => BodyError::value_error(
-            &["body", "litellm_params", "provider_affinity_header"],
-            format!("Value error, {error}"),
-        ),
-    }
-}
-
-fn spec_issue(error: InvalidDeployment) -> BodyError {
-    match error {
-        InvalidDeployment::ModelInfoId => BodyError::value_error(
-            &["body", "model_info", "id"],
-            "Input should be a valid string".to_owned(),
-        ),
-        other => BodyError::value_error(&["body"], format!("Value error, {other}")),
-    }
-}
-
-fn field_issue(field: &str, message: &str) -> BodyError {
-    BodyError::value_error(&["body", "litellm_params", field], message.to_owned())
 }

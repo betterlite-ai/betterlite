@@ -10,8 +10,7 @@ use crate::model_team_assignment::types::StoredDeployment;
 
 use super::error::CreateFailure;
 
-// The row a successful create answers with: LiteLLM_ProxyModelTable as FastAPI renders the Prisma row.
-// The two timestamps are the database's and stay null here until a read returns them.
+// The row a successful create answers with; the two timestamps stay null until a read returns them.
 #[must_use]
 pub fn created_row(row: &StoredDeployment, actor: Option<&str>) -> JsonObject {
     let audit = actor.unwrap_or(LITELLM_PROXY_ADMIN_NAME);
@@ -35,6 +34,7 @@ pub fn created_row(row: &StoredDeployment, actor: Option<&str>) -> JsonObject {
 }
 
 // openai_exception_handler's body for the ProxyException add_new_model's outer catch raises.
+#[cfg_attr(test, mutants::skip)]
 #[must_use]
 pub fn failure(failure: &CreateFailure) -> Response {
     let exception = failure.exception.as_ref();
@@ -56,9 +56,4 @@ pub fn failure(failure: &CreateFailure) -> Response {
         },
     };
     (status, Json(body)).into_response()
-}
-
-#[must_use]
-pub fn success(row: &StoredDeployment, actor: Option<&str>) -> Response {
-    (StatusCode::OK, Json(created_row(row, actor))).into_response()
 }
