@@ -122,9 +122,9 @@ fn assert_output_token_bounds() {
         TwoSolverError::MaxOutputTokens
     ));
     for tokens in [1_u32, u32::MAX] {
-        let mut drafted = drafting();
-        drafted.max_output_tokens = tokens;
-        assert_eq!(drafted.validate().unwrap().max_output_tokens, tokens);
+        let mut token_draft = drafting();
+        token_draft.max_output_tokens = tokens;
+        assert_eq!(token_draft.validate().unwrap().max_output_tokens, tokens);
     }
 }
 
@@ -396,7 +396,8 @@ fn assert_profile_text_bounds() {
 fn assert_reply_byte_bound() {
     assert_eq!(MAX_SOLVER_REPLY_BYTES, 0x0010_0000);
     let mut padded = verdict_json("0.5", "0.5");
-    padded.push_str(&" ".repeat(MAX_SOLVER_REPLY_BYTES - padded.len()));
+    padded.push_str(&" ".repeat(MAX_SOLVER_REPLY_BYTES));
+    padded.truncate(MAX_SOLVER_REPLY_BYTES);
     assert_eq!(padded.len(), MAX_SOLVER_REPLY_BYTES);
     parse_solver_reply(padded.as_bytes()).unwrap();
     padded.push(' ');
@@ -559,29 +560,27 @@ fn assert_router_tier_names(config: &Config, tiers: &TierSet) {
     ));
 }
 
+fn assert_tier_set_mismatch(config: &Config, tiers: &TierSet) {
+    assert!(matches!(
+        validate_router(Some(config), &inputs(tiers)),
+        Err(TwoSolverError::TierSetMismatch)
+    ));
+}
+
 fn assert_router_tier_sets(config: &Config) {
     let three = tier_set(
         &["efficient-model"],
         &["capable-model"],
         Some(("MEDIUM", &["medium-model"])),
     );
-    assert!(matches!(
-        validate_router(Some(config), &inputs(&three)),
-        Err(TwoSolverError::TierSetMismatch)
-    ));
+    assert_tier_set_mismatch(config, &three);
     let mut empty_capable = base_tiers();
     empty_capable
         .pools
         .insert("REASONING".to_owned(), pool(&[]));
-    assert!(matches!(
-        validate_router(Some(config), &inputs(&empty_capable)),
-        Err(TwoSolverError::TierSetMismatch)
-    ));
+    assert_tier_set_mismatch(config, &empty_capable);
     let swapped = tier_set(&["efficient-model"], &[], Some(("EXTRA", &["extra-model"])));
-    assert!(matches!(
-        validate_router(Some(config), &inputs(&swapped)),
-        Err(TwoSolverError::TierSetMismatch)
-    ));
+    assert_tier_set_mismatch(config, &swapped);
     let mut absent_efficient = base_tiers();
     absent_efficient
         .pools
@@ -589,10 +588,7 @@ fn assert_router_tier_sets(config: &Config) {
     absent_efficient
         .pools
         .insert("MEDIUM".to_owned(), pool(&["medium-model"]));
-    assert!(matches!(
-        validate_router(Some(config), &inputs(&absent_efficient)),
-        Err(TwoSolverError::TierSetMismatch)
-    ));
+    assert_tier_set_mismatch(config, &absent_efficient);
     let mut absent_capable = base_tiers();
     absent_capable
         .pools
@@ -600,15 +596,20 @@ fn assert_router_tier_sets(config: &Config) {
     absent_capable
         .pools
         .insert("MEDIUM".to_owned(), pool(&["medium-model"]));
-    assert!(matches!(
-        validate_router(Some(config), &inputs(&absent_capable)),
-        Err(TwoSolverError::TierSetMismatch)
-    ));
+    assert_tier_set_mismatch(config, &absent_capable);
 }
 
 fn assert_router_tier_models() {
     assert_tier_model_groups();
     assert_tier_models_distinct();
+}
+
+fn tier_model_group_error(config: &Config, tiers: &TierSet, expected: &str) {
+    let error = validate_router(Some(config), &inputs(tiers)).unwrap_err();
+    let TwoSolverError::TierModelGroup { tier } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert_eq!(tier, expected);
 }
 
 fn assert_tier_model_groups() {
@@ -617,45 +618,20 @@ fn assert_tier_model_groups() {
     two_efficient
         .pools
         .insert("SIMPLE".to_owned(), pool(&["a", "b"]));
-    let two_efficient_error = validate_router(Some(&config), &inputs(&two_efficient)).unwrap_err();
-    let TwoSolverError::TierModelGroup {
-        tier: efficient_tier,
-    } = &two_efficient_error
-    else {
-        panic!("wrong result: {two_efficient_error:?}");
-    };
-    assert_eq!(efficient_tier, "SIMPLE");
+    tier_model_group_error(&config, &two_efficient, "SIMPLE");
     let mut two_capable = base_tiers();
     two_capable
         .pools
         .insert("REASONING".to_owned(), pool(&["c1", "c2"]));
-    let two_capable_error = validate_router(Some(&config), &inputs(&two_capable)).unwrap_err();
-    let TwoSolverError::TierModelGroup { tier: capable_tier } = &two_capable_error else {
-        panic!("wrong result: {two_capable_error:?}");
-    };
-    assert_eq!(capable_tier, "REASONING");
+    tier_model_group_error(&config, &two_capable, "REASONING");
     let mut blank_pool = base_tiers();
     blank_pool.pools.insert("SIMPLE".to_owned(), pool(&[""]));
-    let blank_pool_error = validate_router(Some(&config), &inputs(&blank_pool)).unwrap_err();
-    let TwoSolverError::TierModelGroup {
-        tier: blank_pool_tier,
-    } = &blank_pool_error
-    else {
-        panic!("wrong result: {blank_pool_error:?}");
-    };
-    assert_eq!(blank_pool_tier, "SIMPLE");
+    tier_model_group_error(&config, &blank_pool, "SIMPLE");
     let mut blank_single = base_tiers();
     blank_single
         .pools
         .insert("SIMPLE".to_owned(), TierPool::Single(model(" ")));
-    let blank_single_error = validate_router(Some(&config), &inputs(&blank_single)).unwrap_err();
-    let TwoSolverError::TierModelGroup {
-        tier: blank_single_tier,
-    } = &blank_single_error
-    else {
-        panic!("wrong result: {blank_single_error:?}");
-    };
-    assert_eq!(blank_single_tier, "SIMPLE");
+    tier_model_group_error(&config, &blank_single, "SIMPLE");
 }
 
 fn assert_tier_models_distinct() {

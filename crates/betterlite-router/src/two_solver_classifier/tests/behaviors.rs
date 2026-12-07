@@ -327,8 +327,8 @@ fn assert_fallback_on_schema_error() {
     assert_eq!(outcome.tier, "REASONING");
     assert_eq!(outcome.cause, RoutingDecisionCause::LlmV2Fallback);
     let extra = verdict_json("0.5", "0.5").replace("the crux", "the crux\",\"extra\":1");
-    let outcome = classify_reply(&configured(), extra.as_bytes());
-    assert!(outcome.decision.is_none());
+    let refused = classify_reply(&configured(), extra.as_bytes());
+    assert!(refused.decision.is_none());
 }
 
 fn assert_prose_reply_parses() {
@@ -414,10 +414,13 @@ fn assert_task_context_asks() {
     assert_eq!(context.task_and_follow_ups, vec!["first ask", "second ask"]);
     assert!(context.images.is_empty());
     let delegated = [chat(Role::User, "the delegated task")];
-    let request = task_request(None, &delegated, true, ClassifierGate::CallsLlm, None);
-    let context = task_context(&request).unwrap();
-    assert_eq!(context.task_and_follow_ups, vec![DELEGATED_TASK_TEXT]);
-    assert_eq!(context.caller_constraints, None);
+    let delegated_request = task_request(None, &delegated, true, ClassifierGate::CallsLlm, None);
+    let delegated_context = task_context(&delegated_request).unwrap();
+    assert_eq!(
+        delegated_context.task_and_follow_ups,
+        vec![DELEGATED_TASK_TEXT]
+    );
+    assert_eq!(delegated_context.caller_constraints, None);
 }
 
 fn assert_task_context_prompt_fallback() {
@@ -427,40 +430,49 @@ fn assert_task_context_prompt_fallback() {
         vec!["the prompt"]
     );
     let only_system = [chat(Role::System, "nothing to do")];
-    let request = task_request(None, &only_system, false, ClassifierGate::CallsLlm, None);
+    let system_request = task_request(None, &only_system, false, ClassifierGate::CallsLlm, None);
     assert_eq!(
-        task_context(&request).unwrap().task_and_follow_ups,
+        task_context(&system_request).unwrap().task_and_follow_ups,
         vec!["the prompt"]
     );
 }
 
 fn assert_task_context_images() {
-    let messages = [
-        parts_message(
-            Role::User,
-            vec![part(
-                r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,OLD"}}"#,
-            )],
-        ),
-        parts_message(
-            Role::User,
-            vec![
-                part(r#"{"type":"text","text":"draw it"}"#),
-                part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,NEW"}}"#),
-            ],
-        ),
-    ];
+    let messages = image_messages();
     let vision = VisionSettings {
         enabled: true,
         max_images: 1,
         model_declares_vision_support: true,
     };
+    assert_local_image_kept(&messages, &vision);
+    assert_remote_image_dropped(&vision);
+    assert_gated_images_dropped(&messages, &vision);
+}
+
+fn image_messages() -> [ChatMessage; 2] {
+    let first = parts_message(
+        Role::User,
+        vec![part(
+            r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,OLD"}}"#,
+        )],
+    );
+    let second = parts_message(
+        Role::User,
+        vec![
+            part(r#"{"type":"text","text":"draw it"}"#),
+            part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,NEW"}}"#),
+        ],
+    );
+    [first, second]
+}
+
+fn assert_local_image_kept(messages: &[ChatMessage], vision: &VisionSettings) {
     let request = task_request(
         None,
-        &messages,
+        messages,
         false,
         ClassifierGate::CallsLlm,
-        Some(&vision),
+        Some(vision),
     );
     let context = task_context(&request).unwrap();
     assert_eq!(context.images.len(), 1);
@@ -469,26 +481,26 @@ fn assert_task_context_images() {
         "data:image/png;base64,NEW"
     );
     assert_eq!(context.task_and_follow_ups, vec!["draw it"]);
+}
+
+fn assert_remote_image_dropped(vision: &VisionSettings) {
     let remote = [parts_message(
         Role::User,
         vec![part(
             r#"{"type":"image_url","image_url":{"url":"https://example.test/x.png"}}"#,
         )],
     )];
-    let request = task_request(
-        None,
-        &remote,
-        false,
-        ClassifierGate::CallsLlm,
-        Some(&vision),
-    );
+    let request = task_request(None, &remote, false, ClassifierGate::CallsLlm, Some(vision));
     assert!(task_context(&request).unwrap().images.is_empty());
+}
+
+fn assert_gated_images_dropped(messages: &[ChatMessage], vision: &VisionSettings) {
     let request = task_request(
         None,
-        &messages,
+        messages,
         false,
         ClassifierGate::DoesNotCallLlm,
-        Some(&vision),
+        Some(vision),
     );
     assert!(task_context(&request).unwrap().images.is_empty());
 }

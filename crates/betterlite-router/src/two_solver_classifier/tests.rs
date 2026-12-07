@@ -140,7 +140,7 @@ fn base_tiers() -> TierSet {
     tier_set(&["efficient-model"], &["capable-model"], None)
 }
 
-fn inputs<'input>(tiers: &'input TierSet) -> RouterInputs<'input> {
+fn inputs(tiers: &TierSet) -> RouterInputs<'_> {
     RouterInputs {
         classifier_type: ClassifierKind::LlmV2,
         classifier_fallback: ClassifierFallback::Heuristic,

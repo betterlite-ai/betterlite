@@ -15,9 +15,9 @@ pub fn router_config(configured: &section::Config) -> Result<Config, TwoSolverEr
     Config {
         efficient_tier: configured.efficient_tier.clone(),
         capable_tier: configured.capable_tier.clone(),
-        efficient_profile: profile(&configured.efficient_profile)?,
-        capable_profile: profile(&configured.capable_profile)?,
-        harness: profile(&configured.harness)?,
+        efficient_profile: profile(configured.efficient_profile.as_ref())?,
+        capable_profile: profile(configured.capable_profile.as_ref())?,
+        harness: profile(configured.harness.as_ref())?,
         efficient_profile_preset: configured.efficient_profile_preset.clone(),
         capable_profile_preset: configured.capable_profile_preset.clone(),
         harness_preset: configured.harness_preset.clone(),
@@ -43,9 +43,9 @@ pub fn deployment_configs(
         .collect()
 }
 
-fn profile(text: &Option<String>) -> Result<Option<ProfileText>, TwoSolverError> {
-    text.as_ref()
-        .map(|value| ProfileText::try_from(value.clone()))
+fn profile(text: Option<&String>) -> Result<Option<ProfileText>, TwoSolverError> {
+    text.cloned()
+        .map(ProfileText::try_from)
         .transpose()
         .map_err(TwoSolverError::FusePresets)
 }
@@ -60,7 +60,9 @@ fn calibration(configured: &section::Calibration) -> Result<Calibration, TwoSolv
     })
 }
 
-fn probability_calibration(configured: section::ProbabilityCalibration) -> ProbabilityCalibration {
+const fn probability_calibration(
+    configured: section::ProbabilityCalibration,
+) -> ProbabilityCalibration {
     ProbabilityCalibration {
         slope: configured.slope,
         intercept: configured.intercept,
