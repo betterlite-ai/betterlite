@@ -20,6 +20,7 @@ deviations:
   why: >-
     docs/compatibility.md makes a value of the wrong type an error that names the field instead of
     Python's duck typing. The loader keeps accepting the record because team_limits reads it only when
-    it is used, and the route answers the generic internal error with the field path in the log.
+    it is used, and the route answers the generic internal error while the log carries the typed cause
+    ReadError::Config(NotAListOfStrings); the defect's Display names the field path.
     team_state::tests::available_invalid_setting_answers_internal_error asserts the 500 body.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5263-L5282
