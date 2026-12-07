@@ -9,7 +9,7 @@ deviations:
   - what: A previous routing decision whose cause is not one of betterlite's RoutingDecisionCause values fails the request with a 500 named gate error, where LiteLLM carries the unknown string through as the base cause.
     why: The cause is typed in betterlite, and a record the service cannot name is corrupt rather than a routing fact it should rewrite.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3632
-  - what: The no-vision-candidate 400 carries the same status, type and body text without LiteLLM's "litellm.BadRequestError: " message prefix, because the prefix belongs to the Python exception class.
+  - what: "The no-vision-candidate 400 carries the same status, type and body text without LiteLLM's \"litellm.BadRequestError: \" message prefix, because the prefix belongs to the Python exception class."
     why: The error class, status, type, param and code match; only the message text a caller reads differs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L232
 kept_bugs:

@@ -122,11 +122,7 @@ impl<'input> Probe<'input> {
             result,
             &self.input.response.model,
             kwargs,
-            self.calls(),
+            std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner)),
         ))
-    }
-
-    fn calls(&self) -> Vec<ProbeRecord> {
-        std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
