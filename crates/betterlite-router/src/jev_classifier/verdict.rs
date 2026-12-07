@@ -54,7 +54,7 @@ pub(super) async fn evaluate(
             service.classified(deployment_verdict(&response), true)
         }
         (Outbound::Http(http), JevReply::Http(reply)) => {
-            service.http_reply(http, &reply, request, started_at, finished_at)
+            service.http_reply(&http.request, &reply, request, started_at, finished_at)
         }
         (Outbound::Decisions(_), JevReply::Http(_))
         | (Outbound::Http(_), JevReply::Decisions(_)) => Attempt::Failed { is_timeout: false },

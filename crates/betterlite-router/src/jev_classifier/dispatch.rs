@@ -51,6 +51,7 @@ pub(super) fn http_call(
     Ok(JevHttpCall {
         url: format!("{base}/v1/systemone"),
         authorization,
+        request: request.clone(),
         body,
         timeout,
     })

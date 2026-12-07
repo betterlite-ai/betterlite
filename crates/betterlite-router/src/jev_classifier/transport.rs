@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::classifier_verdict::call::RequestKwargs;
 
-use super::wire::JevChoiceQuestion;
+use super::wire::{JevChoiceQuestion, JevSystemOneRequest};
 
 pub mod decisions;
 pub mod http;
@@ -32,6 +32,7 @@ pub struct JevDispatch {
 pub struct JevHttpCall {
     pub url: String,
     pub authorization: SecretString,
+    pub request: JevSystemOneRequest,
     pub body: Vec<u8>,
     pub timeout: Duration,
 }

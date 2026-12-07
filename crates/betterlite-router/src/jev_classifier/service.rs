@@ -13,7 +13,7 @@ use crate::llm_classifier::service::ClassifierRequest;
 use super::dispatch::{dispatch, http_call};
 use super::failure::fallback;
 use super::settings::{Settings, Transport};
-use super::transport::{JevCall, JevHttpCall, JevTransport};
+use super::transport::{JevCall, JevDispatch, JevHttpCall, JevTransport};
 use super::verdict::{JevClassification, criteria, evaluate};
 use super::wire::build_jev_request;
 

@@ -1,5 +1,6 @@
 use async_trait::async_trait;
-use betterlite_http::proxy::{HttpError, JsonPost, ProxiedClient};
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::{JsonPost, ProxiedClient};
 
 use crate::jev_classifier::wire::MAX_VERDICT_BYTES;
 
