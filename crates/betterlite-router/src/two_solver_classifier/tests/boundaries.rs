@@ -49,29 +49,37 @@ fn boundary_decision(efficient: f64, capable: f64, max_quality_gap: f64) -> Deci
 }
 
 fn assert_epsilon_boundary() {
-    assert!(within_quality_gap(0.0_f64, 0.1000000000000002_f64, 0.1_f64));
+    assert!(within_quality_gap(
+        0.0_f64,
+        0.100_000_000_000_000_2_f64,
+        0.1_f64
+    ));
     assert!(!within_quality_gap(
         0.0_f64,
-        0.1000000000000003_f64,
+        0.100_000_000_000_000_3_f64,
         0.1_f64
     ));
     assert!(within_quality_gap(
         0.0_f64,
-        0.10000000000000023_f64,
+        0.100_000_000_000_000_23_f64,
         0.1_f64
     ));
-    assert!(!within_quality_gap(0.0_f64, 0.100001_f64, 0.1_f64));
-    assert!(within_quality_gap(0.5_f64, 0.5000000000000002_f64, 0.0_f64));
+    assert!(!within_quality_gap(0.0_f64, 0.100_001_f64, 0.1_f64));
+    assert!(within_quality_gap(
+        0.5_f64,
+        0.500_000_000_000_000_2_f64,
+        0.0_f64
+    ));
     assert!(!within_quality_gap(
         0.5_f64,
-        0.5000000000000004_f64,
+        0.500_000_000_000_000_4_f64,
         0.0_f64
     ));
     assert!(within_quality_gap(0.9_f64, 0.5_f64, 0.0_f64));
-    assert!(boundary_decision(0.0_f64, 0.1000000000000002_f64, 0.1_f64).use_efficient);
-    assert!(!boundary_decision(0.0_f64, 0.1000000000000003_f64, 0.1_f64).use_efficient);
-    assert!(boundary_decision(0.5_f64, 0.5000000000000002_f64, 0.0_f64).use_efficient);
-    assert!(!boundary_decision(0.5_f64, 0.5000000000000004_f64, 0.0_f64).use_efficient);
+    assert!(boundary_decision(0.0_f64, 0.100_000_000_000_000_2_f64, 0.1_f64).use_efficient);
+    assert!(!boundary_decision(0.0_f64, 0.100_000_000_000_000_3_f64, 0.1_f64).use_efficient);
+    assert!(boundary_decision(0.5_f64, 0.500_000_000_000_000_2_f64, 0.0_f64).use_efficient);
+    assert!(!boundary_decision(0.5_f64, 0.500_000_000_000_000_4_f64, 0.0_f64).use_efficient);
     assert!(boundary_decision(0.9_f64, 0.5_f64, 0.0_f64).use_efficient);
     assert!(!boundary_decision(0.0_f64, 1.0_f64, 0.1_f64).use_efficient);
 }
@@ -93,7 +101,7 @@ fn assert_quality_gap_bounds() {
     }
     for gap in [
         number("-0.1"),
-        1.0000001_f64,
+        1.000_000_1_f64,
         f64::NAN,
         f64::INFINITY,
         f64::NEG_INFINITY,
@@ -141,21 +149,21 @@ fn assert_calibration_version_bounds() {
         (1.0_f64, 0.0_f64),
         (1.0_f64, 0.0_f64),
     ));
-    let calibration = drafted.validate().unwrap().calibration.unwrap();
-    assert_eq!(calibration.version, longest);
+    let validated = drafted.validate().unwrap().calibration.unwrap();
+    assert_eq!(validated.version, longest);
     let error = calibration_version_error(&"v".repeat(513));
     let TwoSolverError::CalibrationVersion { characters } = &error else {
         panic!("wrong error: {error:?}");
     };
     assert_eq!(*characters, 513);
-    let mut drafted = drafting();
-    drafted.calibration = Some(calibration(
+    let mut padded = drafting();
+    padded.calibration = Some(calibration(
         "  v1  ",
         (1.0_f64, 0.0_f64),
         (1.0_f64, 0.0_f64),
     ));
     assert_eq!(
-        drafted.validate().unwrap().calibration.unwrap().version,
+        padded.validate().unwrap().calibration.unwrap().version,
         "v1"
     );
 }
@@ -285,12 +293,12 @@ fn assert_probability_edges() {
     );
     assert_eq!(
         negative_zero.forecasts.capable.p_solve.to_bits(),
-        0.000001_f64.to_bits()
+        0.000_001_f64.to_bits()
     );
     let just_inside = parsed(&verdict_json("0.999999", "1.0"));
     assert_eq!(
         just_inside.forecasts.efficient.p_solve.to_bits(),
-        0.999999_f64.to_bits()
+        0.999_999_f64.to_bits()
     );
 }
 
@@ -386,7 +394,6 @@ fn assert_profile_text_bounds() {
 }
 
 fn assert_reply_byte_bound() {
-    assert_eq!(MAX_SOLVER_REPLY_BYTES, 1_048_576);
     assert_eq!(MAX_SOLVER_REPLY_BYTES, 0x0010_0000);
     let mut padded = verdict_json("0.5", "0.5");
     padded.push_str(&" ".repeat(MAX_SOLVER_REPLY_BYTES - padded.len()));
@@ -408,7 +415,7 @@ fn assert_reply_byte_bound() {
 }
 
 fn assert_scan_budget() {
-    assert_eq!(SCAN_BUDGET, 16_777_216);
+    assert_eq!(SCAN_BUDGET, 0x0100_0000);
     assert_eq!(SCAN_BUDGET, MAX_SOLVER_REPLY_BYTES.saturating_mul(16));
     let single_line = "{\"a\":} {\"b\":1}";
     assert_eq!(first_object(single_line, 6), Some("{\"b\":1}"));
