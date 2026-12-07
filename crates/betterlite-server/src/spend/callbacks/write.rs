@@ -49,8 +49,8 @@ impl CallbackSpendWrite for RuntimeCallbackSpendWrite {
             org_id: spend.org_id,
             project_id: spend.project_id,
             kwargs: Some(spend.kwargs),
-            response_names: &[],
-            realtime_names: &[],
+            response_names: spend.response_names,
+            realtime_names: spend.realtime_names,
             model_access_groups: &[],
             turn_environment: None,
         };

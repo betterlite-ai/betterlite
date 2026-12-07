@@ -101,7 +101,7 @@ pub(super) fn serialize_event(
         CallbackResponse::Absent => ResponseObject::Absent,
         CallbackResponse::Mapping(fields) => ResponseObject::Mapping(ResponseBody {
             fields: fields.clone(),
-            tool_call_names: Vec::new(),
+            tool_call_names: call.response.tool_call_names(),
         }),
         CallbackResponse::Batch(_) | CallbackResponse::Interaction(_) | CallbackResponse::Other => {
             return Err(SerializeError::Response);

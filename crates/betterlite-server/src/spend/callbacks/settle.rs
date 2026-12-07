@@ -5,6 +5,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::spend_bodies::session::ensure_datetime_utc;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_prompts::response_tool_calls::projections::ChatToolCall;
+use betterlite_prompts::tool_spend::realtime_tool_call_names;
 use chrono::Utc;
 use rust_decimal::Decimal;
 
@@ -54,9 +56,16 @@ pub(super) async fn settle(
     );
     let input = input(&settlement, tag_data.as_deref(), &group_data, &read_keys);
     let response = settlement.response.cloned().map(Json::Object);
+    let response_names = settlement.call.response.tool_call_names();
+    let realtime_names = invoked_realtime_names(settlement.kwargs);
     let write = ChargedWrite {
         write: tracker.write.as_ref(),
-        spend: callback_spend(&settlement, response.as_ref()),
+        spend: callback_spend(
+            &settlement,
+            response.as_ref(),
+            &response_names,
+            &realtime_names,
+        ),
     };
     let adapter = CounterAdapter {
         counters: tracker.counters.as_ref(),
@@ -92,13 +101,35 @@ fn input<'spend>(
     }
 }
 
+// kwargs["realtime_tool_calls"] carries OpenAI tool calls, and an entry of another shape invokes nothing
+#[must_use]
+pub(crate) fn invoked_realtime_names(kwargs: &JsonObject) -> Vec<String> {
+    let Some(Json::List(calls)) = kwargs.get("realtime_tool_calls") else {
+        return Vec::new();
+    };
+    let mut parsed = Vec::new();
+    for call in calls {
+        let Ok(text) = serde_json::to_string(call) else {
+            continue;
+        };
+        if let Ok(tool_call) = serde_json::from_str::<ChatToolCall>(&text) {
+            parsed.push(tool_call);
+        }
+    }
+    realtime_tool_call_names(&parsed)
+}
+
 const fn callback_spend<'spend>(
     settlement: &Settlement<'_, 'spend>,
     response: Option<&'spend Json>,
+    response_names: &'spend [String],
+    realtime_names: &'spend [String],
 ) -> CallbackSpend<'spend> {
     CallbackSpend {
         kwargs: settlement.kwargs,
         response,
+        response_names,
+        realtime_names,
         response_cost: settlement.response_cost,
         token: settlement.token,
         user_id: settlement.user_id,

@@ -35,6 +35,8 @@ pub struct CallbackSettings {
 pub struct CallbackSpend<'spend> {
     pub kwargs: &'spend JsonObject,
     pub response: Option<&'spend Json>,
+    pub response_names: &'spend [String],
+    pub realtime_names: &'spend [String],
     pub response_cost: Decimal,
     pub token: Option<&'spend str>,
     pub user_id: Option<&'spend str>,

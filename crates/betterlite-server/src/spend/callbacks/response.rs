@@ -2,6 +2,8 @@ use betterlite_core::cost::batch_status::{BatchCostStatus, RequestCounts};
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_prompts::response_tool_calls::projections::ToolCallResponse;
+use betterlite_prompts::tool_spend::response_tool_call_names;
 
 use super::interaction;
 
@@ -30,6 +32,21 @@ impl CallbackResponse {
             Self::Mapping(body) => Some(body),
             Self::Absent | Self::Batch(_) | Self::Interaction(_) | Self::Other => None,
         }
+    }
+
+    // response_tool_call_names over the raw response, whichever surface carried the tool calls
+    #[must_use]
+    pub fn tool_call_names(&self) -> Vec<String> {
+        let Some(body) = self.body() else {
+            return Vec::new();
+        };
+        let Ok(text) = serde_json::to_string(body) else {
+            return Vec::new();
+        };
+        let Ok(response) = serde_json::from_str::<ToolCallResponse>(&text) else {
+            return Vec::new();
+        };
+        response_tool_call_names(&response)
     }
 
     #[must_use]
