@@ -96,7 +96,12 @@ pub struct Outcome {
 #[must_use]
 pub fn classify_reply(config: &Config, reply: &[u8]) -> Outcome {
     let Ok(verdict) = parse_solver_reply(reply) else {
-        return fallback(config);
+        return Outcome {
+            tier: config.capable_tier.clone(),
+            signals: vec![FALLBACK_SIGNAL.to_owned()],
+            cause: RoutingDecisionCause::LlmV2Fallback,
+            decision: None,
+        };
     };
     let decision = classify(config, verdict);
     let tier = if decision.use_efficient {
@@ -109,14 +114,5 @@ pub fn classify_reply(config: &Config, reply: &[u8]) -> Outcome {
         signals: decision.signals(),
         cause: RoutingDecisionCause::LlmV2Classifier,
         decision: Some(decision),
-    }
-}
-
-fn fallback(config: &Config) -> Outcome {
-    Outcome {
-        tier: config.capable_tier.clone(),
-        signals: vec![FALLBACK_SIGNAL.to_owned()],
-        cause: RoutingDecisionCause::LlmV2Fallback,
-        decision: None,
     }
 }
