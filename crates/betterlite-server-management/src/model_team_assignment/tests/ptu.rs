@@ -19,6 +19,9 @@ use crate::model_ptu_pricing::delta::{PtuPatch, ptu_pricing_delta};
 use crate::model_ptu_pricing::prices::{is_nonzero_price, is_zero_price};
 use crate::model_ptu_pricing::zeroed::{check_ptu_unpriced, ptu_zeroed_pricing, write_ptu_pricing};
 
+// the scale-1 zero the production pricing table carries, whose JSON text is 0.0
+const FLOAT_ZERO: Decimal = Decimal::from_parts(0, 0, 0, false, 1);
+
 fn zero() -> Json {
     Json::Number(serde_json::Number::from_f64(0.0).expect("the float parses"))
 }
@@ -314,14 +317,14 @@ fn written_pricing_is_json() {
     let mut blob = object(vec![]);
     let pricing = PtuZeroedPricing {
         entries: [
-            ("input_cost_per_token", PtuZero::Rate(Decimal::ZERO)),
+            ("input_cost_per_token", PtuZero::Rate(FLOAT_ZERO)),
             ("tiered_pricing", PtuZero::EmptyTiers),
             (
                 "search_context_cost_per_query",
                 PtuZero::SearchContext(SearchContextPricing {
-                    search_context_size_low: Some(Decimal::ZERO),
+                    search_context_size_low: Some(FLOAT_ZERO),
                     search_context_size_medium: None,
-                    search_context_size_high: Some(Decimal::ZERO),
+                    search_context_size_high: Some(FLOAT_ZERO),
                 }),
             ),
         ]
@@ -482,7 +485,7 @@ async fn no_priced_pair_means_no_derived_numbers() {
 fn a_zero_serializes_as_a_float() {
     let mut blob = object(vec![]);
     let pricing = PtuZeroedPricing {
-        entries: BTreeMap::from([("cost_per_second", PtuZero::Rate(Decimal::ZERO))]),
+        entries: BTreeMap::from([("cost_per_second", PtuZero::Rate(FLOAT_ZERO))]),
     };
     write_ptu_pricing(&pricing, &mut blob).expect("the zero serializes");
     assert_eq!(blob.get("cost_per_second"), Some(&zero()));

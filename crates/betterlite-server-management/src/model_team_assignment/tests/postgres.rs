@@ -715,10 +715,11 @@ enum AddFailure {
 }
 
 fn assert_encryption_error(error: ModelTeamAssignmentError) {
+    // the failing cipher trips on the first string param the record carries, which is its model
     assert!(matches!(
         error,
         ModelTeamAssignmentError::Secrets(ModelSecretsError::Encryption { key, .. })
-            if key == "api_key"
+            if key == "model"
     ));
 }
 
