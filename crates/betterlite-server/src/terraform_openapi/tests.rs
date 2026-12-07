@@ -65,7 +65,7 @@ async fn writes_gateway_document() {
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
-    let response = application.clone().oneshot(request).await.unwrap();
+    let response = application.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let document: ServedDocument = serde_json::from_slice(body.as_ref()).unwrap();
