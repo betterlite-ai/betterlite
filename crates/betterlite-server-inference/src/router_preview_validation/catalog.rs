@@ -7,9 +7,7 @@ use betterlite_secrets::secret_codec::{DecryptPolicy, FailureLog, FailureValue, 
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 
-use betterlite_server_base::router_dependencies::{
-    StrategyRouterKind, classify_strategy_router_model,
-};
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
 // decrypt_value_helper(exception_type="debug", return_original_value=True): a failed decrypt keeps the stored text.
 const KEEP_ORIGINAL: DecryptPolicy = DecryptPolicy {
