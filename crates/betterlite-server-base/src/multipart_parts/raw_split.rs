@@ -1,9 +1,9 @@
 use multipart_rs::MultipartError;
 
-pub(crate) struct RawItem<'body> {
-    pub(crate) content_disposition: Option<&'body [u8]>,
-    pub(crate) content_type: Option<&'body [u8]>,
-    pub(crate) data: &'body [u8],
+pub struct RawItem<'body> {
+    pub content_disposition: Option<&'body [u8]>,
+    pub content_type: Option<&'body [u8]>,
+    pub data: &'body [u8],
 }
 
 enum HeaderKind {
@@ -156,7 +156,7 @@ fn read_data<'body>(
     }
 }
 
-pub(crate) struct SplitItems<'body> {
+pub struct SplitItems<'body> {
     dash_boundary: Vec<u8>,
     remaining: &'body [u8],
     done: bool,
@@ -191,7 +191,7 @@ impl<'body> Iterator for SplitItems<'body> {
 }
 
 // A byte-level split of the multipart body that never requires a header value to be valid UTF-8, unlike multipart-rs's own streaming reader used in parse_body for the boundary and Content-Type. An immediate closing delimiter ends the message with no items, while a body with no boundary line at all is an error.
-pub(crate) fn split_items<'body>(
+pub fn split_items<'body>(
     body: &'body [u8],
     boundary: &str,
 ) -> Result<SplitItems<'body>, MultipartError> {

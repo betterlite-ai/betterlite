@@ -5,6 +5,7 @@ pub(crate) use betterlite_server_base::{
     proxy_helpers, registry_read_through, request_host, route_read_through, router_dependencies,
     sse_error_frames, stream_chunks, team_access,
 };
+pub(crate) use betterlite_server_base::{multipart_parts, request_body, request_form};
 pub(crate) use betterlite_server_guardrails::{failure_hook, guardrails};
 pub(crate) use betterlite_server_inference::{
     compaction_loopback, judge_targets, shadow_eval_job_loading, shadow_eval_models,
@@ -21,7 +22,7 @@ pub(crate) use betterlite_server_management::{
     sse_data_generator, sso_identity_bridge, sso_login_entry, stream_keepalive, team_fields,
     team_parent_limits, user_invitation,
 };
-pub(crate) use betterlite_server_management::{key_limit_policy, key_reassignment};
+pub(crate) use betterlite_server_management::{key_limit_policy, key_reassignment, model_alerts};
 pub(crate) use betterlite_server_mcp::agent_endpoints;
 pub(crate) use betterlite_server_mcp::{
     agent_rows, cli_team_grants, lens_billing, lens_inference, proxy_config_state,
@@ -83,13 +84,11 @@ pub mod mcp_toolsets_and_sessions;
 pub mod mcp_user_credential_routes;
 pub mod mcp_user_env_routes;
 pub mod messages_call;
-pub mod model_alerts;
 pub mod model_effective_fields;
 pub mod model_info_search;
 mod model_list;
 pub mod model_ptu_pricing;
 pub mod model_team_scope;
-pub mod multipart_parts;
 pub mod organization_create;
 pub mod pass_through_lifecycle;
 pub mod passthrough;
@@ -106,8 +105,6 @@ pub mod proxy_router;
 pub mod rag_credential_lookup;
 pub mod rag_ingest_store;
 pub mod release_info;
-pub mod request_body;
-pub mod request_form;
 pub mod roi_cache;
 pub mod roi_connections;
 pub mod roi_routes;
