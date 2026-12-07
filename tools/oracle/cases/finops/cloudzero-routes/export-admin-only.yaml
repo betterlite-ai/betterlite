@@ -1,0 +1,14 @@
+kind: helper
+name: cloudzero-export-admin-only
+call:
+  b3076:
+    scenarios:
+      - route: export
+        role: internal_user
+        connected: true
+        settings:
+          api_key: sk-1234567890abcd
+          connection_id: connection-1
+          timezone: UTC
+env: {}
+compare: {ignore: []}

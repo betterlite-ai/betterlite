@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::ptr::{eq, from_ref};
+use std::ptr::{addr_eq, from_ref};
 use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger as _;
@@ -697,11 +697,11 @@ fn the_metrics_adapter_forwards_the_configured_ports() {
         DeploymentMetrics::limits(&metrics),
         &fixture.hooks.settings.limits
     );
-    assert!(eq(
+    assert!(addr_eq(
         from_ref(UsageCounters::tracker(&metrics)),
         from_ref(&fixture.hooks.collectors.bounded_series_tracker)
     ));
-    assert!(eq(
+    assert!(addr_eq(
         from_ref(RateLimitGauges::tracker(&metrics)),
         from_ref(&fixture.hooks.collectors.bounded_series_tracker)
     ));

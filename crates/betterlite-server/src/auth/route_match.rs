@@ -24,6 +24,9 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+// B1709's callback-ingest path: the route and this gate must admit exactly the same string
+pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
+
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
@@ -92,6 +95,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
@@ -99,6 +103,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || route == ORGANIZATION_ACTIVITY_PATH
+        || route == CALLBACK_LOGS_PATH
         || route == ADD_PATH
         || route == DELETE_PATH
         || ROUTE_PATHS.contains(&route)
