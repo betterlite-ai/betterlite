@@ -3,7 +3,7 @@ import importlib
 import sys
 from datetime import datetime, timezone, tzinfo
 from types import ModuleType
-from typing import Final, Literal, TypeAlias, TypedDict
+from typing import Final, Literal, NamedTuple, TypeAlias, TypedDict
 
 from litellm.models.verification_token import LiteLLM_VerificationToken
 from litellm.proxy._types import KeyRequest, UserAPIKeyAuth
@@ -16,27 +16,22 @@ from pydantic import JsonValue, TypeAdapter
 DATETIME_MODULE: Final = "datetime"
 ENDPOINTS_MODULE: Final = "litellm.proxy.management_endpoints.key_management_endpoints"
 HOOKS_MODULE: Final = "litellm.proxy.hooks.key_management_event_hooks"
-
 LockName: TypeAlias = Literal[
     "absent", "no_cache", "denied_false", "denied_null", "acquired", "release_fails"
 ]
 DeleteFailureName: TypeAlias = Literal["none", "raced", "failed"]
 HookFailureName: TypeAlias = Literal["none", "failed"]
 
-
 class RowInput(TypedDict):
     token: str | None
-
 
 class DeleteInput(TypedDict):
     response: dict[str, JsonValue] | None
     rows: list[RowInput]
     failure: DeleteFailureName
 
-
 class HookInput(TypedDict):
     failure: HookFailureName
-
 
 class CallInput(TypedDict):
     now: datetime
@@ -46,32 +41,18 @@ class CallInput(TypedDict):
     delete: DeleteInput
     hook: HookInput
 
-
 class Input(TypedDict):
     calls: list[JsonValue]
 
-
-class QueryWhereExpires(TypedDict):
-    lt: datetime
-
-
 class QueryWhere(TypedDict):
     team_id: str
-    expires: QueryWhereExpires
-
-
-class QueryState(TypedDict):
-    team_id: str
-    before: str
-    take: int
-
+    expires: dict[str, datetime]
 
 class CallerView(TypedDict):
     user_id: str | None
     user_role: str | None
     api_key: str | None
     token: str | None
-
 
 class DeleteState(TypedDict):
     tokens: list[str]
@@ -80,7 +61,6 @@ class DeleteState(TypedDict):
     api_key: str | None
     token: str | None
     changed_by: str | None
-
 
 class HookState(TypedDict):
     keys: list[str] | None
@@ -92,31 +72,20 @@ class HookState(TypedDict):
     token: str | None
     changed_by: str | None
 
-
 CALL: Final = TypeAdapter(CallInput)
 CALLER: Final = TypeAdapter(CallerView)
 JSON: Final = TypeAdapter(JsonValue)
 
-
 class MissingSessionKeysError(RuntimeError):
     status_code: int = 404
 
-
-class DeleteFailureError(RuntimeError):
+class CleanupFailureError(RuntimeError):
     pass
-
-
-class HookFailureError(RuntimeError):
-    pass
-
 
 class LockReleaseFailureError(RuntimeError):
     pass
 
-
 class FixedClock:
-    moment: datetime
-
     def __init__(self, moment: datetime) -> None:
         self.moment = moment
 
@@ -124,27 +93,18 @@ class FixedClock:
         del tz
         return self.moment
 
-
 class FakeDatetimeModule(ModuleType):
-    datetime: FixedClock
-    timezone: type[tzinfo]
-
     def __init__(self, clock: FixedClock) -> None:
         super().__init__(DATETIME_MODULE)
         self.datetime = clock
         self.timezone = timezone
 
-
-class FakeTokenRow:
+class FakeTokenRow(NamedTuple):
     token: str | None
-
-    def __init__(self, row: RowInput) -> None:
-        self.token = row.get("token")
-
 
 class FakeTokenTable:
     def __init__(
-        self, rows: list[RowInput], journal: list[str], queries: list[QueryState]
+        self, rows: list[RowInput], journal: list[str], queries: list[dict[str, JsonValue]]
     ) -> None:
         self.rows = rows
         self.journal = journal
@@ -153,24 +113,21 @@ class FakeTokenTable:
     async def find_many(self, *, where: QueryWhere, take: int) -> list[FakeTokenRow]:
         self.journal.append("query")
         self.queries.append(
-            QueryState(
-                team_id=where["team_id"],
-                before=where["expires"]["lt"].isoformat(),
-                take=take,
-            )
+            {
+                "team_id": where["team_id"],
+                "before": where["expires"]["lt"].isoformat(),
+                "take": take,
+            }
         )
-        return [FakeTokenRow(row) for row in self.rows]
-
+        return [FakeTokenRow(row.get("token")) for row in self.rows]
 
 class FakeDatabase(PrismaWrapper):
     def __init__(self, tokens: FakeTokenTable) -> None:
         self.litellm_verificationtoken = tokens
 
-
 class FakePrismaClient(PrismaClient):
     def __init__(self, database: FakeDatabase) -> None:
         self.db = database
-
 
 class LockSpy:
     def __init__(self, mode: LockName, journal: list[str]) -> None:
@@ -191,11 +148,6 @@ class LockSpy:
         if self.mode == "release_fails":
             raise LockReleaseFailureError("the cleanup job lock could not be released")
 
-
-def caller_view(user: UserAPIKeyAuth) -> CallerView:
-    return CALLER.validate_json(user.model_dump_json())
-
-
 class DeleteSpy:
     def __init__(
         self, fixture: DeleteInput, journal: list[str], calls: list[DeleteState]
@@ -212,7 +164,7 @@ class DeleteSpy:
         litellm_changed_by: str | None = None,
     ) -> tuple[JsonValue, list[LiteLLM_VerificationToken]]:
         del user_api_key_cache
-        caller = caller_view(user_api_key_dict)
+        caller = CALLER.validate_json(user_api_key_dict.model_dump_json())
         self.journal.append("delete")
         self.calls.append(
             DeleteState(
@@ -228,10 +180,9 @@ class DeleteSpy:
         if failure == "raced":
             raise MissingSessionKeysError("the selected keys were already deleted")
         if failure == "failed":
-            raise DeleteFailureError("the deletion failed")
+            raise CleanupFailureError("the deletion failed")
         rows = [LiteLLM_VerificationToken(token=row.get("token")) for row in self.fixture["rows"]]
         return self.fixture["response"], rows
-
 
 class HookSpy:
     def __init__(self, fixture: HookInput, journal: list[str], calls: list[HookState]) -> None:
@@ -247,7 +198,7 @@ class HookSpy:
         user_api_key_dict: UserAPIKeyAuth,
         litellm_changed_by: str | None = None,
     ) -> None:
-        caller = caller_view(user_api_key_dict)
+        caller = CALLER.validate_json(user_api_key_dict.model_dump_json())
         self.journal.append("hook")
         self.calls.append(
             HookState(
@@ -262,62 +213,39 @@ class HookSpy:
             )
         )
         if self.fixture["failure"] == "failed":
-            raise HookFailureError("the deleted key hook failed")
-
+            raise CleanupFailureError("the deleted key hook failed")
 
 class FakeEndpointsModule(ModuleType):
-    delete_verification_tokens: DeleteSpy
-
     def __init__(self, delete: DeleteSpy) -> None:
         super().__init__(ENDPOINTS_MODULE)
         self.delete_verification_tokens = delete
 
-
 class FakeHooksModule(ModuleType):
-    KeyManagementEventHooks: HookSpy
-
     def __init__(self, hooks: HookSpy) -> None:
         super().__init__(HOOKS_MODULE)
         self.KeyManagementEventHooks = hooks
-
 
 def lock_for(mode: LockName, journal: list[str]) -> LockSpy | None:
     if mode == "absent":
         return None
     return LockSpy(mode, journal)
 
-
-def install_fakes(
-    delete: DeleteSpy, hooks: HookSpy, clock: FixedClock
-) -> tuple[ModuleType, ModuleType, ModuleType]:
-    saved = (
-        sys.modules[DATETIME_MODULE],
-        sys.modules[ENDPOINTS_MODULE],
-        sys.modules[HOOKS_MODULE],
-    )
-    sys.modules[DATETIME_MODULE] = FakeDatetimeModule(clock)
-    sys.modules[ENDPOINTS_MODULE] = FakeEndpointsModule(delete)
-    sys.modules[HOOKS_MODULE] = FakeHooksModule(hooks)
-    return saved
-
-
-def restore_fakes(saved: tuple[ModuleType, ModuleType, ModuleType]) -> None:
-    sys.modules[DATETIME_MODULE] = saved[0]
-    sys.modules[ENDPOINTS_MODULE] = saved[1]
-    sys.modules[HOOKS_MODULE] = saved[2]
-
-
 def bind_fakes(delete: DeleteSpy, hooks: HookSpy, clock: FixedClock) -> None:
-    saved = install_fakes(delete, hooks, clock)
+    replaced: dict[str, ModuleType] = {
+        DATETIME_MODULE: FakeDatetimeModule(clock),
+        ENDPOINTS_MODULE: FakeEndpointsModule(delete),
+        HOOKS_MODULE: FakeHooksModule(hooks),
+    }
+    saved: dict[str, ModuleType] = {name: sys.modules[name] for name in replaced}
+    sys.modules.update(replaced)
     try:
         importlib.reload(cleanup_module)
     finally:
-        restore_fakes(saved)
-
+        sys.modules.update(saved)
 
 def cleanup_call(call: CallInput) -> JsonValue:
     journal: list[str] = []
-    queries: list[QueryState] = []
+    queries: list[dict[str, JsonValue]] = []
     deletions: list[DeleteState] = []
     hooks: list[HookState] = []
     table = FakeTokenTable(call["rows"], journal, queries)
@@ -346,7 +274,6 @@ def cleanup_call(call: CallInput) -> JsonValue:
         "hooks": hooks,
     }
     return JSON.validate_python(state)
-
 
 def run(input_value: Input) -> JsonValue:
     answers: list[JsonValue] = [
