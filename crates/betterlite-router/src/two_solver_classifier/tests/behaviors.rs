@@ -1,4 +1,4 @@
-use betterlite_openai::chat::{MessageContent, Role};
+use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
 use rstest::rstest;
 
 use crate::classifier_context::images::{
@@ -47,7 +47,6 @@ enum Behavior {
     IntegerProbabilities,
     SignalsCarryNoBodies,
     TaskContextAsks,
-    TaskContextEncrypted,
     TaskContextPromptFallback,
     TaskContextImages,
     TaskPayloadAndMessages,
@@ -75,7 +74,6 @@ enum Behavior {
 #[case::integer_probabilities(Behavior::IntegerProbabilities)]
 #[case::signals_carry_no_bodies(Behavior::SignalsCarryNoBodies)]
 #[case::task_context_asks(Behavior::TaskContextAsks)]
-#[case::task_context_encrypted(Behavior::TaskContextEncrypted)]
 #[case::task_context_prompt_fallback(Behavior::TaskContextPromptFallback)]
 #[case::task_context_images(Behavior::TaskContextImages)]
 #[case::task_payload_and_messages(Behavior::TaskPayloadAndMessages)]
@@ -107,7 +105,6 @@ fn two_solver_classifier_behaviors(#[case] behavior: Behavior) {
         Behavior::IntegerProbabilities => assert_integer_probabilities(),
         Behavior::SignalsCarryNoBodies => assert_signals_carry_no_bodies(),
         Behavior::TaskContextAsks => assert_task_context_asks(),
-        Behavior::TaskContextEncrypted => assert_task_context_encrypted(),
         Behavior::TaskContextPromptFallback => assert_task_context_prompt_fallback(),
         Behavior::TaskContextImages => assert_task_context_images(),
         Behavior::TaskPayloadAndMessages => assert_task_payload_and_messages(),
@@ -252,7 +249,7 @@ fn assert_calibration_golden() {
         decision.capable.to_bits(),
         number("0.574442516811659").to_bits()
     );
-    assert!(decision.use_efficient());
+    assert!(decision.use_efficient);
     assert_eq!(
         decision.signals(),
         vec![
@@ -308,11 +305,12 @@ fn assert_calibration_independent() {
     drafted.calibration = Some(calibration("v1", (2.0_f64, 1.0_f64), (1.0_f64, 0.0_f64)));
     let config = drafted.validate().unwrap();
     let decision = decision(&config, "0.5", "0.25");
-    assert_eq!(
-        decision.efficient.to_bits(),
-        number("0.7310585786300049").to_bits()
+    let calibrated = (decision.efficient.to_bits(), decision.capable.to_bits());
+    let expected = (
+        number("0.7310585786300049").to_bits(),
+        number("0.25").to_bits(),
     );
-    assert_eq!(decision.capable.to_bits(), number("0.25").to_bits());
+    assert_eq!(calibrated, expected);
 }
 
 fn assert_fallback_on_malformed_reply() {
@@ -359,7 +357,7 @@ fn assert_integer_probabilities() {
     let decision = decision(&configured(), "1", "0");
     assert_eq!(decision.efficient.to_bits(), 1.0_f64.to_bits());
     assert_eq!(decision.capable.to_bits(), 0.0_f64.to_bits());
-    assert!(decision.use_efficient());
+    assert!(decision.use_efficient);
 }
 
 fn assert_signals_carry_no_bodies() {
@@ -379,71 +377,57 @@ fn assert_signals_carry_no_bodies() {
     );
 }
 
+fn task_request<'request>(
+    system_prompt: Option<&'request str>,
+    messages: &'request [ChatMessage],
+    encrypted_task: bool,
+    gate: ClassifierGate,
+    vision: Option<&'request VisionSettings>,
+) -> TaskRequest<'request> {
+    TaskRequest {
+        prompt: "the prompt",
+        system_prompt,
+        request_kwargs: None,
+        messages,
+        markers: &[],
+        encrypted_task,
+        gate,
+        vision,
+    }
+}
+
 fn assert_task_context_asks() {
     let messages = [
         chat(Role::User, "first ask"),
         chat(Role::Assistant, "an answer"),
         chat(Role::User, "second ask"),
     ];
-    let request = TaskRequest {
-        prompt: "the prompt",
-        system_prompt: Some("caller system"),
-        request_kwargs: None,
-        messages: &messages,
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::CallsLlm,
-        vision: None,
-    };
+    let request = task_request(
+        Some("caller system"),
+        &messages,
+        false,
+        ClassifierGate::CallsLlm,
+        None,
+    );
     let context = task_context(&request).unwrap();
     assert_eq!(context.caller_constraints.as_deref(), Some("caller system"));
     assert_eq!(context.task_and_follow_ups, vec!["first ask", "second ask"]);
     assert!(context.images.is_empty());
-}
-
-fn assert_task_context_encrypted() {
-    let messages = [chat(Role::User, "the delegated task")];
-    let request = TaskRequest {
-        prompt: "the prompt",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &messages,
-        markers: &[],
-        encrypted_task: true,
-        gate: ClassifierGate::CallsLlm,
-        vision: None,
-    };
+    let delegated = [chat(Role::User, "the delegated task")];
+    let request = task_request(None, &delegated, true, ClassifierGate::CallsLlm, None);
     let context = task_context(&request).unwrap();
     assert_eq!(context.task_and_follow_ups, vec![DELEGATED_TASK_TEXT]);
     assert_eq!(context.caller_constraints, None);
 }
 
 fn assert_task_context_prompt_fallback() {
-    let request = TaskRequest {
-        prompt: "the prompt",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &[],
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::CallsLlm,
-        vision: None,
-    };
+    let request = task_request(None, &[], false, ClassifierGate::CallsLlm, None);
     assert_eq!(
         task_context(&request).unwrap().task_and_follow_ups,
         vec!["the prompt"]
     );
     let only_system = [chat(Role::System, "nothing to do")];
-    let request = TaskRequest {
-        prompt: "the prompt",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &only_system,
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::CallsLlm,
-        vision: None,
-    };
+    let request = task_request(None, &only_system, false, ClassifierGate::CallsLlm, None);
     assert_eq!(
         task_context(&request).unwrap().task_and_follow_ups,
         vec!["the prompt"]
@@ -471,16 +455,13 @@ fn assert_task_context_images() {
         max_images: 1,
         model_declares_vision_support: true,
     };
-    let request = TaskRequest {
-        prompt: "unused",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &messages,
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::CallsLlm,
-        vision: Some(&vision),
-    };
+    let request = task_request(
+        None,
+        &messages,
+        false,
+        ClassifierGate::CallsLlm,
+        Some(&vision),
+    );
     let context = task_context(&request).unwrap();
     assert_eq!(context.images.len(), 1);
     assert_eq!(
@@ -494,27 +475,21 @@ fn assert_task_context_images() {
             r#"{"type":"image_url","image_url":{"url":"https://example.test/x.png"}}"#,
         )],
     )];
-    let request = TaskRequest {
-        prompt: "unused",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &remote,
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::CallsLlm,
-        vision: Some(&vision),
-    };
+    let request = task_request(
+        None,
+        &remote,
+        false,
+        ClassifierGate::CallsLlm,
+        Some(&vision),
+    );
     assert!(task_context(&request).unwrap().images.is_empty());
-    let request = TaskRequest {
-        prompt: "unused",
-        system_prompt: None,
-        request_kwargs: None,
-        messages: &messages,
-        markers: &[],
-        encrypted_task: false,
-        gate: ClassifierGate::DoesNotCallLlm,
-        vision: Some(&vision),
-    };
+    let request = task_request(
+        None,
+        &messages,
+        false,
+        ClassifierGate::DoesNotCallLlm,
+        Some(&vision),
+    );
     assert!(task_context(&request).unwrap().images.is_empty());
 }
 

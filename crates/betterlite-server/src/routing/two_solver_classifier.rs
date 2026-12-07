@@ -51,16 +51,18 @@ fn profile(text: &Option<String>) -> Result<Option<ProfileText>, TwoSolverError>
 }
 
 fn calibration(configured: &section::Calibration) -> Result<Calibration, TwoSolverError> {
+    let prompt_version = PromptVersion::parse(&configured.prompt_version)?;
     Ok(Calibration {
         version: configured.version.clone(),
-        prompt_version: PromptVersion::parse(&configured.prompt_version)?,
-        efficient: ProbabilityCalibration {
-            slope: configured.efficient.slope,
-            intercept: configured.efficient.intercept,
-        },
-        capable: ProbabilityCalibration {
-            slope: configured.capable.slope,
-            intercept: configured.capable.intercept,
-        },
+        prompt_version,
+        efficient: probability_calibration(configured.efficient),
+        capable: probability_calibration(configured.capable),
     })
+}
+
+fn probability_calibration(configured: section::ProbabilityCalibration) -> ProbabilityCalibration {
+    ProbabilityCalibration {
+        slope: configured.slope,
+        intercept: configured.intercept,
+    }
 }

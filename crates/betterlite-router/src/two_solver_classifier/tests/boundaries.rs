@@ -14,8 +14,8 @@ use crate::two_solver_classifier::reply::{
 use crate::two_solver_classifier::validation::{RouterInputs, validate_router};
 
 use super::{
-    base_tiers, calibration, configured, drafting, inputs, model, number, parsed, pool, tier_set,
-    verdict_json,
+    base_tiers, calibration, configured, decision, drafting, inputs, model, number, parsed, pool,
+    tier_set, verdict_json,
 };
 
 #[rstest]
@@ -39,13 +39,12 @@ fn two_solver_classifier_boundaries(#[case] check: fn()) {
 }
 
 fn boundary_decision(efficient: f64, capable: f64, max_quality_gap: f64) -> Decision {
-    Decision {
-        verdict: parsed(&verdict_json("0.5", "0.5")),
-        efficient,
-        capable,
-        max_quality_gap,
-        calibration_version: None,
-    }
+    let mut drafted = drafting();
+    drafted.max_quality_gap = max_quality_gap;
+    let config = drafted.validate().unwrap();
+    let efficient_text = efficient.to_string();
+    let capable_text = capable.to_string();
+    decision(&config, &efficient_text, &capable_text)
 }
 
 fn assert_epsilon_boundary() {
@@ -68,12 +67,12 @@ fn assert_epsilon_boundary() {
         0.0_f64
     ));
     assert!(within_quality_gap(0.9_f64, 0.5_f64, 0.0_f64));
-    assert!(boundary_decision(0.0_f64, 0.1000000000000002_f64, 0.1_f64).use_efficient());
-    assert!(!boundary_decision(0.0_f64, 0.1000000000000003_f64, 0.1_f64).use_efficient());
-    assert!(boundary_decision(0.5_f64, 0.5000000000000002_f64, 0.0_f64).use_efficient());
-    assert!(!boundary_decision(0.5_f64, 0.5000000000000004_f64, 0.0_f64).use_efficient());
-    assert!(boundary_decision(0.9_f64, 0.5_f64, 0.0_f64).use_efficient());
-    assert!(!boundary_decision(0.0_f64, 1.0_f64, 0.1_f64).use_efficient());
+    assert!(boundary_decision(0.0_f64, 0.1000000000000002_f64, 0.1_f64).use_efficient);
+    assert!(!boundary_decision(0.0_f64, 0.1000000000000003_f64, 0.1_f64).use_efficient);
+    assert!(boundary_decision(0.5_f64, 0.5000000000000002_f64, 0.0_f64).use_efficient);
+    assert!(!boundary_decision(0.5_f64, 0.5000000000000004_f64, 0.0_f64).use_efficient);
+    assert!(boundary_decision(0.9_f64, 0.5_f64, 0.0_f64).use_efficient);
+    assert!(!boundary_decision(0.0_f64, 1.0_f64, 0.1_f64).use_efficient);
 }
 
 fn gap_error(gap: f64) -> TwoSolverError {

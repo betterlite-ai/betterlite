@@ -212,26 +212,39 @@ impl RawCalibration {
     where
         L: EnvironmentLookup,
     {
-        let path = |field: &str| format!("{prefix}.calibration.{field}");
+        let version_path = format!("{prefix}.calibration.version");
+        let prompt_path = format!("{prefix}.calibration.prompt_version");
+        let efficient_path = format!("{prefix}.calibration.efficient");
+        let capable_path = format!("{prefix}.calibration.capable");
+        let version = resolve_string(self.version, &version_path, lookup)?;
+        let prompt_version = resolve_string(self.prompt_version, &prompt_path, lookup)?;
+        let efficient = probability_calibration(self.efficient, &efficient_path, lookup)?;
+        let capable = probability_calibration(self.capable, &capable_path, lookup)?;
         Ok(Calibration {
-            version: resolve_string(self.version, &path("version"), lookup)?,
-            prompt_version: resolve_string(self.prompt_version, &path("prompt_version"), lookup)?,
-            efficient: self.efficient.resolve(&path("efficient"), lookup)?,
-            capable: self.capable.resolve(&path("capable"), lookup)?,
+            version,
+            prompt_version,
+            efficient,
+            capable,
         })
     }
 }
 
-impl RawProbabilityCalibration {
-    fn resolve<L>(self, path: &str, lookup: &L) -> Result<ProbabilityCalibration, ConfigError>
-    where
-        L: EnvironmentLookup,
-    {
-        Ok(ProbabilityCalibration {
-            slope: required_number(self.slope, &format!("{path}.slope"), lookup)?,
-            intercept: required_number(self.intercept, &format!("{path}.intercept"), lookup)?,
-        })
-    }
+// a calibration coefficient has no default, so an env reference resolving empty is invalid
+fn probability_calibration<L>(
+    raw: RawProbabilityCalibration,
+    path: &str,
+    lookup: &L,
+) -> Result<ProbabilityCalibration, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let slope_path = format!("{path}.slope");
+    let intercept_path = format!("{path}.intercept");
+    let slope = resolve_number(Some(raw.slope), &slope_path, lookup, parse_float)?
+        .ok_or_else(|| invalid_scalar(&slope_path))?;
+    let intercept = resolve_number(Some(raw.intercept), &intercept_path, lookup, parse_float)?
+        .ok_or_else(|| invalid_scalar(&intercept_path))?;
+    Ok(ProbabilityCalibration { slope, intercept })
 }
 
 // an env reference that resolves to an empty string counts as unset, as every other setting's does
@@ -252,13 +265,6 @@ where
         return Ok(None);
     }
     Ok(Some(resolved))
-}
-
-fn required_number<L>(value: RawNumber, path: &str, lookup: &L) -> Result<f64, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    resolve_number(Some(value), path, lookup, parse_float)?.ok_or_else(|| invalid_scalar(path))
 }
 
 fn invalid_scalar(path: &str) -> ConfigError {

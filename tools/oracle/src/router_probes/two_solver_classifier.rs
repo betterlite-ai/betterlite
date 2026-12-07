@@ -1,8 +1,7 @@
 use betterlite_router::fuse_presets::ProfileText;
-use betterlite_router::solver_math::six_decimals;
 use betterlite_router::two_solver_classifier::config::{
     Calibration, Config, DEFAULT_CAPABLE_TIER, DEFAULT_EFFICIENT_TIER, DEFAULT_MAX_OUTPUT_TOKENS,
-    ProbabilityCalibration, PromptVersion, ResponseFormat,
+    ProbabilityCalibration, PromptVersion,
 };
 use betterlite_router::two_solver_classifier::decision::classify_reply;
 use betterlite_router::two_solver_classifier::prompt::{response_format, system_prompt};
@@ -38,7 +37,14 @@ pub(crate) fn run(
     match payload.function {
         Function::ResponseFormat => {
             let mode = require(payload.mode.as_ref(), "mode")?;
-            fields.response_format = Some(render_format(*mode)?);
+            let body = response_format(*mode).map_err(|error| OperationError::InvalidRequest {
+                message: error.to_string(),
+            })?;
+            fields.response_format = Some(serde_json::to_string(&body).map_err(|error| {
+                OperationError::InvalidRequest {
+                    message: error.to_string(),
+                }
+            })?);
         }
         Function::SystemPrompt => {
             let config = require(payload.config.as_ref(), "config")?;
@@ -65,27 +71,28 @@ fn require<'value, T>(value: Option<&'value T>, name: &str) -> Result<&'value T,
     })
 }
 
-fn request_error(source: impl std::fmt::Display) -> OperationError {
-    OperationError::InvalidRequest {
-        message: source.to_string(),
-    }
-}
-
-fn render_format(mode: ResponseFormat) -> Result<String, OperationError> {
-    let body = response_format(mode).map_err(request_error)?;
-    serde_json::to_string(&body).map_err(request_error)
-}
-
 fn render_prompt(
     input: &ConfigInput,
     efficient_model: &str,
     capable_model: &str,
 ) -> Result<String, OperationError> {
-    let Some(drafted) = draft_config(input)? else {
-        return Err(request_error("the config is invalid"));
+    let Some(config) = checked_config(input)? else {
+        return Err(OperationError::InvalidRequest {
+            message: "the config is invalid".to_owned(),
+        });
     };
-    let config = drafted.validate().map_err(request_error)?;
-    system_prompt(&config, efficient_model, capable_model).map_err(request_error)
+    system_prompt(&config, efficient_model, capable_model).map_err(|error| {
+        OperationError::InvalidRequest {
+            message: error.to_string(),
+        }
+    })
+}
+
+fn checked_config(input: &ConfigInput) -> Result<Option<Config>, OperationError> {
+    let Some(drafted) = draft_config(input)? else {
+        return Ok(None);
+    };
+    Ok(drafted.validate().ok())
 }
 
 fn reply_bytes(reply: &Reply) -> Result<Vec<u8>, OperationError> {
@@ -118,14 +125,6 @@ fn number(text: &str, field: &str) -> Result<f64, OperationError> {
         .map_err(|_error| OperationError::InvalidRequest {
             message: format!("{field} is not a number: {text}"),
         })
-}
-
-fn number_opt(value: &Option<String>, field: &str) -> Result<Option<f64>, OperationError> {
-    value.as_deref().map(|text| number(text, field)).transpose()
-}
-
-fn tier(value: &Option<String>, default: &str) -> String {
-    value.clone().unwrap_or_else(|| default.to_owned())
 }
 
 fn profile(text: &Option<String>) -> Option<Option<ProfileText>> {
@@ -187,15 +186,26 @@ fn draft_config(input: &ConfigInput) -> Result<Option<Config>, OperationError> {
         Some(None) => return Ok(None),
         None => None,
     };
-    let Some(max_quality_gap) = number_opt(&input.max_quality_gap, "max_quality_gap")? else {
+    let Some(max_quality_gap) = input
+        .max_quality_gap
+        .as_deref()
+        .map(|text| number(text, "max_quality_gap"))
+        .transpose()?
+    else {
         return Ok(None);
     };
     let Some(max_output_tokens) = output_tokens(input.max_output_tokens) else {
         return Ok(None);
     };
     Ok(Some(Config {
-        efficient_tier: tier(&input.efficient_tier, DEFAULT_EFFICIENT_TIER),
-        capable_tier: tier(&input.capable_tier, DEFAULT_CAPABLE_TIER),
+        efficient_tier: input
+            .efficient_tier
+            .clone()
+            .unwrap_or_else(|| DEFAULT_EFFICIENT_TIER.to_owned()),
+        capable_tier: input
+            .capable_tier
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CAPABLE_TIER.to_owned()),
         efficient_profile,
         capable_profile,
         harness,
@@ -210,20 +220,17 @@ fn draft_config(input: &ConfigInput) -> Result<Option<Config>, OperationError> {
 }
 
 fn evaluate(config: &ConfigInput, reply: &Reply) -> Result<DecisionOutcome, OperationError> {
-    let Some(drafted) = draft_config(config)? else {
-        return Ok(DecisionOutcome::InvalidConfig);
-    };
-    let Ok(checked) = drafted.validate() else {
+    let Some(checked) = checked_config(config)? else {
         return Ok(DecisionOutcome::InvalidConfig);
     };
     let outcome = classify_reply(&checked, &reply_bytes(reply)?);
     Ok(match outcome.decision {
         Some(decision) => DecisionOutcome::Routed {
             tier: outcome.tier,
-            use_efficient: decision.use_efficient(),
-            efficient: six_decimals(decision.efficient),
-            capable: six_decimals(decision.capable),
-            max_quality_gap: six_decimals(decision.max_quality_gap),
+            use_efficient: decision.use_efficient,
+            efficient: format!("{:.6}", decision.efficient),
+            capable: format!("{:.6}", decision.capable),
+            max_quality_gap: format!("{:.6}", decision.max_quality_gap),
             calibration_version: decision.calibration_version,
             signals: outcome.signals,
             cause: outcome.cause,
@@ -237,10 +244,7 @@ fn evaluate(config: &ConfigInput, reply: &Reply) -> Result<DecisionOutcome, Oper
 }
 
 fn validate_config(input: &ConfigInput) -> Result<ConfigOutcome, OperationError> {
-    let Some(drafted) = draft_config(input)? else {
-        return Ok(ConfigOutcome::Invalid);
-    };
-    let Ok(checked) = drafted.validate() else {
+    let Some(checked) = checked_config(input)? else {
         return Ok(ConfigOutcome::Invalid);
     };
     let Ok(texts) = checked.profile_texts() else {
@@ -249,7 +253,7 @@ fn validate_config(input: &ConfigInput) -> Result<ConfigOutcome, OperationError>
     Ok(ConfigOutcome::Valid {
         efficient_tier: checked.efficient_tier.clone(),
         capable_tier: checked.capable_tier.clone(),
-        max_quality_gap: six_decimals(checked.max_quality_gap),
+        max_quality_gap: format!("{:.6}", checked.max_quality_gap),
         max_output_tokens: checked.max_output_tokens,
         response_format: checked.response_format,
         calibration_version: checked

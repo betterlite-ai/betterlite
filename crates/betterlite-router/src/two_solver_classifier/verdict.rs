@@ -12,18 +12,6 @@ pub enum Reasoning {
     Unknown,
 }
 
-impl Reasoning {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Routine => "routine",
-            Self::Multistep => "multistep",
-            Self::OpenEnded => "open_ended",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
 // LLMV2Demands.scope
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,18 +20,6 @@ pub enum Scope {
     Coupled,
     Broad,
     Unknown,
-}
-
-impl Scope {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Localized => "localized",
-            Self::Coupled => "coupled",
-            Self::Broad => "broad",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 // LLMV2Demands.specification
@@ -55,17 +31,6 @@ pub enum Specification {
     Unknown,
 }
 
-impl Specification {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Clear => "clear",
-            Self::Ambiguous => "ambiguous",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
 // LLMV2Verdict.verification
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,18 +39,6 @@ pub enum Verification {
     Partial,
     Unavailable,
     Unknown,
-}
-
-impl Verification {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Relevant => "relevant",
-            Self::Partial => "partial",
-            Self::Unavailable => "unavailable",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +87,19 @@ impl Verdict {
             p_solve: probability(capable.p_solve, "capable")?,
         };
         Ok(self)
+    }
+}
+
+// LLMV2Decision.signals reads each enum's .value; serde names it the same way on the wire
+#[must_use]
+pub fn label<T>(value: &T) -> String
+where
+    T: Serialize,
+{
+    let rendered = serde_json::to_string(value).unwrap_or_default();
+    match rendered.strip_prefix('"') {
+        Some(rest) => rest.trim_end_matches('"').to_owned(),
+        None => rendered,
     }
 }
 

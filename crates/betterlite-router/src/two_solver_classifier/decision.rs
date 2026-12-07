@@ -3,7 +3,7 @@ use crate::solver_math;
 
 use super::config::{Config, PROMPT_VERSION};
 use super::reply::parse_solver_reply;
-use super::verdict::Verdict;
+use super::verdict::{Verdict, label};
 
 // _classifier_failure_outcome's llm_v2 arm: the one signal a failed forecast adds
 pub const FALLBACK_SIGNAL: &str = "llm-v2:fallback-capable";
@@ -16,45 +16,31 @@ pub struct Decision {
     pub capable: f64,
     pub max_quality_gap: f64,
     pub calibration_version: Option<String>,
+    pub use_efficient: bool,
 }
 
 impl Decision {
-    // LLMV2Decision.use_efficient: capable - efficient <= max_quality_gap + float_info.epsilon
-    #[must_use]
-    pub fn use_efficient(&self) -> bool {
-        solver_math::within_quality_gap(self.efficient, self.capable, self.max_quality_gap)
-    }
-
     // LLMV2Decision.signals: the verdict labels, then every probability at six decimals
     #[must_use]
     pub fn signals(&self) -> Vec<String> {
         let forecasts = &self.verdict.forecasts;
         vec![
             format!("llm-v2:prompt={PROMPT_VERSION}"),
-            format!("llm-v2:reasoning={}", self.verdict.demands.reasoning.name()),
-            format!("llm-v2:scope={}", self.verdict.demands.scope.name()),
+            format!(
+                "llm-v2:reasoning={}",
+                label(&self.verdict.demands.reasoning)
+            ),
+            format!("llm-v2:scope={}", label(&self.verdict.demands.scope)),
             format!(
                 "llm-v2:specification={}",
-                self.verdict.demands.specification.name()
+                label(&self.verdict.demands.specification)
             ),
-            format!("llm-v2:verification={}", self.verdict.verification.name()),
-            format!(
-                "llm-v2:raw-efficient={}",
-                solver_math::six_decimals(forecasts.efficient.p_solve)
-            ),
-            format!(
-                "llm-v2:raw-capable={}",
-                solver_math::six_decimals(forecasts.capable.p_solve)
-            ),
-            format!(
-                "llm-v2:efficient={}",
-                solver_math::six_decimals(self.efficient)
-            ),
-            format!("llm-v2:capable={}", solver_math::six_decimals(self.capable)),
-            format!(
-                "llm-v2:max-quality-gap={}",
-                solver_math::six_decimals(self.max_quality_gap)
-            ),
+            format!("llm-v2:verification={}", label(&self.verdict.verification)),
+            format!("llm-v2:raw-efficient={:.6}", forecasts.efficient.p_solve),
+            format!("llm-v2:raw-capable={:.6}", forecasts.capable.p_solve),
+            format!("llm-v2:efficient={:.6}", self.efficient),
+            format!("llm-v2:capable={:.6}", self.capable),
+            format!("llm-v2:max-quality-gap={:.6}", self.max_quality_gap),
             format!(
                 "llm-v2:calibration={}",
                 self.calibration_version.as_deref().unwrap_or("none")
@@ -86,12 +72,14 @@ pub fn classify(config: &Config, verdict: Verdict) -> Decision {
             None,
         ),
     };
+    let use_efficient = solver_math::within_quality_gap(efficient, capable, config.max_quality_gap);
     Decision {
         verdict,
         efficient,
         capable,
         max_quality_gap: config.max_quality_gap,
         calibration_version,
+        use_efficient,
     }
 }
 
@@ -111,7 +99,7 @@ pub fn classify_reply(config: &Config, reply: &[u8]) -> Outcome {
         return fallback(config);
     };
     let decision = classify(config, verdict);
-    let tier = if decision.use_efficient() {
+    let tier = if decision.use_efficient {
         config.efficient_tier.clone()
     } else {
         config.capable_tier.clone()

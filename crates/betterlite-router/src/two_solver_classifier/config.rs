@@ -9,7 +9,7 @@ pub const DEFAULT_EFFICIENT_TIER: &str = "SIMPLE";
 pub const DEFAULT_CAPABLE_TIER: &str = "REASONING";
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 1024;
 pub const PROMPT_VERSION: &str = "llm-v2-1";
-pub const MAX_CALIBRATION_VERSION_CHARACTERS: usize = 512;
+pub const MAX_CALIBRATION_VERSION_LEN: usize = 512;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,10 +45,11 @@ pub struct ProbabilityCalibration {
 
 impl ProbabilityCalibration {
     fn validate(self) -> Result<Self, TwoSolverError> {
-        if !(self.slope.is_finite() && self.slope > 0.0_f64) {
+        if !self.slope.is_finite() || self.slope <= 0.0_f64 {
             return Err(TwoSolverError::CalibrationSlope { value: self.slope });
         }
-        if !self.intercept.is_finite() {
+        let intercept_ok = self.intercept.is_finite();
+        if !intercept_ok {
             return Err(TwoSolverError::CalibrationIntercept {
                 value: self.intercept,
             });
@@ -69,7 +70,7 @@ impl Calibration {
     fn validate(mut self) -> Result<Self, TwoSolverError> {
         let trimmed = self.version.trim();
         let characters = trimmed.chars().count();
-        if characters == 0 || characters > MAX_CALIBRATION_VERSION_CHARACTERS {
+        if characters == 0 || characters > MAX_CALIBRATION_VERSION_LEN {
             return Err(TwoSolverError::CalibrationVersion { characters });
         }
         self.version = trimmed.to_owned();
@@ -106,9 +107,9 @@ pub struct ProfileTexts {
 impl Config {
     pub fn validate(mut self) -> Result<Self, TwoSolverError> {
         self.profile_texts()?;
-        if !(self.max_quality_gap.is_finite()
-            && (0.0_f64..=1.0_f64).contains(&self.max_quality_gap))
-        {
+        let gap_in_range =
+            self.max_quality_gap.is_finite() && (0.0_f64..=1.0_f64).contains(&self.max_quality_gap);
+        if !gap_in_range {
             return Err(TwoSolverError::QualityGap {
                 value: self.max_quality_gap,
             });
@@ -116,9 +117,11 @@ impl Config {
         if self.max_output_tokens == 0 {
             return Err(TwoSolverError::MaxOutputTokens);
         }
-        if let Some(calibration) = self.calibration.take() {
-            self.calibration = Some(calibration.validate()?);
-        }
+        self.calibration = self
+            .calibration
+            .take()
+            .map(Calibration::validate)
+            .transpose()?;
         Ok(self)
     }
 
