@@ -5,6 +5,7 @@ mod postgres;
 mod support;
 
 use betterlite_auth::user_roles::UserRole;
+use chrono::Utc;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -13,6 +14,7 @@ use self::support::{
 };
 use crate::ui_session_cleanup::count::{CountError, deleted_token_count};
 use crate::ui_session_cleanup::error::CleanupError;
+use crate::ui_session_cleanup::ports::{CleanupClock, SystemCleanupClock};
 
 fn count(tokens: &[&str], response: &str) -> Result<i64, CountError> {
     let owned: Vec<String> = tokens.iter().map(|token| (*token).to_owned()).collect();
@@ -134,6 +136,25 @@ async fn release_after_hook_failure() {
     harness.hook_fails = true;
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
+}
+
+#[test]
+fn system_clock_reads_utc_now() {
+    let clock = SystemCleanupClock;
+    let before = Utc::now();
+    let now = clock.now();
+    let after = Utc::now();
+    assert!(before <= now && now <= after);
+}
+
+#[tokio::test]
+async fn cleanup_release_skipped_when_cache_is_gone() {
+    let mut harness = Harness::default();
+    harness.lock = LockSetup::CacheVanishes;
+    assert_eq!(harness.cleanup().await.unwrap(), 1);
+    let journal = harness.journal();
+    assert!(journal.contains(&format!("acquire:{JOB}")));
+    assert!(!journal.iter().any(|entry| entry.starts_with("release:")));
 }
 
 #[tokio::test]

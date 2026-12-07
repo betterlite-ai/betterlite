@@ -1,5 +1,6 @@
 use std::io;
 use std::str::from_utf8;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -118,14 +119,19 @@ impl ExpiredSessionKeyRows for FakeRows {
 pub(super) struct FakeLock {
     pub(super) record: Shared,
     pub(super) cache: bool,
+    pub(super) cache_flips: bool,
     pub(super) acquire: Option<bool>,
     pub(super) release_fails: bool,
+    cache_calls: AtomicUsize,
 }
 
 #[async_trait]
 impl SessionCleanupLock for FakeLock {
     fn has_cache(&self) -> bool {
-        self.cache
+        if !self.cache_flips {
+            return self.cache;
+        }
+        self.cache_calls.fetch_add(1, Ordering::Relaxed) == 0
     }
 
     async fn acquire(&self, cronjob_id: &str) -> Result<Option<bool>, CleanupLockError> {
@@ -156,23 +162,27 @@ pub(super) enum LockSetup {
     DeniedNull,
     Acquired,
     ReleaseFails,
+    CacheVanishes,
 }
 
 impl LockSetup {
     pub(super) fn fake(self, record: &Shared) -> Option<Box<dyn SessionCleanupLock>> {
-        let (cache, acquire, release_fails) = match self {
+        let (cache, acquire, release_fails, cache_flips) = match self {
             Self::Absent => return None,
-            Self::NoCache => (false, Some(true), false),
-            Self::DeniedFalse => (true, Some(false), false),
-            Self::DeniedNull => (true, None, false),
-            Self::Acquired => (true, Some(true), false),
-            Self::ReleaseFails => (true, Some(true), true),
+            Self::NoCache => (false, Some(true), false, false),
+            Self::DeniedFalse => (true, Some(false), false, false),
+            Self::DeniedNull => (true, None, false, false),
+            Self::Acquired => (true, Some(true), false, false),
+            Self::ReleaseFails => (true, Some(true), true, false),
+            Self::CacheVanishes => (true, Some(true), false, true),
         };
         Some(Box::new(FakeLock {
             record: Arc::clone(record),
             cache,
+            cache_flips,
             acquire,
             release_fails,
+            cache_calls: AtomicUsize::new(0),
         }))
     }
 }
