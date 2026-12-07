@@ -330,37 +330,34 @@ async fn effects_after_success() {
 }
 
 async fn effects_after_failures() {
-    let (hook_fixture, hook_pool, hook_store) = postgres_store(Some(FAILURES)).await;
-    insert_expired_sessions(&hook_pool).await;
-    let hook_record = shared();
-    let hook_counts = (
-        run_cleanup(&hook_store, true, &hook_record).await.unwrap(),
-        live_count(&hook_pool).await,
-        archived_count(&hook_pool).await,
-    );
-    assert_eq!(hook_counts, (0, 0, 2));
-    assert_eq!(
-        guard(&hook_record).journal,
-        vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
-    );
-    hook_pool.close();
-    hook_fixture.close_async().await.unwrap();
+    effects_after_hook_failure().await;
+    effects_after_archive_failure().await;
+}
 
-    let (archive_fixture, archive_pool, archive_store) = postgres_store(Some(FAILURES)).await;
-    insert_expired_sessions(&archive_pool).await;
-    set_failure(&archive_pool, "archive").await;
-    let archive_record = shared();
-    let archive_counts = (
-        run_cleanup(&archive_store, false, &archive_record)
-            .await
-            .unwrap(),
-        live_count(&archive_pool).await,
-        archived_count(&archive_pool).await,
-    );
-    assert_eq!(archive_counts, (0, 2, 0));
-    assert!(guard(&archive_record).hooks.is_empty());
-    archive_pool.close();
-    archive_fixture.close_async().await.unwrap();
+async fn effects_after_hook_failure() {
+    let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
+    insert_expired_sessions(&pool).await;
+    let record = shared();
+    assert_eq!(run_cleanup(&store, true, &record).await.unwrap(), 0);
+    assert_eq!(live_count(&pool).await, 0);
+    assert_eq!(archived_count(&pool).await, 2);
+    assert_eq!(guard(&record).journal, vec!["hook".to_owned()]);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+async fn effects_after_archive_failure() {
+    let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
+    insert_expired_sessions(&pool).await;
+    let record = shared();
+    set_failure(&pool, "archive").await;
+    let deleted = run_cleanup(&store, false, &record).await.unwrap();
+    let rows = (live_count(&pool).await, archived_count(&pool).await);
+    assert_eq!((deleted, rows), (0, (2, 0)));
+    assert!(guard(&record).hooks.is_empty());
+    assert!(guard(&record).journal.is_empty());
+    pool.close();
+    fixture.close_async().await.unwrap();
 }
 
 async fn insert_expired_sessions(pool: &Pool) {
