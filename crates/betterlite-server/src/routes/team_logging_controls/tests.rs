@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::routing::delete;
 use betterlite_config::sections::audit_events::Settings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
@@ -61,12 +63,17 @@ fn get(path: &str) -> Request<Body> {
         .unwrap()
 }
 
+// B057's delete handler shares the delete-shaped path with this GET in the app, so the test merges the same route
+fn composed_router() -> Router {
+    let delete_route: Router = Router::new().route(
+        "/team/{team_id}/callback/{callback_name}",
+        delete(|| async { StatusCode::OK }),
+    );
+    delete_route.merge(route_table(team_logging_state()))
+}
+
 async fn status_of(path: &str) -> StatusCode {
-    route_table(team_logging_state())
-        .oneshot(get(path))
-        .await
-        .unwrap()
-        .status()
+    composed_router().oneshot(get(path)).await.unwrap().status()
 }
 
 #[tokio::test]
