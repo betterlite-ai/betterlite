@@ -56,16 +56,10 @@ fn copilot_config(token_dir: &Path, device_url: &str, api_base: &str) -> Config 
 
 fn copilot_key(token_dir: &Path, token: &str, api_base: &str) {
     fs::create_dir_all(token_dir).expect("the token directory is created");
-    fs::write(
-        token_dir.join("api-key.json"),
-        serde_json::json!({
-            "token": token,
-            "expires_at": EXPIRES_AT,
-            "endpoints": {"api": api_base},
-        })
-        .to_string(),
-    )
-    .expect("the stored key is written");
+    let key = format!(
+        "{{\"token\":\"{token}\",\"expires_at\":{EXPIRES_AT},\"endpoints\":{{\"api\":\"{api_base}\"}}}}"
+    );
+    fs::write(token_dir.join("api-key.json"), key).expect("the stored key is written");
 }
 
 fn copilot_request(api_base: &str, extra: &str) -> JsonMap {
