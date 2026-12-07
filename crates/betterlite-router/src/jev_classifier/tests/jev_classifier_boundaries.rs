@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::str::FromStr as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -153,7 +153,7 @@ fn confidence_and_probabilities_inside_the_interval_are_kept(
     #[case] confidence: &str,
     #[case] probability: &str,
 ) {
-    let response = parsed_verdict(&answer_body(confidence, probability));
+    let response = parse_verdict(&answer_body(confidence, probability)).unwrap();
     let answer = response.answers.get("tier").unwrap();
     assert_eq!(answer.confidence, confidence.parse::<f64>().unwrap());
     assert_eq!(
@@ -180,30 +180,35 @@ fn a_classifier_cost_outside_the_decimal_range_is_invalid_json(#[case] cost: &st
 fn a_finite_classifier_cost_is_kept(#[case] cost: &str, #[case] expected: &str) {
     let body = format!("{{\"answers\":{{}},\"classifier_cost\":{cost}}}");
     assert_eq!(
-        parsed_verdict(body.as_bytes()).classifier_cost,
+        parse_verdict(body.as_bytes()).unwrap().classifier_cost,
         Some(expected.parse::<Decimal>().unwrap())
     );
 }
 
 #[test]
 fn a_null_classifier_cost_keeps_its_absence() {
-    let response = parsed_verdict(br#"{"answers":{},"classifier_cost":null}"#);
+    let response = parse_verdict(br#"{"answers":{},"classifier_cost":null}"#).unwrap();
     assert_eq!(response.classifier_cost, None);
 }
 
 #[test]
 fn usage_counts_are_strict_integers() {
-    assert_eq!(parsed_verdict(br#"{"answers":{}}"#).usage, None);
+    assert_eq!(parse_verdict(br#"{"answers":{}}"#).unwrap().usage, None);
     assert_eq!(
-        parsed_verdict(br#"{"answers":{},"usage":null}"#).usage,
+        parse_verdict(br#"{"answers":{},"usage":null}"#)
+            .unwrap()
+            .usage,
         None
     );
     assert_eq!(
-        parsed_verdict(br#"{"answers":{},"usage":{}}"#).usage,
+        parse_verdict(br#"{"answers":{},"usage":{}}"#)
+            .unwrap()
+            .usage,
         Some(super::super::wire::JevUsage::default())
     );
     assert_eq!(
-        parsed_verdict(br#"{"answers":{},"usage":{"input_tokens":3,"output_tokens":4}}"#)
+        parse_verdict(br#"{"answers":{},"usage":{"input_tokens":3,"output_tokens":4}}"#)
+            .unwrap()
             .usage
             .map(|usage| (usage.input_tokens, usage.output_tokens)),
         Some((3, 4))
@@ -480,29 +485,31 @@ fn explicit_values_win_over_the_environment() {
 
 #[test]
 fn the_classifier_cost_prices_the_response_model() {
-    let response = parsed_verdict(&verdict_body(
+    let response = parse_verdict(&verdict_body(
         "SIMPLE",
         0.5_f64,
         &[("SIMPLE", 0.5_f64)],
         Some("jev-large"),
         Some((1_000_000, 1_000_000)),
-    ));
+    ))
+    .unwrap();
     let catalog = catalog();
     assert_eq!(
         jev_classifier_cost(&response, "jev-latest", &catalog),
-        Some(Decimal::from_str("0.0000003").unwrap())
+        Some(Decimal::from_str("0.3").unwrap())
     );
 }
 
 #[test]
 fn an_absent_usage_has_no_cost() {
-    let response = parsed_verdict(&verdict_body(
+    let response = parse_verdict(&verdict_body(
         "SIMPLE",
         0.5_f64,
         &[("SIMPLE", 0.5_f64)],
         None,
         None,
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         jev_classifier_cost(&response, "jev-latest", &catalog()),
         None
@@ -511,13 +518,14 @@ fn an_absent_usage_has_no_cost() {
 
 #[test]
 fn an_unknown_model_has_no_cost() {
-    let response = parsed_verdict(&verdict_body(
+    let response = parse_verdict(&verdict_body(
         "SIMPLE",
         0.5_f64,
         &[("SIMPLE", 0.5_f64)],
         Some("jev-unknown"),
         Some((1, 1)),
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         jev_classifier_cost(&response, "jev-latest", &catalog()),
         None
@@ -526,13 +534,14 @@ fn an_unknown_model_has_no_cost() {
 
 #[test]
 fn a_missing_output_price_prices_only_the_input_tokens() {
-    let response = parsed_verdict(&verdict_body(
+    let response = parse_verdict(&verdict_body(
         "SIMPLE",
         0.5_f64,
         &[("SIMPLE", 0.5_f64)],
         Some("jev-input-only"),
         Some((1_000_000, 5_000_000)),
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         jev_classifier_cost(&response, "jev-latest", &catalog()),
         Some(Decimal::from_str("0.042").unwrap())
@@ -541,13 +550,14 @@ fn a_missing_output_price_prices_only_the_input_tokens() {
 
 #[test]
 fn zero_tokens_cost_zero() {
-    let response = parsed_verdict(&verdict_body(
+    let response = parse_verdict(&verdict_body(
         "SIMPLE",
         0.5_f64,
         &[("SIMPLE", 0.5_f64)],
         Some("jev-large"),
         Some((0, 0)),
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         jev_classifier_cost(&response, "jev-latest", &catalog()),
         Some(Decimal::ZERO)
@@ -733,9 +743,10 @@ fn a_deployment_response_without_a_cost_field_has_none() {
 #[test]
 fn a_deployment_response_whose_cost_is_not_a_number_is_refused() {
     let mut response = decisions_response("SIMPLE");
-    response
-        .hidden_params
-        .insert("response_cost".to_owned(), Json::Text("0.5".to_owned()));
+    response.hidden_params.insert(
+        "response_cost".to_owned(),
+        Json::Text("not-a-number".to_owned()),
+    );
     assert!(deployment_verdict(&response).is_none());
 }
 

@@ -239,10 +239,6 @@ pub(super) fn service(
     )
 }
 
-pub(super) fn wire_request(prompt: &str, kwargs: Option<&RequestKwargs>) -> ClassifierRequest<'_> {
-    request(prompt, kwargs, None)
-}
-
 pub(super) fn timeout(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }

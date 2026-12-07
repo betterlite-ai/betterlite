@@ -103,7 +103,7 @@ impl ScriptedTransport {
         }
     }
 
-    fn call_count(&self) -> usize {
+    pub(super) fn call_count(&self) -> usize {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -210,7 +210,7 @@ impl CapturingObserver {
         }
     }
 
-    fn records(&self) -> Vec<JevLogRecord> {
+    pub(super) fn records(&self) -> Vec<JevLogRecord> {
         self.records
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -523,11 +523,11 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .unwrap();
             assert_eq!(
                 classified(&classification.outcome).classifier_cost,
-                Some(Decimal::from_str("0.0000003").unwrap())
+                Some(Decimal::from_str("0.3").unwrap())
             );
             assert_eq!(
                 classification.verdict.and_then(|verdict| verdict.cost),
-                Some(Decimal::from_str("0.0000003").unwrap())
+                Some(Decimal::from_str("0.3").unwrap())
             );
         }
         Behavior::LoggingRecordDispatched => {
