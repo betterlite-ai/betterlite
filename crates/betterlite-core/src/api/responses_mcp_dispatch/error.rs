@@ -9,7 +9,7 @@ use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_routes::public_dispatch::PublicDecline;
 
 #[derive(Debug, Error)]
-pub enum ResponsesMcpDispatchError<CreateFailure, FollowFailure> {
+pub enum ResponsesMcpDispatchError<CreateFailure, FollowFailure, RefetchFailure> {
     #[error(transparent)]
     Rewrite(#[from] ResponseRewriteError),
     #[error(transparent)]
@@ -26,6 +26,8 @@ pub enum ResponsesMcpDispatchError<CreateFailure, FollowFailure> {
     InitialCall(#[source] CreateFailure),
     #[error("the follow-up Responses call failed")]
     FollowUpCall(#[source] CreateFailure),
+    #[error("the second gateway tool listing failed")]
+    Refetch(#[source] RefetchFailure),
     #[error(transparent)]
     FileSearch(#[from] FileSearchLoopError<FollowFailure>),
     #[error("litellm_metadata must be a mapping to read user_api_key_auth")]
@@ -34,5 +36,5 @@ pub enum ResponsesMcpDispatchError<CreateFailure, FollowFailure> {
     CreateCall(PublicDecline),
 }
 
-pub type DispatchError<CreateFailure, FollowFailure> =
-    ResponsesMcpDispatchError<CreateFailure, FollowFailure>;
+pub type DispatchError<CreateFailure, FollowFailure, RefetchFailure> =
+    ResponsesMcpDispatchError<CreateFailure, FollowFailure, RefetchFailure>;
