@@ -28,7 +28,7 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel};
 use betterlite_openai::response_input::{ResponsesInput, ResponsesTool};
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -69,7 +69,7 @@ impl ModelResolver for SessionGateway {
         &self,
         request: &ResolutionRequest<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
-        resolve(request, &self.state.context())
+        self.state.resolve(request)
     }
 }
 

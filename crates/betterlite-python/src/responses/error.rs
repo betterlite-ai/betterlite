@@ -1,11 +1,16 @@
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_core::api::response_synthetic_events::error::SyntheticEventsError;
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
+use betterlite_sdk::mcp_loop::error::McpLoopSetupError;
 use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError, PyValueError};
+
+use crate::completion::error::SessionError as CompletionSessionError;
+use crate::vector_search::error::SessionError as SearchSessionError;
 
 use super::convert::{ConvertError, ErrorPayload};
 
@@ -19,8 +24,14 @@ pub(crate) enum SessionError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("the responses session could not be built: {message}")]
-    Setup { message: String },
+    #[error(transparent)]
+    Completion(#[from] CompletionSessionError),
+    #[error(transparent)]
+    Mcp(#[from] McpLoopSetupError),
+    #[error(transparent)]
+    Search(#[from] SearchSessionError),
+    #[error(transparent)]
+    Redaction(#[from] RedactionError),
 }
 
 impl From<SessionError> for PyErr {
@@ -28,7 +39,10 @@ impl From<SessionError> for PyErr {
     fn from(error: SessionError) -> Self {
         match &error {
             SessionError::Json { .. } => PyValueError::new_err(error.to_string()),
-            SessionError::Setup { .. } => PyRuntimeError::new_err(error.to_string()),
+            SessionError::Completion(_)
+            | SessionError::Mcp(_)
+            | SessionError::Search(_)
+            | SessionError::Redaction(_) => PyRuntimeError::new_err(error.to_string()),
         }
     }
 }
@@ -46,8 +60,11 @@ pub(crate) enum Failure {
     Rewrite(#[from] ResponseRewriteError),
     #[error(transparent)]
     Redaction(#[from] RedactionError),
-    #[error("the responses stream could not be built: {message}")]
-    Synthetic { message: String },
+    #[error("the responses stream could not be built: {source}")]
+    Synthetic {
+        #[from]
+        source: SyntheticEventsError,
+    },
     #[error("the responses answer is not valid JSON: {source}")]
     Encode {
         #[source]
@@ -80,8 +97,8 @@ impl Failure {
             Failure::Redaction(error) => {
                 ErrorPayload::from_message("APIError", error.to_string(), 500, "", "")
             }
-            Failure::Synthetic { message } => {
-                ErrorPayload::from_message("APIError", message.clone(), 500, "", "")
+            Failure::Synthetic { source } => {
+                ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
             }
             Failure::Encode { source } => {
                 ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")

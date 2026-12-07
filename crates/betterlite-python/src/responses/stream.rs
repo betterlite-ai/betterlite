@@ -7,6 +7,7 @@ use betterlite_core::api::responses_create_http::service::{
     CreateLive, CreateSynthetic, StreamSetup,
 };
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, PrefetchedSource};
+use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
@@ -16,8 +17,6 @@ use tokio::sync::Mutex;
 use self::events::StreamState;
 use super::convert::{ErrorPayload, affinity};
 use super::error::{Failure, stream_error};
-
-const CHUNK_SIZE: i64 = 5;
 
 // One Responses stream, handed out as the event JSON Python iterates.
 #[pyclass(module = "betterlite._native")]
@@ -39,10 +38,7 @@ pub(crate) fn synthetic_stream(
         setup,
         mut response,
     } = *synthetic;
-    let events =
-        build_unstamped_events(&mut response, CHUNK_SIZE).map_err(|error| Failure::Synthetic {
-            message: error.to_string(),
-        })?;
+    let events = build_unstamped_events(&mut response, CHUNK_SIZE)?;
     let mut items = Vec::with_capacity(events.len());
     for event in events {
         items.push(Ok(

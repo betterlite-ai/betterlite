@@ -26,9 +26,9 @@ use betterlite_core::shadow_requests::surfaces::environment::{
     NoBridge, NoParameters, empty_cache,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_models::resolution::{ResolutionError, ResolutionRequest};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
@@ -167,8 +167,16 @@ impl PayloadSource for ChatChunks {
 pub(crate) enum BridgeCompletionError {
     #[error("the bridged chat request has no model")]
     MissingModel,
-    #[error("the bridged chat model could not be resolved: {message}")]
-    Resolve { message: String },
+    #[error("the bridged chat model could not be resolved: {source}")]
+    Resolution {
+        #[from]
+        source: ResolutionError,
+    },
+    #[error("the bridged chat deployment could not be built: {source}")]
+    Deployment {
+        #[from]
+        source: DeploymentError,
+    },
     #[error("the bridged chat request is not valid JSON: {source}")]
     Encode {
         #[source]
@@ -229,17 +237,11 @@ impl Bridge<'_> {
         let Some(model) = model else {
             return Err(BridgeCompletionError::MissingModel);
         };
-        let resolved = resolve(
-            &ResolutionRequest {
-                model,
-                custom_llm_provider: provider,
-                api_base: self.api_base,
-                api_key: self.api_key,
-            },
-            &self.state.context(),
-        )
-        .map_err(|error| BridgeCompletionError::Resolve {
-            message: error.to_string(),
+        let resolved = self.state.resolve(&ResolutionRequest {
+            model,
+            custom_llm_provider: provider,
+            api_base: self.api_base,
+            api_key: self.api_key,
         })?;
         let deployment = ModelDeployment {
             model_name: model.to_owned(),
@@ -261,15 +263,12 @@ impl Bridge<'_> {
                 access_groups: Vec::new(),
             },
         };
-        ChatDeployment::resolve_with(
+        Ok(ChatDeployment::resolve_with(
             &deployment,
             &self.state.defaults,
             provider,
             &self.state.context(),
-        )
-        .map_err(|error| BridgeCompletionError::Resolve {
-            message: error.to_string(),
-        })
+        )?)
     }
 }
 

@@ -21,11 +21,15 @@ fn request_plain_call_binds_the_named_parameters() {
 #[test]
 fn request_trusted_flags_land_in_the_kwargs() {
     let call = CallPayload::read(
-        r#"{"request":{"input":"hello","model":"gpt-4o"},"trusted":{"_skip_mcp_handler":true,"use_chat_completions_api":"yes"}}"#,
+        r#"{"request":{"input":"hello","model":"gpt-4o"},"trusted":{"_skip_mcp_handler":true,"_require_encrypted_task_support":true,"use_chat_completions_api":"yes"}}"#,
     )
     .unwrap();
     assert_eq!(
         call.kwargs.get("_skip_mcp_handler"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        call.kwargs.get("_require_encrypted_task_support"),
         Some(&JsonValue::Bool(true))
     );
     assert_eq!(

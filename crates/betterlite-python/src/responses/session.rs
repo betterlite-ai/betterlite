@@ -14,10 +14,13 @@ use betterlite_logging::logging_state::types::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{
+    ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
+};
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::OpenAiDefaults;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -82,15 +85,15 @@ impl SessionState {
                 key.expose_secret().to_owned(),
             );
         }
-        let client = outbound_client(&environment).map_err(setup)?;
+        let client = outbound_client(&environment)?;
         let catalog = BundledCatalog::default().get();
         let completion = CompletionCatalog::new(&catalog);
         let capabilities = CatalogCapabilities {
             chat_models: completion.chat_models,
             text_models: completion.text_models,
         };
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(setup)?;
-        let executor_redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(setup)?;
+        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
+        let executor_redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let api_key = secret_text(wire.api_key.as_ref());
         let api_base = wire.api_base.filter(|base| !base.is_empty());
         let globals = GlobalCredentials {
@@ -100,9 +103,8 @@ impl SessionState {
             inception_key: None,
             lemonade_key: None,
         };
-        let transports = mcp_transports(&environment).map_err(setup)?;
-        let mcp = ResponsesMcpPorts::new(wire.mcp_servers, &transports, || Utc::now().timestamp())
-            .map_err(setup)?;
+        let transports = mcp_transports(&environment)?;
+        let mcp = ResponsesMcpPorts::new(wire.mcp_servers, &transports, || Utc::now().timestamp())?;
         let search_text = serde_json::to_string(&SearchSession {
             environment: &environment,
             api_key: api_key.as_ref(),
@@ -115,8 +117,7 @@ impl SessionState {
                 &search_text,
                 Arc::new(SystemClock::new()),
                 Arc::new(SystemIds),
-            )
-            .map_err(setup)?,
+            )?,
         };
         let executor = ChatExecutor {
             client: client.clone(),
@@ -163,6 +164,27 @@ impl SessionState {
         }
     }
 
+    // LiteLLM's OpenAI branch reads litellm.api_key and litellm.api_base after the call's own values.
+    #[cfg_attr(test, mutants::skip)]
+    pub(crate) fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> Result<ResolvedModel, ResolutionError> {
+        let mut resolved = resolve(request, &self.context())?;
+        if matches!(
+            resolved.provider,
+            ProviderIdentity::Known(ProviderId::Openai)
+        ) {
+            if request.api_key.is_none() && resolved.api_key.is_none() {
+                resolved.api_key.clone_from(&self.globals.api_key);
+            }
+            if request.api_base.is_none() && resolved.api_base.is_none() {
+                resolved.api_base.clone_from(&self.globals.api_base);
+            }
+        }
+        Ok(resolved)
+    }
+
     // The Pre Call logging a Python session starts from where the SDK's decorator would have built it.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn logging(
@@ -200,16 +222,6 @@ impl SessionState {
             || Uuid::new_v4().to_string(),
             || Duration::ZERO,
         )
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn setup<E>(error: E) -> SessionError
-where
-    E: std::fmt::Display,
-{
-    SessionError::Setup {
-        message: error.to_string(),
     }
 }
 
