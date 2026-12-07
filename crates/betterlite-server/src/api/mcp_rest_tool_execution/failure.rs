@@ -18,7 +18,6 @@ use crate::pre_call::failure::PreCallFailure;
 use super::relay::relay_auth_exception;
 
 mod details;
-pub mod serialization;
 
 use self::details::{detail_message, header_map};
 
@@ -291,5 +290,12 @@ impl ToolCallFailure {
             Self::Internal { message, .. } => details::internal_reply(message),
             Self::Serialization(error) => details::internal_reply(&error.to_string()),
         }
+    }
+}
+
+// The serde error is behind an Arc because a test fake returns a stored failure, and serde_json::Error is not Clone
+impl From<serde_json::Error> for ToolCallFailure {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialization(Arc::new(error))
     }
 }
