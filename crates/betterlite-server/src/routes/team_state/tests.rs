@@ -182,19 +182,19 @@ async fn available_teams_answers_bad_request_without_a_database() {
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
 }
 
-// a wrong-typed setting is a plain Exception, so the route answers the generic 500 once the database is there
+// a wrong-typed setting is a plain Exception, so the route answers the generic 500 once the database is configured
 #[tokio::test]
 async fn available_teams_with_a_malformed_setting_answers_internal_error() {
-    let (fixture, pool) = database().await;
-    let state = state_for(&config_with_database(fixture.options.url.expose_secret()));
-    let state_routes = TeamStateRoutes {
-        live: Arc::new(LiveDeps::resolve(&state)),
-        metadata: Arc::new(TeamMetadataSchemaRegistry::default()),
-        available_teams: AvailableTeams::Invalid(
+    let state = state_for(&config_with_database(
+        "postgresql://user:pass@127.0.0.1:1/betterlite",
+    ));
+    let state_routes = team_state_routes(
+        &state,
+        AvailableTeams::Invalid(
             "litellm_settings.default_internal_user_params.available_teams: the value must be a list of strings"
                 .to_owned(),
         ),
-    };
+    );
     let response = handlers::available_teams(State(state_routes), None)
         .await
         .unwrap_err()
@@ -205,8 +205,6 @@ async fn available_teams_with_a_malformed_setting_answers_internal_error() {
         &*body,
         br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
     );
-    pool.close();
-    fixture.close_async().await.expect("fixture close");
 }
 
 // every read reports the missing database instead of inventing an empty answer
