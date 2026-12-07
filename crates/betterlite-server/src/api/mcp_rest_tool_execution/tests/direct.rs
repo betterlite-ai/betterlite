@@ -154,7 +154,13 @@ async fn direct_call_logs_the_stamped_data_and_its_windows() {
         log_data.get("mcp_auth_header"),
         Some(&Json::Text("client-token".to_owned()))
     );
-    assert!(log_data.contains_key("raw_headers"));
+    let Some(Json::Object(raw)) = log_data.get("raw_headers") else {
+        panic!("the raw headers are logged as an object");
+    };
+    assert_eq!(
+        raw.get("authorization"),
+        Some(&Json::Text("Bearer caller".to_owned()))
+    );
     assert!(log_data.contains_key("mcp_server_auth_headers"));
     drop(call_data);
 

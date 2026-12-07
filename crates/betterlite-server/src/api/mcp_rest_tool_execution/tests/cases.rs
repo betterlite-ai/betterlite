@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -11,6 +12,7 @@ use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio::sync::RwLock;
+use tracing::subscriber::set_default;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
 use crate::api::mcp_rest_tools::reply::ToolListReply;
@@ -491,6 +493,40 @@ fn log_failed_maps_to_the_logging_error() {
     let failure = ToolCallFailure::from_log(LogError::Failed("sink down".to_owned()));
     assert_eq!(failure.call_failure().error_type, "MCPLoggingError");
     assert_eq!(failure.call_failure().message, "sink down");
+}
+
+#[test]
+fn failure_logging_uses_info_and_error_levels() {
+    let log = tempfile::NamedTempFile::new().expect("the log file opens");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().expect("the log file reopens")))
+        .finish();
+    let guard = set_default(subscriber);
+    ToolCallFailure::missing_user_env_vars(MCPMissingUserEnvVarsError {
+        server_id: "s1".to_owned(),
+        server_name: None,
+        missing: vec!["TOKEN".to_owned()],
+        setup_url: "http://proxy/setup".to_owned(),
+    })
+    .log();
+    ToolCallFailure::Http {
+        status: 400,
+        detail: JsonValue::String("bad key".to_owned()),
+        headers: BTreeMap::new(),
+    }
+    .log();
+    drop(guard);
+    let output = read_to_string(log.path()).expect("the log file reads");
+    assert!(
+        output.contains("INFO ") && output.contains("MCPMissingUserEnvVarsError in MCP tool call"),
+        "{output}"
+    );
+    assert!(
+        output.contains("ERROR ") && output.contains("HTTPException in MCP tool call: bad key"),
+        "{output}"
+    );
 }
 
 #[test]
