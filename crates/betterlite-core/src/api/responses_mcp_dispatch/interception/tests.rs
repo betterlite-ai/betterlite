@@ -23,6 +23,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 
+use super::input::DispatchLogging;
 use super::{DispatchInterception, NoFileSearch};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
@@ -121,15 +122,24 @@ impl GatewayCreate for FakeCreate {
 struct FakeExecutor {
     events: Events,
     results: Vec<McpToolResult>,
+    contexts: Arc<Mutex<Vec<DispatchLogging>>>,
 }
 
 #[async_trait]
 impl ToolExecutor for FakeExecutor {
     async fn execute_tools(
         &self,
-        _input: &ResponsesMcpExecuteInput<'_>,
+        input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError> {
         record(&self.events, "execute");
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(DispatchLogging {
+                proxy_logging: input.context.proxy_logging,
+                key_header_name: input.context.key_header_name.clone(),
+                upstream_header_names: input.context.upstream_header_names.clone(),
+            });
         Ok(self.results.clone())
     }
 }
@@ -286,6 +296,8 @@ struct Ports {
     executor_results: Vec<McpToolResult>,
     provider: Option<InitialAnswer>,
     search_answers: Option<(Vec<ResponsesApiResponse>, Vec<VectorStoreSearchResult>)>,
+    logging: DispatchLogging,
+    contexts: Arc<Mutex<Vec<DispatchLogging>>>,
 }
 
 impl Ports {
@@ -297,6 +309,8 @@ impl Ports {
             executor_results: Vec::new(),
             provider: None,
             search_answers: None,
+            logging: DispatchLogging::default(),
+            contexts: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -319,6 +333,7 @@ fn build(ports: Ports) -> GatewayInterception {
     let executor: Arc<dyn ToolExecutor> = Arc::new(FakeExecutor {
         events: Arc::clone(&events),
         results: ports.executor_results,
+        contexts: Arc::clone(&ports.contexts),
     });
     let search = ports
         .search_answers
@@ -340,6 +355,9 @@ fn build(ports: Ports) -> GatewayInterception {
         settings: DispatchSettings {
             client_side_auth_header_name: String::from("x-mcp-auth"),
         },
+        proxy_logging: ports.logging.proxy_logging,
+        key_header_name: ports.logging.key_header_name,
+        upstream_header_names: ports.logging.upstream_header_names,
         timeout: Duration::from_secs(5),
     }
 }
@@ -499,7 +517,17 @@ async fn gateway_round_in_order() {
         stamped(response("resp_initial", FUNCTION_CALL)),
         stamped(response("resp_final", &message_output("sunny"))),
     ];
-    let interception = build(gateway_ports(&events, answers, vec![tool_result()]));
+    let contexts = Arc::new(Mutex::new(Vec::new()));
+    let ports = Ports {
+        logging: DispatchLogging {
+            proxy_logging: true,
+            key_header_name: Some(String::from("x-litellm-key")),
+            upstream_header_names: vec![String::from("x-upstream")],
+        },
+        contexts: Arc::clone(&contexts),
+        ..gateway_ports(&events, answers, vec![tool_result()])
+    };
+    let interception = build(ports);
     let call = gateway_call(None);
     let args = call.args();
     let Interception::Handled(created) = interception.mcp(&args, ()).await.unwrap() else {
@@ -510,6 +538,15 @@ async fn gateway_round_in_order() {
     };
     assert_eq!(answer.response.id, "resp_final");
     assert_eq!(answer.response.output.len(), 3);
+    let recorded = take(&mut *contexts.lock().unwrap_or_else(PoisonError::into_inner));
+    assert_eq!(
+        recorded,
+        vec![DispatchLogging {
+            proxy_logging: true,
+            key_header_name: Some(String::from("x-litellm-key")),
+            upstream_header_names: vec![String::from("x-upstream")],
+        }]
+    );
     assert_eq!(
         seen(&events),
         vec!["list", "create", "execute", "create", "list"]

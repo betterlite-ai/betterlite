@@ -138,11 +138,20 @@ fn metadata_lookup(kwargs: &ParameterMap) -> Result<MetadataAuth, InterceptionEr
     }
 }
 
-// the auth and search facts the tool round logs, with the tags and guardrails its callers resolved
+// the deployment's MCP call-logging facts B950's CallContext reads: header redaction and the proxy hooks
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct DispatchLogging {
+    pub proxy_logging: bool,
+    pub key_header_name: Option<String>,
+    pub upstream_header_names: Vec<String>,
+}
+
+// the auth and search facts the tool round logs, with the tags, guardrails and logging facts its callers resolved
 pub(super) fn execution(
     kwargs: &ParameterMap,
     tags: Vec<String>,
     guardrail_context: BTreeMap<String, Json>,
+    logging: DispatchLogging,
 ) -> Result<DispatchExecution, InterceptionError> {
     let principal = match execution_auth(kwargs)? {
         Some(found) => transcode(&found).map_err(|error| InterceptionError {
@@ -159,9 +168,9 @@ pub(super) fn execution(
         search,
         tags,
         guardrail_context,
-        proxy_logging: false,
-        key_header_name: None,
-        upstream_header_names: Vec::new(),
+        proxy_logging: logging.proxy_logging,
+        key_header_name: logging.key_header_name,
+        upstream_header_names: logging.upstream_header_names,
     })
 }
 

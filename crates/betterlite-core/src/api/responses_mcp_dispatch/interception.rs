@@ -63,6 +63,9 @@ pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions
     pub clock: ClockSource,
     pub limits: ApiLimits,
     pub settings: DispatchSettings,
+    pub proxy_logging: bool,
+    pub key_header_name: Option<String>,
+    pub upstream_header_names: Vec<String>,
     pub timeout: Duration,
 }
 

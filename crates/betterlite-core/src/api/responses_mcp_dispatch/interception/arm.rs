@@ -70,6 +70,15 @@ where
         }
     }
 
+    // the deployment's MCP logging facts, which B950's CallContext reads for header redaction and the proxy hooks
+    fn logging(&self) -> input::DispatchLogging {
+        input::DispatchLogging {
+            proxy_logging: self.proxy_logging,
+            key_header_name: self.key_header_name.clone(),
+            upstream_header_names: self.upstream_header_names.clone(),
+        }
+    }
+
     // aresponses_api_with_mcp's front half: the served names, the split and the gateway listing (L203-L235)
     pub(super) async fn prepare(
         &self,
@@ -100,7 +109,7 @@ where
                 message: error.to_string(),
             })?;
         let tags = input::tag_texts(&discovered.context.request_tags);
-        let execution = input::execution(args.kwargs, tags, guardrails)?;
+        let execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
         Ok(ResponsesMcpDispatchInput {
             request: input::dispatch_request(args),
             call: input::call_params(args),
@@ -124,7 +133,7 @@ where
         let configs = input::tool_configs(call.tools);
         let served = self.served_names(&configs).await;
         let context = input::context(call.kwargs, &configs, &self.discovery.settings, call.model)?;
-        let execution = input::execution(call.kwargs, Vec::new(), BTreeMap::new())?;
+        let execution = input::execution(call.kwargs, Vec::new(), BTreeMap::new(), self.logging())?;
         Ok(ResponsesMcpDispatchInput {
             request: input::dispatch_request(call),
             call: input::call_params(call),
