@@ -134,7 +134,7 @@ def accuracy() -> AccuracyOutput:
 
 def report() -> ReportOutput:
     with redirect_stdout(io.StringIO()):
-        outcome: object = run_eval()
+        outcome: tuple[int, int, list[JsonValue]] = run_eval()
     passed, total, failures = REPORT_READER.validate_python(outcome)
     return ReportOutput(
         passed=passed,
