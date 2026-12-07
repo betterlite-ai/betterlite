@@ -242,26 +242,6 @@ def test_backoff_schedule() -> None:
     assert backoff_seconds(5) == WAIT_LIMIT
 
 
-def test_exponential_backoff_waits() -> None:
-    error = RuntimeError(ERROR_TEXT)
-    fake = FailingCall(ATTEMPTS * FAILURES, error)
-    clock = RecordingSleep()
-    previous = retries.sleep
-    retries.sleep = clock
-    try:
-        with pytest.raises(RuntimeError):
-            responses_with_retries(
-                original_function=fake,
-                num_retries=ATTEMPTS,
-                retry_strategy="exponential_backoff_retry",
-                model=MODEL,
-                input=INPUT,
-            )
-    finally:
-        retries.sleep = previous
-    assert clock.waits == [WAIT_FIRST, WAIT_SECOND]
-
-
 async def async_failing_retry(fake: AsyncFailingCall) -> None:
     with pytest.raises(RuntimeError):
         await aresponses_with_retries(
@@ -273,14 +253,28 @@ async def async_failing_retry(fake: AsyncFailingCall) -> None:
         )
 
 
-def test_async_backoff_waits() -> None:
+def test_backoff_waits() -> None:
     error = RuntimeError(ERROR_TEXT)
-    fake = AsyncFailingCall(ATTEMPTS * FAILURES, error)
-    clock = AsyncRecordingSleep()
-    previous = retries.asleep
-    retries.asleep = clock
+    clock = RecordingSleep()
+    previous = retries.sleep
+    retries.sleep = clock
     try:
-        asyncio.run(async_failing_retry(fake))
+        with pytest.raises(RuntimeError):
+            responses_with_retries(
+                original_function=FailingCall(ATTEMPTS * FAILURES, error),
+                num_retries=ATTEMPTS,
+                retry_strategy="exponential_backoff_retry",
+                model=MODEL,
+                input=INPUT,
+            )
     finally:
-        retries.asleep = previous
+        retries.sleep = previous
+    async_clock = AsyncRecordingSleep()
+    previous_asleep = retries.asleep
+    retries.asleep = async_clock
+    try:
+        asyncio.run(async_failing_retry(AsyncFailingCall(ATTEMPTS * FAILURES, error)))
+    finally:
+        retries.asleep = previous_asleep
     assert clock.waits == [WAIT_FIRST, WAIT_SECOND]
+    assert async_clock.waits == [WAIT_FIRST, WAIT_SECOND]
