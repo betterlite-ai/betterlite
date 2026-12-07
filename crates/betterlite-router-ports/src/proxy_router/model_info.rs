@@ -24,6 +24,8 @@ use futures_util::FutureExt as _;
 use super::parameters::OpenAiParameters;
 use super::router::ProxyRouter;
 
+mod tests;
+
 // litellm.get_model_info for the deployments being built, over the bundled cost map a request would read.
 pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) cost_map: &'call ModelCostMap,

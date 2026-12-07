@@ -2,9 +2,13 @@ use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_model_info::metadata::ModelMetadataSource as _;
+use futures_util::FutureExt as _;
 
 use super::{load_config, router_from_config};
+use crate::proxy_router::model_info::RouterModelMetadata;
 
 // A config entry whose backend model the cost map does not know, registered under its own deployment id.
 const REGISTERED_CONFIG: &str = "
@@ -89,6 +93,26 @@ fn registered_deployment_answers() {
     let names = parameter_names(&info);
     assert!(names.contains(&"reasoning_effort"));
     assert!(!names.contains(&"user"));
+}
+
+#[test]
+fn the_metadata_source_answers_the_router_model_info() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let source = RouterModelMetadata { router: &router };
+    let mut keys = ModelCostKeys::default();
+    let answer = source
+        .get_model_info("gpt-4o-mini", &mut keys)
+        .now_or_never()
+        .expect("the source reads without waiting")
+        .expect("the source is infallible")
+        .expect("the bundled model is mapped");
+    assert_eq!(
+        answer,
+        router
+            .model_info("gpt-4o-mini", None)
+            .expect("the router answers the same record")
+    );
 }
 
 #[test]
