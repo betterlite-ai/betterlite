@@ -109,7 +109,11 @@ where
         declared_cooldown: Option<RawNumber>,
     ) -> Result<Safeguards, ConfigError> {
         let timeout_path = format!("{}.timeout_ms", self.prefix);
-        let timeout_ms = self.timeout(declared_timeout, &timeout_path)?;
+        let parsed = declared_number(declared_timeout, &timeout_path, self.lookup, parse_timeout)?;
+        let timeout_ms = parsed.unwrap_or(DEFAULT_TIMEOUT_MS);
+        if timeout_ms < 1 {
+            return Err(invalid(&timeout_path));
+        }
         let instructions_path = format!("{}.instructions", self.prefix);
         let instructions: Option<String> =
             choice(declared_instructions, &instructions_path, self.lookup)?;
@@ -155,16 +159,6 @@ where
             return Err(invalid(path));
         }
         Ok(api_key)
-    }
-
-    // JevClassifierConfig.timeout_ms is ge=1
-    fn timeout(&self, declared: Option<RawNumber>, path: &str) -> Result<i64, ConfigError> {
-        let timeout_ms = declared_number(declared, path, self.lookup, parse_timeout)?
-            .unwrap_or(DEFAULT_TIMEOUT_MS);
-        if timeout_ms < 1 {
-            return Err(invalid(path));
-        }
-        Ok(timeout_ms)
     }
 
     // circuit_breaker_cooldown_seconds is gt=0 and finite
