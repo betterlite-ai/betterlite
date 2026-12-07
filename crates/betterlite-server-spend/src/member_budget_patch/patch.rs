@@ -68,19 +68,6 @@ impl MemberBudgetField {
     ];
 
     #[must_use]
-    pub const fn request_name(self) -> &'static str {
-        match self {
-            Self::MaxBudgetInTeam => "max_budget_in_team",
-            Self::TpmLimit => "tpm_limit",
-            Self::RpmLimit => "rpm_limit",
-            Self::BudgetDuration => "budget_duration",
-            Self::AllowedModels => "allowed_models",
-            Self::TempBudgetIncrease => "temp_budget_increase",
-            Self::TempBudgetExpiry => "temp_budget_expiry",
-        }
-    }
-
-    #[must_use]
     pub const fn column(self) -> &'static str {
         match self {
             Self::MaxBudgetInTeam => "max_budget",

@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
@@ -20,13 +21,15 @@ use crate::member_budget_patch::entity::{
 };
 use crate::member_budget_patch::ports::BudgetTable;
 use crate::member_budget_patch::postgres::{PostgresBudgetTx, RepositoryBudgetTable};
-use crate::member_budget_patch::upsert::upsert_budget_and_membership;
+use crate::member_budget_patch::upsert::{MembershipTarget, upsert_budget_and_membership};
 
 const SEED_DEFAULT: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", \"max_budget\", \"soft_budget\", \"model_max_budget\", \"budget_duration\", \"budget_reset_at\", \"allowed_models\", \"created_by\", \"updated_by\") VALUES ('team-default', 10.0, 2.0, '{\"gpt-4o\": 3}'::jsonb, '1d', '2030-06-01T00:00:00', ARRAY['gpt-4o'], 'seed', 'seed')";
 const SEED_MEMBERSHIP: &str = "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") VALUES ('member', 'team', 'team-default')";
 const READ_LINKED: &str = "SELECT b.\"max_budget\", b.\"soft_budget\", b.\"budget_duration\", to_char(b.\"budget_reset_at\", 'YYYY-MM-DD\"T\"HH24:MI:SS'), b.\"allowed_models\", b.\"created_by\", b.\"updated_by\", jsonb_typeof(b.\"model_max_budget\")::text, m.\"budget_id\" FROM \"LiteLLM_TeamMembership\" AS m JOIN \"LiteLLM_BudgetTable\" AS b ON b.\"budget_id\" = m.\"budget_id\" WHERE m.\"user_id\" = 'member' AND m.\"team_id\" = 'team'";
 const SEED_OLD_BUDGET: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", \"max_budget\", \"created_by\", \"updated_by\") VALUES ('old-budget', 10.0, 'seed', 'seed')";
 const SEED_OLD_MEMBERSHIP: &str = "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") VALUES ('member', 'team', 'old-budget')";
+const REPOINT_MEMBERSHIP: &str = "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = 'old-budget' WHERE \"user_id\" = 'member' AND \"team_id\" = 'team'";
+const LINKED_BUDGET: &str = "SELECT \"budget_id\" FROM \"LiteLLM_TeamMembership\" WHERE \"user_id\" = 'member' AND \"team_id\" = 'team'";
 const FAIL_CONNECT: &str = "CREATE FUNCTION fail_member_connect() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'connect blocked'; END $$";
 const FAIL_CONNECT_TRIGGER: &str = "CREATE TRIGGER fail_member_connect BEFORE INSERT OR UPDATE ON \"LiteLLM_TeamMembership\" FOR EACH ROW EXECUTE FUNCTION fail_member_connect()";
 
@@ -184,12 +187,87 @@ async fn assert_entity_create_stores_jsonified_model(database: &Database) {
     assert_eq!(json(&stored_text), json(r#"{"gpt-4o":2}"#));
 }
 
+// The B725 repository table behind member creation, reading and updating an independently seeded row.
+async fn assert_repository_find_and_update(database: &Database) {
+    let availability = Availability::default();
+    let prisma = PrismaClient {
+        writer: database.store.as_ref(),
+        reader: database.store.as_ref(),
+        availability: &availability,
+    };
+    let table = RepositoryBudgetTable::new(prisma);
+    let found = table.find_unique("team-default").await.unwrap().unwrap();
+    assert_eq!(found.max_budget, Some(Decimal::from(10_i32)));
+    assert!(table.find_unique("missing-budget").await.unwrap().is_none());
+    table
+        .update("team-default", values(r#"{"max_budget":8.0}"#))
+        .await
+        .unwrap();
+    let updated = table.find_unique("team-default").await.unwrap().unwrap();
+    assert_eq!(updated.max_budget, Some(Decimal::from(8_i32)));
+}
+
+async fn run_patch(client: &mut tokio_postgres::Client, target: &MembershipTarget<'_>, body: &str) {
+    let reset_clock = TestClock::new();
+    let transaction = client.transaction().await.unwrap();
+    let tx = PostgresBudgetTx::new(&transaction);
+    upsert_budget_and_membership(
+        &tx,
+        target,
+        "member-user",
+        &patch(body),
+        &reset_clock.clock(),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+}
+
+async fn linked_budget(client: &tokio_postgres::Client) -> Option<String> {
+    client.query_one(LINKED_BUDGET, &[]).await.unwrap().get(0)
+}
+
+// A private member row is updated in place, then disconnected once its last limit is cleared.
+async fn assert_private_update_and_disconnect(database: &Database) {
+    database.execute(SEED_OLD_BUDGET).await;
+    database.execute(REPOINT_MEMBERSHIP).await;
+    let shared = BTreeSet::new();
+    let target = member_target(Some("old-budget"), None, &shared);
+    let mut client = database.store.session().await.unwrap();
+    run_patch(&mut client, &target, r#"{"tpm_limit":null}"#).await;
+    let row = client
+        .query_one(
+            "SELECT \"max_budget\", \"updated_by\" FROM \"LiteLLM_BudgetTable\" WHERE \"budget_id\" = 'old-budget'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let max_budget: f64 = row.get(0);
+    let updated_by: String = row.get(1);
+    assert_eq!(max_budget, 10.0);
+    assert_eq!(updated_by, "member-user");
+    assert_eq!(linked_budget(&client).await.as_deref(), Some("old-budget"));
+    run_patch(&mut client, &target, r#"{"max_budget":null}"#).await;
+    assert_eq!(linked_budget(&client).await, None);
+    let kept: i64 = client
+        .query_one(
+            "SELECT count(*) FROM \"LiteLLM_BudgetTable\" WHERE \"budget_id\" = 'old-budget'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 1);
+}
+
 pub(crate) async fn pinned_rows() {
     let database = Database::provision(2).await;
     seed_default_rows(&database).await;
     clone_member_budget(&database).await;
     assert_cloned_row(&database).await;
     assert_entity_create_stores_jsonified_model(&database).await;
+    assert_repository_find_and_update(&database).await;
+    assert_private_update_and_disconnect(&database).await;
     database.close().await;
 }
 

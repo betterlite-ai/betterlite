@@ -527,7 +527,22 @@ async fn entity_update_old_before_relink() {
         update.get("updated_by"),
         Some(&JsonData::String(String::from("admin-user")))
     );
+    assert!(!update.contains_key("budget_duration"));
+    assert!(!update.contains_key("budget_reset_at"));
     assert!(outcome.events.is_empty());
+}
+
+#[tokio::test]
+async fn entity_keeps_only_budget_fields() {
+    let model = EntityBudgetData::from_model(values(
+        r#"{"max_budget":5.0,"soft_budget":null,"unknown":1}"#,
+    ));
+    assert!(!model.fields.contains_key("unknown"));
+    assert!(!model.fields.contains_key("soft_budget"));
+    assert_eq!(model.fields.get("max_budget"), Some(&json("5.0")));
+    let mapping = EntityBudgetData::from_mapping(values(r#"{"max_budget":null,"unknown":1}"#));
+    assert!(!mapping.fields.contains_key("unknown"));
+    assert_eq!(mapping.fields.get("max_budget"), Some(&JsonData::Null));
 }
 
 #[tokio::test]
@@ -638,6 +653,24 @@ async fn temporary_only_inherits() {
     assert!(!fake.created()[0].contains_key("max_budget"));
     assert_eq!(fake.budget("team-default"), Some(default));
     assert_eq!(fake.membership(), Some(String::from("created-budget")));
+}
+
+#[tokio::test]
+async fn patch_copies_source_allowances() {
+    let fake = FakeBudget::new();
+    fake.seed_budget(record(
+        r#"{"budget_id":"team-default","max_budget":10.0,"budget_duration":"1d","allowed_models":["gpt-4o"]}"#,
+    ));
+    let reset_clock = TestClock::new();
+    let shared = BTreeSet::new();
+    let target = member_target(Some("team-default"), Some("team-default"), &shared);
+    let data = patch(r#"{"tpm_limit":7}"#);
+    upsert_budget_and_membership(&fake, &target, "member-user", &data, &reset_clock.clock())
+        .await
+        .unwrap();
+    let created = &fake.created()[0];
+    assert_eq!(created.get("budget_duration"), Some(&json("\"1d\"")));
+    assert_eq!(created.get("allowed_models"), Some(&json(r#"["gpt-4o"]"#)));
 }
 
 #[tokio::test]
