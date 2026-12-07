@@ -12,6 +12,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::HiddenParams;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::vector_store_records::records::vector::{
     VectorStoreSearchResponse, VectorStoreSearchResult,
@@ -22,7 +23,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 
-use super::DispatchInterception;
+use super::{DispatchInterception, NoFileSearch};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::interception::{
@@ -31,6 +32,7 @@ use crate::api::responses_create::interception::{
 use crate::api::responses_file_search_loop::ports::{
     FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
 };
+use crate::api::responses_file_search_loop::records::SearchAuthorization;
 use crate::api::responses_mcp_discovery::records::DiscoverySettings;
 use crate::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
 use crate::api::responses_mcp_discovery::{
@@ -54,6 +56,7 @@ use crate::api::responses_mcp_stream_round::provider::{
 use crate::api::responses_provider_selection::ParameterMap;
 use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
 use crate::api::responses_stream_driver::source::{PayloadSource, PrefetchedSource};
+use crate::api::responses_tool_namespaces::values::Fields;
 
 const GATEWAY_TOOL: &str = r#"{"type":"mcp","server_url":"litellm_proxy/mcp/weather","server_label":"weather","require_approval":"never"}"#;
 const FILE_SEARCH_TOOL: &str = r#"{"type":"file_search","vector_store_ids":["vs_1"]}"#;
@@ -691,6 +694,34 @@ async fn file_search_without_ports() {
     };
     assert_eq!(failure.message, FILE_SEARCH_ENTRY);
     assert!(seen(&events).is_empty());
+}
+
+#[tokio::test]
+async fn no_file_search_refuses() {
+    let pair = NoFileSearch;
+    let input = Json::Null;
+    let kwargs: Fields = Fields::new();
+    let request = FollowUpRequest {
+        input: &input,
+        model: "gpt-5",
+        tools: None,
+        kwargs: &kwargs,
+        internal: false,
+    };
+    let Err(follow_failure) = pair.call(request).await else {
+        panic!("a pair without an emulated loop must refuse the follow-up");
+    };
+    assert_eq!(follow_failure.message, FILE_SEARCH_ENTRY);
+    let authorization = SearchAuthorization::default();
+    let search = SearchRequest {
+        vector_store_id: "vs_1",
+        query: "pricing",
+        authorization: &authorization,
+    };
+    let Err(search_failure) = pair.asearch(search).await else {
+        panic!("a pair without an emulated loop must refuse the search");
+    };
+    assert_eq!(search_failure.message, FILE_SEARCH_ENTRY);
 }
 
 #[tokio::test]
