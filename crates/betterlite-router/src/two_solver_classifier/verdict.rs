@@ -75,15 +75,15 @@ pub struct Verdict {
 
 impl Verdict {
     pub fn validate(mut self) -> Result<Self, TwoSolverError> {
-        self.crux = required_text(self.crux, None)?;
+        self.crux = required_text(&self.crux, None)?;
         let efficient = self.forecasts.efficient;
         self.forecasts.efficient = SolverForecast {
-            likely_failure: required_text(efficient.likely_failure, Some("efficient"))?,
+            likely_failure: required_text(&efficient.likely_failure, Some("efficient"))?,
             p_solve: probability(efficient.p_solve, "efficient")?,
         };
         let capable = self.forecasts.capable;
         self.forecasts.capable = SolverForecast {
-            likely_failure: required_text(capable.likely_failure, Some("capable"))?,
+            likely_failure: required_text(&capable.likely_failure, Some("capable"))?,
             p_solve: probability(capable.p_solve, "capable")?,
         };
         Ok(self)
@@ -97,14 +97,12 @@ where
     T: Serialize,
 {
     let rendered = serde_json::to_string(value).unwrap_or_default();
-    match rendered.strip_prefix('"') {
-        Some(rest) => rest.trim_end_matches('"').to_owned(),
-        None => rendered,
-    }
+    let unquoted = rendered.strip_prefix('"').unwrap_or(&rendered);
+    unquoted.trim_end_matches('"').to_owned()
 }
 
 // VerdictText strips whitespace first, so a whitespace-only value fails min_length
-fn required_text(text: String, forecast: Option<&'static str>) -> Result<String, TwoSolverError> {
+fn required_text(text: &str, forecast: Option<&'static str>) -> Result<String, TwoSolverError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return forecast.map_or(Err(TwoSolverError::BlankCrux), |name| {

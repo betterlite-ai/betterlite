@@ -91,8 +91,8 @@ pub fn messages(
         })?;
         parts.push(serde_json::from_slice(&encoded)?);
         for image in &context.images {
-            let encoded = serde_json::to_vec(image)?;
-            parts.push(serde_json::from_slice(&encoded)?);
+            let image_json = serde_json::to_vec(image)?;
+            parts.push(serde_json::from_slice(&image_json)?);
         }
         MessageContent::Parts(parts)
     };

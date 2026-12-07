@@ -30,6 +30,12 @@ pub fn validate_router(
     let Some(config) = configured else {
         return Err(TwoSolverError::ConfigRequired);
     };
+    check_router_options(input)?;
+    check_tier_order(config, input.tiers)?;
+    check_tier_models(config, input.tiers)
+}
+
+fn check_router_options(input: &RouterInputs<'_>) -> Result<(), TwoSolverError> {
     if input.classifier_fallback != ClassifierFallback::Heuristic {
         return Err(TwoSolverError::FallbackOverride);
     }
@@ -42,7 +48,11 @@ pub fn validate_router(
     {
         return Err(TwoSolverError::PromptOverride);
     }
-    let names = input.tiers.tier_names();
+    Ok(())
+}
+
+fn check_tier_order(config: &Config, tiers: &TierSet) -> Result<(), TwoSolverError> {
+    let names = tiers.tier_names();
     let Some(efficient_index) = names
         .iter()
         .position(|name| *name == config.efficient_tier.as_str())
@@ -64,8 +74,14 @@ pub fn validate_router(
     if efficient_index >= capable_index {
         return Err(TwoSolverError::TierOrder);
     }
-    let active: Vec<(&str, &TierPool)> = input
-        .tiers
+    Ok(())
+}
+
+fn active_pools<'tiers>(
+    config: &Config,
+    tiers: &'tiers TierSet,
+) -> Result<Vec<(&'tiers str, &'tiers TierPool)>, TwoSolverError> {
+    let active: Vec<(&str, &TierPool)> = tiers
         .pools
         .iter()
         .filter(|(_name, pool)| !pool.is_empty())
@@ -81,6 +97,11 @@ pub fn validate_router(
     if !exactly_two {
         return Err(TwoSolverError::TierSetMismatch);
     }
+    Ok(active)
+}
+
+fn check_tier_models(config: &Config, tiers: &TierSet) -> Result<(), TwoSolverError> {
+    let active = active_pools(config, tiers)?;
     let mut models: Vec<&str> = Vec::with_capacity(active.len());
     for (name, pool) in &active {
         let [entry] = pool.models() else {
