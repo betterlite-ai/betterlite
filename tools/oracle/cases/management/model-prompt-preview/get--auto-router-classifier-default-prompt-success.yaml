@@ -1,0 +1,21 @@
+kind: http_scenario
+name: model-prompt-preview-get-success
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  # the prompt editor's first load: an operator-renamed SIMPLE tier in the built-in rubric
+  - name: renamed-tier-labels
+    request:
+      method: GET
+      path: /auto_router/classifier/default_prompt?context_window_size=3&tier_labels=%7B%22SIMPLE%22%3A%22Cheap%22%7D
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole
