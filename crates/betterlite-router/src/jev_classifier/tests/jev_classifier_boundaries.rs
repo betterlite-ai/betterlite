@@ -38,10 +38,6 @@ use super::{
     PROMPT, catalog, custom_tiers, request, section_config, settings, tiers, verdict_body,
 };
 
-fn parsed_verdict(bytes: &[u8]) -> super::super::wire::JevSystemOneResponse {
-    parse_verdict(bytes).unwrap()
-}
-
 fn answer_body(confidence: &str, probability: &str) -> Vec<u8> {
     let mut body = String::from(
         "{\"answers\":{\"tier\":{\"type\":\"choice\",\"choice\":\"SIMPLE\",\"probabilities\":{\"SIMPLE\":",
@@ -100,7 +96,7 @@ fn the_verdict_byte_bound_counts_bytes_and_includes_the_limit() {
     let mut padded = String::from_utf8(body).unwrap();
     padded.push_str(&" ".repeat(MAX_VERDICT_BYTES - padded.len()));
     assert_eq!(padded.len(), MAX_VERDICT_BYTES);
-    let accepted = parsed_verdict(padded.as_bytes());
+    let accepted = parse_verdict(padded.as_bytes()).unwrap();
     assert_eq!(accepted.answers.len(), 1);
     padded.push(' ');
     match parse_verdict(padded.as_bytes()).unwrap_err() {
