@@ -473,6 +473,7 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         "x-litellm-trace-id".to_owned(),
         SecretString::from("trace-9"),
     )];
+    context.client_ip = Some("10.0.0.8".to_owned());
     operations
         .execute(
             GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
@@ -489,7 +490,7 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,
-            ..Forwarded::default()
+            client_ip: Some("10.0.0.8".to_owned()),
         }
     );
     assert_eq!(body.get("name"), Some(&Json::Text("echo".to_owned())));
