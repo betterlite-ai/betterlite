@@ -21,7 +21,8 @@ from probes.protocol import Operation, ProbeError, Strict
 
 Function = Literal["classifications", "accuracy", "report", "classify", "presets", "preset", "fuse_catalog"]
 
-PRESET_RESOURCE: Final = "proxy/public_endpoints/autorouter_presets.json"
+PRESET_PACKAGE: Final = "litellm.proxy.public_endpoints"
+PRESET_RESOURCE: Final = "autorouter_presets.json"
 
 
 class ClassificationOutput(Strict):
@@ -161,7 +162,7 @@ def classify(prompt: str, system_prompt: str | None) -> ClassificationOutput:
 
 
 def preset_catalog() -> dict[str, dict[str, JsonValue]]:
-    resource = files("litellm").joinpath(PRESET_RESOURCE)
+    resource = files(PRESET_PACKAGE).joinpath(PRESET_RESOURCE)
     records = PRESET_READER.validate_json(resource.read_text(encoding="utf-8"))
     return {name: JSON_READER.validate_json(record.model_dump_json()) for name, record in records.items()}
 
