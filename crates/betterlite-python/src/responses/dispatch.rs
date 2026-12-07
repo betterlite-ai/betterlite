@@ -70,11 +70,12 @@ pub(crate) async fn run(
 ) -> Result<Created<()>, Failure> {
     let gateway = SessionGateway::new(state);
     let interception = interception(state, &gateway);
+    let subscription = &state.subscription;
+    let copilot_native = subscription.copilot_responses_supported(&call.model).await;
     let configs = ResponsesConfigs {
         environment: &state.environment,
-        subscription: &state.subscription,
-        // The Python session has no deployment list, so B1515's copilot gate stays off.
-        copilot_native: false,
+        subscription,
+        copilot_native,
         normalize: |data| {
             let params = transcode(&data).map_err(ConfigFailure::new)?;
             transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)

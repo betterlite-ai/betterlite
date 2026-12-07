@@ -1,9 +1,11 @@
 import asyncio
 import importlib
 import inspect
+import json
 import time
 from collections.abc import Coroutine, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import ClassVar, Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
 import httpx
@@ -33,6 +35,9 @@ from betterlite.responses.main import aresponses, aresponses_api_with_mcp, respo
 from betterlite.types.responses.api_response import ResponsesAPIResponse
 
 INPUT: Final = "hi"
+COPILOT_MODEL: Final = "github_copilot/gpt-5.3-codex"
+# 2100-01-01T00:00:00Z, so the seeded Copilot API key never counts as expired
+COPILOT_KEY_EXPIRY: Final = 4_102_444_800
 READ_SECONDS: Final = 1.5
 CONNECT_SECONDS: Final = 0.5
 UNAUTHORIZED: Final = 401
@@ -509,6 +514,31 @@ def test_trusted_chat_route() -> None:
         reference_path = server.calls[-1]["path"]
     assert ours_path == CHAT_PATH
     assert ours_path == reference_path
+
+
+def test_copilot_responses_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    token_dir = tmp_path / "copilot"
+    token_dir.mkdir()
+    record: dict[str, JsonValue] = {"token": GOOD_KEY, "expires_at": COPILOT_KEY_EXPIRY}
+    (token_dir / "api-key.json").write_text(json.dumps(record))
+    monkeypatch.setenv("GITHUB_COPILOT_TOKEN_DIR", str(token_dir))
+    with ResponsesServer() as server:
+        plain_dump(
+            responses(
+                input=INPUT, model=COPILOT_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            )
+        )
+        ours_calls = list(server.calls)
+        del server.calls[:]
+        LITELLM.responses(
+            input=INPUT, model=COPILOT_MODEL, api_base=server.url, api_key=GOOD_KEY,
+        ).model_dump(exclude_none=True)
+        reference_calls = list(server.calls)
+    assert [call["path"] for call in ours_calls] == [RESPONSES_PATH]
+    assert [call["path"] for call in reference_calls] == [RESPONSES_PATH]
+    assert header_of(ours_calls[0], "Authorization") == f"Bearer {GOOD_KEY}"
 
 
 @contextmanager
