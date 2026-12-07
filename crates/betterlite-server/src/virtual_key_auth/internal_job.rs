@@ -163,7 +163,7 @@ impl InternalAdmission for ProductionAdmission {
         route: &str,
         request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
-        let rule = admit_job(state, auth, route, request_data).await?;
+        let rule = Box::pin(admit_job(state, auth, route, request_data)).await?;
         let Some(applied) = rule
             .applied
             .lock()
@@ -182,7 +182,7 @@ impl InternalAdmission for ProductionAdmission {
 
 async fn admit_job(
     state: &Arc<ServerState>,
-    auth: &mut UserAPIKeyAuth,
+    auth: &UserAPIKeyAuth,
     route: &str,
     request_data: &JsonObject,
 ) -> Result<Arc<AuthAdmissionRule>, StageFailure> {
