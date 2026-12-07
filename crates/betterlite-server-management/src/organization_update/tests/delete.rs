@@ -299,3 +299,31 @@ async fn later_org_failure_preserves_prior_deletions() {
     assert_eq!(app.db().token_count().await, 0);
     app.close().await;
 }
+
+#[tokio::test]
+async fn org_key_hashes_scoped_to_organization() {
+    let app = TestApp::start(administrator().jwt(JwtMode::Mapped)).await;
+    app.db().seed_budget("budget-1").await;
+    app.db()
+        .seed_organization("org-1", "first", r#"{"a":1}"#)
+        .await;
+    app.db()
+        .seed_organization("org-2", "second", r#"{"b":2}"#)
+        .await;
+    app.db().seed_token("hash-1", "org-1").await;
+    app.db().seed_token("hash-2", "org-2").await;
+
+    let reply = app.delete(r#"{"organization_ids":["org-1"]}"#).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // the deleted organization's hashes alone reach the mapping source and the key cache
+    let mapping_reads = app.jwt.as_ref().unwrap().calls();
+    assert_eq!(mapping_reads, vec![vec![String::from("hash-1")]]);
+    let cache_calls = app.cache.calls();
+    assert_eq!(
+        cache_calls[0],
+        CacheCall::Objects(vec![String::from("hash-1")])
+    );
+    assert_eq!(app.db().token_count().await, 1);
+    app.close().await;
+}

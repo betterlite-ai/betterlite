@@ -143,7 +143,7 @@ fn json_fields(fields: JsonObject) -> Result<BTreeMap<String, JsonData>, LegacyE
 }
 
 // model_dump(exclude_none=True), the merged metadata, the supplied grants and the actor, then jsonify_object
-fn update_fields(
+pub(super) fn update_fields(
     data: &OrganizationTableUpdate,
     stored_metadata: Option<&JsonData>,
     updated_by: String,

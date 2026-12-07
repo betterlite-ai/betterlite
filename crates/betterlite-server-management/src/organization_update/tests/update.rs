@@ -1,6 +1,10 @@
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::decisions::Json;
 
+use crate::member_request_contracts::organization::OrganizationTableUpdate;
+
+use super::super::update::update_fields;
 use super::support::{
     ACCESS_DENIED, ACTOR_MISSING, BUDGET_REFUSED_BODY, BudgetMode, Calls, Config, DB_NOT_CONNECTED,
     TestApp, assert_number, assert_refused, json,
@@ -559,4 +563,75 @@ async fn legacy_budget_survives_org_failure() {
     assert_eq!(row["updated_by"], json(r#""seed""#));
     assert_eq!(row["organization_alias"], json(r#""existing""#));
     app.close().await;
+}
+
+#[tokio::test]
+async fn legacy_response_includes_relations() {
+    let app = TestApp::start(Config::new(Calls::allowing("editor"))).await;
+    let db = app.db();
+    db.seed_budget("budget-1").await;
+    db.seed_organization("org-1", "existing", r#"{"a":1}"#)
+        .await;
+    db.seed_user("user-1").await;
+    db.seed_membership("user-1", "org-1").await;
+    db.seed_team("team-1", "org-1").await;
+
+    let reply = app
+        .patch(r#"{"organization_id":"org-1","organization_alias":"renamed"}"#)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let JsonData::Array(team_values) = reply.field("teams") else {
+        panic!("teams is an array: {}", reply.body);
+    };
+    assert_eq!(team_values.len(), 1);
+    let JsonData::Object(first_team) = &team_values[0] else {
+        panic!("a team row is an object: {}", reply.body);
+    };
+    assert_eq!(first_team["team_id"], json(r#""team-1""#));
+    let JsonData::Array(member_values) = reply.field("members") else {
+        panic!("members is an array: {}", reply.body);
+    };
+    assert_eq!(member_values.len(), 1);
+    let JsonData::Object(first_member) = &member_values[0] else {
+        panic!("a member row is an object: {}", reply.body);
+    };
+    assert_eq!(first_member["user_id"], json(r#""user-1""#));
+    let JsonData::Object(budget_table) = reply.field("litellm_budget_table") else {
+        panic!("the budget table is an object: {}", reply.body);
+    };
+    assert_eq!(budget_table["budget_id"], json(r#""budget-1""#));
+    app.close().await;
+}
+
+#[tokio::test]
+async fn legacy_permission_failure_is_internal() {
+    let app = TestApp::start(Config::new(Calls::allowing("editor"))).await;
+    app.db().seed_budget("budget-1").await;
+    app.db()
+        .seed_organization("org-1", "existing", r#"{"a":1}"#)
+        .await;
+    app.db().fail("permission-insert").await;
+
+    let reply = app
+        .patch(r#"{"organization_id":"org-1","object_permission":{"mcp_servers":["x"]}}"#)
+        .await;
+    reply.assert_internal();
+    assert_eq!(app.db().permission_count().await, 0);
+    assert_eq!(
+        app.db().organization_row("org-1").await.unwrap()["updated_by"],
+        json(r#""seed""#)
+    );
+    app.close().await;
+}
+
+#[test]
+fn update_payload_drops_absent_fields() {
+    let document: Json = serde_json::from_str(r#"{"organization_id":"org-1"}"#).unwrap();
+    let data = OrganizationTableUpdate::from_value(&document).unwrap();
+    let payload = update_fields(&data, None, String::from("editor")).unwrap();
+    assert!(!payload.contains_key("organization_alias"));
+    assert_eq!(
+        payload["updated_by"],
+        JsonData::String(String::from("editor"))
+    );
 }
