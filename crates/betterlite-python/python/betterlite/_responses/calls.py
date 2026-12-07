@@ -6,8 +6,8 @@ from pydantic import JsonValue, TypeAdapter
 
 import betterlite
 from betterlite._completion.arguments import is_response_format_class, response_format_value
-from betterlite._completion.errors import raise_native_error
-from betterlite._endpoints.payload import CallValue, to_call_payload
+from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
+from betterlite._endpoints.payload import REFUSED, CallValue, to_call_payload
 from betterlite._endpoints.proxy import proxy_headers
 from betterlite._endpoints.settings import read_settings
 from betterlite._native import NativeResponsesError, NativeResponsesSession
@@ -94,6 +94,10 @@ def payload_values(
     forwarded: dict[str, CallValue] = {
         name: value for name, value in kwargs.items() if name not in DROPPED
     }
+    # the request envelope hides these from to_call_payload's own refusal, so they are checked here
+    for name in REFUSED:
+        if forwarded.get(name) is not None:
+            raise UnsupportedCallArgument(name)
     return {"request": {**body, **forwarded}, "trusted": dict(trusted)}
 
 
@@ -248,8 +252,6 @@ async def aresponses_api_with_mcp(  # noqa: PLR0913, PLR0917  # https://github.c
     top_p: CallValue = None,
     truncation: CallValue = None,
     user: CallValue = None,
-    service_tier: CallValue = None,
-    safety_identifier: CallValue = None,
     extra_headers: CallValue = None,
     extra_query: CallValue = None,
     extra_body: CallValue = None,
@@ -265,7 +267,6 @@ async def aresponses_api_with_mcp(  # noqa: PLR0913, PLR0917  # https://github.c
         "store": store, "background": background, "stream": stream,
         "temperature": temperature, "text": text, "tool_choice": tool_choice,
         "tools": tools, "top_p": top_p, "truncation": truncation, "user": user,
-        "service_tier": service_tier, "safety_identifier": safety_identifier,
         "extra_headers": extra_headers, "extra_query": extra_query,
         "extra_body": extra_body, "timeout": timeout,
         "custom_llm_provider": custom_llm_provider,
