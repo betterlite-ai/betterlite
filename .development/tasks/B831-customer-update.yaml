@@ -62,6 +62,12 @@ description: >-
   B1100 registers routes/customer_update.rs as a stub, so fill only crates/betterlite-server/src/routes/customer_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/customer_validation.rs"
+    - "crates/betterlite-server/src/routes/customer_create.rs"
+    - "crates/betterlite-server/src/routes/customer_create/http.rs"
+    - "crates/betterlite-server/src/routes/customer_create/error.rs"
+    - "crates/betterlite-server-management/src/proxy_request_contracts/tests.rs"
+    - "crates/betterlite-server-management/src/customer_create/store.rs"
     - "crates/betterlite-server/src/routes.rs"
     - "crates/betterlite-server/src/auth/route_match/tests.rs"
     - "crates/betterlite-server/src/auth/route_match.rs"
