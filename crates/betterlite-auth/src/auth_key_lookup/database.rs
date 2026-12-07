@@ -49,22 +49,17 @@ impl KeySource for DatabaseKeySource {
         let database = PostgresKeyDatabase {
             database: Some(WriterPinnedClient::Writer(&client)),
         };
-        let reconnect = NoPlanReconnect;
-        let clock = SystemWriteClock;
-        let pause = TokioPause;
-        let diagnostics = TracingKeyDiagnostics;
-        let resolver = NoSpanResolver;
         let reader = KeyReader {
             database: &database,
-            reconnect: &reconnect,
+            reconnect: &NoPlanReconnect,
             sink: Arc::new(TracingDbSink),
             services: ReadServices {
-                clock: &clock,
+                clock: &SystemWriteClock,
                 jitter: &self.jitter,
-                pause: &pause,
-                diagnostics: &diagnostics,
+                pause: &TokioPause,
+                diagnostics: &TracingKeyDiagnostics,
                 hook: self.hook.as_ref(),
-                resolver: &resolver,
+                resolver: &NoSpanResolver,
                 tasks: &self.tasks,
             },
             cache: Arc::clone(&self.deprecated),

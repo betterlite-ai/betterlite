@@ -19,15 +19,15 @@ impl KeyReadDiagnostics for TracingKeyDiagnostics {
         match diagnostic {
             Diagnostic::CachedPlan { message } => tracing::warn!("{message}"),
             Diagnostic::TokenHash => {
-                tracing::debug!("PrismaClient: find_unique for a hashed token")
+                tracing::debug!("PrismaClient: find_unique for a hashed token");
             }
             Diagnostic::AttemptFailure { message } => tracing::debug!("{message}"),
             Diagnostic::FailureTraceback { message } => tracing::debug!("{message}"),
             Diagnostic::Backoff { tries } => {
-                tracing::debug!("retrying the database key read after {tries} attempt(s)")
+                tracing::debug!("retrying the database key read after {tries} attempt(s)");
             }
             Diagnostic::DeprecatedUsed => {
-                tracing::debug!("Deprecated key used during grace period")
+                tracing::debug!("Deprecated key used during grace period");
             }
             Diagnostic::DeprecatedLookupFailed { message } => tracing::debug!("{message}"),
         }
