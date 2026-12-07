@@ -10,7 +10,7 @@ use crate::customer_create::rows::{CustomerResponse, DeleteCustomersResponse};
 
 use super::error::{CustomerDeleteError, CustomerUpdateError};
 use super::records::{DeleteCustomerRequest, UpdateCustomerRequest};
-use super::store::CustomerUpdateStore;
+use super::store::{CustomerUpdateStore, ExistingCustomer};
 
 // LiteLLM_BudgetTable.model_fields minus budget_id, which the customer row links instead.
 const BUDGET_FIELDS: [&str; 11] = [
@@ -49,40 +49,55 @@ pub async fn update_customer(
         )
         .await?;
     if !budget_data.is_empty() {
-        match &existing.budget_id {
-            Some(budget_id) => store.update_budget(budget_id, budget_data).await?,
-            None => {
-                let actor = caller_id.unwrap_or(LITELLM_PROXY_ADMIN_NAME);
-                let mut data = budget_data;
-                data.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
-                data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
-                let budget_id = store.create_budget(data).await?;
-                customer_data.insert("budget_id".to_owned(), JsonData::String(budget_id));
-            }
-        }
+        write_budget(store, &existing, budget_data, &mut customer_data, caller_id).await?;
     }
     warn_residual_grant(&mut customer_data);
-    if request.user_id.is_empty() {
-        return Err(CustomerUpdateError::EmptyUserId {
-            user_id: request.user_id.clone(),
-        });
-    }
-    customer_data.insert(
-        "user_id".to_owned(),
-        JsonData::String(request.user_id.clone()),
-    );
-    if store
-        .update_customer(request.user_id.as_str(), customer_data)
-        .await?
-        .is_none()
-    {
-        return Err(CustomerUpdateError::MissingUpdateResult {
-            user_id: request.user_id.clone(),
-        });
-    }
+    write_customer(store, request.user_id.as_str(), customer_data).await?;
     let keys = end_user_cache_keys(slice::from_ref(&request.user_id));
     cache.evict(&keys).await?;
     Ok(store.project_customer(&request.user_id).await?)
+}
+
+// The budget branch update_end_user takes: update the linked row or create one with the caller as actor.
+async fn write_budget(
+    store: &dyn CustomerUpdateStore,
+    existing: &ExistingCustomer,
+    budget_data: BTreeMap<String, JsonData>,
+    customer_data: &mut BTreeMap<String, JsonData>,
+    caller_id: Option<&str>,
+) -> Result<(), CustomerUpdateError> {
+    let Some(budget_id) = existing.budget_id.as_deref() else {
+        let actor = caller_id.unwrap_or(LITELLM_PROXY_ADMIN_NAME);
+        let mut data = budget_data;
+        data.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
+        data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
+        let created = store.create_budget(data).await?;
+        customer_data.insert("budget_id".to_owned(), JsonData::String(created));
+        return Ok(());
+    };
+    store.update_budget(budget_id, budget_data).await?;
+    Ok(())
+}
+
+// The row write runs the empty user_id check after the budget write, as update_end_user does.
+async fn write_customer(
+    store: &dyn CustomerUpdateStore,
+    user_id: &str,
+    mut customer_data: BTreeMap<String, JsonData>,
+) -> Result<(), CustomerUpdateError> {
+    if user_id.is_empty() {
+        return Err(CustomerUpdateError::EmptyUserId {
+            user_id: user_id.to_owned(),
+        });
+    }
+    customer_data.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
+    let updated = store.update_customer(user_id, customer_data).await?;
+    if updated.is_none() {
+        return Err(CustomerUpdateError::MissingUpdateResult {
+            user_id: user_id.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 // The partition loop: budget_id links the customer, budget model fields go to the budget, the rest to the row.

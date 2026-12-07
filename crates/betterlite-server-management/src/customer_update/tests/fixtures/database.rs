@@ -129,9 +129,9 @@ impl TestDatabase {
         user_id: &str,
         blocked: bool,
         alias: Option<&str>,
-        budget_id: Option<&str>,
-        permission_id: Option<&str>,
+        links: (Option<&str>, Option<&str>),
     ) {
+        let (budget_id, permission_id) = links;
         let client = self.pool.get().await.unwrap();
         client
             .execute(

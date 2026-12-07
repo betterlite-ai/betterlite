@@ -21,6 +21,7 @@ use crate::object_permissions::error::ObjectPermissionError;
 pub(crate) const REGISTRY_KEY: &str = "end_user_restricted_registry";
 
 type JsonRow = BTreeMap<String, JsonData>;
+type UpdateOutcome = Result<Option<()>, StoreError>;
 
 pub(crate) struct RecordingCache {
     calls: Mutex<Vec<Vec<String>>>,
@@ -119,48 +120,16 @@ impl MemoryStore {
             .push(call);
     }
 
-    fn remember<T>(&self, call: &'static str, cell: &Mutex<Option<T>>, value: T) {
+    fn remember<T>(&self, call: &'static str, slot: &Mutex<Option<T>>, value: T) {
         self.note(call);
-        *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
     }
 
-    fn snapshot<T: Clone>(cell: &Mutex<Option<T>>) -> Option<T> {
+    fn snapshot<T>(cell: &Mutex<Option<T>>) -> Option<T>
+    where
+        T: Clone,
+    {
         cell.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn recorded_find(&self) -> Result<Option<ExistingCustomer>, StoreError> {
-        self.note("find");
-        Ok(Self::snapshot(&self.existing))
-    }
-
-    fn recorded_project(&self) -> Result<CustomerResponse, StoreError> {
-        self.note("project");
-        Self::snapshot(&self.result).ok_or(StoreError::MissingRow)
-    }
-
-    fn recorded_create_budget(&self, data: JsonRow) -> Result<String, StoreError> {
-        self.remember("budget-create", &self.budget_created, data);
-        Ok("budget-new".to_owned())
-    }
-
-    fn recorded_update_budget(&self, update: (String, JsonRow)) -> Result<(), StoreError> {
-        self.remember("budget-update", &self.budget_updated, update);
-        Ok(())
-    }
-
-    fn recorded_update_customer(&self, data: JsonRow) -> Result<Option<()>, StoreError> {
-        self.remember("customer", &self.customer_updated, data);
-        Ok(Self::snapshot(&self.result).map(|_response| ()))
-    }
-
-    fn recorded_delete(&self, user_ids: &[String]) -> Result<usize, StoreError> {
-        self.remember("delete", &self.deleted, user_ids.to_vec());
-        Ok(self.delete_count)
-    }
-
-    fn recorded_existing_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.note("find-existing");
-        Ok(self.existing_ids.clone())
     }
 
     pub(crate) fn calls(&self) -> Vec<&'static str> {
@@ -209,55 +178,68 @@ impl MemoryStore {
 #[async_trait]
 impl CustomerUpdateStore for MemoryStore {
     async fn find_customer(&self, _user_id: &str) -> Result<Option<ExistingCustomer>, StoreError> {
-        self.recorded_find()
+        self.note("find");
+        Ok(Self::snapshot(&self.existing))
     }
 
     async fn apply_object_permission(
         &self,
-        data: &mut JsonRow,
-        existing: Option<&str>,
-        target: &mut JsonRow,
+        non_default_values: &mut JsonRow,
+        existing_object_permission_id: Option<&str>,
+        customer_data: &mut JsonRow,
     ) -> Result<(), ObjectPermissionError> {
         self.note("permission");
         *self
             .permission_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = data
+            .unwrap_or_else(PoisonError::into_inner) = non_default_values
             .get("object_permission")
             .cloned()
-            .map(|value| (existing.map(str::to_owned), value));
+            .map(|value| (existing_object_permission_id.map(str::to_owned), value));
         if self.permission_fails {
             return Err(ObjectPermissionError::MissingObjectPermissionId);
         }
-        apply_customer_permission(data, existing, target, &FixedPermission).await
+        apply_customer_permission(
+            non_default_values,
+            existing_object_permission_id,
+            customer_data,
+            &FixedPermission,
+        )
+        .await
     }
 
     async fn create_budget(&self, data: JsonRow) -> Result<String, StoreError> {
-        self.recorded_create_budget(data)
+        self.remember("budget-create", &self.budget_created, data);
+        Ok("budget-new".to_owned())
     }
 
     async fn update_budget(&self, budget_id: &str, data: JsonRow) -> Result<(), StoreError> {
-        self.recorded_update_budget((budget_id.to_owned(), data))
+        self.remember(
+            "budget-update",
+            &self.budget_updated,
+            (budget_id.to_owned(), data),
+        );
+        Ok(())
     }
 
-    async fn update_customer(
-        &self,
-        _user_id: &str,
-        data: JsonRow,
-    ) -> Result<Option<()>, StoreError> {
-        self.recorded_update_customer(data)
+    async fn update_customer(&self, _user_id: &str, data: JsonRow) -> UpdateOutcome {
+        self.remember("customer", &self.customer_updated, data);
+        Ok(Self::snapshot(&self.result).map(|_response| ()))
     }
 
     async fn project_customer(&self, _user_id: &str) -> Result<CustomerResponse, StoreError> {
-        self.recorded_project()
+        self.note("project");
+        Self::snapshot(&self.result).ok_or(StoreError::MissingRow)
     }
 
     async fn find_existing_ids(&self, _user_ids: &[String]) -> Result<Vec<String>, StoreError> {
-        self.recorded_existing_ids()
+        self.note("find-existing");
+        Ok(self.existing_ids.clone())
     }
 
     async fn delete_customers(&self, user_ids: &[String]) -> Result<usize, StoreError> {
-        self.recorded_delete(user_ids)
+        self.remember("delete", &self.deleted, user_ids.to_vec());
+        Ok(self.delete_count)
     }
 }
 
@@ -295,12 +277,16 @@ impl CustomerUpdateStore for FailingStore<'_> {
 
     async fn apply_object_permission(
         &self,
-        data: &mut JsonRow,
-        existing: Option<&str>,
-        target: &mut JsonRow,
+        non_default_values: &mut JsonRow,
+        existing_object_permission_id: Option<&str>,
+        customer_data: &mut JsonRow,
     ) -> Result<(), ObjectPermissionError> {
         self.inner
-            .apply_object_permission(data, existing, target)
+            .apply_object_permission(
+                non_default_values,
+                existing_object_permission_id,
+                customer_data,
+            )
             .await
     }
 
@@ -312,11 +298,7 @@ impl CustomerUpdateStore for FailingStore<'_> {
         self.inner.update_budget(budget_id, data).await
     }
 
-    async fn update_customer(
-        &self,
-        user_id: &str,
-        data: JsonRow,
-    ) -> Result<Option<()>, StoreError> {
+    async fn update_customer(&self, user_id: &str, data: JsonRow) -> UpdateOutcome {
         self.armed(FailAt::CustomerUpdate)?
             .update_customer(user_id, data)
             .await

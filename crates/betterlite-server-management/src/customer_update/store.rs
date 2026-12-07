@@ -21,7 +21,7 @@ use tokio_postgres::types::ToSql;
 use crate::customer_create::error::StoreError;
 use crate::customer_create::permissions::{DbObjectPermissionUpdates, apply_customer_permission};
 use crate::customer_create::rows::CustomerResponse;
-use crate::customer_create::store::{CustomerStore, EndUserBinding, PostgresCustomerStore};
+use crate::customer_create::store::{CustomerStore as _, EndUserBinding, PostgresCustomerStore};
 use crate::object_permissions::error::ObjectPermissionError;
 
 // find_first with only the budget include: the update helper reads the permission id from the row itself.
@@ -153,10 +153,7 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
         let repository = BudgetRepository::new(Some(self.prisma()));
         let table = repository.table().map_err(TableError::Database)?;
         let updated = table.update(RowWrite(data), budget_id.to_owned()).await?;
-        match updated {
-            Some(_row) => Ok(()),
-            None => Err(StoreError::MissingRow),
-        }
+        updated.map_or_else(|| Err(StoreError::MissingRow), |_row| Ok(()))
     }
 
     async fn update_customer(
@@ -171,10 +168,7 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
             .table(actions)
             .map_err(|source| StoreError::Table(TableError::Database(source)))?;
         let updated = table.update(RowWrite(data), user_id.to_owned()).await?;
-        match updated {
-            Some(_row) => Ok(Some(())),
-            None => Ok(None),
-        }
+        updated.map_or_else(|| Ok(None), |_row| Ok(Some(())))
     }
 
     async fn project_customer(&self, user_id: &str) -> Result<CustomerResponse, StoreError> {

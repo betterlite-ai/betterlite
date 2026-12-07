@@ -20,6 +20,9 @@ use super::records::{DeleteCustomerRequest, UpdateCustomerRequest};
 use super::service::{delete_customers, update_customer};
 use super::store::PostgresCustomerUpdateStore;
 
+const PERMISSION_BODY: &str = r#"{"user_id": "permission-customer", "max_budget": 5, "object_permission": {"mcp_servers": ["s"]}}"#;
+const CUSTOMER_BODY: &str = r#"{"user_id": "budget-customer", "max_budget": 6}"#;
+
 fn json_data(text: &str) -> JsonData {
     serde_json::from_str(text).expect("the case value is JSON")
 }
@@ -39,7 +42,7 @@ fn delete_requires_user_ids() {
 #[test]
 fn defaults_keep_blocked_false_out_of_the_patch() {
     let decoded = request(r#"{"user_id": "u"}"#);
-    assert_eq!(decoded.blocked, false);
+    assert!(!decoded.blocked);
     assert!(!decoded.blocked_supplied);
     let fields = decoded.retained_fields().unwrap();
     assert_eq!(fields.get("blocked"), None);
@@ -123,6 +126,18 @@ async fn update_partitions_and_writes_in_order() {
         store.calls(),
         vec!["find", "permission", "budget-create", "customer", "project"]
     );
+    assert_created_budget(&store);
+    assert_updated_customer(&store);
+    assert_eq!(
+        cache.take(),
+        vec![vec![
+            "end_user_id:patch".to_owned(),
+            REGISTRY_KEY.to_owned(),
+        ]]
+    );
+}
+
+fn assert_created_budget(store: &MemoryStore) {
     let created = store
         .budget_created()
         .expect("the budget insert was recorded");
@@ -136,6 +151,9 @@ async fn update_partitions_and_writes_in_order() {
         Some(&JsonData::String("caller".to_owned()))
     );
     assert_eq!(created.get("budget_id"), None);
+}
+
+fn assert_updated_customer(store: &MemoryStore) {
     let updated = store
         .customer_updated()
         .expect("the customer update was recorded");
@@ -164,13 +182,6 @@ async fn update_partitions_and_writes_in_order() {
     assert_eq!(
         updated.get("user_id"),
         Some(&JsonData::String("patch".to_owned()))
-    );
-    assert_eq!(
-        cache.take(),
-        vec![vec![
-            "end_user_id:patch".to_owned(),
-            REGISTRY_KEY.to_owned(),
-        ]]
     );
 }
 
@@ -433,17 +444,28 @@ async fn delete_eviction_failure_keeps_the_deletion() {
 async fn postgres_patch_rows() {
     let database = TestDatabase::start().await;
     let store = PostgresCustomerUpdateStore::new(database.store());
-    let cache = RecordingCache::new();
+    patch_keeps_explicit_false_and_drops_zero(&database, &store).await;
+    patch_keeps_an_omitted_blocked(&database, &store).await;
+    patch_creates_the_negative_budget(&database, &store).await;
+    patch_updates_the_linked_budget(&database, &store).await;
+    delete_keeps_the_linked_rows(&database, &store).await;
+    database.close().await;
+}
 
-    // explicit false survives while max_budget=0 never reaches a budget row
+// explicit false survives while max_budget=0 never reaches a budget row
+async fn patch_keeps_explicit_false_and_drops_zero(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("patch-customer", true, Some("old"), None, None)
+        .seed_customer("patch-customer", true, Some("old"), (None, None))
         .await;
+    let cache = RecordingCache::new();
     let response = update_customer(
         &request(
             r#"{"user_id": "patch-customer", "alias": "new", "blocked": false, "max_budget": 0}"#,
         ),
-        &store,
+        store,
         &cache,
         None,
     )
@@ -459,14 +481,21 @@ async fn postgres_patch_rows() {
     assert_eq!(row["blocked"], false);
     assert_eq!(row["budget_id"], JsonValue::Null);
     assert_eq!(database.budget_count().await, 0);
+    assert_eq!(cache.take().len(), 1);
+}
 
-    // an omitted blocked leaves the stored true in place
+// an omitted blocked leaves the stored true in place
+async fn patch_keeps_an_omitted_blocked(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("omit-customer", true, None, None, None)
+        .seed_customer("omit-customer", true, None, (None, None))
         .await;
+    let cache = RecordingCache::new();
     let response = update_customer(
         &request(r#"{"user_id": "omit-customer", "default_model": "m"}"#),
-        &store,
+        store,
         &cache,
         None,
     )
@@ -477,14 +506,21 @@ async fn postgres_patch_rows() {
         database.end_user("omit-customer").await.unwrap()["blocked"],
         true
     );
+    assert_eq!(cache.take().len(), 1);
+}
 
-    // a negative budget creates the row with the proxy-admin actor
+// a negative budget creates the row with the proxy-admin actor
+async fn patch_creates_the_negative_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("negative-customer", false, None, None, None)
+        .seed_customer("negative-customer", false, None, (None, None))
         .await;
+    let cache = RecordingCache::new();
     update_customer(
         &request(r#"{"user_id": "negative-customer", "max_budget": -5}"#),
-        &store,
+        store,
         &cache,
         None,
     )
@@ -498,23 +534,30 @@ async fn postgres_patch_rows() {
         .budget(&budget_id)
         .await
         .expect("the budget row is stored");
-    assert_eq!(budget["max_budget"].as_f64(), Some(-5.0));
+    assert_eq!(budget["max_budget"].as_f64(), Some(-5.0_f64));
     assert_eq!(
         database.budget_actor(&budget_id).await,
         ("default_user_id".to_owned(), "default_user_id".to_owned())
     );
+    assert_eq!(cache.take().len(), 1);
+}
 
-    // budget_id plus max_budget updates the linked budget and relinks the customer
+// budget_id plus max_budget updates the linked budget and relinks the customer
+async fn patch_updates_the_linked_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database.seed_budget("old-budget", 10.0).await;
     database.seed_budget("target-budget", 25.0).await;
     database
-        .seed_customer("relink-customer", false, None, Some("old-budget"), None)
+        .seed_customer("relink-customer", false, None, (Some("old-budget"), None))
         .await;
+    let cache = RecordingCache::new();
     let response = update_customer(
         &request(
             r#"{"user_id": "relink-customer", "budget_id": "target-budget", "max_budget": 20}"#,
         ),
-        &store,
+        store,
         &cache,
         None,
     )
@@ -527,14 +570,20 @@ async fn postgres_patch_rows() {
     );
     assert_eq!(
         database.budget("old-budget").await.unwrap()["max_budget"].as_f64(),
-        Some(20.0)
+        Some(20.0_f64)
     );
     assert_eq!(
         database.budget("target-budget").await.unwrap()["max_budget"].as_f64(),
-        Some(25.0)
+        Some(25.0_f64)
     );
+    assert_eq!(cache.take().len(), 1);
+}
 
-    // deletion leaves the linked budget and permission rows in place
+// deletion leaves the linked budget and permission rows in place
+async fn delete_keeps_the_linked_rows(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database.seed_budget("kept-budget", 4.0).await;
     database.seed_permission("kept-permission").await;
     database
@@ -542,13 +591,13 @@ async fn postgres_patch_rows() {
             "delete-customer",
             false,
             None,
-            Some("kept-budget"),
-            Some("kept-permission"),
+            (Some("kept-budget"), Some("kept-permission")),
         )
         .await;
+    let cache = RecordingCache::new();
     let deleted = delete_customers(
         &delete_request(r#"{"user_ids": ["delete-customer"]}"#),
-        &store,
+        store,
         &cache,
     )
     .await
@@ -561,34 +610,30 @@ async fn postgres_patch_rows() {
     assert_eq!(database.end_user("delete-customer").await, None);
     assert!(database.budget("kept-budget").await.is_some());
     assert!(database.permission("kept-permission").await.is_some());
-    assert_eq!(cache.take().len(), 5);
-
-    database.close().await;
+    assert_eq!(cache.take().len(), 1);
 }
 
 #[tokio::test]
 async fn postgres_patch_failures() {
     let database = TestDatabase::start().await;
     let store = PostgresCustomerUpdateStore::new(database.store());
-    let cache = RecordingCache::new();
+    store_failures_keep_the_earlier_writes(&database, &store).await;
+    grant_projection_failure_follows_the_write(&database, &store).await;
+    eviction_failures_keep_the_writes(&database, &store).await;
+    database.close().await;
+}
 
-    // a budget-write failure leaves the permission row it upserted first
+// a failed budget or row write keeps the rows the earlier steps committed
+async fn store_failures_keep_the_earlier_writes(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("permission-customer", false, None, None, None)
+        .seed_customer("permission-customer", false, None, (None, None))
         .await;
     let permissions_before = database.permission_count().await;
-    let failing = FailingStore::new(&store, FailAt::BudgetCreate);
-    let error = update_customer(
-        &request(
-            r#"{"user_id": "permission-customer", "max_budget": 5, "object_permission": {"mcp_servers": ["s"]}}"#,
-        ),
-        &failing,
-        &cache,
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(error, CustomerUpdateError::Store(_)));
+    let permission_error = failing_update(store, PERMISSION_BODY, FailAt::BudgetCreate).await;
+    assert!(matches!(permission_error, CustomerUpdateError::Store(_)));
     assert_eq!(database.permission_count().await, permissions_before + 1);
     let row = database
         .end_user("permission-customer")
@@ -597,21 +642,12 @@ async fn postgres_patch_failures() {
     assert_eq!(row["object_permission_id"], JsonValue::Null);
     assert_eq!(database.customer_budget("permission-customer").await, None);
 
-    // a customer-update failure leaves the budget row it inserted first
     database
-        .seed_customer("budget-customer", false, None, None, None)
+        .seed_customer("budget-customer", false, None, (None, None))
         .await;
     let budgets_before = database.budget_ids().await;
-    let failing = FailingStore::new(&store, FailAt::CustomerUpdate);
-    let error = update_customer(
-        &request(r#"{"user_id": "budget-customer", "max_budget": 6}"#),
-        &failing,
-        &cache,
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(error, CustomerUpdateError::Store(_)));
+    let customer_error = failing_update(store, CUSTOMER_BODY, FailAt::CustomerUpdate).await;
+    assert!(matches!(customer_error, CustomerUpdateError::Store(_)));
     let budgets_after = database.budget_ids().await;
     let created = budgets_after
         .iter()
@@ -622,15 +658,32 @@ async fn postgres_patch_failures() {
         ("default_user_id".to_owned(), "default_user_id".to_owned())
     );
     assert_eq!(database.customer_budget("budget-customer").await, None);
+}
 
-    // a permission update stores the null tool map as the JSON string "null", so the projection fails after the write and eviction
+async fn failing_update(
+    store: &PostgresCustomerUpdateStore,
+    body: &str,
+    fail_at: FailAt,
+) -> CustomerUpdateError {
+    let failing = FailingStore::new(store, fail_at);
+    let cache = RecordingCache::new();
+    update_customer(&request(body), &failing, &cache, None)
+        .await
+        .unwrap_err()
+}
+
+// a permission update stores the null tool map as the JSON string "null", so the projection fails after the write and eviction
+async fn grant_projection_failure_follows_the_write(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("grant-customer", false, None, None, None)
+        .seed_customer("grant-customer", false, None, (None, None))
         .await;
     let grant_cache = RecordingCache::new();
     let error = update_customer(
         &request(r#"{"user_id": "grant-customer", "object_permission": {"mcp_servers": ["s"]}}"#),
-        &store,
+        store,
         &grant_cache,
         None,
     )
@@ -653,43 +706,45 @@ async fn postgres_patch_failures() {
         JsonValue::String("null".to_owned())
     );
     assert_eq!(grant_cache.take().len(), 1);
+}
 
-    // an eviction failure after the customer update keeps the row write
+// eviction failures keep the writes they follow
+async fn eviction_failures_keep_the_writes(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
-        .seed_customer("evict-customer", false, Some("before"), None, None)
+        .seed_customer("evict-customer", false, Some("before"), (None, None))
         .await;
     let failing_cache = RecordingCache::failing();
-    let error = update_customer(
+    let update_error = update_customer(
         &request(r#"{"user_id": "evict-customer", "alias": "after"}"#),
-        &store,
+        store,
         &failing_cache,
         None,
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, CustomerUpdateError::Cache(_)));
+    assert!(matches!(update_error, CustomerUpdateError::Cache(_)));
     assert_eq!(
         database.end_user("evict-customer").await.unwrap()["alias"],
         "after"
     );
     assert_eq!(failing_cache.take().len(), 1);
 
-    // an eviction failure after the deletion keeps the rows deleted
     database.seed_budget("kept-budget", 4.0).await;
     database
-        .seed_customer("deleted-customer", false, None, Some("kept-budget"), None)
+        .seed_customer("deleted-customer", false, None, (Some("kept-budget"), None))
         .await;
-    let error = delete_customers(
+    let delete_error = delete_customers(
         &delete_request(r#"{"user_ids": ["deleted-customer"]}"#),
-        &store,
+        store,
         &failing_cache,
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, CustomerDeleteError::Cache(_)));
+    assert!(matches!(delete_error, CustomerDeleteError::Cache(_)));
     assert_eq!(database.end_user("deleted-customer").await, None);
     assert!(database.budget("kept-budget").await.is_some());
     assert_eq!(failing_cache.take().len(), 1);
-
-    database.close().await;
 }
