@@ -76,9 +76,10 @@ impl OperationContext {
         let plain: IndexMap<String, String> = self
             .raw_headers
             .iter()
+            .filter(|(_name, value)| !value.expose_secret().is_empty())
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();
-        get_chain_id_from_headers(&plain).filter(|chain| !chain.is_empty())
+        get_chain_id_from_headers(&plain)
     }
 }
 

@@ -104,7 +104,7 @@ fn chain_id_reads_the_trace_header_before_the_session_header() {
 }
 
 #[test]
-fn chain_id_drops_an_empty_header_value_instead_of_falling_back() {
+fn chain_id_falls_back_past_an_empty_header_value() {
     let empty_trace = BTreeMap::from([
         ("x-litellm-trace-id".to_owned(), SecretString::from("")),
         (
@@ -116,16 +116,16 @@ fn chain_id_drops_an_empty_header_value_instead_of_falling_back() {
         raw_headers: Some(empty_trace),
         ..fake::prepare_input()
     });
-    assert_eq!(context.chain_id(), None);
-    let session_only = BTreeMap::from([(
-        "x-litellm-session-id".to_owned(),
-        SecretString::from("session-1"),
-    )]);
+    assert_eq!(context.chain_id().as_deref(), Some("session-1"));
+    let all_empty = BTreeMap::from([
+        ("x-litellm-trace-id".to_owned(), SecretString::from("")),
+        ("x-litellm-session-id".to_owned(), SecretString::from("")),
+    ]);
     let context = prepare_context(PrepareInput {
-        raw_headers: Some(session_only),
+        raw_headers: Some(all_empty),
         ..fake::prepare_input()
     });
-    assert_eq!(context.chain_id().as_deref(), Some("session-1"));
+    assert_eq!(context.chain_id(), None);
 }
 
 #[test]
