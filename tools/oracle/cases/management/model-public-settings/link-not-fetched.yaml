@@ -1,0 +1,14 @@
+kind: helper
+name: link-not-fetched
+call:
+  b839:
+    calls:
+      # useful links are rendered data: nothing here is fetched or checked as a URL
+      - route: useful_links
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: false
+        useful_links:
+          Unreachable: "http://127.0.0.1:1/never-fetched"
+          NotAUrl: this is rendered data, not a URL
+env: {}
+compare: {ignore: []}

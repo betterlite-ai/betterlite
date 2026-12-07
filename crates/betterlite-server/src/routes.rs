@@ -64,7 +64,7 @@ mod model_info_v2;
 mod model_management;
 mod model_patch;
 mod model_prompt_preview;
-mod model_public_settings;
+pub(crate) mod model_public_settings;
 mod model_write;
 mod moderations;
 mod ocr;
