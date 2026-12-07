@@ -1,21 +1,24 @@
 use std::collections::BTreeMap;
 
-use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
+use betterlite_core::api::mcp_client_resources::types::{
+    GetPromptResult, PromptMessage, ReadResourceResult,
+};
 use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock, ToolCallResult};
+use betterlite_mcp::wire_compat::capabilities::discovery::DiscoverResult;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::hook_payloads::ToolArguments;
 use betterlite_server::mcp::ops_gateway::context::OperationContext;
 use betterlite_server::mcp::ops_gateway::dispatch::GatewayOperations;
 use betterlite_server::mcp::ops_gateway::error::GatewayError;
-use betterlite_server::mcp::ops_gateway::operation::{CallToolParams, GatewayOperation};
-use betterlite_server::mcp::ops_gateway::results::GatewayResult;
+use betterlite_server::mcp::ops_gateway::operation::GatewayOperation;
+use betterlite_server::mcp::ops_gateway::results::{GatewayResult, ListToolsResult};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
-use url::Url;
 
-use super::replay::{Input, Replay};
+use super::replay::Replay;
+
+pub(super) type Projection = fn(GatewayResult) -> Option<Value>;
 
 pub(super) fn context_answer(context: &OperationContext) -> Value {
     let raw_headers: Option<BTreeMap<String, String>> = if context.raw_headers.is_empty() {
@@ -45,175 +48,131 @@ pub(super) fn context_answer(context: &OperationContext) -> Value {
     })
 }
 
-pub(super) async fn discover_branch(
+pub(super) async fn run(
     operations: &GatewayOperations<Replay<'_>>,
     context: &OperationContext,
+    operation: GatewayOperation,
+    name: &str,
+    project: Projection,
 ) -> HelperResult {
-    match operations
-        .execute(GatewayOperation::Discover, context)
-        .await
-    {
-        Ok(GatewayResult::Discover(result)) => Ok(json!({
-            "operation": "discover",
-            "supported_versions": result.supported_versions,
-            "tools": result.capabilities.tools.is_some(),
-            "prompts": result.capabilities.prompts.is_some(),
-            "resources": result.capabilities.resources.is_some(),
-            "result_type": result.result_type,
-            "cache_scope": result.cache_scope,
-            "ttl_ms": result.ttl_ms,
-            "instructions": result.instructions,
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "discover"),
+    match operations.execute(operation, context).await {
+        Ok(result) => project(result)
+            .ok_or_else(|| "unexpected gateway result".to_owned())
+            .or_value_error(),
+        Err(error) => rejection(&error, name),
     }
 }
 
-pub(super) async fn list_tools_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-) -> HelperResult {
-    match operations
-        .execute(GatewayOperation::ListTools, context)
-        .await
-    {
-        Ok(GatewayResult::ListTools(result)) => {
-            let mut names: Vec<String> =
-                result.tools.iter().map(|tool| tool.name.clone()).collect();
-            names.sort();
-            Ok(json!({
-                "operation": "list_tools",
-                "tools": names,
-                "meta": result.meta,
-            }))
-        }
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "list_tools"),
-    }
-}
-
-pub(super) async fn list_prompts_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-) -> HelperResult {
-    match operations
-        .execute(GatewayOperation::ListPrompts, context)
-        .await
-    {
-        Ok(GatewayResult::ListPrompts(result)) => Ok(json!({
-            "operation": "list_prompts",
-            "names": sorted_names(result.prompts.iter().map(|prompt| &prompt.name)),
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "list_prompts"),
-    }
-}
-
-pub(super) async fn list_resources_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-) -> HelperResult {
-    match operations
-        .execute(GatewayOperation::ListResources, context)
-        .await
-    {
-        Ok(GatewayResult::ListResources(result)) => Ok(json!({
-            "operation": "list_resources",
-            "names": sorted_names(result.resources.iter().map(|resource| &resource.name)),
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "list_resources"),
-    }
-}
-
-pub(super) async fn templates_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-) -> HelperResult {
-    match operations
-        .execute(GatewayOperation::ListResourceTemplates, context)
-        .await
-    {
-        Ok(GatewayResult::ListResourceTemplates(result)) => Ok(json!({
-            "operation": "list_resource_templates",
-            "names": sorted_names(result.resource_templates.iter().map(|template| &template.name)),
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "list_resource_templates"),
-    }
-}
-
-pub(super) async fn get_prompt_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-    input: &Input,
-) -> HelperResult {
-    let params = GetPromptRequestParams {
-        name: input.prompt.clone(),
-        arguments: Some(input.call.arguments.clone()),
+pub(super) fn project_discover(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::Discover(discovery) = result else {
+        return None;
     };
-    match operations
-        .execute(GatewayOperation::GetPrompt(params), context)
-        .await
-    {
-        Ok(GatewayResult::GetPrompt(result)) => Ok(json!({
-            "operation": "get_prompt",
-            "description": result.description,
-            "messages": result
-                .messages
-                .iter()
-                .map(|message| json!({
-                    "role": message.role,
-                    "text": message.content.get("text").and_then(Value::as_str),
-                }))
-                .collect::<Vec<_>>(),
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "get_prompt"),
-    }
+    Some(discover_answer(&discovery))
 }
 
-pub(super) async fn read_resource_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-    input: &Input,
-) -> HelperResult {
-    let url = Url::parse(&input.resource).or_value_error()?;
-    match operations
-        .execute(GatewayOperation::ReadResource(url), context)
-        .await
-    {
-        Ok(GatewayResult::ReadResource(result)) => Ok(json!({
-            "operation": "read_resource",
-            "text": result.contents.first().and_then(|content| content.text.clone()),
-        })),
-        Ok(result) => Err(format!("unexpected result {result:?}")).or_value_error(),
-        Err(error) => rejection(&error, "read_resource"),
-    }
+pub(super) fn project_tools(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ListTools(listing) = result else {
+        return None;
+    };
+    Some(tools_answer(&listing))
 }
 
-pub(super) async fn call_tool_branch(
-    operations: &GatewayOperations<Replay<'_>>,
-    context: &OperationContext,
-    input: &Input,
-) -> HelperResult {
-    let arguments: ToolArguments =
-        serde_json::from_value(json!(input.call.arguments)).or_value_error()?;
-    let params = CallToolParams {
-        name: input.call.name.clone(),
-        arguments: Some(arguments),
+pub(super) fn project_prompts(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ListPrompts(listing) = result else {
+        return None;
     };
-    let result = match operations
-        .execute(GatewayOperation::CallTool(params), context)
-        .await
-    {
-        Ok(result) => result,
-        Err(error) => return rejection(&error, "call_tool"),
+    let names = sorted_names(listing.prompts.iter().map(|p| p.name.clone()));
+    Some(json!({"operation": "list_prompts", "names": names}))
+}
+
+pub(super) fn project_resources(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ListResources(listing) = result else {
+        return None;
     };
-    match result {
-        GatewayResult::ToolCall(call) => Ok(tool_call_answer(&call)),
-        other => Err(format!("unexpected result {other:?}")).or_value_error(),
-    }
+    let names = sorted_names(listing.resources.iter().map(|r| r.name.clone()));
+    Some(json!({"operation": "list_resources", "names": names}))
+}
+
+pub(super) fn project_templates(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ListResourceTemplates(listing) = result else {
+        return None;
+    };
+    let names = sorted_names(listing.resource_templates.iter().map(|t| t.name.clone()));
+    Some(json!({"operation": "list_resource_templates", "names": names}))
+}
+
+pub(super) fn project_prompt(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::GetPrompt(prompt) = result else {
+        return None;
+    };
+    Some(prompt_answer(&prompt))
+}
+
+pub(super) fn project_resource(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ReadResource(resource) = result else {
+        return None;
+    };
+    Some(resource_answer(&resource))
+}
+
+pub(super) fn project_tool_call(result: GatewayResult) -> Option<Value> {
+    let GatewayResult::ToolCall(call) = result else {
+        return None;
+    };
+    Some(tool_call_answer(&call))
+}
+
+fn discover_answer(discovery: &DiscoverResult) -> Value {
+    json!({
+        "operation": "discover",
+        "supported_versions": discovery.supported_versions,
+        "tools": discovery.capabilities.tools.is_some(),
+        "prompts": discovery.capabilities.prompts.is_some(),
+        "resources": discovery.capabilities.resources.is_some(),
+        "result_type": discovery.result_type,
+        "cache_scope": discovery.cache_scope,
+        "ttl_ms": discovery.ttl_ms,
+        "instructions": discovery.instructions,
+    })
+}
+
+fn tools_answer(listing: &ListToolsResult) -> Value {
+    let mut names: Vec<String> = listing.tools.iter().map(|tool| tool.name.clone()).collect();
+    names.sort();
+    json!({"operation": "list_tools", "tools": names, "meta": listing.meta})
+}
+
+fn sorted_names<I: Iterator<Item = String>>(names: I) -> Vec<String> {
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names
+}
+
+fn prompt_answer(prompt: &GetPromptResult) -> Value {
+    json!({
+        "operation": "get_prompt",
+        "description": prompt.description,
+        "messages": messages_answer(&prompt.messages),
+    })
+}
+
+fn messages_answer(messages: &[PromptMessage]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            json!({
+                "role": message.role,
+                "text": message.content.get("text").and_then(Value::as_str),
+            })
+        })
+        .collect()
+}
+
+fn resource_answer(resource: &ReadResourceResult) -> Value {
+    json!({
+        "operation": "read_resource",
+        "text": resource.contents.first().and_then(|content| content.text.clone()),
+    })
 }
 
 fn tool_call_answer(result: &ToolCallResult) -> Value {
@@ -241,12 +200,6 @@ fn first_text(result: &CallToolResult) -> Option<String> {
         | ContentBlock::ResourceLink(_)
         | ContentBlock::Resource(_) => None,
     })
-}
-
-fn sorted_names<'name>(names: impl Iterator<Item = &'name String>) -> Vec<&'name String> {
-    let mut collected: Vec<&String> = names.collect();
-    collected.sort();
-    collected
 }
 
 fn rejection(error: &GatewayError, operation: &str) -> HelperResult {
