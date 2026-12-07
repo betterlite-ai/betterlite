@@ -802,7 +802,7 @@ async fn apply_add_failure_case(db: &Database, failure: AddFailure) {
             .await
             .expect_err("the grant cannot be written");
             assert_team_models_error(&error);
-            // the append merges into a team row that does not exist, and the write that follows it fails
+            // the append is recorded for the missing team, and the write after it fails
             assert_eq!(
                 world.store.appended(),
                 vec![vec![String::from("public-grant")]]
