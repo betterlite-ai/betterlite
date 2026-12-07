@@ -37,9 +37,8 @@ use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use chat_setup::provider_call::Runtimes;
-use chat_setup::vertex_embedding::{
-    VertexEmbeddingSetupError, vertex_chat_runtime, vertex_embedding_calls,
-};
+use chat_setup::vertex_embedding::vertex_chat_runtime;
+use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use error::ChatCallsError;
 use logging_start::{SuccessInputsError, start_logging};
 use std::io;
