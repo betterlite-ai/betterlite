@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::json_value::JsonValue;
@@ -43,6 +44,8 @@ pub struct Deployment {
     pub anthropic: Option<Arc<AnthropicRuntime>>,
     pub regional: Option<Arc<RegionalRuntime>>,
     pub self_hosted: Option<Arc<SelfHostedRuntime>>,
+    // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
+    pub subscription: Option<Arc<SubscriptionRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
 }
@@ -70,6 +73,7 @@ impl Deployment {
             anthropic: None,
             regional: None,
             self_hosted: None,
+            subscription: None,
             model_id: Some(deployment.model_id.clone()),
         }
     }
@@ -111,6 +115,7 @@ impl Deployment {
             anthropic: None,
             regional: None,
             self_hosted: None,
+            subscription: None,
             model_id: None,
         })
     }

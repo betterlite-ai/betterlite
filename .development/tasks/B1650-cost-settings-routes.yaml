@@ -42,6 +42,8 @@ description: >-
   with an 800-line maximum.
 scope:
   paths:
+    - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__store_model_db_config_yaml.snap"
+    - "crates/betterlite-config/src/cost_adjustments.rs"
     - crates/betterlite-server-spend/Cargo.toml
     - crates/betterlite-server-spend/src/cost_settings_routes.rs
     - crates/betterlite-server-spend/src/cost_settings_routes/**
@@ -105,6 +107,6 @@ pitfalls:
   - A nonempty margin object with no percentage or fixed_amount passes the source's validation and must retain its unknown numeric fields.
   - GET of the unpriced-model switch works without a database while GET of either adjustment map does not.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: security
