@@ -91,9 +91,9 @@ impl<'input> Probe<'input> {
         &self,
         random: &mut InjectedRandom<'_>,
     ) -> Result<Output, OperationError> {
-        let world = world(self.input)?;
-        let context = world_context(&world);
-        let placement = world_placement(&world, &context, self.input.default_model.as_deref());
+        let state = world(self.input)?;
+        let context = world_context(&state);
+        let placement = world_placement(&state, &context, self.input.default_model.as_deref());
         let picker = PlacementTierPicker {
             placement: &placement,
         };
@@ -102,13 +102,13 @@ impl<'input> Probe<'input> {
             modality_pin_override: self.input.modality_pin_override.0,
         };
         let parts = GateParts {
-            world: &world,
+            world: &state,
             placement: &placement,
             picker: &picker,
         };
         let gates = world_gates(self, self, parts, config, self.input.plugins.0);
         let mut kwargs = self.input.request_kwargs.clone();
-        let request = world_request(self.input, &world, &mut kwargs);
+        let request = world_request(self.input, &state, &mut kwargs);
         let response = world_response(self.input);
         let result = match self.input.gate {
             GateKind::Modality => modality::gate_modality(&gates, response, request, random).await,

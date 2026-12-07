@@ -56,16 +56,16 @@ fn tier_entry(entry: &TierEntry) -> TierModelEntry {
 
 pub(super) fn deployments(entries: &[DeploymentInput]) -> DeploymentCatalog {
     let mut catalog = DeploymentCatalog::default();
-    for entry in entries {
-        let model = entry.model.clone().unwrap_or_else(|| entry.group.clone());
+    for source in entries {
+        let model = source.model.clone().unwrap_or_else(|| source.group.clone());
         let mut params = JsonObject::new();
         params.insert("model".to_owned(), Json::Text(model));
         let mut model_info = JsonObject::new();
-        if let Some(declared) = entry.supports_vision {
+        if let Some(declared) = source.supports_vision {
             model_info.insert("supports_vision".to_owned(), Json::Bool(declared));
         }
         catalog.push(DeploymentSpec {
-            model_name: entry.group.clone(),
+            model_name: source.group.clone(),
             litellm_params: params,
             model_info,
             extra: JsonObject::new(),

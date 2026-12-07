@@ -79,9 +79,9 @@ pub(crate) async fn can_serve_all(
     batch: &ProbeBatch<'_>,
 ) -> Vec<bool> {
     let semaphore = Arc::new(Semaphore::new(PROBE_CONCURRENCY));
-    let probes = groups.iter().map(|group| {
+    let probes = groups.iter().map(|listed| {
         let bounded = Arc::clone(&semaphore);
-        let name = *group;
+        let name = *listed;
         async move { probe_group(eligibility, name, batch, &bounded).await }
     });
     join_all(probes).await

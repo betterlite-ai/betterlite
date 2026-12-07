@@ -38,20 +38,20 @@ pub async fn gate_health(
     {
         return Ok(response);
     }
-    let facts = recovery_facts(gates, &response, &previous, decided, &request)?;
-    for candidate_tier in &facts.tiers {
-        if let Some(recovered) =
-            recover_tier(gates, &facts, candidate_tier, &mut request, random).await?
+    let recovery = recovery_facts(gates, &response, previous, decided, &request)?;
+    for candidate_tier in &recovery.tiers {
+        if let Some(moved) =
+            recover_tier(gates, &recovery, candidate_tier, &mut request, random).await?
         {
-            return Ok(recovered);
+            return Ok(moved);
         }
     }
     default_fallback(
         gates,
         &response,
-        &previous,
+        previous,
         &mut request,
-        facts.eligible.as_ref(),
+        recovery.eligible.as_ref(),
     )
     .await
 }
@@ -60,7 +60,7 @@ pub async fn gate_health(
 fn recovery_facts<'gate>(
     gates: &PlacementGates<'gate>,
     response: &'gate PreRoutingResponse,
-    previous: &'gate Previous<'gate>,
+    previous: Previous<'gate>,
     decided: &'gate str,
     request: &GateRequest<'gate>,
 ) -> Result<Recovery<'gate, 'gate>, GateError> {
@@ -93,17 +93,17 @@ async fn recover_tier(
     request: &mut GateRequest<'_>,
     random: &mut (dyn Rng + Send),
 ) -> Result<Option<PreRoutingResponse>, GateError> {
-    let candidates = recovery_candidates(recovery, candidate_tier);
-    let live = live_groups(gates, request, candidates).await;
+    let peers = recovery_candidates(recovery, candidate_tier);
+    let live = live_groups(gates, request, peers).await;
     if live.is_empty() {
         return Ok(None);
     }
-    let candidate = ComplexityTier::built_in(candidate_tier)
+    let tier = ComplexityTier::built_in(candidate_tier)
         .map_or_else(|| Tier::Named(candidate_tier.to_owned()), Tier::BuiltIn);
-    let Some(new_model) = pick_live(gates, &candidate, &live, request, random).await? else {
+    let Some(new_model) = pick_live(gates, &tier, &live, request, random).await? else {
         return Ok(None);
     };
-    recovered_response(gates, recovery, &candidate, new_model, request)
+    recovered_response(gates, recovery, &tier, new_model, request).map(Some)
 }
 
 // _pick_model_for_tier over the peers the probes left, where an empty pool is a tier with nothing to offer
@@ -143,7 +143,7 @@ async fn pick_live(
 fn recovered_response(
     gates: &PlacementGates<'_>,
     recovery: &Recovery<'_, '_>,
-    candidate: &Tier,
+    tier: &Tier,
     new_model: String,
     request: &mut GateRequest<'_>,
 ) -> Result<PreRoutingResponse, GateError> {
@@ -152,31 +152,31 @@ fn recovered_response(
         &recovery.response.model,
         &new_model,
     );
-    let params = params_for_model(gates.placement, Some(candidate), &new_model);
+    let params = params_for_model(gates.placement, Some(tier), &new_model);
     let marker = format!("health_displaced:{}", recovery.response.model);
     let decision = rebuild(
         gates,
         Rewrite {
-            previous: recovery.previous,
+            previous: &recovery.previous,
             routed_model: &new_model,
             cause: RoutingDecisionCause::HealthFailover,
-            tier: Some(candidate),
+            tier: Some(tier),
             markers: &[marker],
             params: &params,
         },
     )?;
-    let mut recovered = recovery.response.clone();
-    recovered.model = new_model;
-    recovered.litellm_params = Some(params);
-    recovered.routing_decision = Some(decision);
-    Ok(recovered)
+    let mut moved = recovery.response.clone();
+    moved.model = new_model;
+    moved.litellm_params = Some(params);
+    moved.routing_decision = Some(decision);
+    Ok(moved)
 }
 
 // health_default_fallback: the configured default may serve only where no plan floor or plugin pipeline applies
 async fn default_fallback(
     gates: &PlacementGates<'_>,
     response: &PreRoutingResponse,
-    previous: &Previous<'_>,
+    previous: Previous<'_>,
     request: &mut GateRequest<'_>,
     eligible: Option<&BTreeSet<String>>,
 ) -> Result<PreRoutingResponse, GateError> {
@@ -192,7 +192,7 @@ async fn default_fallback(
         Some(&*request.request_kwargs),
         request.resolved_messages,
     )?;
-    if plan.is_some() || !default_usable(gates, response, request, eligible, default_model).await? {
+    if plan.is_some() || !default_usable(gates, response, request, eligible, default_model).await {
         return Ok(response.clone());
     }
     restamp_adaptive_choice(&mut *request.request_kwargs, &response.model, default_model);
@@ -206,22 +206,22 @@ async fn default_usable(
     request: &GateRequest<'_>,
     eligible: Option<&BTreeSet<String>>,
     default_model: &str,
-) -> Result<bool, GateError> {
+) -> bool {
     if gates.plugins || response.model.as_str() == default_model {
-        return Ok(false);
+        return false;
     }
     if !request.context_fit.accepts(default_model)
         || eligible.is_some_and(|servable| !servable.contains(default_model))
     {
-        return Ok(false);
+        return false;
     }
-    Ok(probe_group(gates, request, default_model).await)
+    probe_group(gates, request, default_model).await
 }
 
 fn fallback_response(
     gates: &PlacementGates<'_>,
     response: &PreRoutingResponse,
-    previous: &Previous<'_>,
+    previous: Previous<'_>,
     default_model: &str,
 ) -> Result<PreRoutingResponse, GateError> {
     let params = params_for_model(gates.placement, None, default_model);
@@ -229,7 +229,7 @@ fn fallback_response(
     let decision = rebuild(
         gates,
         Rewrite {
-            previous,
+            previous: &previous,
             routed_model: default_model,
             cause: RoutingDecisionCause::HealthDefaultFallback,
             tier: None,

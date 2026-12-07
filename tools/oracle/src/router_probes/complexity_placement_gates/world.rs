@@ -108,7 +108,7 @@ pub(super) fn world(input: &Input) -> Result<World, OperationError> {
     })
 }
 
-pub(super) fn world_context(world: &World) -> ContextPlacement<'_> {
+pub(super) const fn world_context(world: &World) -> ContextPlacement<'_> {
     ContextPlacement {
         config: &world.context_config,
         deployments: &world.deployments,
@@ -143,7 +143,7 @@ pub(super) struct GateParts<'parts> {
     pub(super) picker: &'parts PlacementTierPicker<'parts>,
 }
 
-pub(super) fn world_gates<'gates>(
+pub(super) const fn world_gates<'gates>(
     vision: &'gates dyn VisionLookup,
     eligibility: &'gates dyn GroupEligibility,
     parts: GateParts<'gates>,

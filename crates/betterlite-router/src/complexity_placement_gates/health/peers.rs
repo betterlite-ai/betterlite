@@ -12,7 +12,7 @@ use crate::context_placement::fit::ContextFit;
 // the peer filter's inputs besides the tier being tried
 pub(super) struct Recovery<'reference, 'decision> {
     pub(super) response: &'reference PreRoutingResponse,
-    pub(super) previous: &'reference Previous<'decision>,
+    pub(super) previous: Previous<'decision>,
     pub(super) decided: &'decision str,
     pub(super) fit: &'reference ContextFit,
     pub(super) pools: BTreeMap<String, Vec<String>>,
@@ -40,11 +40,11 @@ pub(super) fn recovery_candidates(
     recovery: &Recovery<'_, '_>,
     candidate_tier: &str,
 ) -> Vec<String> {
-    let Some(peers) = recovery.pools.get(candidate_tier) else {
+    let Some(offered) = recovery.pools.get(candidate_tier) else {
         return Vec::new();
     };
     let mut candidates = Vec::new();
-    for peer in peers {
+    for peer in offered {
         if recovery.context_recovery
             && candidate_tier != recovery.decided
             && !peer_provably_fits(recovery, peer)
@@ -67,7 +67,7 @@ pub(super) fn recovery_candidates(
 
 // context escalation, or a pool holding a model the window rejects
 pub(super) fn needs_context_recovery(
-    previous: &Previous<'_>,
+    previous: Previous<'_>,
     pools: &BTreeMap<String, Vec<String>>,
     decided: &str,
     fit: &ContextFit,
@@ -79,7 +79,7 @@ pub(super) fn needs_context_recovery(
         Some(Json::Bool(true))
     ) || pools
         .get(decided)
-        .is_some_and(|models| models.iter().any(|model| !fit.accepts(model)))
+        .is_some_and(|group_models| group_models.iter().any(|name| !fit.accepts(name)))
 }
 
 // the tiers the recovery walks: the previous tier upward when context or modality recovery is on
@@ -87,17 +87,20 @@ pub(super) fn recovery_tiers(names: &[&str], decided: &str, recover: bool) -> Ve
     if !recover {
         return vec![decided.to_owned()];
     }
-    names.iter().position(|name| *name == decided).map_or_else(
-        || vec![decided.to_owned()],
-        |position| {
-            names
-                .get(position..)
-                .unwrap_or_default()
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect()
-        },
-    )
+    names
+        .iter()
+        .position(|label| *label == decided)
+        .map_or_else(
+            || vec![decided.to_owned()],
+            |position| {
+                names
+                    .get(position..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| (*entry).to_owned())
+                    .collect()
+            },
+        )
 }
 
 // the peers the probes leave after the tier's own filter, in the order the probe answered

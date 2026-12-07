@@ -371,8 +371,8 @@ impl World {
     pub(super) fn tier(&mut self, name: &str, models: &[&str]) -> &mut Self {
         let mut entries: Vec<TierModelEntry> = models
             .iter()
-            .map(|model| TierModelEntry {
-                model_name: (*model).to_owned(),
+            .map(|listed| TierModelEntry {
+                model_name: (*listed).to_owned(),
                 params: IndexMap::new(),
             })
             .collect();

@@ -100,7 +100,7 @@ fn verdicts(
     }
     found
         .iter()
-        .map(|deployment| deployment_verdict(vision, deployment, model_name))
+        .map(|spec| deployment_verdict(vision, spec, model_name))
         .collect()
 }
 
@@ -164,8 +164,8 @@ pub(crate) fn eligible_models(gates: &PlacementGates<'_>) -> BTreeSet<String> {
 // request_contains_image_content over the resolved messages, which the gate's callers hold as wire messages
 pub(crate) fn request_has_image(messages: &[ChatMessage]) -> Result<bool, GateError> {
     let mut converted = Vec::with_capacity(messages.len());
-    for message in messages {
-        let value = serde_json::to_value(message)?;
+    for wire in messages {
+        let value = serde_json::to_value(wire)?;
         converted.push(serde_json::from_value::<Message>(value)?);
     }
     Ok(request_contains_image_content(&converted))

@@ -38,7 +38,7 @@ impl ModalitySearch<'_> {
         self.names.get(self.start..)?.iter().find_map(|name| {
             let pool = self.pools.get(name)?;
             pool.iter()
-                .any(|entry| self.eligible.contains(*entry))
+                .any(|entry| self.eligible.contains(entry))
                 .then_some(name.as_str())
         })
     }
@@ -79,8 +79,8 @@ pub async fn gate_modality(
     {
         return Ok(response);
     }
-    let choice = pick_modality(gates, &mut request, resolved, &previous, random).await?;
-    let (decision, params) = modality_response(gates, &response, &previous, &mut request, &choice)?;
+    let choice = pick_modality(gates, &mut request, resolved, previous, random).await?;
+    let (decision, params) = modality_response(gates, &response, previous, &mut request, &choice)?;
     Ok(PreRoutingResponse {
         model: choice.model,
         messages: response.messages,
@@ -94,7 +94,7 @@ async fn pick_modality(
     gates: &PlacementGates<'_>,
     request: &mut GateRequest<'_>,
     resolved: &[ChatMessage],
-    previous: &Previous<'_>,
+    previous: Previous<'_>,
     random: &mut (dyn Rng + Send),
 ) -> Result<ModalityChoice, GateError> {
     let decided = previous.text("tier");
@@ -144,10 +144,10 @@ fn modality_search<'messages>(
         .map(str::to_owned)
         .collect();
     let start = decided
-        .and_then(|name| {
+        .and_then(|label| {
             names
                 .iter()
-                .position(|candidate| candidate.as_str() == name)
+                .position(|tier_name| tier_name.as_str() == label)
         })
         .unwrap_or(0);
     ModalitySearch {
@@ -188,7 +188,7 @@ async fn pick_capable(
 fn modality_response(
     gates: &PlacementGates<'_>,
     response: &PreRoutingResponse,
-    previous: &Previous<'_>,
+    previous: Previous<'_>,
     request: &mut GateRequest<'_>,
     choice: &ModalityChoice,
 ) -> Result<(RoutingDecision, JsonMap), GateError> {
@@ -207,7 +207,7 @@ fn modality_response(
     let decision = rebuild(
         gates,
         Rewrite {
-            previous,
+            previous: &previous,
             routed_model: &choice.model,
             cause,
             tier: choice.tier.as_ref(),

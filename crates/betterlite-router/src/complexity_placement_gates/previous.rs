@@ -20,7 +20,7 @@ pub(crate) struct Previous<'decision>(pub(crate) Option<&'decision RoutingDecisi
 impl<'decision> Previous<'decision> {
     // the cause the gate branches on; a name betterlite cannot type is a corrupt record, not a routing fact
     pub(crate) fn cause(&self) -> Result<Option<RoutingDecisionCause>, GateError> {
-        let Some(found) = self.text("cause").filter(|cause| !cause.is_empty()) else {
+        let Some(found) = self.text("cause").filter(|keyword| !keyword.is_empty()) else {
             return Ok(None);
         };
         let value = serde_json::to_value(Json::Text(found.to_owned()))?;
