@@ -1,12 +1,13 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::extract::{Extension, Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -59,7 +60,7 @@ struct TeamLoggingState {
     audit: (AuditPolicy, PostgresStore),
 }
 
-// The two team logging-control paths LiteLLM serves; every other /team path is FastAPI's 404, before auth
+// The team logging-control paths LiteLLM serves; every other /team path is FastAPI's 404, before auth
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let writer = cli_writer_store(state);
@@ -84,10 +85,9 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             "/team/{team_id}/disable_logging",
             post(disable_logging).fallback(method_not_allowed),
         )
-        .route(
-            "/team/{*rest}",
-            get(team_callbacks).fallback(catch_all_fallback),
-        )
+        .route("/team/{team_id}/callback", get(team_callbacks))
+        // matchit refuses /team/{*rest} beside the {team_id} parameter, so the alias keeps its catch-all one segment down
+        .route("/team/{team_id}/{*rest}", any(team_callbacks))
         .with_state(team_logging)
 }
 
@@ -127,14 +127,15 @@ async fn disable_logging(
     succeeded(outcome)
 }
 
-// GET /team/{team_id:path}/callback: the path check comes first; {team_id:path} keeps slashes, so /team/a/b/callback asks for team "a/b"
+// The callback paths: the path check comes first, then the method; {team_id:path} keeps slashes, so /team/a/b/callback asks for team "a/b"
 #[cfg_attr(test, mutants::skip)]
 async fn team_callbacks(
     State(state): State<TeamLoggingState>,
     caller: Option<Extension<AuthContext>>,
-    Path(rest): Path<String>,
+    method: Method,
+    Path(segments): Path<HashMap<String, String>>,
 ) -> Response {
-    let Some(team_id) = rest.strip_suffix("/callback") else {
+    let Some(team_id) = callback_team_id(&segments) else {
         return (
             StatusCode::NOT_FOUND,
             Json(DetailBody {
@@ -143,10 +144,12 @@ async fn team_callbacks(
         )
             .into_response();
     };
+    if method != Method::GET && method != Method::HEAD {
+        return method_not_allowed().await;
+    }
     if caller.is_none() {
         return unauthenticated();
     }
-    let owned_team_id = team_id.to_owned();
     let outcome = manage(caller, "get_team_callbacks", move |auth| async move {
         let logging_caller = LoggingCaller::from_auth(&auth)
             .map_err(|source| TeamLoggingError::Caller { source })?;
@@ -155,13 +158,25 @@ async fn team_callbacks(
             access: &state.access,
         };
         let call = ReadCall {
-            team_id: &owned_team_id,
+            team_id: &team_id,
             caller: &logging_caller,
         };
         get_team_callbacks(&deps, &call, &state.cipher).await
     })
     .await;
     succeeded(outcome)
+}
+
+// {team_id:path} reaches the alias as one team segment plus the rest of the path
+#[cfg_attr(test, mutants::skip)]
+fn callback_team_id(segments: &HashMap<String, String>) -> Option<String> {
+    let team_id = segments.get("team_id")?;
+    let Some(rest) = segments.get("rest") else {
+        return Some(team_id.clone());
+    };
+    format!("{team_id}/{rest}")
+        .strip_suffix("/callback")
+        .map(str::to_owned)
 }
 
 // B865's management wrapper with no alert, span or cached key, as the decorator runs with defaults
@@ -255,21 +270,6 @@ async fn method_not_allowed() -> Response {
         StatusCode::METHOD_NOT_ALLOWED,
         Json(DetailBody {
             detail: "Method Not Allowed",
-        }),
-    )
-        .into_response()
-}
-
-// any other method under /team: a callback path matches the GET route, everything else matches no route at all
-#[cfg_attr(test, mutants::skip)]
-async fn catch_all_fallback(Path(rest): Path<String>) -> Response {
-    if rest.strip_suffix("/callback").is_some() {
-        return method_not_allowed().await;
-    }
-    (
-        StatusCode::NOT_FOUND,
-        Json(DetailBody {
-            detail: "Not Found",
         }),
     )
         .into_response()
