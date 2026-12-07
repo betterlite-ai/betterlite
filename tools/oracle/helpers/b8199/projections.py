@@ -1,68 +1,68 @@
 from collections.abc import Iterable, Mapping
 from typing import Final
 
-from litellm.types.utils import JsonValue
-from pydantic import BaseModel, Field, TypeAdapter
+from litellm.types.llms.base import LiteLLMPydanticObjectBase
+from pydantic import Field, JsonValue, TypeAdapter
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
-class Named(BaseModel):
+class Named(LiteLLMPydanticObjectBase):
     name: str
 
 
-class ToolsListing(BaseModel):
+class ToolsListing(LiteLLMPydanticObjectBase):
     tools: list[Named]
     meta: dict[str, JsonValue] | None = None
 
 
-class PromptsListing(BaseModel):
+class PromptsListing(LiteLLMPydanticObjectBase):
     prompts: list[Named]
 
 
-class ResourcesListing(BaseModel):
+class ResourcesListing(LiteLLMPydanticObjectBase):
     resources: list[Named]
 
 
-class TemplatesListing(BaseModel):
+class TemplatesListing(LiteLLMPydanticObjectBase):
     resource_templates: list[Named]
 
 
-class Content(BaseModel):
+class Content(LiteLLMPydanticObjectBase):
     type: str
     text: str | None = None
 
 
-class ResourceContent(BaseModel):
+class ResourceContent(LiteLLMPydanticObjectBase):
     text: str | None = None
 
 
-class ToolAnswer(BaseModel):
+class ToolAnswer(LiteLLMPydanticObjectBase):
     content: list[Content] = Field(default_factory=list)
     is_error: bool = False
 
 
-class Message(BaseModel):
+class Message(LiteLLMPydanticObjectBase):
     role: str
     content: Content
 
 
-class PromptAnswer(BaseModel):
+class PromptAnswer(LiteLLMPydanticObjectBase):
     description: str | None = None
     messages: list[Message] = Field(default_factory=list)
 
 
-class ResourceAnswer(BaseModel):
+class ResourceAnswer(LiteLLMPydanticObjectBase):
     contents: list[ResourceContent] = Field(default_factory=list)
 
 
-class Capabilities(BaseModel):
+class Capabilities(LiteLLMPydanticObjectBase):
     tools: dict[str, JsonValue] | None = None
     prompts: dict[str, JsonValue] | None = None
     resources: dict[str, JsonValue] | None = None
 
 
-class DiscoveryAnswer(BaseModel):
+class DiscoveryAnswer(LiteLLMPydanticObjectBase):
     supported_versions: list[str]
     capabilities: Capabilities
     instructions: str | None = None
@@ -71,7 +71,7 @@ class DiscoveryAnswer(BaseModel):
     ttl_ms: int
 
 
-class Rejection(BaseModel):
+class Rejection(LiteLLMPydanticObjectBase):
     status_code: int
     detail: str | dict[str, JsonValue]
 

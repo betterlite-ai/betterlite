@@ -1,12 +1,13 @@
 from typing import Literal, TypedDict
 
-from litellm.types.utils import JsonValue
+from litellm.types.mcp import MCPTransportType
+from pydantic import JsonValue
 
 
 class Server(TypedDict):
     server_id: str
     name: str
-    transport: Literal["http"]
+    transport: MCPTransportType
     allow_all_keys: bool
 
 
