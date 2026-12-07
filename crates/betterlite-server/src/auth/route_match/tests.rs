@@ -136,6 +136,11 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
+#[test]
+fn organization_daily_activity_is_admitted() {
+    admit("/organization/daily/activity", "GET").unwrap();
+}
+
 #[rstest]
 #[case::ui("/team/filter/ui", true)]
 #[case::trailing_slash("/team/filter/ui/", false)]
