@@ -8,6 +8,7 @@ use axum::http::{Request, Uri, header};
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_server_base::auth_context::testing::master_caller;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
@@ -20,7 +21,7 @@ use super::support::{
 };
 
 fn context() -> AuthContext {
-    let mut context = betterlite_server_base::auth_context::testing::master_caller();
+    let mut context = master_caller();
     context.principal.source_key = SourceKey(Some(user_auth()));
     context
 }
@@ -61,9 +62,11 @@ async fn send(
 }
 
 fn allow(ids: &[&str]) -> FakeDeps {
-    let mut deps = FakeDeps::default();
-    deps.allowed = ids.iter().map(|id| (*id).to_owned()).collect();
-    deps
+    FakeDeps {
+        allowed: ids.iter().map(|id| (*id).to_owned()).collect(),
+        // ast-grep-ignore: no-default-struct-update - the fixture sets only the allowed server ids
+        ..FakeDeps::default()
+    }
 }
 
 #[tokio::test]

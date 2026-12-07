@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::mcp::tool_search::{
@@ -18,8 +20,8 @@ use super::super::failure::ToolCallFailure;
 use super::super::virtual_tool::is_virtual_tool;
 use super::support::{
     CallSpec, FakeDeps, FakeLogs, FakePreCall, ResultReply, assert_caller_headers, decode,
-    detail_text, detail_value, error_result, respond, search_auth, state, state_with, text_of,
-    text_result, upstream_auth_error, user_auth,
+    detail_text, detail_value, error_result, plain_search_auth, respond, search_auth, state,
+    state_with, text_of, text_result, upstream_auth_error, user_auth,
 };
 
 fn call_body(name: &str, arguments: &str) -> String {
@@ -35,8 +37,12 @@ fn virtual_tool_detection_covers_the_four_dispatch_names() {
     assert!(!is_virtual_tool("echo"));
 }
 
-async fn assert_tool_search_forbidden(state: &ToolCallState<FakeDeps, FakeLogs>, name: &str) {
-    let reply = respond(state, &user_auth(), CallSpec::json(&call_body(name, "{}"))).await;
+async fn assert_tool_search_forbidden(
+    state: &ToolCallState<FakeDeps, FakeLogs>,
+    auth: &UserAPIKeyAuth,
+    name: &str,
+) {
+    let reply = respond(state, auth, CallSpec::json(&call_body(name, "{}"))).await;
     assert_eq!(reply.status, 403, "{name}");
     let detail = detail_value(&reply);
     assert_eq!(text_of(&detail, "error"), "forbidden");
@@ -49,10 +55,11 @@ async fn assert_tool_search_forbidden(state: &ToolCallState<FakeDeps, FakeLogs>,
 #[tokio::test]
 async fn virtual_tools_require_the_tool_search_permission() {
     let state = state(FakeDeps::default(), FakeLogs::default(), Vec::new());
-    assert_tool_search_forbidden(&state, AGENT_SEARCH_TOOL_NAME).await;
-    assert_tool_search_forbidden(&state, SKILL_SEARCH_TOOL_NAME).await;
-    assert_tool_search_forbidden(&state, MCP_TOOL_SEARCH_TOOL_NAME).await;
-    assert_tool_search_forbidden(&state, MCP_TOOL_CALL_TOOL_NAME).await;
+    assert_tool_search_forbidden(&state, &plain_search_auth(), AGENT_SEARCH_TOOL_NAME).await;
+    assert_tool_search_forbidden(&state, &plain_search_auth(), SKILL_SEARCH_TOOL_NAME).await;
+    assert_tool_search_forbidden(&state, &plain_search_auth(), MCP_TOOL_SEARCH_TOOL_NAME).await;
+    assert_tool_search_forbidden(&state, &plain_search_auth(), MCP_TOOL_CALL_TOOL_NAME).await;
+    assert_tool_search_forbidden(&state, &user_auth(), AGENT_SEARCH_TOOL_NAME).await;
     assert!(state.ports.searched.lock().expect("searched").is_empty());
     assert!(
         state
@@ -92,7 +99,8 @@ async fn agent_search_dispatches_the_query_and_top_k() {
     assert!(matches!(searched.top_k.as_ref(), Some(Json::Number(_))));
     assert_eq!(searched.client_ip.as_deref(), Some("198.51.100.7"));
     assert_caller_headers(&searched.headers);
-    drop(searched);
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(searched_calls);
     assert!(state.logs.events().is_empty());
     assert!(state.logs.call_data.lock().expect("call data").is_empty());
 }
@@ -124,12 +132,15 @@ async fn skill_and_tool_search_dispatch_by_name_with_an_empty_query() {
 
 #[tokio::test]
 async fn virtual_search_reports_a_port_failure() {
-    let mut ports = FakeDeps::default();
-    ports.search = ResultReply::Fail(ToolCallFailure::Http {
-        status: 502,
-        detail: JsonValue::String("upstream".to_owned()),
-        headers: BTreeMap::new(),
-    });
+    let ports = FakeDeps {
+        search: ResultReply::Fail(ToolCallFailure::Http {
+            status: 502,
+            detail: JsonValue::String("upstream".to_owned()),
+            headers: BTreeMap::new(),
+        }),
+        // ast-grep-ignore: no-default-struct-update - the fixture fails only the search call
+        ..FakeDeps::default()
+    };
     let state = state(ports, FakeLogs::default(), Vec::new());
     let reply = respond(
         &state,
@@ -254,6 +265,8 @@ async fn mcp_tool_call_runs_without_a_server_id() {
     assert_eq!(virtuals.len(), 1);
     assert_eq!(virtuals[0].tool_name, "echo");
     assert!(virtuals[0].arguments.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(virtuals);
 }
 
 async fn run_failed_tool_call() -> (ToolListReply, ToolCallState<FakeDeps, FakeLogs>) {
@@ -302,12 +315,15 @@ async fn mcp_tool_call_pre_call_failure_writes_the_failure_row_once() {
 
 #[tokio::test]
 async fn mcp_tool_call_inner_failure_logs_with_sanitized_data() {
-    let mut ports = FakeDeps::default();
-    ports.virtual_call = ResultReply::Fail(ToolCallFailure::Http {
-        status: 400,
-        detail: JsonValue::String("inner no".to_owned()),
-        headers: BTreeMap::new(),
-    });
+    let ports = FakeDeps {
+        virtual_call: ResultReply::Fail(ToolCallFailure::Http {
+            status: 400,
+            detail: JsonValue::String("inner no".to_owned()),
+            headers: BTreeMap::new(),
+        }),
+        // ast-grep-ignore: no-default-struct-update - the fixture fails only the virtual call
+        ..FakeDeps::default()
+    };
     let state = state(ports, FakeLogs::default(), Vec::new());
     let reply = respond(
         &state,
@@ -341,10 +357,13 @@ async fn mcp_tool_call_inner_failure_logs_with_sanitized_data() {
 
 #[tokio::test]
 async fn mcp_tool_call_upstream_auth_relays_the_original_path() {
-    let mut ports = FakeDeps::default();
-    ports.virtual_call = ResultReply::Fail(ToolCallFailure::UpstreamAuth(upstream_auth_error(
-        401, None, "alpha",
-    )));
+    let ports = FakeDeps {
+        virtual_call: ResultReply::Fail(ToolCallFailure::UpstreamAuth(upstream_auth_error(
+            401, None, "alpha",
+        ))),
+        // ast-grep-ignore: no-default-struct-update - the fixture fails only the virtual call
+        ..FakeDeps::default()
+    };
     let state = state(ports, FakeLogs::default(), Vec::new());
     let reply = respond(
         &state,
@@ -371,12 +390,15 @@ async fn mcp_tool_call_upstream_auth_relays_the_original_path() {
 }
 
 async fn run_replaced_body_call() -> (ToolListReply, ToolCallState<FakeDeps, FakeLogs>) {
-    let replaced: betterlite_openai::openai_base_config::Object = serde_json::from_str(
+    let replaced: JsonMap = serde_json::from_str(
         r#"{"name":"mcp_tool_call","arguments":{"tool_name":"echo"},"trace_id":"replaced"}"#,
     )
     .expect("replacement");
-    let mut ports = FakeDeps::default();
-    ports.virtual_call = ResultReply::Complete(error_result("inner failed"));
+    let ports = FakeDeps {
+        virtual_call: ResultReply::Complete(error_result("inner failed")),
+        // ast-grep-ignore: no-default-struct-update - the fixture completes only the virtual call
+        ..FakeDeps::default()
+    };
     let spec = CallSpec::json(
         r#"{"name":"mcp_tool_call","arguments":{"tool_name":"echo"},"metadata":{"trace":"t1"}}"#,
     )

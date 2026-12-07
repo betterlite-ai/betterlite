@@ -8,6 +8,7 @@ use betterlite_mcp::request_headers::raw_headers::DUPLICATE_AUTHORIZATION_DETAIL
 use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::wire_compat::result_conversion::INPUT_REQUIRED_UNSUPPORTED;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use secrecy::ExposeSecret as _;
 
 use crate::api::mcp_rest_tools::reply::ToolListReply;
@@ -29,9 +30,11 @@ fn body(name: &str, server_id: &str, arguments: &str) -> String {
 }
 
 fn allow(ids: &[&str]) -> FakeDeps {
-    let mut deps = FakeDeps::default();
-    deps.allowed = ids.iter().map(|id| (*id).to_owned()).collect();
-    deps
+    FakeDeps {
+        allowed: ids.iter().map(|id| (*id).to_owned()).collect(),
+        // ast-grep-ignore: no-default-struct-update - the fixture sets only the allowed server ids
+        ..FakeDeps::default()
+    }
 }
 
 fn call(server_id: &str) -> CallSpec {
@@ -142,6 +145,8 @@ async fn direct_call_executes_with_the_parsed_headers_and_client_context() {
         Some("Bearer caller")
     );
     assert!(executed.start_time >= start_time());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(executed_calls);
 }
 
 #[tokio::test]
@@ -193,6 +198,8 @@ async fn direct_call_does_not_forward_an_empty_auth_header() {
     assert_eq!(executed[0].headers.mcp_auth_header, None);
     let log_data = state.logs.call_data.lock().expect("log data");
     assert!(!log_data[0].contains_key("mcp_auth_header"));
+    // significant_drop_tightening cannot see that the assertion reads through the guard
+    drop(log_data);
 }
 
 #[tokio::test]
@@ -307,7 +314,7 @@ async fn direct_call_pre_call_proxy_exception_is_a_500() {
 
 #[tokio::test]
 async fn direct_call_reads_the_pre_call_result_data() {
-    let replaced: betterlite_openai::openai_base_config::Object = serde_json::from_str(
+    let replaced: JsonMap = serde_json::from_str(
         r#"{"model":"MCP: echo","metadata":{"model_group":"MCP: echo"},"trace_id":"abc"}"#,
     )
     .expect("replacement");

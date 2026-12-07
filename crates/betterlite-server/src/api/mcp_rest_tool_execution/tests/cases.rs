@@ -3,10 +3,12 @@ use std::fs::read_to_string;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_mcp::rest_access::headers::extract_mcp_headers;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -14,7 +16,9 @@ use tokio::sync::RwLock;
 use tracing::subscriber::set_default;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{
+    ModifiedResponseError, ProxyHookError, SensitiveRouteError,
+};
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::logging::{LogError, LogWindow};
 use crate::mcp::ops_execution::types::RequestData;
@@ -42,7 +46,7 @@ fn facts(base_url: Option<&str>, request_path: &str) -> RequestFacts {
     }
 }
 
-fn registry(servers: Vec<betterlite_mcp::server_record::MCPServer>) -> Arc<RwLock<ServerRegistry>> {
+fn registry(servers: Vec<MCPServer>) -> Arc<RwLock<ServerRegistry>> {
     Arc::new(RwLock::new(ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
@@ -433,19 +437,17 @@ fn pre_call_proxy_exception_maps_to_a_500() {
 
 #[test]
 fn pre_call_rate_limit_keeps_its_headers() {
-    let limited = betterlite_error::rate_limit::ProxyRateLimitError::new(
-        betterlite_error::rate_limit::ProxyRateLimitErrorInit {
-            detail: JsonValue::String("slow down".to_owned()),
-            headers: Some(BTreeMap::from([(
-                "retry-after".to_owned(),
-                JsonValue::String("7".to_owned()),
-            )])),
-            category: None,
-            rate_limit_type: None,
-            model: None,
-            llm_provider: None,
-        },
-    )
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String("slow down".to_owned()),
+        headers: Some(BTreeMap::from([(
+            "retry-after".to_owned(),
+            JsonValue::String("7".to_owned()),
+        )])),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
     .expect("rate limit error");
     let failure = ToolCallFailure::from_pre_call(PreCallFailure::RateLimited(Box::new(limited)));
     let reply = failure.reply(None);
@@ -543,7 +545,7 @@ fn hook_proxy_exception_and_sensitive_route_are_internal() {
     let proxy_failure = ToolCallFailure::from_hook(ProxyHookError::Proxy(Box::new(exception)));
     assert_eq!(proxy_failure.call_failure().error_type, "GuardrailFailure");
     let route_failure = ToolCallFailure::from_hook(ProxyHookError::SensitiveDataRoute(Box::new(
-        crate::guardrails::callback_caps::errors::SensitiveRouteError {
+        SensitiveRouteError {
             session_id: "sess".to_owned(),
             route_to_model: "safe-model".to_owned(),
             guardrail_name: Some("guard".to_owned()),
@@ -571,7 +573,7 @@ fn hook_proxy_exception_and_sensitive_route_are_internal() {
 #[test]
 fn hook_modify_response_uses_the_guardrail_shape() {
     let failure = ToolCallFailure::from_hook(ProxyHookError::ModifyResponse(Box::new(
-        crate::guardrails::callback_caps::errors::ModifiedResponseError {
+        ModifiedResponseError {
             message: "replaced".to_owned(),
             model: "m".to_owned(),
             guardrail_name: Some("rewriter".to_owned()),
@@ -871,8 +873,11 @@ async fn safe_success_logging_skips_the_failure_hook_without_auth() {
 
 #[tokio::test]
 async fn safe_success_logging_keeps_the_result_when_the_record_fails() {
-    let mut logs = FakeLogs::default();
-    logs.record = RecordReply::Failed;
+    let logs = FakeLogs {
+        record: RecordReply::Failed,
+        // ast-grep-ignore: no-default-struct-update - the fixture fails only the record sink
+        ..FakeLogs::default()
+    };
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
@@ -925,9 +930,12 @@ async fn failure_logging_skips_the_hook_for_an_upstream_auth_error() {
 
 #[tokio::test]
 async fn failure_logging_suppresses_logging_errors() {
-    let mut logs = FakeLogs::default();
-    logs.record = RecordReply::Failed;
-    logs.failure_hook = super::support::FailureHookReply::Failed;
+    let logs = FakeLogs {
+        record: RecordReply::Failed,
+        failure_hook: super::support::FailureHookReply::Failed,
+        // ast-grep-ignore: no-default-struct-update - the fixture fails only the logging sinks
+        ..FakeLogs::default()
+    };
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();

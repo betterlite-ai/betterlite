@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::Request;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -38,13 +39,14 @@ use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::de::DeserializeOwned;
 use tokio::sync::RwLock;
 
 use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_execution::logging::{CallRecord, LogError, LogWindow, ToolCallLog};
-use crate::mcp::ops_execution::types::RequestData;
+use crate::mcp::ops_execution::types::{CallFailure, RequestData};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
@@ -58,8 +60,6 @@ use super::super::ports::{
 };
 
 pub(crate) const ALPHA: &str = r#"{"server_id":"s1","name":"alpha","alias":"al","server_name":"alpha","transport":"http","mcp_info":{"server_name":"alpha"}}"#;
-pub(crate) const BETA: &str =
-    r#"{"server_id":"s2","name":"beta","server_name":"beta","transport":"http"}"#;
 pub(crate) const RESTRICTED: &str = r#"{"server_id":"s3","name":"gamma","server_name":"gamma","transport":"http","available_on_public_internet":false}"#;
 pub(crate) const OAUTH_V1: &str = r#"{"server_id":"s4","name":"delta","server_name":"delta","transport":"http","auth_type":"oauth2","is_byok":true}"#;
 pub(crate) const PASSTHROUGH: &str = r#"{"server_id":"s5","name":"epsilon","server_name":"epsilon","transport":"http","auth_type":"true_passthrough"}"#;
@@ -209,7 +209,6 @@ pub(crate) struct RecordedExecute {
     pub(crate) server_auth_headers: ServerAuthHeaders,
     pub(crate) headers: RecordedHeaders,
     pub(crate) client_ip: Option<String>,
-    pub(crate) guardrail_context: GuardrailContext,
     pub(crate) request_data: RequestData,
     pub(crate) start_time: DateTime<FixedOffset>,
 }
@@ -227,7 +226,6 @@ pub(crate) struct RecordedVirtualCall {
     pub(crate) arguments: ToolArguments,
     pub(crate) client_ip: Option<String>,
     pub(crate) headers: RecordedHeaders,
-    pub(crate) guardrail_context: GuardrailContext,
     pub(crate) request_data: RequestData,
     pub(crate) logging: bool,
 }
@@ -253,15 +251,12 @@ pub(crate) struct FakeDeps {
     pub(crate) context_calls: AtomicUsize,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn access_or<T>(error: &Option<RestAccessError>, value: T) -> Result<T, RestAccessError> {
-    match error {
-        Some(failure) => Err(failure.clone()),
-        None => Ok(value),
-    }
+fn access_or<T>(error: Option<&RestAccessError>, value: T) -> Result<T, RestAccessError> {
+    error.map_or_else(|| Ok(value), |failure| Err(failure.clone()))
 }
 
 #[async_trait]
@@ -277,10 +272,9 @@ impl ToolCallPorts for FakeDeps {
                 .into_iter()
                 .map(|(name, value)| (name.to_owned(), value.to_owned())),
         );
-        match &self.reject {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        self.reject
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 
     fn resolve_guardrail_context(&self, _data: &JsonMap) -> GuardrailContext {
@@ -292,7 +286,7 @@ impl ToolCallPorts for FakeDeps {
         &self,
         call: ExecuteToolCall<'_>,
     ) -> Result<ToolCallResult, ToolCallFailure> {
-        lock(&self.executed).push(record_execute(call));
+        lock(&self.executed).push(record_execute(&call));
         match &self.execute {
             ToolReply::Complete(result) => Ok(ToolCallResult::Complete(result.clone())),
             ToolReply::InputRequired(result) => Ok(ToolCallResult::InputRequired(result.clone())),
@@ -304,7 +298,7 @@ impl ToolCallPorts for FakeDeps {
         &self,
         call: VirtualSearchCall<'_>,
     ) -> Result<CallToolResult, ToolCallFailure> {
-        lock(&self.searched).push(record_search(call));
+        lock(&self.searched).push(record_search(&call));
         result_reply(&self.search)
     }
 
@@ -312,12 +306,12 @@ impl ToolCallPorts for FakeDeps {
         &self,
         call: VirtualToolCallRequest<'_>,
     ) -> Result<CallToolResult, ToolCallFailure> {
-        lock(&self.virtual_calls).push(record_virtual_call(call));
+        lock(&self.virtual_calls).push(record_virtual_call(&call));
         result_reply(&self.virtual_call)
     }
 }
 
-fn record_virtual_call(call: VirtualToolCallRequest<'_>) -> RecordedVirtualCall {
+fn record_virtual_call(call: &VirtualToolCallRequest<'_>) -> RecordedVirtualCall {
     RecordedVirtualCall {
         tool_name: call.tool_name.to_owned(),
         arguments: call.arguments.clone(),
@@ -327,13 +321,12 @@ fn record_virtual_call(call: VirtualToolCallRequest<'_>) -> RecordedVirtualCall 
             Some(call.oauth2_headers),
             call.mcp.raw_headers.iter(),
         ),
-        guardrail_context: call.guardrail_context.clone(),
         request_data: call.request_data.clone(),
         logging: true,
     }
 }
 
-fn record_execute(call: ExecuteToolCall<'_>) -> RecordedExecute {
+fn record_execute(call: &ExecuteToolCall<'_>) -> RecordedExecute {
     RecordedExecute {
         name: call.name.to_owned(),
         arguments: call.arguments.clone(),
@@ -354,13 +347,12 @@ fn record_execute(call: ExecuteToolCall<'_>) -> RecordedExecute {
             call.raw_headers.iter().map(|pair| (&pair.0, &pair.1)),
         ),
         client_ip: call.client_ip.map(str::to_owned),
-        guardrail_context: call.guardrail_context.clone(),
         request_data: call.request_data.clone(),
         start_time: call.start_time,
     }
 }
 
-fn record_search(call: VirtualSearchCall<'_>) -> RecordedSearch {
+fn record_search(call: &VirtualSearchCall<'_>) -> RecordedSearch {
     let headers = RecordedHeaders::read(
         call.mcp.mcp_auth_header.as_ref(),
         Some(call.oauth2_headers),
@@ -381,7 +373,7 @@ impl ActingPorts for FakeDeps {
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
         self.acting_calls.fetch_add(1, Ordering::SeqCst);
-        ready(access_or(&self.acting_error, auth.clone()))
+        ready(access_or(self.acting_error.as_ref(), auth.clone()))
     }
 
     fn toolset_by_name(
@@ -405,14 +397,14 @@ impl AccessContexts for FakeDeps {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
-        ready(access_or(&self.contexts_error, vec![auth.clone()]))
+        ready(access_or(self.contexts_error.as_ref(), vec![auth.clone()]))
     }
 
     fn allowed_servers(
         &self,
         _context: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
-        ready(access_or(&self.allowed_error, self.allowed.clone()))
+        ready(access_or(self.allowed_error.as_ref(), self.allowed.clone()))
     }
 }
 
@@ -422,7 +414,10 @@ impl UserTokenReads for FakeDeps {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
-        ready(access_or(&self.credential_error, self.credential.clone()))
+        ready(access_or(
+            self.credential_error.as_ref(),
+            self.credential.clone(),
+        ))
     }
 
     fn user_credentials(
@@ -525,7 +520,7 @@ impl ToolCallLog for FakeLog {
 
     async fn post_call_failure(
         &self,
-        _failure: &crate::mcp::ops_execution::types::CallFailure,
+        _failure: &CallFailure,
         request_data: &RequestData,
         auth: &UserAPIKeyAuth,
         route: &str,
@@ -559,9 +554,11 @@ pub(crate) struct FakeLogs {
 
 impl FakeLogs {
     pub(crate) fn with_hook(hook: HookReply) -> Self {
-        let mut logs = Self::default();
-        logs.hook = hook;
-        logs
+        Self {
+            hook,
+            // ast-grep-ignore: no-default-struct-update - the fixture sets only the hook reply
+            ..Self::default()
+        }
     }
 
     pub(crate) fn events(&self) -> Vec<String> {
@@ -778,9 +775,11 @@ pub(crate) fn plain_search_auth() -> UserAPIKeyAuth {
 }
 
 pub(crate) fn credential(token: &str) -> OAuthCredentialPayload {
-    let mut credential = OAuthCredentialPayload::default();
-    credential.access_token = Some(SecretString::from(token.to_owned()));
-    credential
+    OAuthCredentialPayload {
+        access_token: Some(SecretString::from(token.to_owned())),
+        // ast-grep-ignore: no-default-struct-update - the fixture sets only the access token
+        ..OAuthCredentialPayload::default()
+    }
 }
 
 pub(crate) fn proxy_exception(message: &str, error_type: &str) -> ProxyException {
@@ -806,9 +805,11 @@ pub(crate) struct CallSpec {
 
 impl CallSpec {
     pub(crate) fn json(text: &str) -> Self {
-        let mut spec = Self::default();
-        spec.body = text.as_bytes().to_vec();
-        spec
+        Self {
+            body: text.as_bytes().to_vec(),
+            // ast-grep-ignore: no-default-struct-update - the fixture sets only the body
+            ..Self::default()
+        }
     }
 
     pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
@@ -862,28 +863,23 @@ pub(crate) async fn respond(
 
 pub(crate) fn decode<T>(reply: &ToolListReply) -> T
 where
-    T: serde::de::DeserializeOwned,
+    T: DeserializeOwned,
 {
     serde_json::from_str(&reply.body).expect("response body")
 }
 
-pub(crate) fn detail_value(
-    reply: &ToolListReply,
-) -> betterlite_config::sections::settings::JsonValue {
+pub(crate) fn detail_value(reply: &ToolListReply) -> JsonValue {
     #[derive(serde::Deserialize)]
     struct Detail {
-        detail: betterlite_config::sections::settings::JsonValue,
+        detail: JsonValue,
     }
     decode::<Detail>(reply).detail
 }
 
-pub(crate) fn text_of<'value>(
-    value: &'value betterlite_config::sections::settings::JsonValue,
-    field: &str,
-) -> &'value str {
+pub(crate) fn text_of<'value>(value: &'value JsonValue, field: &str) -> &'value str {
     value
         .get(field)
-        .and_then(betterlite_config::sections::settings::JsonValue::as_str)
+        .and_then(JsonValue::as_str)
         .expect("a text field")
 }
 
