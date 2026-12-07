@@ -10,9 +10,15 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
+use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroupCeiling;
+use betterlite_auth::agent_access_groups::error::AccessGroupsError;
+use betterlite_auth::agent_caller::error::AgentCallerError;
+use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::auth_admission::input::{CentralChecksGate as _, CommonChecksRun};
 use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_cache::payload::PayloadError;
+use betterlite_auth::auth_common_checks::context::CatchingTeamOrganization;
+use betterlite_auth::auth_model_grants::access_source::AgentAccessSource;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_org_lookup::ports::OrgCache;
 use betterlite_auth::auth_prefetch::rows::CachedProject;
@@ -24,6 +30,7 @@ use betterlite_auth::central_auth_checks::input::{
     EndUserIdResolution, PreAuthMetadata, ReservationRequest, SkipBudgetChecks, SkipRequest,
     TeamModelBudgetRequest, UserFetch,
 };
+use betterlite_auth::organization_route_policy::team_context::add_team_org_context;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::central_auth_checks::Settings;
@@ -32,24 +39,39 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::gate::ProductionGate;
+use super::policy::ProductionPolicy;
 use super::rule::CentralAuthChecksRule;
 use super::stage_input;
+use crate::auth::auth_common_checks::rule::CommonChecksRule;
+use crate::auth::auth_common_checks::stage_input as common_stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageInput, dispatch,
 };
+use crate::auth::auth_tenant_budgets::TenantBudgetRule;
 use crate::auth::failures::stage_failure_response;
+use crate::auth::model_grant_intersection::GrantRule;
 use crate::auth::prefetch_stage;
+use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 
 // a recognized route, so the auth chain runs before the marking handler
@@ -462,4 +484,246 @@ async fn forced_rule_keeps_route_policy(
     };
     assert_eq!(status, expected);
     assert_eq!(policy.runs.load(Ordering::Acquire), runs);
+}
+
+// B8646 fills the agent-access slot; the rule must carry whatever source the state already holds
+struct NoAgentAccess;
+
+#[async_trait]
+impl AgentAccessSource for NoAgentAccess {
+    fn managed_policy(&self, _auth: Option<&UserAPIKeyAuth>) -> Option<AgentResponse> {
+        None
+    }
+
+    async fn managed_ceilings(
+        &self,
+        _policy: &AgentResponse,
+    ) -> Result<Vec<AgentAccessGroupCeiling>, AccessGroupsError> {
+        Ok(Vec::new())
+    }
+
+    async fn unmanaged_ceiling(
+        &self,
+        _agent_id: &str,
+    ) -> Result<Option<AgentAccessGroupCeiling>, AccessGroupsError> {
+        Ok(None)
+    }
+
+    async fn caller_auth(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Option<UserAPIKeyAuth>, AgentCallerError> {
+        Ok(None)
+    }
+
+    async fn caller_team(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Option<LiteLLMTeamTableCachedObj>, AgentCallerError> {
+        Ok(None)
+    }
+
+    async fn caller_user(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Option<LiteLLMUserTable>, AgentCallerError> {
+        Ok(None)
+    }
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn database() -> (PostgresFixture, Pool) {
+    let url = Environment::parse_from(["central-auth-checks-policy-tests"])
+        .url
+        .map(SecretString::from);
+    let statements =
+        catalog_statements(&PACKAGED_CATALOGS).expect("the packaged catalogs provide statements");
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("a Postgres database fixture");
+    let manager = Manager::new(
+        fixture
+            .options
+            .url
+            .expose_secret()
+            .parse()
+            .expect("the fixture URL parses"),
+        NoTls,
+    );
+    let pool = Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("the fixture pool builds");
+    (fixture, pool)
+}
+
+fn state_with_agent_source(config: &Config) -> Arc<ServerState> {
+    let mut state = state_for(config);
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .auth_model_grants
+        .source = Some(Arc::new(NoAgentAccess));
+    state
+}
+
+fn policy_for(state: &Arc<ServerState>, store: Arc<PostgresStore>) -> ProductionPolicy {
+    let request = Request::post(CHAT_ROUTE)
+        .body(Body::empty())
+        .expect("the request builds");
+    let bytes = Bytes::from_static(br#"{"model":"gpt-4"}"#);
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let Ok(StageInput::AuthCommonChecks(common)) =
+        common_stage_input(&request, Some(&context), Some(&bytes))
+    else {
+        panic!("the common-check stage input builds");
+    };
+    let tasks = TaskTracker::new();
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(state, || Some(Arc::clone(&store)), &tasks)
+        .expect("the shared ports build over the fixture store");
+    ProductionPolicy {
+        state: Arc::clone(state),
+        ports,
+        stage: *common,
+        release: None,
+    }
+}
+
+fn common_request<'request>(
+    token: UserAPIKeyAuth,
+    body: &'request mut JsonObject,
+    headers: &'request HeaderMap,
+    query: &'request JsonObject,
+) -> CommonChecksRequest<'request> {
+    CommonChecksRequest {
+        route: CHAT_ROUTE,
+        method: Some("POST"),
+        headers,
+        query,
+        body,
+        token,
+        team: None,
+        team_cached: None,
+        user: None,
+        project: None,
+        end_user: None,
+        global_spend: None,
+        skip_budget_checks: false,
+    }
+}
+
+async fn seed_team_organization(pool: &Pool) {
+    let client = pool.get().await.expect("a fixture connection");
+    client
+        .batch_execute(
+            r#"
+        INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by")
+            VALUES ('budget-org', 0, 'seed', 'seed');
+        INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by")
+            VALUES ('org-1', 'Org One', 'budget-org', 'seed', 'seed');
+        INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "organization_id")
+            VALUES ('team-1', 'Team One', 'org-1');
+    "#,
+        )
+        .await
+        .expect("the team organization rows insert");
+}
+
+// no collaborator the policy port fills may stay at the Default that skips its check
+#[tokio::test]
+async fn common_rule_fills_every_optional_collaborator() {
+    let (fixture, pool) = database().await;
+    let store = Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    });
+    let state = state_with_agent_source(&config());
+    let production = policy_for(&state, store);
+    let mut body: JsonObject =
+        serde_json::from_str(r#"{"model":"gpt-4"}"#).expect("a request body");
+    let headers = HeaderMap::new();
+    let query = JsonObject::new();
+    let request = common_request(key(), &mut body, &headers, &query);
+    let rule = production.common_rule(&request);
+    assert_common_collaborators(&rule);
+    assert_team_collaborators(&rule.teams);
+    assert_tenant_collaborators(&rule.tenant);
+    assert_grant_collaborators(&rule.grant);
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+fn assert_common_collaborators(rule: &CommonChecksRule) {
+    assert!(rule.auth.is_some(), "the rule carries the request token");
+    assert!(rule.catalog.is_some(), "pricing");
+    assert!(rule.view.is_some(), "view");
+    assert!(rule.provider.is_some(), "provider");
+    assert!(rule.team_lookup.is_some(), "team lookup");
+    assert!(rule.agent_access.is_some(), "agent access");
+    assert!(rule.user_alerts.is_some(), "user alerts");
+    assert!(rule.end_user_budget.is_some(), "end user budget");
+    assert!(rule.team_org.is_some(), "team organization");
+    assert!(rule.resources.is_some(), "resources");
+}
+
+fn assert_team_collaborators(teams: &TeamBudgetRule) {
+    assert!(teams.view.is_some(), "team view");
+    assert!(teams.provider.is_some(), "team provider");
+    assert!(teams.reader.is_some(), "team spend reader");
+    assert!(teams.memberships.is_some(), "team memberships");
+    assert!(teams.defaults.is_some(), "team defaults");
+    assert!(teams.member_alerts.is_some(), "member alerts");
+    assert!(teams.team_alerts.is_some(), "team alerts");
+    assert!(teams.durations.is_some(), "team durations");
+}
+
+fn assert_tenant_collaborators(tenant: &TenantBudgetRule) {
+    assert!(tenant.organizations.is_some(), "tenant organizations");
+    assert!(tenant.cache.is_some(), "tenant cache");
+    assert!(tenant.tags.is_some(), "tag budgets");
+    assert!(tenant.groups.is_some(), "access group budgets");
+    assert!(tenant.reader.is_some(), "tenant spend reader");
+    assert!(tenant.alerts.is_some(), "tenant alerts");
+}
+
+fn assert_grant_collaborators(grant: &GrantRule) {
+    assert!(
+        grant.key.is_some(),
+        "the grant walk reads the request token"
+    );
+    assert!(grant.sources.is_some(), "grant sources");
+    assert!(grant.groups.is_some(), "serving groups");
+}
+
+// _fetch_team_org_id: the team's organization is added to the body the route gate reads
+#[tokio::test]
+async fn common_rule_team_organization_reaches_the_route_body() {
+    let (fixture, pool) = database().await;
+    seed_team_organization(&pool).await;
+    let store = Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    });
+    let state = state_with_agent_source(&config());
+    let production = policy_for(&state, store);
+    let body: JsonObject = serde_json::from_str(r#"{"team_id":"team-1"}"#).expect("a request body");
+    let lookup = CatchingTeamOrganization {
+        port: production.ports.collaborators.team_org.as_ref(),
+    };
+    let enriched = add_team_org_context("/team/update", &body, &lookup, None)
+        .await
+        .expect("the port answers the seeded team");
+    assert_eq!(
+        enriched.get("organization_id"),
+        Some(&Json::Text("org-1".to_owned()))
+    );
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
 }
