@@ -31,13 +31,13 @@ use betterlite_models::decisions::Json as WireJson;
 use thiserror::Error;
 
 use self::ports::{CredentialRead, RedirectTrust, SessionReader};
-use crate::api::request_form::{FormError, ValidationBody};
 use crate::failure_hook::ports::Clock;
 use crate::mcp::oauth_routes::ports::{FlowError, OauthFlows};
 use crate::mcp::oauth_routes::register_route::FieldMismatch;
 use crate::mcp::oauth_routes::{
     BODY_TOO_LARGE, Detail, body_failure, missing_query_response, text_response,
 };
+use crate::request_form::{FormError, ValidationBody};
 
 pub const CALLBACK_PATH: &str = "/callback";
 pub const AUTHORIZE_MCP_SESSION_PATH: &str = "/authorize/mcp-session";

@@ -8,9 +8,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use opentelemetry::trace::SpanContext;
 
-use crate::alerting::model_alerts::key_event::VirtualKeyEvent;
 use crate::management_payload::alerts::ManagementAlertTransport;
 use crate::management_payload::otel_span::ManagementSpanTransport;
+use crate::model_alerts::key_event::VirtualKeyEvent;
 
 use super::journal::{Effect, Journal};
 

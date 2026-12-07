@@ -6,7 +6,7 @@ use betterlite_logging::alert_dispatch::AlertLevel;
 use rstest::rstest;
 
 use super::{FallbackMetricSource, FallbackStatsAlerts};
-use crate::alerting::model_alerts::tests::support::{FakeSender, Journal, LogCapture};
+use crate::model_alerts::tests::support::{FakeSender, Journal, LogCapture};
 
 #[derive(Clone)]
 struct FakeSource {

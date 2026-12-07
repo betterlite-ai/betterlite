@@ -4,9 +4,9 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use std::str;
 
 use super::RequestFormError;
-use crate::api::ocr_request::multipart_form::charset::decode_part;
-use crate::api::ocr_request::multipart_form::disposition::disposition_param_bytes;
-use crate::api::ocr_request::multipart_form::raw_split::{RawItem, split_items};
+use crate::multipart_parts::charset::decode_part;
+use crate::multipart_parts::disposition::disposition_param_bytes;
+use crate::multipart_parts::raw_split::{RawItem, split_items};
 
 pub(super) fn urlencoded(bytes: &[u8], limits: &ApiLimits) -> Result<FormParts, RequestFormError> {
     let part_count = if bytes.is_empty() {

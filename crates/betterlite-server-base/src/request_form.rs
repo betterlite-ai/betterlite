@@ -87,12 +87,12 @@ pub fn decode_request_form(
 }
 
 // FastAPI's Form(...) reads a body of either form encoding; the routes differ on which ones they declare.
-pub(crate) const FORM_CONTENT_TYPES: &[&str] =
+pub const FORM_CONTENT_TYPES: &[&str] =
     &["application/x-www-form-urlencoded", "multipart/form-data"];
-pub(crate) const URLENCODED_FORM_CONTENT_TYPES: &[&str] = &["application/x-www-form-urlencoded"];
+pub const URLENCODED_FORM_CONTENT_TYPES: &[&str] = &["application/x-www-form-urlencoded"];
 // LiteLLM caps one form field at 1 MiB but leaves the total unbounded; one MiB for the whole body closes that.
 const FORM_BODY_LIMIT_BYTES: usize = 0x0010_0000;
-pub(crate) const MAX_FORM_FIELDS: usize = 1000;
+pub const MAX_FORM_FIELDS: usize = 1000;
 // The shared decoder caps ampersand-separated parts, and Starlette counts only fields, so an empty segment spends one of the 1000.
 const FORM_LIMITS: ApiLimits = ApiLimits {
     max_json_bytes: FORM_BODY_LIMIT_BYTES,
@@ -102,7 +102,7 @@ const FORM_LIMITS: ApiLimits = ApiLimits {
 const UNREADABLE_BODY: &str = "There was an error parsing the body";
 const TOO_MANY_FIELDS: &str = "Too many fields. Maximum number of fields is 1000.";
 
-pub(crate) async fn read_form(
+pub async fn read_form(
     request: Request,
     accepted_content_types: &[&str],
 ) -> Result<FormParts, FormError> {
@@ -128,7 +128,7 @@ pub(crate) async fn read_form(
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum FormError {
+pub enum FormError {
     #[error("There was an error parsing the body")]
     UnreadableBody,
     #[error("Too many fields. Maximum number of fields is 1000.")]
@@ -136,7 +136,8 @@ pub(crate) enum FormError {
 }
 
 impl FormError {
-    pub(crate) const fn detail(self) -> &'static str {
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
         match self {
             Self::UnreadableBody => UNREADABLE_BODY,
             Self::TooManyFields => TOO_MANY_FIELDS,
@@ -158,14 +159,16 @@ fn form_content_type<'headers>(
         .then_some(text)
 }
 
-pub(crate) fn last_value<'parts>(parts: &'parts FormParts, field: &str) -> Option<&'parts str> {
+#[must_use]
+pub fn last_value<'parts>(parts: &'parts FormParts, field: &str) -> Option<&'parts str> {
     parts.items.iter().rev().find_map(|part| match &part.value {
         PartValue::Text(value) if part.name == field => Some(value.as_str()),
         PartValue::Text(_) | PartValue::Upload(_) => None,
     })
 }
 
-pub(crate) fn validation_body(missing: &[&'static str]) -> ValidationBody {
+#[must_use]
+pub fn validation_body(missing: &[&'static str]) -> ValidationBody {
     ValidationBody {
         detail: missing
             .iter()
@@ -180,12 +183,12 @@ pub(crate) fn validation_body(missing: &[&'static str]) -> ValidationBody {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct DetailBody {
-    pub(crate) detail: &'static str,
+pub struct DetailBody {
+    pub detail: &'static str,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ValidationBody {
+pub struct ValidationBody {
     detail: Vec<ValidationDetail>,
 }
 

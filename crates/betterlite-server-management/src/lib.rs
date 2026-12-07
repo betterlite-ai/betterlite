@@ -73,6 +73,7 @@ pub mod member_row_write;
 pub mod messages_first_chunk;
 pub mod microsoft_group_sync;
 pub mod microsoft_login;
+pub mod model_alerts;
 pub mod model_allowlist_rename;
 pub mod model_armor_tokens;
 pub mod model_block;
