@@ -18,6 +18,13 @@ libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
 
 [[bin]]
+name = "allowed_ip_request"
+path = "fuzz_targets/allowed_ip_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bucket_config_yaml"
 path = "fuzz_targets/bucket_config_yaml.rs"
 test = false
@@ -130,6 +137,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stored_sso_settings"
+path = "fuzz_targets/stored_sso_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stored_ui_settings"
 path = "fuzz_targets/stored_ui_settings.rs"
 test = false
@@ -146,6 +160,13 @@ bench = false
 [[bin]]
 name = "team_request_contracts"
 path = "fuzz_targets/team_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_theme_input"
+path = "fuzz_targets/ui_theme_input.rs"
 test = false
 doc = false
 bench = false

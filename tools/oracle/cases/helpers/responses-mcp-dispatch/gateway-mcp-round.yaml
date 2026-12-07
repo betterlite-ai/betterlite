@@ -1,0 +1,30 @@
+kind: helper
+name: gateway-mcp-round
+call:
+  responses_mcp_dispatch:
+    scenario: gateway
+    request: {input: what is the weather, model: gpt-5, previous_response_id: resp_previous}
+    call: {store: false, stream: null, tool_choice: auto}
+    tools:
+      - {type: mcp, server_url: litellm_proxy, server_label: weather, require_approval: never}
+      - {type: function, name: lookup, parameters: {type: object}}
+    served_names: []
+    discovery_tools: []
+    tool_server_map: {}
+    refetched_tools: []
+    kwargs: {litellm_trace_id: trace-1}
+    file_search: false
+    skip_mcp_handler: false
+    script:
+      responses:
+        - id: resp_initial
+          object: response
+          created_at: 1700000000
+          status: completed
+          model: gpt-5
+          output:
+            - {type: message, id: msg_1, status: completed, role: assistant, content: [{type: output_text, text: sunny, annotations: []}]}
+      tool_results: []
+      search_results: []
+env: {}
+compare: {ignore: []}

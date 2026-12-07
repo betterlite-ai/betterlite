@@ -1,0 +1,54 @@
+id: B10261
+title: "test: /model/info oracle cases for seeded virtual keys, their model grants, teams and BYOK rows"
+description: >-
+  B851 builds GET /model/info and /v1/model/info, but the part of model_info_v1 (proxy_server.py L16051-L16275) that depends on who calls can't be proved through the booted proxy yet. Every case B851 keeps calls with the master key, an admin, and LiteLLM filters only for other callers: _get_v1_model_info_allowed_model_names (L15972-L16001) narrows the rows to the key's and team's model grants, _get_caller_byok_team_scope (L14613-L14647) drops a row whose model_info.team_id names a team the caller isn't in, B842's discoverable_rows hides model_info.discoverable false from a non-admin, and _populate_team_access_on_models (L14466-L14519) annotates rows for that caller. Three things are missing for a case with a non-admin key: the key authenticator, since crates/betterlite-server/src/state/auth_key_lookup.rs still has `authenticator: None` and every non-master bearer gets 401 at the master stage (B10265 composes it); LiteLLM's pinned schema in the case database (B10258); and models on seeded keys, teams and users (B10109). This task adds the cases B851 moved here once those land, and changes no product code.
+
+
+  Add them under tools/oracle/cases/management/model-info-v1-grants/, on the same deployment models B851's cases use (openai/<name> deployments whose api_base points at the oracle's mock provider, with explicit model_info ids), each with a database section that seeds an internal_user, a team and the user's membership through the seed rows B10109 gives models, and a key for that user. key-model-allowlist: a key with models [first] lists only the first group's rows. empty-grants-unrestricted: a key with models [] lists every row. infer-setting-restricted-grants-win: general_settings.infer_model_from_keys true and a key with models [first] still lists only first. foreign-byok-hidden: one config row carries model_info.team_id team-b, the key's user is a member of team-a only, and that row is dropped while rows without a team_id stay. discoverable-hidden-from-non-admin: a row with model_info.discoverable false is missing for the key and listed in a second step that calls with the master key. team-id-nonmember-403: teamId=team-b from that key answers LiteLLM's 403 "Not authorized to view this team's models". non-admin-annotations: the key's rows carry access_via_team_ids and direct_access as LiteLLM computes them for that caller, and include_team_models=true keeps only the rows the caller can use. restricted-team-public-name: a key whose models name a team row's team_public_model_name sees that row under its public name. restricted-wildcard-grant: a key with models [openai/*] on a wildcard deployment sees the expanded rows the grant matches.
+
+
+  If a case fails on the betterlite side, leave the case as LiteLLM answers it and answer blocked with its name and both answers: the fix belongs in B851's route or in the owner of the stage that differs, not in a test task.
+scope:
+  paths:
+    - tools/oracle/cases/management/model-info-v1-grants/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16051-L16275
+    why: model_info_v1 and the order of its caller filters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15972-L16001
+    why: The key and team grants that narrow the list, with infer_model_from_keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14613-L14662
+    why: The BYOK team scope and the row it drops.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14466-L14519
+    why: _populate_team_access_on_models, the annotations a non-admin caller gets.
+dod:
+  - text: A seeded non-admin key sees /model/info narrowed by its key and team grants, its teams' BYOK rows and discoverability, with LiteLLM's annotations and the teamId 403, in the nine cases B851 moved here.
+    proof: [new-cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: new-cases
+      why: The moved cases were not added.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/management/model-info-v1-grants)"
+oracle_cases:
+  - tools/oracle/cases/management/model-info-v1-grants/key-model-allowlist.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/empty-grants-unrestricted.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/infer-setting-restricted-grants-win.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/foreign-byok-hidden.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/discoverable-hidden-from-non-admin.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/team-id-nonmember-403.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/non-admin-annotations.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/restricted-team-public-name.yaml
+  - tools/oracle/cases/management/model-info-v1-grants/restricted-wildcard-grant.yaml
+deviations: []
+out_of_scope:
+  - "The route and its unit tests (key_model_allowlist, empty_grants_unrestricted, infer_setting_restricted_grants_win, foreign_byok_rows_are_dropped, discoverable_false_hides_rows_from_callers_but_not_admins and the rest): B851."
+  - "The key authenticator: B10265. The pinned case schema: B10258. Models on seeded keys, teams and users: B10109."
+pitfalls:
+  - "After seeding, fill_seeded_key_models (tools/oracle/src/runner/fixtures.rs, KEY_MODELS_SQL in tools/oracle/runner/src/helpers/prisma.rs) sets every NULL LiteLLM_VerificationToken.models to an empty list, so a key seeded without models already has the empty, unrestricted grant on both sides."
+  - "The BYOK scope reads the caller's key team_id and the user's memberships, so foreign-byok-hidden needs the membership row as well as the key's team_id."
+  - "team_id and team_public_model_name are model_info keys only B851's config section reads; a case that sets any other model_info key fails the betterlite config load before the request."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,42 @@
+kind: helper
+name: cleanup-refuses-a-non-object-environment-row
+call:
+  b1661:
+    calls:
+      # a legacy JSON-text row holding a list is parsed and refused, never replaced with an empty map
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: '[1]'
+        environment: {}
+        body:
+          google_client_id: new
+      # the same for a legacy row whose text parses to null
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: 'null'
+        environment: {}
+        body:
+          google_client_id: new
+      # a JSON array stored directly in the column is not a mapping either
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: [1]
+        environment: {}
+        body:
+          google_client_id: new
+env: {}
+compare:
+  ignore:
+    # LiteLLM embeds its Python exception's text; betterlite names the failure in its own words
+    - pointer: /value/0/body/detail/error
+      why: the message differs, the 500 status and detail.error shape are the same
+    - pointer: /value/1/body/detail/error
+      why: the message differs, the 500 status and detail.error shape are the same
+    - pointer: /value/2/body/detail/error
+      why: the message differs, the 500 status and detail.error shape are the same

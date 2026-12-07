@@ -1,0 +1,42 @@
+kind: helper
+name: ui-theme-upload-empty-image-bytes-and-five-mib-limit
+call:
+  b1662:
+    operation: upload
+    config: {}
+    environment: {}
+    store_model_in_db: false
+    role: proxy_admin
+    filename: empty.svg
+    content_size: 0
+    content_byte: 0
+calls:
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: false
+      role: proxy_admin
+      filename: limit.png
+      content_size: 5242880
+      content_byte: 7
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: false
+      role: proxy_admin
+      filename: over.png
+      content_size: 5242881
+      content_byte: 7
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: false
+      role: proxy_admin
+      filename: under.JPG
+      content_size: 5242879
+      content_byte: 9
+env: {}
+compare: {ignore: []}
