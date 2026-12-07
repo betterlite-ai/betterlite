@@ -319,8 +319,11 @@ async fn worker_cache_updates_run_the_update_on_its_tracker() {
     updates.submit(UpdateInput {
         token: Some("hashed-key".to_owned()),
         user_id: Some("u1".to_owned()),
+        end_user_id: None,
+        team_id: None,
         response_cost: Some(Decimal::new(25, 1)),
-        ..UpdateInput::default()
+        span: None,
+        tags: None,
     });
     tasks.close();
     tasks.wait().await;
