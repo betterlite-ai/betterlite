@@ -102,7 +102,7 @@ mod team_member_delete;
 mod team_member_resets;
 mod team_member_writes;
 mod team_merge_patch;
-mod team_models;
+pub(crate) mod team_models;
 mod team_state;
 mod team_update;
 pub(crate) mod tests;
