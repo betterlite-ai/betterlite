@@ -98,6 +98,7 @@ fn perplexity_deployment(api_key: Option<&str>) -> Deployment {
         anthropic: None,
         regional: None,
         self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }

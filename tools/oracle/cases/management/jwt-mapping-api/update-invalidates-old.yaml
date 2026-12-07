@@ -1,0 +1,55 @@
+kind: helper
+name: update-invalidates-old
+call:
+  b767:
+    calls:
+      # the same identity is evicted once
+      - route: update
+        body: {id: m1, jwt_issuer: "https://issuer.example"}
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+          - {id: m2, jwt_issuer: "", jwt_claim_name: team, jwt_claim_value: t1, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", description: null, is_active: false, created_at: "2026-01-01T03:00:00Z", updated_at: "2026-01-01T03:00:00Z", created_by: seed, updated_by: seed}
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a changed issuer evicts the old and the new scoped identity
+      - route: update
+        body: {id: m1, jwt_issuer: "https://other.example"}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a global mapping moved under an issuer evicts the global and the scoped identity
+      - route: update
+        body: {id: m2, jwt_issuer: "https://issuer.example"}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a scoped mapping moved to the global scope evicts both in old-then-new order
+      - route: update
+        body: {id: m1, jwt_issuer: null}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a claim value change is not offered by the request model, so only the issuer moves the identity
+      - route: update
+        body: {id: m1, description: touched}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []
