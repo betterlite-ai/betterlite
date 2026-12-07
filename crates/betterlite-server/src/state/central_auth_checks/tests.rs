@@ -199,6 +199,7 @@ async fn fetches_read_seeded_rows() {
     fixture.close_async().await.expect("the fixture closes");
 }
 
+// the end-user read only fetches a row the restricted registry matches, so the seed carries one restriction
 async fn seed_rows(pool: &Pool) {
     let client = pool.get().await.expect("a fixture connection");
     client
@@ -206,7 +207,7 @@ async fn seed_rows(pool: &Pool) {
             r#"
         INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('team-1', 'Team One');
         INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email") VALUES ('user-1', 'user@example.com');
-        INSERT INTO "LiteLLM_EndUserTable" ("user_id", "alias") VALUES ('end-user-1', 'End One');
+        INSERT INTO "LiteLLM_EndUserTable" ("user_id", "alias", "blocked") VALUES ('end-user-1', 'End One', TRUE);
     "#,
         )
         .await
