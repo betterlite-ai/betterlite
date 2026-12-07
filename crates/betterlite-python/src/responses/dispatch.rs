@@ -24,7 +24,6 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_mcp::request_headers::client_headers::MCP_AUTH_HEADER;
-use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_sdk::mcp_loop::responses_ports::{ResponsesMcpPorts, TOOL_TIMEOUT};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -73,7 +72,10 @@ pub(crate) async fn run(
     let interception = interception(state, &follow);
     let configs = ResponsesConfigs {
         environment: &state.environment,
-        normalize,
+        normalize: |data| {
+            let params = transcode(&data).map_err(ConfigFailure::new)?;
+            transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
+        },
     };
     let continuation = SessionGateway::new(state);
     let bridge = Bridge {
@@ -200,10 +202,4 @@ fn environment<'env>(
         logger_fn: None,
         now,
     }
-}
-
-// LiteLLM's normalize_responses_request over each provider's config, as the server's route builds it.
-fn normalize(data: Object) -> Result<Object, ConfigFailure> {
-    let params = transcode(&data).map_err(ConfigFailure::new)?;
-    transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
 }

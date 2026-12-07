@@ -11,7 +11,7 @@ from betterlite.types.utils.base import ResponseObject
 EVENT: Final[TypeAdapter[ResponseObject]] = TypeAdapter(ResponseObject)
 
 
-# LiteLLM's BaseResponsesAPIStreamingIterator over one native stream: each event is its own object
+# ast-grep-ignore: no-long-names - LiteLLM's own name for the responses stream iterator
 class BaseResponsesAPIStreamingIterator(Iterator[ResponseObject], AsyncIterator[ResponseObject]):
     _stream: NativeResponsesStream
 
@@ -24,10 +24,7 @@ class BaseResponsesAPIStreamingIterator(Iterator[ResponseObject], AsyncIterator[
 
     @override
     def __next__(self) -> ResponseObject:
-        try:
-            chunk = self._stream.next_chunk()
-        except NativeResponsesError as failure:
-            raise_native_error(failure)
+        chunk = self.chunk()
         if chunk is None:
             raise StopIteration
         return EVENT.validate_json(chunk)
@@ -38,10 +35,7 @@ class BaseResponsesAPIStreamingIterator(Iterator[ResponseObject], AsyncIterator[
 
     @override
     async def __anext__(self) -> ResponseObject:
-        try:
-            chunk = await self._stream.anext_chunk()
-        except NativeResponsesError as failure:
-            raise_native_error(failure)
+        chunk = await self.achunk()
         if chunk is None:
             raise StopAsyncIteration
         return EVENT.validate_json(chunk)
@@ -52,3 +46,17 @@ class BaseResponsesAPIStreamingIterator(Iterator[ResponseObject], AsyncIterator[
 
     async def aclose(self) -> None:
         await self._stream.aclose()
+
+    def chunk(self) -> str | None:
+        try:
+            found = self._stream.next_chunk()
+        except NativeResponsesError as failure:
+            raise_native_error(failure)
+        return found
+
+    async def achunk(self) -> str | None:
+        try:
+            found = await self._stream.anext_chunk()
+        except NativeResponsesError as failure:
+            raise_native_error(failure)
+        return found

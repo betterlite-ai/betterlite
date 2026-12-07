@@ -113,9 +113,9 @@ impl StreamState {
                 return Err(self.failure(&value, &kind));
             }
             self.note_event(&kind);
-            return serde_json::to_string(&value)
-                .map(Some)
-                .map_err(|source| ErrorPayload::from_error(source.to_string()));
+            return serde_json::to_string(&value).map(Some).map_err(|source| {
+                ErrorPayload::from_message("APIError", source.to_string(), 500, "", "")
+            });
         }
     }
 
@@ -126,8 +126,9 @@ impl StreamState {
             return Ok(());
         };
         if let Some(response) = fields.get_mut("response") {
-            rewrite_value(response, provider, &self.metadata)
-                .map_err(|error| ErrorPayload::from_error(error.to_string()))?;
+            rewrite_value(response, provider, &self.metadata).map_err(|error| {
+                ErrorPayload::from_message("APIError", error.to_string(), 500, "", "")
+            })?;
         }
         let field = match kind {
             "response.output_item.added" | "response.output_item.done" => "item",
@@ -214,33 +215,28 @@ impl StreamState {
         );
         let class = ErrorClass::ApiConnection(Box::new(self.context(message)));
         if self.progress.output_started {
-            return self.fallback_payload(class);
+            return Err(ErrorPayload::from_class(&class, &self.setup));
         }
-        Err(self.fallback_payload(self.fallback(&class, 500, String::new())))
+        let fallback = self.fallback(&class, 500, String::new());
+        Err(ErrorPayload::from_class(&fallback, &self.setup))
     }
 
     fn transport_failure(&self, message: &str) -> ErrorPayload {
         let class = ErrorClass::ApiConnection(Box::new(self.context(message.to_owned())));
         if self.progress.output_started {
-            return self.fallback_payload(class);
+            return ErrorPayload::from_class(&class, &self.setup);
         }
-        self.fallback_payload(self.fallback(&class, 503, String::new()))
-    }
-
-    fn fallback_payload(&self, class: ErrorClass) -> ErrorPayload {
-        ErrorPayload::from_class(&class, &self.setup.custom_llm_provider, &self.setup.model)
+        let fallback = self.fallback(&class, 503, String::new());
+        ErrorPayload::from_class(&fallback, &self.setup)
     }
 
     // LiteLLM wraps an error event in MidStreamFallbackError when the class is fallback eligible
     fn payload(&self, class: &ErrorClass) -> ErrorPayload {
         if !mid_stream_fallback_eligible(class, Some(class.metadata().status_code)) {
-            return self.fallback_payload(class.clone());
+            return ErrorPayload::from_class(class, &self.setup);
         }
-        self.fallback_payload(self.fallback(
-            class,
-            class.metadata().status_code,
-            self.generated.clone(),
-        ))
+        let fallback = self.fallback(class, class.metadata().status_code, self.generated.clone());
+        ErrorPayload::from_class(&fallback, &self.setup)
     }
 
     // MidStreamFallbackError: str(original), the original's status, and the content yielded so far

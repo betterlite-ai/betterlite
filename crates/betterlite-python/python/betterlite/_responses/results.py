@@ -10,12 +10,12 @@ from betterlite.types.responses.api_response import ResponsesAPIResponse
 HIDDEN_PARAMS_KEY: Final = "custom_llm_provider"
 
 
-# LiteLLM's responses() returns one of these two and nothing else
+# ast-grep-ignore: no-long-names - LiteLLM's own name for the responses answer
 ResponsesAnswer: TypeAlias = ResponsesAPIResponse | BaseResponsesAPIStreamingIterator
 
 
 class HiddenParams(TypedDict, total=False):
-    custom_llm_provider: JsonValue
+    custom_llm_provider: str
 
 
 class ResponseEnvelope(TypedDict):
@@ -39,7 +39,7 @@ def response_answer(text: str) -> ResponsesAPIResponse:
 
 def stamp_provider(response: ResponsesAPIResponse, hidden: HiddenParams) -> None:
     provider = hidden.get(HIDDEN_PARAMS_KEY)
-    if isinstance(provider, str):
+    if provider is not None:
         response._hidden_params[HIDDEN_PARAMS_KEY] = provider  # noqa: SLF001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
 
 

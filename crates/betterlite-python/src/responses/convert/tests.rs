@@ -8,11 +8,10 @@ use super::{CallPayload, ErrorPayload};
 
 #[test]
 fn request_plain_call_binds_the_named_parameters() {
-    let payload = CallPayload::parse(
+    let call = CallPayload::read(
         r#"{"request":{"input":"hello","model":"gpt-4o","temperature":0.2,"stream":true},"trusted":{}}"#,
     )
     .unwrap();
-    let call = payload.create_call().unwrap();
     assert_eq!(call.model, "gpt-4o");
     assert_eq!(call.input, ResponsesInput::Text(String::from("hello")));
     assert_eq!(call.temperature, Some(0.2_f64));
@@ -21,11 +20,10 @@ fn request_plain_call_binds_the_named_parameters() {
 
 #[test]
 fn request_trusted_flags_land_in_the_kwargs() {
-    let payload = CallPayload::parse(
+    let call = CallPayload::read(
         r#"{"request":{"input":"hello","model":"gpt-4o"},"trusted":{"_skip_mcp_handler":true,"use_chat_completions_api":"yes"}}"#,
     )
     .unwrap();
-    let call = payload.create_call().unwrap();
     assert_eq!(
         call.kwargs.get("_skip_mcp_handler"),
         Some(&JsonValue::Bool(true))
@@ -39,11 +37,10 @@ fn request_trusted_flags_land_in_the_kwargs() {
 
 #[test]
 fn request_null_optionals_keep_their_defaults() {
-    let payload = CallPayload::parse(
+    let call = CallPayload::read(
         r#"{"request":{"input":"hi","model":"gpt-4o","stream":null,"tools":null},"trusted":{}}"#,
     )
     .unwrap();
-    let call = payload.create_call().unwrap();
     assert_eq!(call.stream, None);
     assert!(call.tools.is_none());
 }

@@ -5,6 +5,7 @@ use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteEr
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::error::CreateFailure;
 use betterlite_core::api::responses_create_http::config::Params;
+use betterlite_core::api::responses_create_http::service::StreamSetup;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::controls::json_value::JsonValue;
@@ -37,14 +38,12 @@ pub(crate) enum ConvertError {
 }
 
 impl CallPayload {
-    pub(crate) fn parse(text: &str) -> Result<Self, ConvertError> {
-        serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
-    }
-
     // public_request binds the named parameters; the trusted flags are the kwargs only the native side reads
-    pub(crate) fn create_call(&self) -> Result<ResponsesCreateCall, ConvertError> {
+    pub(crate) fn read(text: &str) -> Result<ResponsesCreateCall, ConvertError> {
+        let payload: Self =
+            serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
         let projection =
-            public_request(PublicSignature::Sync, &[], &self.request).map_err(|error| {
+            public_request(PublicSignature::Sync, &[], &payload.request).map_err(|error| {
                 ConvertError::Request {
                     message: format!("{error:?}"),
                 }
@@ -54,7 +53,7 @@ impl CallPayload {
             .map_err(|error| ConvertError::Request {
                 message: format!("{error:?}"),
             })?;
-        for (name, value) in &self.trusted {
+        for (name, value) in &payload.trusted {
             call.kwargs.insert(name.clone(), value.clone());
         }
         Ok(call)
@@ -115,18 +114,14 @@ impl ErrorPayload {
         }
     }
 
-    pub(crate) fn from_error(message: String) -> Self {
-        Self::from_message("APIError", message, 500, "", "")
-    }
-
     // A class a stream event or an early end raised, named as exception_type's local exception names it.
-    pub(crate) fn from_class(class: &ErrorClass, provider: &str, model: &str) -> Self {
+    pub(crate) fn from_class(class: &ErrorClass, setup: &StreamSetup) -> Self {
         Self {
             kind: class_name(class).to_owned(),
             message: class_message(class),
             status_code: Some(class.metadata().status_code),
-            llm_provider: Some(provider.to_owned()),
-            model: Some(model.to_owned()),
+            llm_provider: Some(setup.custom_llm_provider.clone()),
+            model: Some(setup.model.clone()),
             headers: BTreeMap::new(),
         }
     }

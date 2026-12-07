@@ -1,7 +1,7 @@
 import asyncio
 import time
-from collections.abc import Awaitable
-from typing import Final, Protocol
+from collections.abc import Awaitable, Callable
+from typing import Final, TypeAlias
 
 from betterlite._endpoints.payload import CallValue
 from betterlite._responses.calls import aresponses, responses
@@ -10,17 +10,8 @@ from betterlite._responses.results import ResponsesAnswer
 DEFAULT_RETRIES: Final = 3
 BACKOFF_LIMIT: Final = 10.0
 
-
-class RetryCall(Protocol):
-    def __call__(
-        self, *args: CallValue, **kwargs: CallValue
-    ) -> ResponsesAnswer | Awaitable[ResponsesAnswer]: ...
-
-
-class AsyncRetryCall(Protocol):
-    def __call__(
-        self, *args: CallValue, **kwargs: CallValue
-    ) -> Awaitable[ResponsesAnswer]: ...
+RetryCall: TypeAlias = Callable[..., ResponsesAnswer | Awaitable[ResponsesAnswer]]
+AsyncRetryCall: TypeAlias = Callable[..., Awaitable[ResponsesAnswer]]
 
 
 # tenacity's stop_after_attempt(n) stops after n attempts and still makes the first one
@@ -54,9 +45,9 @@ def responses_with_retries(
     attempts = attempts_for(num_retries)
     exponential = retry_kwargs(kwargs, retry_strategy)
     for attempt in range(1, attempts):
-        try:  # noqa: PERF203  # the loop retries each attempt's error before the next
+        try:
             return function(*args, **kwargs)
-        except Exception:  # noqa: BLE001  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
+        except Exception:  # noqa: BLE001, PERF203  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
             if exponential:
                 time.sleep(backoff_seconds(attempt))
     return function(*args, **kwargs)
@@ -74,9 +65,9 @@ async def aresponses_with_retries(
     exponential = retry_kwargs(kwargs, retry_strategy)
     remaining = attempts - 1
     while remaining > 0:
-        try:  # noqa: PERF203  # the loop retries each attempt's error before the next
+        try:
             return await function(*args, **kwargs)
-        except Exception:  # noqa: BLE001  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
+        except Exception:  # noqa: BLE001, PERF203  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
             if exponential:
                 await asyncio.sleep(backoff_seconds(attempts - remaining))
             remaining -= 1

@@ -17,9 +17,7 @@ use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::{
-    ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
-};
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::OpenAiDefaults;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -102,8 +100,8 @@ impl SessionState {
             lemonade_key: None,
         };
         let transports = mcp_transports(&environment).map_err(setup)?;
-        let mcp =
-            ResponsesMcpPorts::new(wire.mcp_servers, &transports, now_seconds).map_err(setup)?;
+        let mcp = ResponsesMcpPorts::new(wire.mcp_servers, &transports, || Utc::now().timestamp())
+            .map_err(setup)?;
         let search_text = serde_json::to_string(&SearchSession {
             environment: &environment,
             api_key: api_key.as_ref(),
@@ -149,14 +147,6 @@ impl SessionState {
             mcp,
             searches,
         })
-    }
-
-    // get_llm_provider, run over the snapshot this session holds.
-    pub(crate) fn resolve(
-        &self,
-        request: &ResolutionRequest<'_>,
-    ) -> Result<ResolvedModel, ResolutionError> {
-        resolve(request, &self.context())
     }
 
     pub(crate) fn context(&self) -> ResolutionContext<'_> {
@@ -210,7 +200,10 @@ impl SessionState {
     }
 }
 
-fn setup(error: impl std::fmt::Display) -> SessionError {
+fn setup<E>(error: E) -> SessionError
+where
+    E: std::fmt::Display,
+{
     SessionError::Setup {
         message: error.to_string(),
     }
@@ -221,8 +214,4 @@ fn secret_text(value: Option<&SecretString>) -> Option<SecretString> {
     value
         .filter(|secret| !secret.expose_secret().is_empty())
         .cloned()
-}
-
-fn now_seconds() -> i64 {
-    Utc::now().timestamp()
 }

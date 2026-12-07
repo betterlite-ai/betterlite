@@ -39,8 +39,8 @@ impl NativeResponsesSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Py<PyAny>> {
-        let call =
-            parse_call(payload).map_err(|failure| native_error(&failure, &self.core.redactor))?;
+        let call = CallPayload::read(payload)
+            .map_err(|error| native_error(&Failure::Convert(error), &self.core.redactor))?;
         let state = Arc::clone(&self.core);
         let created = py
             .detach(move || get_runtime().block_on(super::dispatch::run(&state, &call)))
@@ -56,7 +56,9 @@ impl NativeResponsesSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.awaited_create(py, payload)
+        let call = CallPayload::read(payload)
+            .map_err(|error| native_error(&Failure::Convert(error), &self.core.redactor))?;
+        future_into_py(py, answer(Arc::clone(&self.core), call))
     }
 
     // aresponses_api_with_mcp runs the same create over the same dispatch
@@ -67,14 +69,8 @@ impl NativeResponsesSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.awaited_create(py, payload)
-    }
-}
-
-impl NativeResponsesSession {
-    fn awaited_create<'py>(&self, py: Python<'py>, payload: &str) -> PyResult<Bound<'py, PyAny>> {
-        let call =
-            parse_call(payload).map_err(|failure| native_error(&failure, &self.core.redactor))?;
+        let call = CallPayload::read(payload)
+            .map_err(|error| native_error(&Failure::Convert(error), &self.core.redactor))?;
         future_into_py(py, answer(Arc::clone(&self.core), call))
     }
 }
@@ -85,12 +81,6 @@ async fn answer(state: Arc<SessionState>, call: ResponsesCreateCall) -> PyResult
         .await
         .map_err(|failure| native_error(&failure, &state.redactor))?;
     Python::attach(|attached| answer_tuple(attached, created, &state.redactor))
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn parse_call(text: &str) -> Result<ResponsesCreateCall, Failure> {
-    let payload = CallPayload::parse(text)?;
-    payload.create_call()
 }
 
 // The (kind, value) pair Python reads: the response body as JSON text, or the stream it iterates.
@@ -111,14 +101,17 @@ fn answer_tuple(py: Python<'_>, created: Created<()>, redactor: &Redactor) -> Py
                 hidden_params: BTreeMap::new(),
             },
         ),
-        Created::Live(live) => stream_tuple(
-            py,
-            live_stream(live).map_err(|failure| native_error(&failure, redactor))?,
-        ),
-        Created::Synthetic(synthetic) => stream_tuple(
-            py,
-            synthetic_stream(synthetic).map_err(|failure| native_error(&failure, redactor))?,
-        ),
+        Created::Live(live) => {
+            let stream = live_stream(live).map_err(|failure| native_error(&failure, redactor))?;
+            let handle = Py::new(py, stream)?;
+            Ok(("stream", handle).into_pyobject(py)?.into_any().unbind())
+        }
+        Created::Synthetic(synthetic) => {
+            let stream =
+                synthetic_stream(synthetic).map_err(|failure| native_error(&failure, redactor))?;
+            let handle = Py::new(py, stream)?;
+            Ok(("stream", handle).into_pyobject(py)?.into_any().unbind())
+        }
         Created::Chat(_) => Err(native_error(&Failure::Answer, redactor)),
     }
 }
@@ -128,10 +121,4 @@ fn response_tuple<T: Serialize>(py: Python<'_>, answer: &T) -> PyResult<Py<PyAny
     let text = serde_json::to_string(answer)
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(("response", text).into_pyobject(py)?.into_any().unbind())
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn stream_tuple(py: Python<'_>, stream: NativeResponsesStream) -> PyResult<Py<PyAny>> {
-    let handle = Py::new(py, stream)?;
-    Ok(("stream", handle).into_pyobject(py)?.into_any().unbind())
 }

@@ -26,7 +26,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{
     NoBridge, NoParameters, empty_cache,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::ResolutionRequest;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
@@ -85,7 +85,10 @@ impl ChatBridge<()> for Bridge<'_> {
     }
 }
 
-fn bridge_error(error: impl std::fmt::Display) -> BridgeError {
+fn bridge_error<E>(error: E) -> BridgeError
+where
+    E: std::fmt::Display,
+{
     BridgeError {
         message: error.to_string(),
     }
@@ -219,17 +222,18 @@ impl Bridge<'_> {
         let Some(model) = model else {
             return Err(BridgeCompletionError::MissingModel);
         };
-        let resolved = self
-            .state
-            .resolve(&ResolutionRequest {
+        let resolved = resolve(
+            &ResolutionRequest {
                 model,
                 custom_llm_provider: provider,
                 api_base: self.api_base,
                 api_key: self.api_key,
-            })
-            .map_err(|error| BridgeCompletionError::Resolve {
-                message: error.to_string(),
-            })?;
+            },
+            &self.state.context(),
+        )
+        .map_err(|error| BridgeCompletionError::Resolve {
+            message: error.to_string(),
+        })?;
         let deployment = ModelDeployment {
             model_name: model.to_owned(),
             litellm_params: LiteLlmParams {
