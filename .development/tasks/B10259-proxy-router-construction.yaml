@@ -28,6 +28,9 @@ description: >-
   The helper cases compare the deployments a Router keeps. The b10259 operation takes a model_list and answers four things: the kept deployments in list order as [model_name, model_info.id], model_names sorted, the model_name of every input queued as provider unresolved, and for every input model_info.id the entry litellm.model_cost holds under it with null fields dropped. The Python side builds `litellm.Router(model_list=..., ignore_invalid_deployments=True)` and reads get_model_list(), model_names, _provider_unresolved_deployments (each partial's _model_name keyword) and litellm.model_cost; the Rust side builds a ProxyRouter from the same entries and reads its catalog and registry. The Rust side is tools/oracle/src/helpers/server/b10259.rs in the betterlite-oracle-server group, which replaces the plan's not_built stub; add betterlite-router-ports to tools/oracle/src/helpers/server/Cargo.toml for it (betterlite-server already depends on it, so nothing new builds, and cargo shear refuses the line until the helper uses it). The Python side is tools/oracle/helpers/b10259.py.
 scope:
   paths:
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/*.py"
+    - "tools/oracle/helpers/b5360/__init__.py"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/build.rs
     - crates/betterlite-router-ports/src/proxy_router/router.rs
@@ -47,6 +50,11 @@ scope:
     - crates/betterlite-router/src/strategy_router_kind.rs
     - crates/betterlite-router/src/strategy_router_kind/**
     - crates/betterlite-server-base/src/router_dependencies.rs
+    - crates/betterlite-server-management/src/health_cycle/probe.rs
+    - crates/betterlite-server-inference/src/shadow_eval_validation/router_view.rs
+    - crates/betterlite-server-inference/src/router_preview_validation/catalog.rs
+    - crates/betterlite-server/src/routing/benchmark_aggregates.rs
+    - tools/oracle/src/router_probes/router_dependencies.rs
     - crates/betterlite-config/src/sections.rs
     - crates/betterlite-config/src/sections/deployment_construction.rs
     - crates/betterlite-config/src/sections/deployment_construction/**
@@ -58,6 +66,8 @@ scope:
     - tools/oracle/src/helpers/server/b10259/**
     - tools/oracle/helpers/b10259.py
     - tools/oracle/helpers/b10259/**
+    - deny.toml
+    - crates/betterlite-server/src/router_views/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8942-L9076
@@ -85,7 +95,7 @@ dod:
     proof: [construction-tests, oracle, helper-python]
   - text: LITELLM_ENVIRONMENT and LITELLM_ENABLE_PTU_COST_ATTRIBUTION load through the deployment_construction section and reach the construction through RouterParts.
     proof: [section-tests]
-  - text: classify_strategy_router_model has one home in betterlite-router, and server-base's callers still compile through the re-export.
+  - text: classify_strategy_router_model has one home in betterlite-router, and its callers import it from betterlite_router::strategy_router_kind.
     proof: [strategy-kind-moved, router-regressions]
   - text: Rows 3 and 4 of docs/deviations/B8611.yaml are gone, and every module that builds a ProxyRouter still passes its tests.
     proof: [deviation-row, router-regressions]

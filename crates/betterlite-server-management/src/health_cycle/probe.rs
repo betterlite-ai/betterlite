@@ -11,7 +11,7 @@ use crate::health_probe_settings::mode::resolve_health_check_mode;
 use crate::health_probe_settings::model_info::HealthCheckModelInfo;
 use crate::health_probe_settings::prepare::update_params_for_health_check;
 use crate::health_probe_settings::timeout::{HealthCheckTimeout, run_with_timeout};
-use betterlite_server_base::router_dependencies::classify_strategy_router_model;
+use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 
 const TIMEOUT_FIELD: &str = "health_check_timeout";
 const TIMEOUT_MESSAGE: &str = "Timeout exceeded";
