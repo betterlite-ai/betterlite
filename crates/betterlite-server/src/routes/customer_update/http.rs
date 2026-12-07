@@ -76,7 +76,7 @@ async fn handle(
             }
         }
         CustomerOperation::Delete => {
-            let request = match decode_contract(&body, DeleteCustomerRequest::try_from) {
+            let request = match decode_delete(&body) {
                 Ok(request) => request,
                 Err(response) => return *response,
             };
@@ -104,6 +104,17 @@ fn decode_contract<T>(
 ) -> Result<T, Box<Response>> {
     let value = decode_json(body)?;
     parse(&value).map_err(|error| {
+        Box::new(validation_error(
+            VALUE_ERROR,
+            &format!("Value error, {}", contract_message(error)),
+        ))
+    })
+}
+
+// TryFrom's impl lifetime is early-bound, so delete gets its own decode instead of a fn pointer.
+fn decode_delete(body: &[u8]) -> Result<DeleteCustomerRequest, Box<Response>> {
+    let value = decode_json(body)?;
+    DeleteCustomerRequest::try_from(&value).map_err(|error| {
         Box::new(validation_error(
             VALUE_ERROR,
             &format!("Value error, {}", contract_message(error)),

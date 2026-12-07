@@ -499,9 +499,10 @@ async fn successful_update_evicts_the_end_user_key() {
         object_permission_id: None,
     };
     let cache = Arc::new(RecordingCache::default());
+    let eviction_cache = Arc::clone(&cache);
     let application = http::mount(Arc::new(state(
         Some(Arc::new(FakeStore::new(Some(linked), "evict-customer"))),
-        Arc::clone(&cache),
+        eviction_cache,
     )));
     let (status, _body) = post(
         application,
@@ -527,7 +528,8 @@ async fn update_passes_the_caller_as_the_budget_actor() {
         object_permission_id: None,
     };
     let store = Arc::new(FakeStore::new(Some(linked), "actor-customer"));
-    let injected: Arc<dyn CustomerUpdateStore> = Arc::clone(&store);
+    let store_handle = Arc::clone(&store);
+    let injected: Arc<dyn CustomerUpdateStore> = store_handle;
     let application = http::mount(Arc::new(state(Some(injected), Arc::new(NoopEndUserCache))));
     let (status, _body) = post(
         application,
@@ -554,7 +556,8 @@ async fn update_passes_the_caller_as_the_budget_actor() {
 async fn successful_delete_evicts_every_requested_key() {
     let store = FakeStore::new(None, "u").with_existing_ids(&["first", "second"]);
     let cache = Arc::new(RecordingCache::default());
-    let application = http::mount(Arc::new(state(Some(Arc::new(store)), Arc::clone(&cache))));
+    let eviction_cache = Arc::clone(&cache);
+    let application = http::mount(Arc::new(state(Some(Arc::new(store)), eviction_cache)));
     let (status, _body) = post(
         application,
         "/customer/delete",

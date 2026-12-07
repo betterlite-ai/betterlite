@@ -617,14 +617,16 @@ async fn delete_keeps_the_linked_rows(
 async fn postgres_patch_failures() {
     let database = TestDatabase::start().await;
     let store = PostgresCustomerUpdateStore::new(database.store());
-    store_failures_keep_the_earlier_writes(&database, &store).await;
+    permission_failure_keeps_the_permission_row(&database, &store).await;
+    customer_failure_keeps_the_created_budget(&database, &store).await;
     grant_projection_failure_follows_the_write(&database, &store).await;
-    eviction_failures_keep_the_writes(&database, &store).await;
+    postgres_update_eviction_keeps_the_row(&database, &store).await;
+    postgres_delete_eviction_keeps_the_delete(&database, &store).await;
     database.close().await;
 }
 
-// a failed budget or row write keeps the rows the earlier steps committed
-async fn store_failures_keep_the_earlier_writes(
+// a failed budget write keeps the permission row the earlier step committed
+async fn permission_failure_keeps_the_permission_row(
     database: &TestDatabase,
     store: &PostgresCustomerUpdateStore,
 ) {
@@ -634,25 +636,31 @@ async fn store_failures_keep_the_earlier_writes(
     let permissions_before = database.permission_count().await;
     let permission_error = failing_update(store, PERMISSION_BODY, FailAt::BudgetCreate).await;
     assert!(matches!(permission_error, CustomerUpdateError::Store(_)));
-    assert_eq!(database.permission_count().await, permissions_before + 1);
+    assert_eq!(
+        database.permission_count().await,
+        permissions_before.saturating_add(1)
+    );
     let row = database
         .end_user("permission-customer")
         .await
         .expect("the customer row is stored");
     assert_eq!(row["object_permission_id"], JsonValue::Null);
     assert_eq!(database.customer_budget("permission-customer").await, None);
+}
 
+// a failed row write keeps the budget row the earlier step committed
+async fn customer_failure_keeps_the_created_budget(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database
         .seed_customer("budget-customer", false, None, (None, None))
         .await;
-    let budgets_before = database.budget_ids().await;
     let customer_error = failing_update(store, CUSTOMER_BODY, FailAt::CustomerUpdate).await;
     assert!(matches!(customer_error, CustomerUpdateError::Store(_)));
-    let budgets_after = database.budget_ids().await;
-    let created = budgets_after
-        .iter()
-        .find(|budget_id| !budgets_before.contains(*budget_id))
-        .expect("the budget write committed");
+    let budget_ids = database.budget_ids().await;
+    assert_eq!(budget_ids.len(), 1);
+    let created = budget_ids.first().expect("the budget write committed");
     assert_eq!(
         database.budget_actor(created.as_str()).await,
         ("default_user_id".to_owned(), "default_user_id".to_owned())
@@ -708,8 +716,8 @@ async fn grant_projection_failure_follows_the_write(
     assert_eq!(grant_cache.take().len(), 1);
 }
 
-// eviction failures keep the writes they follow
-async fn eviction_failures_keep_the_writes(
+// a failed update eviction keeps the customer row write
+async fn postgres_update_eviction_keeps_the_row(
     database: &TestDatabase,
     store: &PostgresCustomerUpdateStore,
 ) {
@@ -726,16 +734,24 @@ async fn eviction_failures_keep_the_writes(
     .await
     .unwrap_err();
     assert!(matches!(update_error, CustomerUpdateError::Cache(_)));
-    assert_eq!(
-        database.end_user("evict-customer").await.unwrap()["alias"],
-        "after"
-    );
+    let row = database
+        .end_user("evict-customer")
+        .await
+        .expect("the customer row is stored");
+    assert_eq!(row["alias"], "after");
     assert_eq!(failing_cache.take().len(), 1);
+}
 
+// a failed delete eviction keeps the committed deletion
+async fn postgres_delete_eviction_keeps_the_delete(
+    database: &TestDatabase,
+    store: &PostgresCustomerUpdateStore,
+) {
     database.seed_budget("kept-budget", 4.0).await;
     database
         .seed_customer("deleted-customer", false, None, (Some("kept-budget"), None))
         .await;
+    let failing_cache = RecordingCache::failing();
     let delete_error = delete_customers(
         &delete_request(r#"{"user_ids": ["deleted-customer"]}"#),
         store,
@@ -743,8 +759,14 @@ async fn eviction_failures_keep_the_writes(
     )
     .await
     .unwrap_err();
-    assert!(matches!(delete_error, CustomerDeleteError::Cache(_)));
     assert_eq!(database.end_user("deleted-customer").await, None);
     assert!(database.budget("kept-budget").await.is_some());
-    assert_eq!(failing_cache.take().len(), 1);
+    assert!(matches!(delete_error, CustomerDeleteError::Cache(_)));
+    assert_eq!(
+        failing_cache.take(),
+        vec![vec![
+            "end_user_id:deleted-customer".to_owned(),
+            REGISTRY_KEY.to_owned(),
+        ]]
+    );
 }
