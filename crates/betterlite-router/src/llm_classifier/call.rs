@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::classifier_context::images::ImagePart;
 use crate::classifier_context::native::{NativePayload, NativeRequest, native_payload};
 use crate::classifier_context::payload::ClassifierContext;
 use crate::classifier_verdict::call::{
@@ -62,21 +63,22 @@ pub struct ClassifierCall {
     pub session: RequestKwargs,
 }
 
-// _classify_with_llm's message list: the rubric as the system role, then the ask and its images
-pub(super) fn messages_for_call(
-    context: &ClassifierContext,
+// the system rubric and task body both classifier calls send, with image parts after the text
+pub(crate) fn classifier_call_messages(
     system_prompt: &str,
+    user_payload: &str,
+    images: &[ImagePart],
 ) -> Result<Vec<ChatMessage>, serde_json::Error> {
-    let user = if context.images.is_empty() {
-        MessageContent::Text(context.user_payload.clone())
+    let user = if images.is_empty() {
+        MessageContent::Text(user_payload.to_owned())
     } else {
-        let mut parts = Vec::with_capacity(context.images.len().saturating_add(1));
+        let mut parts = Vec::with_capacity(images.len().saturating_add(1));
         let text = serde_json::to_vec(&TextPart {
             kind: "text",
-            text: &context.user_payload,
+            text: user_payload,
         })?;
         parts.push(serde_json::from_slice(&text)?);
-        for image in &context.images {
+        for image in images {
             let encoded = serde_json::to_vec(image)?;
             parts.push(serde_json::from_slice(&encoded)?);
         }
@@ -86,6 +88,18 @@ pub(super) fn messages_for_call(
         message(Role::System, MessageContent::Text(system_prompt.to_owned())),
         message(Role::User, user),
     ])
+}
+
+// _classify_with_llm's message list: the rubric as the system role, then the ask and its images
+pub(super) fn messages_for_call(
+    context: &ClassifierContext,
+    system_prompt: &str,
+) -> Result<Vec<ChatMessage>, serde_json::Error> {
+    classifier_call_messages(
+        system_prompt,
+        context.user_payload.as_str(),
+        context.images.as_slice(),
+    )
 }
 
 fn message(role: Role, content: MessageContent) -> ChatMessage {
