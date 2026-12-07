@@ -139,27 +139,27 @@ def reply_content(reply: Reply) -> str:
     return reply.content + reply.pad * reply.pad_len
 
 
-def probability(input: ProbabilityInput, prefix: str) -> LLMV2ProbabilityCalibration:
+def probability(coefficients: ProbabilityInput, prefix: str) -> LLMV2ProbabilityCalibration:
     return LLMV2ProbabilityCalibration.model_validate(
         {
-            "slope": parse_float(input.slope, f"{prefix}.slope"),
-            "intercept": parse_float(input.intercept, f"{prefix}.intercept"),
+            "slope": parse_float(coefficients.slope, f"{prefix}.slope"),
+            "intercept": parse_float(coefficients.intercept, f"{prefix}.intercept"),
         }
     )
 
 
-def calibration_model(input: CalibrationInput) -> LLMV2Calibration:
+def calibration_model(calibration_input: CalibrationInput) -> LLMV2Calibration:
     return LLMV2Calibration.model_validate(
         {
-            "version": input.version,
-            "prompt_version": input.prompt_version,
-            "efficient": probability(input.efficient, "calibration.efficient"),
-            "capable": probability(input.capable, "calibration.capable"),
+            "version": calibration_input.version,
+            "prompt_version": calibration_input.prompt_version,
+            "efficient": probability(calibration_input.efficient, "calibration.efficient"),
+            "capable": probability(calibration_input.capable, "calibration.capable"),
         }
     )
 
 
-def llm_v2_config(config: ConfigInput) -> LLMV2Config:
+def text_config_values(config: ConfigInput) -> dict[str, object]:
     values: dict[str, object] = {}
     if config.efficient_tier is not None:
         values["efficient_tier"] = config.efficient_tier
@@ -177,6 +177,11 @@ def llm_v2_config(config: ConfigInput) -> LLMV2Config:
         values["capable_profile_preset"] = config.capable_profile_preset
     if config.harness_preset is not None:
         values["harness_preset"] = config.harness_preset
+    return values
+
+
+def llm_v2_config(config: ConfigInput) -> LLMV2Config:
+    values = text_config_values(config)
     if config.max_quality_gap is not None:
         values["max_quality_gap"] = parse_float(config.max_quality_gap, "max_quality_gap")
     if config.max_output_tokens is not None:
