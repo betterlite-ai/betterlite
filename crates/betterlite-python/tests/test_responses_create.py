@@ -113,6 +113,13 @@ async def settled(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
             return plain_dump(answer)
 
 
+def litellm_dump(server_url: str, **kwargs: CallValue) -> dict[str, JsonValue]:
+    answered = LITELLM.responses(
+        input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, **kwargs
+    )
+    return answered.model_dump(exclude_none=True)
+
+
 async def litellm_async_dump(server_url: str) -> dict[str, JsonValue]:
     answered = await LITELLM_ASYNC.aresponses(
         input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
@@ -149,9 +156,7 @@ def test_plain_matches_litellm() -> None:
             responses(input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY)
         )
         ours_call = server.calls[-1]
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY
-        ).model_dump(exclude_none=True)
+        reference = litellm_dump(server.url)
     assert ours == reference
     assert ours_call["path"] == RESPONSES_PATH
     assert ours_call["body"].get("model") == GOOD_MODEL
@@ -193,10 +198,7 @@ def test_optional_args_match_ref() -> None:
             )
         )
         ours_body = server.calls[-1]["body"]
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-            **OPTIONAL,
-        ).model_dump(exclude_none=True)
+        reference = litellm_dump(server.url, **OPTIONAL)
         reference_body = server.calls[-1]["body"]
     assert ours == reference
     for name in OPTIONAL:
@@ -231,10 +233,7 @@ def test_text_format_matches_ref() -> None:
             )
         )
         ours_text = server.calls[-1]["body"].get("text")
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-            text_format=Answer,
-        ).model_dump(exclude_none=True)
+        reference = litellm_dump(server.url, text_format=Answer)
         reference_text = server.calls[-1]["body"].get("text")
     assert ours == reference
     assert ours_text is not None
@@ -250,10 +249,7 @@ def test_timeout_is_accepted() -> None:
                 timeout=timeout,
             )
         )
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-            timeout=timeout,
-        ).model_dump(exclude_none=True)
+        reference = litellm_dump(server.url, timeout=timeout)
     assert ours == reference
 
 
@@ -266,10 +262,11 @@ def test_trusted_flags_match_ref() -> None:
             )
         )
         ours_call = server.calls[-1]
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-            _skip_mcp_handler=True, _require_encrypted_task_support=True,
-        ).model_dump(exclude_none=True)
+        reference = litellm_dump(
+            server.url,
+            _skip_mcp_handler=True,
+            _require_encrypted_task_support=True,
+        )
         reference_call = server.calls[-1]
     assert ours == reference
     assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
