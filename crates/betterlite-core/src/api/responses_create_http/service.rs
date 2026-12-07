@@ -32,6 +32,7 @@ use super::error::CreateError;
 
 mod finish;
 mod hook;
+mod item_ids;
 mod proxied;
 mod request;
 mod source;
@@ -198,7 +199,7 @@ where
         ClientKind::Asynchronous => Applied::original(call),
     };
     let client = request::select_client(deps, mode, &applied.params, call.shared_session)?;
-    let (headers, api_base) = request::validated_environment(deps.config, call, &applied)?;
+    let (headers, api_base) = request::validated_environment(deps.config, call, &applied).await?;
     let mut data = request::transformed_data(deps.config, mode, call, &applied, &headers).await?;
     let (stream_requested, effective_stream) =
         request::stream_flags(call, &applied.optional_params, &mut data);

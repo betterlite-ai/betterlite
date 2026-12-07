@@ -555,6 +555,8 @@ pub(super) struct Fixture {
     pub(super) cli_model: Option<String>,
     pub(super) force_virtual_key_checks: bool,
     pub(super) provenance: RequestProvenance<'static>,
+    // B8544 has not installed the real managed port yet, so a test can run the order without one
+    pub(super) managed_port: bool,
 }
 
 impl Fixture {
@@ -572,6 +574,7 @@ impl Fixture {
             cli_model: None,
             force_virtual_key_checks: false,
             provenance: RequestProvenance::default(),
+            managed_port: true,
         }
     }
 
@@ -588,11 +591,12 @@ impl Fixture {
             root_path: String::new(),
             registrations: Vec::new(),
         };
+        let managed: Option<&dyn ManagedAdmission> = self.managed_port.then_some(world);
         let deps = AdmissionDeps {
             registry: &registry,
             names: world,
             resolve_model,
-            managed: world,
+            managed,
             checks: world,
             end_users: world,
             handler: &handler,

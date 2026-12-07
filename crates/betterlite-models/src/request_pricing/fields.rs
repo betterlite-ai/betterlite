@@ -114,7 +114,8 @@ where
 }
 
 // JSON numbers compare by value, as Python compares 1 and 1.0, so a rewritten price still reads as the cost map's.
-fn same_value(left: &Json, right: &Json) -> bool {
+#[must_use]
+pub fn same_value(left: &Json, right: &Json) -> bool {
     match (left, right) {
         (Json::Number(left_number), Json::Number(right_number)) => {
             same_number(left_number, right_number)

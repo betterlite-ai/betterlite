@@ -20,7 +20,7 @@ use crate::error_body::AuthenticationFailure;
 
 pub mod alias;
 pub mod rewrite;
-mod selection;
+pub(crate) mod selection;
 mod tests;
 
 // The rewrite step authenticates an LLM API request before buffering it, and the key lookup stage forwards this identity instead of reading the key again.

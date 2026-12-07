@@ -1,5 +1,6 @@
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::master_database_auth;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
@@ -59,7 +60,8 @@ impl PrincipalProjection for RequestPrincipal {
 pub(crate) trait InternalAdmission: Send + Sync {
     async fn admit(
         &self,
-        auth: &UserAPIKeyAuth,
+        auth: &mut UserAPIKeyAuth,
+        state: &Arc<ServerState>,
         route: &str,
         request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure>;
@@ -72,9 +74,8 @@ impl IdentitySeal for NoIdentitySeal {}
 pub(crate) trait AuthScopes: Send + Sync {
     fn enter(&self) -> Box<dyn Send + '_>;
 }
-#[derive(Default)]
 pub(crate) struct SpendScopes {
-    scope: SpendCounterScope,
+    pub(crate) scope: Arc<SpendCounterScope>,
 }
 impl AuthScopes for SpendScopes {
     fn enter(&self) -> Box<dyn Send + '_> {

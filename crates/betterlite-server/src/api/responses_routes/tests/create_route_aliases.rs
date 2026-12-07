@@ -1,5 +1,6 @@
 use super::provider_exchange;
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::{router, tests::state_for};
 use axum::{
     Router,
@@ -213,8 +214,15 @@ fn continuation_for(address: SocketAddr) -> Continuation {
     )).unwrap();
     let server = state_for(&config);
     let deployment = server.executor.deployments.first().unwrap().clone();
+    let chat = ChatCalls::new(&server.config, Arc::clone(&server.executor), &server)
+        .map(Arc::new)
+        .map_err(Arc::new);
     Continuation {
-        provider: Provider { server, deployment },
+        provider: Provider {
+            server,
+            deployment,
+            chat,
+        },
         call_id: String::from("recursive-a"),
     }
 }

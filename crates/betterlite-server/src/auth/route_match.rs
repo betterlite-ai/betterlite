@@ -26,14 +26,18 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
-// The customer writes and their hidden end_user aliases, served by routes/customer_create.
-const CUSTOMER_WRITE_ROUTES: [&str; 6] = [
+// Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
+const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
     "/customer/new",
     "/end_user/new",
     "/customer/block",
     "/end_user/block",
     "/customer/unblock",
     "/end_user/unblock",
+    "/customer/update",
+    "/end_user/update",
+    "/customer/delete",
+    "/end_user/delete",
 ];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
@@ -52,6 +56,16 @@ const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption",
     "/credentials/migrate-encryption/check",
+];
+
+// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
+const BUDGET_ROUTES: [&str; 6] = [
+    "/budget/new",
+    "/budget/update",
+    "/budget/info",
+    "/budget/delete",
+    "/budget/settings",
+    "/budget/list",
 ];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
@@ -122,6 +136,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || BUDGET_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)

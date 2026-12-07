@@ -5,6 +5,7 @@ mod create_route_aliases;
 mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
+mod subscription;
 
 use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
 
