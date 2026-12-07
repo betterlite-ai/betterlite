@@ -46,7 +46,6 @@ request:
 compare:
   headers: [content-type]
   headers_present: [x-litellm-call-id]
-  # content-type and user-agent are not compared: LiteLLM's client merges its own values with the
-  # Copilot defaults, betterlite sends one value of each; x-request-id is random per call
-  upstream_headers: [authorization, anthropic-version, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-interaction-type, x-vscode-user-agent-library-version]
+  # x-request-id is a fresh random uuid on every call, so it is not compared
+  upstream_headers: [authorization, anthropic-version, content-type, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, user-agent, x-github-api-version, x-interaction-type, x-vscode-user-agent-library-version]
   ignore: []
