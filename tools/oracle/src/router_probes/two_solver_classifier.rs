@@ -1,4 +1,5 @@
 use betterlite_router::fuse_presets::ProfileText;
+use betterlite_router::fuse_presets::error::FusePresetsError;
 use betterlite_router::two_solver_classifier::config::{
     Calibration, Config, DEFAULT_CAPABLE_TIER, DEFAULT_EFFICIENT_TIER, DEFAULT_MAX_OUTPUT_TOKENS,
     ProbabilityCalibration, PromptVersion,
@@ -65,7 +66,10 @@ pub(crate) fn run(
     Ok(ProbeOutput::TwoSolverClassifier(Output(Box::new(fields))))
 }
 
-fn require<'value, T>(value: Option<&'value T>, name: &str) -> Result<&'value T, OperationError> {
+fn require<'value, T>(value: Option<&'value T>, name: &str) -> Result<&'value T, OperationError>
+where
+    T: ?Sized,
+{
     value.ok_or_else(|| OperationError::InvalidRequest {
         message: format!("{name} is required for this function"),
     })
@@ -127,11 +131,11 @@ fn number(text: &str, field: &str) -> Result<f64, OperationError> {
         })
 }
 
-fn profile(text: &Option<String>) -> Option<Option<ProfileText>> {
-    match text {
-        None => Some(None),
-        Some(value) => ProfileText::try_from(value.clone()).ok().map(Some),
-    }
+fn profile(text: Option<&str>) -> Result<Option<ProfileText>, FusePresetsError> {
+    let Some(raw) = text else {
+        return Ok(None);
+    };
+    ProfileText::try_from(raw.to_owned()).map(Some)
 }
 
 fn profiles(
@@ -142,9 +146,9 @@ fn profiles(
     Option<ProfileText>,
 )> {
     Some((
-        profile(&input.efficient_profile)?,
-        profile(&input.capable_profile)?,
-        profile(&input.harness)?,
+        profile(input.efficient_profile.as_deref()).ok()?,
+        profile(input.capable_profile.as_deref()).ok()?,
+        profile(input.harness.as_deref()).ok()?,
     ))
 }
 
@@ -171,10 +175,10 @@ fn calibration(input: &CalibrationInput) -> Result<Option<Calibration>, Operatio
 }
 
 fn output_tokens(value: Option<i64>) -> Option<u32> {
-    match value {
-        None => Some(DEFAULT_MAX_OUTPUT_TOKENS),
-        Some(tokens) => u32::try_from(tokens).ok(),
-    }
+    let Some(tokens) = value else {
+        return Some(DEFAULT_MAX_OUTPUT_TOKENS);
+    };
+    u32::try_from(tokens).ok()
 }
 
 fn draft_config(input: &ConfigInput) -> Result<Option<Config>, OperationError> {
