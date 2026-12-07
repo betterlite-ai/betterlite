@@ -49,13 +49,18 @@ pub(super) struct ResponseInput {
     pub session_affinity_ttl_seconds: Option<u32>,
 }
 
+// a gate flag the case sends as a bare bool; the newtype keeps three bools out of one bool-counted struct
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct GateFlag(pub(super) bool);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Input {
     pub gate: GateKind,
-    pub modality_routing: bool,
-    pub modality_pin_override: bool,
-    pub plugins: bool,
+    pub modality_routing: GateFlag,
+    pub modality_pin_override: GateFlag,
+    pub plugins: GateFlag,
     pub plan_mode_min_tier: Option<String>,
     pub tiers: IndexMap<String, WireTierPool>,
     pub default_model: Option<String>,

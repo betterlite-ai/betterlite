@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_config::sections::tier_definitions::{TierEntry, TierPool as WireTierPool};
@@ -115,7 +116,7 @@ pub(super) fn context_fit(fit: &FitInput) -> ContextFit {
 
 pub(super) fn invalid<E>(error: E) -> OperationError
 where
-    E: std::fmt::Display,
+    E: Display,
 {
     OperationError::InvalidRequest {
         message: error.to_string(),

@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -11,7 +12,8 @@ use betterlite_router::complexity_placement_gates::vision::{Verdict, VisionLooku
 
 use super::wire::{GateKind, Input, Output, ProbeRecord};
 use super::world::{
-    report, world, world_context, world_gates, world_placement, world_request, world_response,
+    GateParts, report, world, world_context, world_gates, world_placement, world_request,
+    world_response,
 };
 use crate::router_probes::error::OperationError;
 use crate::router_probes::random::InjectedRandom;
@@ -76,7 +78,7 @@ impl GroupEligibility for Probe<'_> {
 }
 
 impl<'input> Probe<'input> {
-    pub(super) fn new(input: &'input Input) -> Self {
+    pub(super) const fn new(input: &'input Input) -> Self {
         Self {
             input,
             calls: Mutex::new(Vec::new()),
@@ -94,18 +96,15 @@ impl<'input> Probe<'input> {
             placement: &placement,
         };
         let config = gate_section::Config {
-            modality_routing: self.input.modality_routing,
-            modality_pin_override: self.input.modality_pin_override,
+            modality_routing: self.input.modality_routing.0,
+            modality_pin_override: self.input.modality_pin_override.0,
         };
-        let gates = world_gates(
-            self,
-            self,
-            &world,
-            &placement,
-            &picker,
-            config,
-            self.input.plugins,
-        );
+        let parts = GateParts {
+            world: &world,
+            placement: &placement,
+            picker: &picker,
+        };
+        let gates = world_gates(self, self, parts, config, self.input.plugins.0);
         let mut kwargs = self.input.request_kwargs.clone();
         let request = world_request(self.input, &world, &mut kwargs);
         let response = world_response(self.input);
@@ -122,7 +121,7 @@ impl<'input> Probe<'input> {
             result,
             &self.input.response.model,
             kwargs,
-            std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner)),
+            take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner)),
         ))
     }
 }

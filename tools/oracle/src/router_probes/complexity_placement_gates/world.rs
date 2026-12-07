@@ -71,8 +71,10 @@ pub(super) struct World {
 }
 
 pub(super) fn world(input: &Input) -> Result<World, OperationError> {
-    let mut turn = TurnSettings::default();
-    turn.plan_mode_min_tier = input.plan_mode_min_tier.clone();
+    let turn = TurnSettings {
+        plan_mode_min_tier: input.plan_mode_min_tier.clone(),
+        ..TurnSettings::default()
+    };
     Ok(World {
         tiers: tier_set(&input.tiers),
         deployments: deployments(&input.deployments),
@@ -102,11 +104,11 @@ pub(super) fn world_context(world: &World) -> ContextPlacement<'_> {
     }
 }
 
-pub(super) fn world_placement<'w>(
-    world: &'w World,
-    context: &'w ContextPlacement<'w>,
-    default_model: Option<&'w str>,
-) -> TierPlacement<'w> {
+pub(super) const fn world_placement<'world>(
+    world: &'world World,
+    context: &'world ContextPlacement<'world>,
+    default_model: Option<&'world str>,
+) -> TierPlacement<'world> {
     TierPlacement {
         config: &world.placement_config,
         tiers: &world.tiers,
@@ -120,34 +122,40 @@ pub(super) fn world_placement<'w>(
     }
 }
 
-pub(super) fn world_gates<'g>(
-    vision: &'g dyn VisionLookup,
-    eligibility: &'g dyn GroupEligibility,
-    world: &'g World,
-    placement: &'g TierPlacement<'g>,
-    picker: &'g PlacementTierPicker<'g>,
+// the world, placement and picker one gate call borrows, kept in one value to stay within five arguments
+#[derive(Clone, Copy)]
+pub(super) struct GateParts<'parts> {
+    pub(super) world: &'parts World,
+    pub(super) placement: &'parts TierPlacement<'parts>,
+    pub(super) picker: &'parts PlacementTierPicker<'parts>,
+}
+
+pub(super) fn world_gates<'gates>(
+    vision: &'gates dyn VisionLookup,
+    eligibility: &'gates dyn GroupEligibility,
+    parts: GateParts<'gates>,
     config: gate_section::Config,
     plugins: bool,
-) -> PlacementGates<'g> {
+) -> PlacementGates<'gates> {
     PlacementGates {
         config,
-        scoring: &world.scoring,
-        placement,
-        deployments: &world.deployments,
+        scoring: &parts.world.scoring,
+        placement: parts.placement,
+        deployments: &parts.world.deployments,
         vision,
-        turn_settings: &world.turn,
+        turn_settings: &parts.world.turn,
         eligibility,
-        picker,
+        picker: parts.picker,
         plugins,
         savings_baseline: None,
     }
 }
 
-pub(super) fn world_request<'r>(
-    input: &'r Input,
-    world: &'r World,
-    kwargs: &'r mut JsonMap,
-) -> GateRequest<'r> {
+pub(super) fn world_request<'request>(
+    input: &'request Input,
+    world: &'request World,
+    kwargs: &'request mut JsonMap,
+) -> GateRequest<'request> {
     const NO_MESSAGES: &[Message] = &[];
     GateRequest {
         messages: Some(NO_MESSAGES),
