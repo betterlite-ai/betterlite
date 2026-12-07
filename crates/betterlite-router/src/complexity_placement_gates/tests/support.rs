@@ -33,6 +33,7 @@ use crate::complexity_placement_gates::vision::{Verdict, VisionLookup};
 use crate::complexity_placement_gates::{
     GateRequest, PickRequest, PlacementGates, PlacementTierPicker, TierPicker,
 };
+use crate::complexity_placement_gates::{health, modality};
 use crate::complexity_scoring::config::Config as ScoringConfig;
 use crate::complexity_scoring::decision::RoutingDecision;
 use crate::complexity_scoring::tier::Tier;
@@ -46,6 +47,8 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_predicates::JsonMap;
 use crate::routing_value_store::StoreSettings;
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
+
+mod placement;
 
 pub(super) const PROBE: &str = "probe";
 const AFFINITY: &str = "probe-affinity";
@@ -337,6 +340,17 @@ pub(super) struct World {
     pub plugins: bool,
 }
 
+pub(super) fn world_with(tiers: &[(&str, &[&str])], deployments: &[(&str, Option<bool>)]) -> World {
+    let mut world = World::new();
+    for (name, models) in tiers {
+        world.tier(name, models);
+    }
+    for (model, vision) in deployments {
+        world.deployment(model, *vision);
+    }
+    world
+}
+
 impl World {
     pub(super) fn new() -> Self {
         Self {
@@ -604,23 +618,6 @@ impl<'run> Run<'run> {
         }
     }
 
-    fn placement<'gate>(
-        &'gate self,
-        context: &'gate ContextPlacement<'gate>,
-    ) -> TierPlacement<'gate> {
-        TierPlacement {
-            config: &self.placement_config,
-            tiers: &self.world.tiers,
-            default_model: self.world.default_model.as_deref(),
-            context,
-            claims: &self.claims,
-            model_name: PROBE,
-            tier_affinity_config: AFFINITY,
-            deployment_pin: false,
-            session_affinity_ttl_seconds: 3600,
-        }
-    }
-
     pub(super) async fn pick(&self, tier: &Tier, allowed: &[String]) -> Result<String, PickError> {
         let context = self.context();
         let placement = self.placement(&context);
@@ -682,14 +679,10 @@ impl<'run> Run<'run> {
         let mut random = FirstRng;
         match kind {
             GateKind::Modality => {
-                gates
-                    .gate_modality(self.response.clone(), request, &mut random)
-                    .await
+                modality::gate_modality(&gates, self.response.clone(), request, &mut random).await
             }
             GateKind::Health => {
-                gates
-                    .gate_health(self.response.clone(), request, &mut random)
-                    .await
+                health::gate_health(&gates, self.response.clone(), request, &mut random).await
             }
         }
     }

@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use rstest::rstest;
 use tokio::time::Instant;
 
@@ -8,12 +7,11 @@ use super::support::{
     Answer, Answers, MapVision, Run, Scripted, ScriptedPicker, World, context_escalated, decision,
     decision_cause, decision_tier, fit, runtime, system_text, user_image,
 };
+use super::vision_catalog;
 use crate::complexity_placement::error::TierPlacementError;
 use crate::complexity_placement_gates::eligibility::{ProbeBatch, can_serve_all};
 use crate::complexity_placement_gates::error::{GateError, PickError};
-use crate::complexity_placement_gates::vision::{
-    CatalogVision, Verdict, VisionLookup, model_declares_vision_support,
-};
+use crate::complexity_placement_gates::vision::Verdict;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::router_predicates::JsonMap;
 
@@ -84,7 +82,7 @@ async fn run(case: Case) {
         Case::KnownFitJustPastBoundary => known_fit_just_past_boundary().await,
         Case::MixedGroupDisqualified => mixed_group_disqualified().await,
         Case::DeclarationOverridesMap => declaration_overrides_map().await,
-        Case::DeclaresVisionSupport => declares_vision_support(),
+        Case::DeclaresVisionSupport => vision_catalog::declares_vision_support(),
         Case::HealthWithoutDecision => health_without_decision().await,
         Case::UnknownDecidedTier => health_boundary_case(HealthBoundaryCase::UnknownTier).await,
         Case::EmptyCandidatePool => empty_candidate_pool().await,
@@ -412,45 +410,6 @@ async fn declaration_overrides_map() {
     assert_eq!(calls[0].allowed, vec!["declared-on"]);
 }
 
-fn declaration_world() -> World {
-    let mut world = World::new();
-    world
-        .deployment("declared", Some(true))
-        .deployment_on("mixed", "declared", Some(true))
-        .deployment_on("mixed", "other", Some(false))
-        .deployment_on("fallback", "mapped", None)
-        .deployment_on("fallback-empty", "", None);
-    world
-}
-
-fn declares_vision_support() {
-    let world = declaration_world();
-    let vision = MapVision::new(&[
-        ("mapped", Verdict::Supported),
-        ("off", Verdict::Disabled),
-        ("fallback-empty", Verdict::Supported),
-    ]);
-    let expected = [
-        ("declared", true),
-        ("mixed", false),
-        ("mapped", true),
-        ("off", false),
-        ("unmapped", false),
-        ("fallback", true),
-        ("fallback-empty", true),
-    ];
-    for (model, supported) in expected {
-        assert_eq!(
-            model_declares_vision_support(&vision, &world.deployments, model),
-            supported,
-            "{model}"
-        );
-    }
-    assert_eq!(Verdict::from(Some(true)), Verdict::Supported);
-    assert_eq!(Verdict::from(Some(false)), Verdict::Disabled);
-    assert_eq!(Verdict::from(None), Verdict::Unknown);
-}
-
 async fn health_without_decision() {
     let mut world = World::new();
     world.tier("SIMPLE", &["a"]).deployment("a", None);
@@ -475,9 +434,9 @@ enum HealthBoundaryCase {
 async fn health_boundary_case(case: HealthBoundaryCase) {
     match case {
         HealthBoundaryCase::UnknownTier => unknown_tier_keeps_routed().await,
-        HealthBoundaryCase::EligibleFilter => eligible_filter_skips_text_peer().await,
+        HealthBoundaryCase::EligibleFilter => image_peer_recovery(false).await,
         HealthBoundaryCase::StartAtDecided => health_start_at_decided_tier().await,
-        HealthBoundaryCase::ContextOnly => context_only_peer_filter().await,
+        HealthBoundaryCase::ContextOnly => image_peer_recovery(true).await,
     }
 }
 
@@ -501,37 +460,50 @@ async fn unknown_tier_keeps_routed() {
     assert_eq!(calls[0].group, "a");
 }
 
-async fn eligible_filter_skips_text_peer() {
+async fn image_peer_recovery(context_only: bool) {
     let mut world = World::new();
-    world
-        .modality()
-        .tier("SIMPLE", &["down", "text"])
-        .tier("MEDIUM", &["vision"])
-        .deployment("down", Some(true))
-        .deployment("text", Some(false))
-        .deployment("vision", Some(true));
+    world.modality().tier("SIMPLE", &["down"]);
+    let (peer, window) = if context_only {
+        world.tier("MEDIUM", &["medium-unknown"]);
+        ("medium-unknown", Some(106))
+    } else {
+        world.tier("SIMPLE", &["down", "text"]);
+        world.tier("MEDIUM", &["vision"]);
+        world.deployment("text", Some(false));
+        ("vision", None)
+    };
+    world.deployment("down", Some(true));
+    world.deployment(peer, Some(true));
     let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("vision")]);
-    let answers = Answers::new(&[
-        ("down", Answer::NoHealthy),
-        ("text", Answer::Live),
-        ("vision", Answer::Live),
-    ]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model(peer)]);
+    let mut pairs: Vec<(&str, Answer)> = vec![("down", Answer::NoHealthy)];
+    if context_only {
+        pairs.push(("medium-unknown", Answer::Live));
+    } else {
+        pairs.push(("text", Answer::Live));
+        pairs.push(("vision", Answer::Live));
+    }
+    let answers = Answers::new(&pairs);
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("down")
         .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
         .resolved(vec![user_image()]);
+    if let Some(window) = window {
+        run = run.fit(fit(&[(peer, Some(window), true)], 100));
+    }
     let response = run.health().await.unwrap();
-    assert_eq!(response.model, "vision");
+    assert_eq!(response.model, peer);
     assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
-    assert_eq!(
-        answers
-            .calls()
-            .iter()
-            .map(|call| call.group.as_str())
-            .collect::<Vec<_>>(),
-        vec!["down", "vision"]
-    );
+    if !context_only {
+        assert_eq!(
+            answers
+                .calls()
+                .iter()
+                .map(|call| call.group.as_str())
+                .collect::<Vec<_>>(),
+            vec!["down", "vision"]
+        );
+    }
 }
 
 async fn health_start_at_decided_tier() {
@@ -558,30 +530,6 @@ async fn health_start_at_decided_tier() {
     let calls = picker.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tier, "REASONING");
-}
-
-async fn context_only_peer_filter() {
-    let mut world = World::new();
-    world
-        .modality()
-        .tier("SIMPLE", &["down"])
-        .tier("MEDIUM", &["medium-unknown"])
-        .deployment("down", Some(true))
-        .deployment("medium-unknown", Some(true));
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("medium-unknown")]);
-    let answers = Answers::new(&[
-        ("down", Answer::NoHealthy),
-        ("medium-unknown", Answer::Live),
-    ]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .resolved(vec![user_image()])
-        .fit(fit(&[("medium-unknown", Some(106), true)], 100));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "medium-unknown");
-    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
 }
 
 async fn empty_candidate_pool() {
@@ -715,18 +663,4 @@ async fn probe_error_matrix() {
             false
         ]
     );
-}
-
-#[test]
-fn catalog_vision_reads_the_model_map() {
-    let catalog = ModelCatalog::parse(
-        r#"{"map-vision":{"supports_vision":true,"litellm_provider":"openai"},"map-text":{"supports_vision":false,"litellm_provider":"openai"},"map-quiet":{"litellm_provider":"openai"}}"#.as_bytes(),
-        UnknownFields::Warn,
-    )
-    .unwrap();
-    let vision = CatalogVision { catalog: &catalog };
-    assert_eq!(vision.verdict("map-vision"), Verdict::Supported);
-    assert_eq!(vision.verdict("map-text"), Verdict::Disabled);
-    assert_eq!(vision.verdict("map-quiet"), Verdict::Unknown);
-    assert_eq!(vision.verdict("map-missing"), Verdict::Unknown);
 }

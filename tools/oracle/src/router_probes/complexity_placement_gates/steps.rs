@@ -8,6 +8,8 @@ use betterlite_router::complexity_placement_gates::PlacementTierPicker;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::complexity_placement_gates::health;
+use betterlite_router::complexity_placement_gates::modality;
 use betterlite_router::complexity_placement_gates::vision::{Verdict, VisionLookup};
 
 use super::wire::{GateKind, Input, Output, ProbeRecord};
@@ -109,8 +111,8 @@ impl<'input> Probe<'input> {
         let request = world_request(self.input, &world, &mut kwargs);
         let response = world_response(self.input);
         let result = match self.input.gate {
-            GateKind::Modality => gates.gate_modality(response, request, random).await,
-            GateKind::Health => gates.gate_health(response, request, random).await,
+            GateKind::Modality => modality::gate_modality(&gates, response, request, random).await,
+            GateKind::Health => health::gate_health(&gates, response, request, random).await,
         };
         if random.exhausted {
             return Err(OperationError::SamplesExhausted {

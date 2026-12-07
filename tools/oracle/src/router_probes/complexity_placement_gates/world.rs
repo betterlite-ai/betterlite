@@ -71,9 +71,22 @@ pub(super) struct World {
 }
 
 pub(super) fn world(input: &Input) -> Result<World, OperationError> {
+    let defaults = TurnSettings::default();
     let turn = TurnSettings {
+        keyword_tier_rules: defaults.keyword_tier_rules,
+        keyword_matching: defaults.keyword_matching,
+        embedding_model: defaults.embedding_model,
+        match_threshold: defaults.match_threshold,
+        stall_escalation_enabled: defaults.stall_escalation_enabled,
+        stall_escalation_window: defaults.stall_escalation_window,
+        stall_repeat_threshold: defaults.stall_repeat_threshold,
+        housekeeping_cheapest: defaults.housekeeping_cheapest,
+        escalation_keywords: defaults.escalation_keywords,
         plan_mode_min_tier: input.plan_mode_min_tier.clone(),
-        ..TurnSettings::default()
+        plan_mode_patterns: defaults.plan_mode_patterns,
+        housekeeping_patterns: defaults.housekeeping_patterns,
+        reminder_markers: defaults.reminder_markers,
+        classifier_type: defaults.classifier_type,
     };
     Ok(World {
         tiers: tier_set(&input.tiers),

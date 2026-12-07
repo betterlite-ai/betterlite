@@ -51,14 +51,10 @@ impl ModalitySearch<'_> {
                 .collect()
         })
     }
-
-    fn tiers_checked(&self) -> String {
-        self.names.get(self.start..).unwrap_or_default().join(", ")
-    }
 }
 
 // _gate_response_modality: an image request never stays on a model that rules images out
-pub(super) async fn gate_modality(
+pub async fn gate_modality(
     gates: &PlacementGates<'_>,
     response: PreRoutingResponse,
     mut request: GateRequest<'_>,
@@ -107,7 +103,11 @@ async fn pick_modality(
         let Some(default) = usable_default(gates, request, &search.eligible)? else {
             return Err(GateError::NoVisionCandidate {
                 model: gates.placement.model_name.to_owned(),
-                tiers: search.tiers_checked(),
+                tiers: search
+                    .names
+                    .get(search.start..)
+                    .unwrap_or_default()
+                    .join(", "),
             });
         };
         return Ok(ModalityChoice {

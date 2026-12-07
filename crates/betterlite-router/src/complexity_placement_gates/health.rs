@@ -23,7 +23,7 @@ use peers::{
 };
 
 // _gate_response_health: a group the dispatch would reject is replaced from its compatible neighbourhood
-pub(super) async fn gate_health(
+pub async fn gate_health(
     gates: &PlacementGates<'_>,
     response: PreRoutingResponse,
     mut request: GateRequest<'_>,
