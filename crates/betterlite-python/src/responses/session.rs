@@ -1,0 +1,228 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use betterlite_config::loader::startup::process_environment;
+use betterlite_core::mock::chat::response as mock_chat;
+use betterlite_core::mock::embedding::response as mock_embedding;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::types::{
+    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::{
+    ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
+};
+use betterlite_openai::chat::MockSettings;
+use betterlite_openai::chat::deployment::OpenAiDefaults;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_sdk::mcp_loop::responses_ports::ResponsesMcpPorts;
+use chrono::Utc;
+use indexmap::IndexMap;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::completion::setup::{mcp_transports, openai_defaults, outbound_client};
+use crate::vector_search::{RagSearcher, SessionCore, SystemClock, SystemIds};
+
+use super::convert::SessionWire;
+use super::error::SessionError;
+
+// Everything one Python responses session owns: the environment snapshot, the clients and the ports every call reads.
+pub(crate) struct SessionState {
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) catalog: Arc<ModelCatalog>,
+    pub(crate) known_model_names: BTreeSet<String>,
+    pub(crate) custom_providers: BTreeSet<String>,
+    pub(crate) registry: JSONProviderRegistry,
+    pub(crate) client: ProxiedClient,
+    pub(crate) defaults: OpenAiDefaults,
+    pub(crate) capabilities: CatalogCapabilities,
+    pub(crate) redactor: Redactor,
+    pub(crate) globals: GlobalCredentials,
+    pub(crate) drop_params: bool,
+    pub(crate) reasoning_auto_summary: bool,
+    pub(crate) executor: ChatExecutor,
+    pub(crate) mcp: ResponsesMcpPorts,
+    pub(crate) searches: RagSearcher,
+}
+
+// The vector store session's own settings text, so both families resolve the same module credentials.
+#[derive(Serialize)]
+struct SearchSession<'wire> {
+    environment: &'wire BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<&'wire SecretString>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_base: Option<&'wire str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openai_key: Option<&'wire SecretString>,
+}
+
+impl SessionState {
+    pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
+        let wire: SessionWire =
+            serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
+        let mut environment = wire.environment.unwrap_or_else(process_environment);
+        if let Some(key) = secret_text(wire.openai_key.as_ref()) {
+            environment.insert(
+                String::from("OPENAI_API_KEY"),
+                key.expose_secret().to_owned(),
+            );
+        }
+        let client = outbound_client(&environment).map_err(setup)?;
+        let catalog = BundledCatalog::default().get();
+        let completion = CompletionCatalog::new(&catalog);
+        let capabilities = CatalogCapabilities {
+            chat_models: completion.chat_models,
+            text_models: completion.text_models,
+        };
+        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(setup)?;
+        let executor_redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(setup)?;
+        let api_key = secret_text(wire.api_key.as_ref());
+        let api_base = wire.api_base.filter(|base| !base.is_empty());
+        let globals = GlobalCredentials {
+            api_key: api_key.clone(),
+            api_base: api_base.clone(),
+            xai_key: None,
+            inception_key: None,
+            lemonade_key: None,
+        };
+        let transports = mcp_transports(&environment).map_err(setup)?;
+        let mcp =
+            ResponsesMcpPorts::new(wire.mcp_servers, &transports, now_seconds).map_err(setup)?;
+        let search_text = serde_json::to_string(&SearchSession {
+            environment: &environment,
+            api_key: api_key.as_ref(),
+            api_base: api_base.as_deref(),
+            openai_key: wire.openai_key.as_ref(),
+        })
+        .map_err(|source| SessionError::Json { source })?;
+        let searches = RagSearcher {
+            core: SessionCore::build(
+                &search_text,
+                Arc::new(SystemClock::new()),
+                Arc::new(SystemIds),
+            )
+            .map_err(setup)?,
+        };
+        let executor = ChatExecutor {
+            client: client.clone(),
+            deployments: Vec::new(),
+            catalog: capabilities.clone(),
+            random: Mutex::new(StdRng::seed_from_u64(0_u64)),
+            clock: || 0_u64,
+            next_id: Uuid::new_v4,
+            mock: MockSettings::default(),
+            mock_chat,
+            mock_embedding,
+            redactor: executor_redactor,
+            bundled_catalog: Arc::clone(&catalog),
+        };
+        Ok(Self {
+            defaults: openai_defaults(&environment),
+            environment,
+            catalog,
+            known_model_names: BTreeSet::new(),
+            custom_providers: BTreeSet::new(),
+            registry: JSONProviderRegistry::load(),
+            client,
+            capabilities,
+            redactor,
+            globals,
+            drop_params: wire.drop_params,
+            reasoning_auto_summary: wire.reasoning_auto_summary,
+            executor,
+            mcp,
+            searches,
+        })
+    }
+
+    // get_llm_provider, run over the snapshot this session holds.
+    pub(crate) fn resolve(
+        &self,
+        request: &ResolutionRequest<'_>,
+    ) -> Result<ResolvedModel, ResolutionError> {
+        resolve(request, &self.context())
+    }
+
+    pub(crate) fn context(&self) -> ResolutionContext<'_> {
+        ResolutionContext {
+            catalog: &self.catalog,
+            known_model_names: &self.known_model_names,
+            custom_providers: &self.custom_providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: self.globals.clone(),
+        }
+    }
+
+    // The Pre Call logging a Python session starts from where the SDK's decorator would have built it.
+    pub(crate) fn logging(
+        &self,
+        model: &str,
+        call_type: &str,
+        stream: Option<bool>,
+    ) -> Result<LoggingState, LoggingStateError> {
+        let init = LoggingInit {
+            model: model.to_owned(),
+            call_type: call_type.to_owned(),
+            start_time: Utc::now().fixed_offset(),
+            litellm_call_id: Uuid::new_v4().to_string(),
+            function_id: String::new(),
+            messages: None,
+            stream,
+            litellm_trace_id: None,
+            kwargs: IndexMap::new(),
+            litellm_params: IndexMap::new(),
+            callback_dynamic_params: IndexMap::new(),
+            trusted_callback_vars: Vec::new(),
+            standard_built_in_tools_params: IndexMap::new(),
+            dynamic_callbacks: DynamicCallbacks::default(),
+            applied_guardrails: None,
+            request_logging: RequestLoggingFlags::default(),
+            callback_policy: CallbackPolicy::default(),
+        };
+        LoggingState::new(
+            init,
+            CorrelationSetup {
+                context: &mut CorrelationContext::default(),
+                settings: CorrelationSettings::default(),
+            },
+            &self.redactor,
+            || Uuid::new_v4().to_string(),
+            || Duration::ZERO,
+        )
+    }
+}
+
+fn setup(error: impl std::fmt::Display) -> SessionError {
+    SessionError::Setup {
+        message: error.to_string(),
+    }
+}
+
+// LiteLLM's `value or next`: an empty key counts as unset.
+fn secret_text(value: Option<&SecretString>) -> Option<SecretString> {
+    value
+        .filter(|secret| !secret.expose_secret().is_empty())
+        .cloned()
+}
+
+fn now_seconds() -> i64 {
+    Utc::now().timestamp()
+}
