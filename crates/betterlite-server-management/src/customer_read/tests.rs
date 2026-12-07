@@ -27,12 +27,13 @@ use super::CustomerReadEndpoint;
 use super::customer_daily_activity;
 use super::error::{CustomerActivityError, CustomerCaught, CustomerReadError, StoreError};
 use super::query::{END_USER_ID_PARAM, decode_info};
-use super::scope::{CustomerAliasStore, EndUserAliasRow, comma_ids, customer_daily_activity_scope};
+use super::scope::{CustomerAliasStore, EndUserAliasRow, customer_daily_activity_scope};
 use super::service::{end_user_info, list_end_users};
 use super::store::CustomerReadStore;
 use crate::customer_create::rows::CustomerResponse;
 use crate::organization_activity::DailyActivityFailure;
 use crate::organization_read::request::RequestValidationError;
+use crate::team_activity::scope::split_team_filter;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StoreCall {
@@ -567,10 +568,10 @@ async fn activity_defaults_and_filter_passthrough() {
 
 #[tokio::test]
 async fn comma_ids_preserve_spaces_empty_segments_duplicates() {
-    let ids = comma_ids(Some("eu-a, eu-b,,eu-a, eu-a")).unwrap();
+    let ids = split_team_filter(Some("eu-a, eu-b,,eu-a, eu-a")).unwrap();
     assert_eq!(ids, strings(&["eu-a", " eu-b", "", "eu-a", " eu-a"]));
-    assert_eq!(comma_ids(Some("")), None);
-    assert_eq!(comma_ids(None), None);
+    assert_eq!(split_team_filter(Some("")), None);
+    assert_eq!(split_team_filter(None), None);
     let store = ScriptStore::new();
     let activity = FakeActivity::new(ActivityOutcome::Page);
     let query = CustomerDailyActivityQuery {

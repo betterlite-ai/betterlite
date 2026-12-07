@@ -6,10 +6,10 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 
 use self::error::CustomerActivityError;
 use self::scope::{
-    CUSTOMER_ID_FIELD, CustomerAliasStore, comma_ids, customer_daily_activity_scope,
-    require_activity_admin,
+    CUSTOMER_ID_FIELD, CustomerAliasStore, customer_daily_activity_scope, require_activity_admin,
 };
 use crate::organization_activity::DailyActivityFailure;
+use crate::team_activity::scope::split_team_filter;
 
 pub mod error;
 pub mod query;
@@ -142,8 +142,9 @@ where
     let Some(store) = database else {
         return Err(CustomerActivityError::DatabaseNotConnected);
     };
-    let end_user_ids = comma_ids(query.end_user_ids.as_deref());
-    let exclude_end_user_ids = comma_ids(query.exclude_end_user_ids.as_deref()).unwrap_or_default();
+    let end_user_ids = split_team_filter(query.end_user_ids.as_deref());
+    let exclude_end_user_ids =
+        split_team_filter(query.exclude_end_user_ids.as_deref()).unwrap_or_default();
     let scope = customer_daily_activity_scope(store, end_user_ids.as_deref()).await?;
     let request = CustomerDailyActivityRequest {
         table: DailyActivityTable::Customer,

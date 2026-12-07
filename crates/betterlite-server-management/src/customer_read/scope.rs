@@ -70,11 +70,3 @@ pub fn require_activity_admin(role: Option<&str>) -> Result<(), CustomerActivity
         role: role.unwrap_or("None").to_owned(),
     })
 }
-
-// a truthy parameter splits on commas without trimming or deduplication; an empty one is absent
-#[must_use]
-pub fn comma_ids(value: Option<&str>) -> Option<Vec<String>> {
-    value
-        .filter(|text| !text.is_empty())
-        .map(|text| text.split(',').map(str::to_owned).collect())
-}
