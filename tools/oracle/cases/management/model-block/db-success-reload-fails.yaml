@@ -1,0 +1,25 @@
+kind: helper
+name: db-success-reload-fails
+# The row is written and must stay written when the reload reports the model is no longer live: the
+# answer is a 500 and the stored row still shows blocked=true.
+call:
+  b1214:
+    action: block
+    model_id: m1
+    store_model_in_db: true
+    caller: {user_id: admin-user, is_proxy_admin: true}
+    row:
+      model_id: m1
+      model_name: m1
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m1, db_model: true}
+      blocked: false
+    router_ids: [m1]
+    reload: {still_desired: [m1], live_after: []}
+env: {}
+compare:
+  ignore:
+    - pointer: /value/error/message
+      why: >-
+        Status, type, param and code match; betterlite joins the missing ids as m1 where LiteLLM prints
+        Python's list form ['m1'], and B841 owns the degraded-serving message text.
