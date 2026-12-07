@@ -44,6 +44,8 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
+const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
 const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption",
@@ -120,6 +122,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == DEBUG_REPORT_PATH
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || MODEL_BLOCK_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
         || route == ADD_PATH
