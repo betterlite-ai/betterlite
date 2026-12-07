@@ -64,11 +64,11 @@ deviations:
       owns jsonify_object.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L769-L786
   - what: >-
-      PATCH /organization/update answers 404 detail "Not Found" on the production router: betterlite's
-      route admission lists the path nowhere, so the route-match gate refuses it before authentication.
-      LiteLLM registers the route on its organization router and runs the handler for an authenticated
-      caller. The handler is mounted and reached through the router's direct mount, which is how the
-      native tests call it.
+      PATCH /organization/update is unreachable on the production router: no admission table lists the
+      path, so the route-match gate answers 404 detail "Not Found" and the request never reaches
+      authentication or the handler. LiteLLM mounts the route on the organization router and serves an
+      authenticated caller, while betterlite reaches the handler only through the router's direct
+      mount, which is how the native tests call it.
     why: >-
       route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
       that own route admission. The legacy update path cannot be listed there from here.
