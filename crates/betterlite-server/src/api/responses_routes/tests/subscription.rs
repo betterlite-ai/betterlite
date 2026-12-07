@@ -82,6 +82,7 @@ async fn ask(app: Router, body: &str) -> Response {
     app.oneshot(
         Request::post("/v1/responses")
             .header("authorization", format!("Bearer {MASTER}"))
+            .header("x-litellm-call-id", "call-bridge")
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .expect("the request builds"),
@@ -95,6 +96,20 @@ async fn body_text(response: Response) -> String {
         .await
         .expect("the body");
     String::from_utf8(bytes.to_vec()).expect("the body text")
+}
+
+fn assert_copilot_headers(captured: &CapturedRequest) {
+    let head = captured.head.to_lowercase();
+    assert!(
+        head.contains("authorization: bearer copilot-key"),
+        "{}",
+        captured.head
+    );
+    assert!(
+        head.contains("copilot-integration-id: vscode-chat"),
+        "{}",
+        captured.head
+    );
 }
 
 #[tokio::test]
@@ -174,17 +189,7 @@ async fn a_copilot_responses_model_answers_natively() {
     assert_eq!(response.status(), StatusCode::OK);
     let captured = serving.finish().expect("the fixture received the request");
     assert_eq!(captured.line, "POST /responses HTTP/1.1");
-    let head = captured.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer copilot-key"),
-        "{}",
-        captured.head
-    );
-    assert!(
-        head.contains("copilot-integration-id: vscode-chat"),
-        "{}",
-        captured.head
-    );
+    assert_copilot_headers(&captured);
     assert!(captured.body.contains("hello"), "{}", captured.body);
     let body: Json = from_str(&body_text(response).await).expect("the response body");
     let Json::Object(fields) = body else {
@@ -217,16 +222,11 @@ async fn a_gate_refused_copilot_model_reaches_the_subscription_adapter_through_t
     assert_eq!(response.status(), StatusCode::OK);
     let captured = serving.finish().expect("the fixture received the request");
     assert_eq!(captured.line, "POST /chat/completions HTTP/1.1");
-    let head = captured.head.to_lowercase();
+    assert_copilot_headers(&captured);
     assert!(
-        head.contains("authorization: bearer copilot-key"),
-        "{}",
-        captured.head
-    );
-    assert!(
-        head.contains("copilot-integration-id: vscode-chat"),
-        "{}",
-        captured.head
+        !captured.body.contains("litellm_call_id"),
+        "the proxy's call id stays out of the upstream body: {}",
+        captured.body
     );
     let body: Json = from_str(&body_text(response).await).expect("the response body");
     let Json::Object(fields) = body else {

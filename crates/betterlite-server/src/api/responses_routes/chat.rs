@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream_items::{
     snapshot::StreamAssembly, sources::EventSources,
@@ -159,6 +160,8 @@ impl CompletionClient for Provider {
         for key in CONNECTION_KEYS {
             fields.shift_remove(key);
         }
+        // the Responses pre-call writes the proxy's call id into the body; LiteLLM's own kwargs stay out of it
+        fields.retain(|name, _value| !is_litellm_owned_kwarg(name));
         let request: ChatRequest = serde_json::to_vec(&fields)
             .and_then(|bytes| serde_json::from_slice(&bytes))
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;

@@ -35,6 +35,12 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+  expected_difference:
+    - pointer: /5/response/usage/cost
+      reference: 0.000045499999999999995
+      rust: 0.0000455
+      why: LiteLLM sums the per-token products as Python floats (2 * 0.00000175 + 3 * 0.000014) and lands one ulp below the exact rate product, while betterlite prices in decimal and writes 0.0000455.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1706
   ignore:
     - {pointer: /0/response/id, why: the proxy encodes its own response id per gateway}
     - {pointer: /5/response/id, why: the proxy encodes its own response id per gateway}
