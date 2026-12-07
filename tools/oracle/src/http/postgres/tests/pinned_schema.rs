@@ -74,12 +74,12 @@ fn assert_budget_row(capture: &Response) {
     let row = rows.first().expect("the budget list has a row");
     assert_eq!(
         row.get("soft_budget").and_then(Value::as_f64),
-        Some(3.0),
+        Some(3.0_f64),
         "soft_budget is listed: {row}"
     );
     assert_eq!(
         row.get("max_budget").and_then(Value::as_f64),
-        Some(6.0),
+        Some(6.0_f64),
         "max_budget is listed: {row}"
     );
     for column in [
