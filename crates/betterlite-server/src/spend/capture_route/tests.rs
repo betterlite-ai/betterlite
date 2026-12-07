@@ -251,6 +251,16 @@ async fn a_request_without_an_identity_answers_401() {
 }
 
 #[tokio::test]
+async fn a_missing_identity_answers_401_before_decoding_the_query() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let reply = call(&harness, None, "threshold=not-a-number").await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn missing_dates_answer_422_before_the_admin_check() {
     let harness = empty_harness(
         FakeBilling::ok(String::from(r#"{"data":[]}"#)),
