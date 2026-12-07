@@ -5,7 +5,7 @@ from typing import Final, TypeAlias, cast
 from unittest.mock import patch
 
 import litellm
-import litellm.utils
+import litellm.utils as litellm_utils
 from litellm.harness.types import Harness as LiteLLMHarness
 from litellm.llms.azure_ai import common_utils as azure_ai_common
 from litellm.llms.bedrock.common_utils import BedrockModelInfo
@@ -189,9 +189,9 @@ def _install(stack: ExitStack, input_value: dict[str, Json]) -> None:
     live = _object(input_value, "model_cost")
     bundled = _object(input_value, "bundled_model_cost")
     stack.enter_context(patch.object(litellm, "model_cost", live))
-    stack.enter_context(patch.object(litellm.utils, "_get_bundled_model_cost_map", lambda: bundled))
+    stack.enter_context(patch.object(litellm_utils, "_get_bundled_model_cost_map", lambda: bundled))
     patches: Final[list[tuple[object, str, object]]] = [
-        (litellm.utils, "supports_reasoning", _supports_reasoning),
+        (litellm_utils, "supports_reasoning", _supports_reasoning),
         (azure_ai_common, "azure_ai_supports_native_responses", _native_responses),
         (copilot_responses, "github_copilot_supports_responses_api", _github_copilot),
         (mantle_common, "mantle_supports_responses", _mantle_responses),
