@@ -40,12 +40,3 @@ pub trait BudgetWriteTx: BudgetTable {
         budget_id: &str,
     ) -> Result<(), MemberBudgetError>;
 }
-
-// _budget_table: the caller's transaction when it has one, the repository otherwise.
-#[must_use]
-pub fn budget_table<'table>(
-    repository: &'table dyn BudgetTable,
-    session: Option<&'table dyn BudgetWriteTx>,
-) -> &'table dyn BudgetTable {
-    session.map_or(repository, |transaction| transaction)
-}

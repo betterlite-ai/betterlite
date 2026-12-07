@@ -5,7 +5,7 @@ use crate::budget_api::values::BudgetResetClock;
 use crate::member_budget_patch::clone::clone_default_budget;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{BUDGET_RESET_AT, BudgetPatch, money_value, reset_value};
-use crate::member_budget_patch::ports::{BudgetTable, BudgetWriteTx, budget_table};
+use crate::member_budget_patch::ports::{BudgetTable, BudgetWriteTx};
 
 // The member-creation values that decide which budget a new team member is linked to.
 pub struct NewMemberBudgetRequest<'request> {
@@ -50,7 +50,7 @@ pub async fn resolve_member_budget_id(
     actor: &str,
     clock: &BudgetResetClock<'_>,
 ) -> Result<Option<String>, MemberBudgetError> {
-    let table = budget_table(repository, session);
+    let table: &dyn BudgetTable = session.map_or(repository, |transaction| transaction);
     // Explicit means max_budget_in_team is not None or allowed_models is not None: zero and [] still create.
     let explicit = request.max_budget_in_team.is_some() || request.allowed_models.is_some();
     if let Some(default_id) = request.default_team_budget_id

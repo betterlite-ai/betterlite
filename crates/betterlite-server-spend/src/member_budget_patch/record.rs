@@ -56,44 +56,44 @@ impl BudgetRecord {
     }
 
     fn limit_values(&self) -> BTreeMap<String, JsonData> {
-        [
-            ("budget_id", JsonData::String(self.budget_id.clone())),
-            (
-                "max_budget",
-                self.max_budget.map_or(JsonData::Null, decimal_value),
-            ),
-            (
-                "soft_budget",
-                self.soft_budget.map_or(JsonData::Null, decimal_value),
-            ),
-            (
-                "max_parallel_requests",
-                self.max_parallel_requests.map_or(JsonData::Null, |limit| {
-                    JsonData::Number(Number::from(limit))
-                }),
-            ),
-            (
-                "tpm_limit",
-                self.tpm_limit.map_or(JsonData::Null, |limit| {
-                    JsonData::Number(Number::from(limit))
-                }),
-            ),
-            (
-                "rpm_limit",
-                self.rpm_limit.map_or(JsonData::Null, |limit| {
-                    JsonData::Number(Number::from(limit))
-                }),
-            ),
-            (
-                "tpd_limit",
-                self.tpd_limit.map_or(JsonData::Null, |limit| {
-                    JsonData::Number(Number::from(limit))
-                }),
-            ),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
+        let mut values = BTreeMap::new();
+        values.insert(
+            "budget_id".to_owned(),
+            JsonData::String(self.budget_id.clone()),
+        );
+        values.insert(
+            "max_budget".to_owned(),
+            self.max_budget.map_or(JsonData::Null, decimal_value),
+        );
+        values.insert(
+            "soft_budget".to_owned(),
+            self.soft_budget.map_or(JsonData::Null, decimal_value),
+        );
+        values.insert(
+            "max_parallel_requests".to_owned(),
+            self.max_parallel_requests.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
+        );
+        values.insert(
+            "tpm_limit".to_owned(),
+            self.tpm_limit.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
+        );
+        values.insert(
+            "rpm_limit".to_owned(),
+            self.rpm_limit.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
+        );
+        values.insert(
+            "tpd_limit".to_owned(),
+            self.tpd_limit.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
+        );
+        values
     }
 
     fn member_values(&self) -> BTreeMap<String, JsonData> {
