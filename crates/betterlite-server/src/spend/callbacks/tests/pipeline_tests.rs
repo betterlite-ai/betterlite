@@ -137,7 +137,8 @@ async fn enrichment_fills_a_missing_user_id_from_the_key_owner() {
             .unwrap_or_else(PoisonError::into_inner);
         let input = inputs.first().expect("one cache update");
         assert_eq!(input.user_id.as_deref(), Some("owner-1"));
-    }
+        drop(inputs)
+    };
     harness.tasks.close();
     harness.tasks.wait().await;
 }

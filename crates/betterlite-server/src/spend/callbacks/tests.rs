@@ -504,7 +504,8 @@ async fn settles_write_counters_cache_update_and_alert_in_order() {
         assert_eq!(input.team_id.as_deref(), Some("t1"));
         assert_eq!(input.end_user_id.as_deref(), Some("eu1"));
         assert_eq!(input.response_cost, Some(Decimal::new(25, 1)));
-    }
+        drop(inputs)
+    };
     harness.tasks.close();
     harness.tasks.wait().await;
 }
