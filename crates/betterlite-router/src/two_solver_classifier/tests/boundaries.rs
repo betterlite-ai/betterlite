@@ -564,6 +564,28 @@ fn assert_router_tier_sets(config: &Config) {
         validate_router(Some(config), &inputs(&swapped)),
         Err(TwoSolverError::TierSetMismatch)
     ));
+    let mut absent_efficient = base_tiers();
+    absent_efficient
+        .pools
+        .insert("SIMPLE".to_owned(), pool(&[]));
+    absent_efficient
+        .pools
+        .insert("MEDIUM".to_owned(), pool(&["medium-model"]));
+    assert!(matches!(
+        validate_router(Some(config), &inputs(&absent_efficient)),
+        Err(TwoSolverError::TierSetMismatch)
+    ));
+    let mut absent_capable = base_tiers();
+    absent_capable
+        .pools
+        .insert("REASONING".to_owned(), pool(&[]));
+    absent_capable
+        .pools
+        .insert("MEDIUM".to_owned(), pool(&["medium-model"]));
+    assert!(matches!(
+        validate_router(Some(config), &inputs(&absent_capable)),
+        Err(TwoSolverError::TierSetMismatch)
+    ));
 }
 
 fn assert_router_tier_models() {
