@@ -37,6 +37,7 @@ enum Case {
     RewriteKeepsPriorFacts,
     HealthPeerNeedsVision,
     DefaultDisplacedByModality,
+    HealthStaysInDecidedTier,
 }
 
 #[rstest]
@@ -64,6 +65,7 @@ enum Case {
 #[case::rewrite_keeps_prior_facts(Case::RewriteKeepsPriorFacts)]
 #[case::health_peer_needs_vision(Case::HealthPeerNeedsVision)]
 #[case::default_displaced_by_modality(Case::DefaultDisplacedByModality)]
+#[case::health_stays_in_decided_tier(Case::HealthStaysInDecidedTier)]
 fn complexity_placement_gates_behaviors(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -96,6 +98,7 @@ async fn run(case: Case) {
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
         Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
+        Case::HealthStaysInDecidedTier => health_stays_in_decided_tier().await,
     }
 }
 
@@ -844,4 +847,29 @@ async fn default_displaced_by_modality() {
         decision_signals(&response),
         vec!["modality:image", "modality_displaced_default_model"]
     );
+}
+
+async fn health_stays_in_decided_tier() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["down"])
+        .tier("MEDIUM", &["mid"])
+        .deployment("down", None)
+        .deployment("mid", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("mid")]);
+    let answers = Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert!(picker.calls().is_empty());
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "down");
 }
