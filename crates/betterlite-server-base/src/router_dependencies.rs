@@ -9,7 +9,9 @@ mod tier_pools;
 pub mod validation;
 mod values;
 
-pub const AUTO_ROUTER_MODEL_PREFIX: &str = "auto_router/";
+pub use betterlite_router::strategy_router_kind::{
+    AUTO_ROUTER_MODEL_PREFIX, StrategyRouterKind, classify_strategy_router_model,
+};
 
 // LiteLLM's STRATEGY_ROUTER_PARAM_FIELDS: every litellm_params key that only an auto-router deployment reads
 pub const STRATEGY_ROUTER_PARAM_FIELDS: [&str; 10] = [
@@ -24,15 +26,6 @@ pub const STRATEGY_ROUTER_PARAM_FIELDS: [&str; 10] = [
     "quality_router_config",
     "quality_router_default_model",
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StrategyRouterKind {
-    Semantic,
-    Complexity,
-    Adaptive,
-    Quality,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,22 +57,6 @@ impl StrategyRouterDependencyRole {
 pub struct StrategyRouterDependency {
     pub model_name: String,
     pub role: StrategyRouterDependencyRole,
-}
-
-// a reserved name is matched by prefix, and everything else under the prefix is a semantic router
-#[must_use]
-pub fn classify_strategy_router_model(model: &str) -> Option<StrategyRouterKind> {
-    let remainder = model.strip_prefix(AUTO_ROUTER_MODEL_PREFIX)?;
-    if remainder.starts_with("complexity_router") {
-        return Some(StrategyRouterKind::Complexity);
-    }
-    if remainder.starts_with("adaptive_router") {
-        return Some(StrategyRouterKind::Adaptive);
-    }
-    if remainder.starts_with("quality_router") {
-        return Some(StrategyRouterKind::Quality);
-    }
-    Some(StrategyRouterKind::Semantic)
 }
 
 #[must_use]
