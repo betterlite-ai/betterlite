@@ -24,8 +24,10 @@ betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-roi = { path = "../betterlite-roi" }
+betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-management = { path = "../betterlite-server-management" }
@@ -41,6 +43,7 @@ rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
+serde_path_to_error = "0.1.20"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
@@ -54,7 +57,6 @@ betterlite-context = { path = "../betterlite-context" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
-betterlite-redact = { path = "../betterlite-redact" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 hex.workspace = true
@@ -62,6 +64,7 @@ rstest = "=0.27.0"
 sha2.workspace = true
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
