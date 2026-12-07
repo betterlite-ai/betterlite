@@ -20,6 +20,8 @@ description: >-
   B1100 registers routes/debug_report.rs as a stub, so fill only crates/betterlite-server/src/routes/debug_report.rs and leave routes.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-python/src/completion/session/tests.rs"
+    - "crates/betterlite-python/src/completion/session.rs"
     - "crates/betterlite-server/src/routes.rs"
     - "crates/betterlite-server/src/auth/route_match/tests.rs"
     - "crates/betterlite-server/src/auth/route_match.rs"
