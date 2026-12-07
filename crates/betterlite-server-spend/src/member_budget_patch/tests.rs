@@ -41,7 +41,8 @@ async fn duration_reset_before_read() {
     let reset_clock = TestClock::new();
     let shared = BTreeSet::new();
     let target = member_target(Some("team-default"), Some("team-default"), &shared);
-    let data = patch(r#"{"budget_duration":"not-a-duration"}"#);
+    // A day count beyond u64 fails the reset computation, which runs before the first database access.
+    let data = patch(r#"{"budget_duration":"99999999999999999999d"}"#);
     let error = upsert_budget_and_membership(&fake, &target, "member", &data, &reset_clock.clock())
         .await
         .unwrap_err();
