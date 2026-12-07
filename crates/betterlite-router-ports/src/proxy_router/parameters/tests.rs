@@ -6,14 +6,17 @@ use std::sync::Arc;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_catalog_keys::PotentialModelNames;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::params::capabilities::OpenAiCapability;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
 
-use super::{OpenAiParameters, provider_matches};
+use super::{OpenAiParameters, capability_entries, entry_capabilities, provider_matches};
 
 // The bundled tables B175 reads, without a router: the catalog and the cost map entries.
 struct Fixture {
@@ -112,4 +115,36 @@ fn the_entry_provider_must_match_the_requested_one() {
     assert!(!provider_matches(&azure, Some("openai")));
     assert!(provider_matches(&azure, Some("azure")));
     assert!(provider_matches(&unconstrained, Some("openai")));
+}
+
+// the ladder stops at the entry whose provider matches; the bare twin only fills what the match lacks
+#[test]
+fn the_provider_check_keeps_the_matching_entry_over_a_mismatched_one() {
+    let openai_entry = RawValue::from_string(String::from(
+        r#"{"litellm_provider": "openai", "supports_function_calling": true}"#,
+    ))
+    .expect("the matching entry parses");
+    let azure_entry = RawValue::from_string(String::from(
+        r#"{"litellm_provider": "azure", "supports_function_calling": false}"#,
+    ))
+    .expect("the mismatched entry parses");
+    let mut entries: IndexMap<String, Box<RawValue>> = IndexMap::new();
+    entries.insert(String::from("openai/asked"), openai_entry);
+    entries.insert(String::from("bare"), azure_entry);
+    let names = PotentialModelNames {
+        split_model: String::from("bare"),
+        combined_model_name: String::from("openai/asked"),
+        stripped_model_name: String::from("absent-stripped"),
+        combined_stripped_model_name: String::from("openai/absent-stripped"),
+        provider_prefixed_model_name: String::from("openai/absent"),
+        custom_llm_provider: Some(String::from("openai")),
+    };
+    let (matched, bare) = capability_entries(
+        &entries,
+        "absent-model",
+        &names,
+        names.custom_llm_provider.as_deref(),
+    );
+    let capabilities = entry_capabilities(matched.as_ref(), bare.as_ref());
+    assert!(capabilities.contains(&OpenAiCapability::FunctionCalling));
 }
