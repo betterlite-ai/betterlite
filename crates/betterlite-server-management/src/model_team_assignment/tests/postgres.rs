@@ -509,10 +509,9 @@ async fn apply_team_move_case(db: &Database, case: MoveOrKeepCase) {
         db.field("model_name", case.id).await.as_deref(),
         Some(updated.model_name.as_str())
     );
-    let expected: Vec<Vec<String>> = match case.expected_grant {
-        Some(name) => vec![vec![name.to_owned()]],
-        None => Vec::new(),
-    };
+    let expected: Vec<Vec<String>> = case
+        .expected_grant
+        .map_or_else(Vec::new, |name| vec![vec![name.to_owned()]]);
     assert_eq!(world.assignment.store.appended(), expected);
     if let Some(team_id) = case.moved_team {
         assert_eq!(
@@ -520,7 +519,7 @@ async fn apply_team_move_case(db: &Database, case: MoveOrKeepCase) {
             Some(&text(team_id)),
             "the row moves to the new team"
         );
-    };
+    }
 }
 
 // A move rewrites the internal name and registers the public one there.
@@ -607,10 +606,9 @@ async fn apply_existing_rename_case(db: &Database, case: RenameCase) {
     update_existing_assignment(case.team_id, case.new_name, &before, &world.teams(None))
         .await
         .expect("the grant update succeeds");
-    let expected: Vec<Vec<String>> = match case.expected_grant {
-        Some(name) => vec![vec![name.to_owned()]],
-        None => Vec::new(),
-    };
+    let expected: Vec<Vec<String>> = case
+        .expected_grant
+        .map_or_else(Vec::new, |name| vec![vec![name.to_owned()]]);
     assert_eq!(world.store.appended(), expected);
     let stored = stored_row(db, case.id).await;
     assert_eq!(stored.model_info.get("team_id"), Some(&text(case.team_id)));
@@ -716,6 +714,44 @@ enum AddFailure {
     Grant,
 }
 
+fn assert_encryption_error(error: ModelTeamAssignmentError) {
+    assert!(matches!(
+        error,
+        ModelTeamAssignmentError::Secrets(ModelSecretsError::Encryption { key, .. })
+            if key == "api_key"
+    ));
+}
+
+fn assert_table_error(error: ModelTeamAssignmentError) {
+    assert!(matches!(error, ModelTeamAssignmentError::Table(_)));
+}
+
+fn assert_team_models_error(error: ModelTeamAssignmentError) {
+    assert!(matches!(error, ModelTeamAssignmentError::TeamModels(_)));
+}
+
+async fn assert_row_count(db: &Database, id: &str, expected: i64) {
+    assert_eq!(db.count(id).await, expected);
+}
+
+async fn assert_stored_name(db: &Database, id: &str, name: &str) {
+    assert_eq!(stored_row(db, id).await.model_name, name);
+}
+
+async fn assert_stored_public_name(db: &Database, id: &str, name: &str) {
+    assert_eq!(
+        stored_row(db, id)
+            .await
+            .model_info
+            .get("team_public_model_name"),
+        Some(&text(name))
+    );
+}
+
+fn assert_no_grants(world: &AssignmentWorld<'_>) {
+    assert!(world.store.appended().is_empty());
+}
+
 async fn apply_add_failure_case(db: &Database, failure: AddFailure) {
     match failure {
         AddFailure::Cipher => {
@@ -731,12 +767,8 @@ async fn apply_add_failure_case(db: &Database, failure: AddFailure) {
             let error = add_model_to_db(&deployment("cipher-fail", "gpt-4o", None), &writer)
                 .await
                 .expect_err("the secret cannot be sealed");
-            assert!(matches!(
-                error,
-                ModelTeamAssignmentError::Secrets(ModelSecretsError::Encryption { key, .. })
-                    if key == "api_key"
-            ));
-            assert_eq!(db.count("cipher-fail").await, 0);
+            assert_encryption_error(error);
+            assert_row_count(db, "cipher-fail", 0).await;
         }
         AddFailure::RowWrite => {
             db.insert(
@@ -754,10 +786,10 @@ async fn apply_add_failure_case(db: &Database, failure: AddFailure) {
             )
             .await
             .expect_err("the duplicate row cannot be created");
-            assert!(matches!(error, ModelTeamAssignmentError::Table(_)));
-            assert_eq!(stored_row(db, "dup-1").await.model_name, "existing-name");
-            assert!(world.store.appended().is_empty());
-            assert_eq!(db.count("dup-1").await, 1);
+            assert_table_error(error);
+            assert_stored_name(db, "dup-1", "existing-name").await;
+            assert_no_grants(&world);
+            assert_row_count(db, "dup-1", 1).await;
         }
         AddFailure::Grant => {
             let world = AssignmentWorld::new(db, FakeStore::absent("team-grant"));
@@ -768,18 +800,12 @@ async fn apply_add_failure_case(db: &Database, failure: AddFailure) {
             )
             .await
             .expect_err("the grant cannot be written");
-            assert!(matches!(error, ModelTeamAssignmentError::TeamModels(_)));
-            assert!(world.store.appended().is_empty());
-            assert_eq!(
-                stored_row(db, "grant-1")
-                    .await
-                    .model_info
-                    .get("team_public_model_name"),
-                Some(&text("public-grant"))
-            );
-            assert_eq!(db.count("grant-1").await, 1);
+            assert_team_models_error(error);
+            assert_no_grants(&world);
+            assert_stored_public_name(db, "grant-1", "public-grant").await;
+            assert_row_count(db, "grant-1", 1).await;
         }
-    };
+    }
 }
 
 // A sealing failure aborts before the insert.
