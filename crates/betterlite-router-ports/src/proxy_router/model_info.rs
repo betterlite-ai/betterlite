@@ -41,7 +41,13 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         _model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        full_model_info(self.cost_map, self.resolution, self.hf, model, None, keys).await
+        let request = MetadataRequest {
+            model,
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        };
+        full_model_info(self.cost_map, self.resolution, self.hf, &request, keys).await
     }
 
     // registration calls this after every deployment; the read above caches nothing, so no pre-build record survives it
@@ -74,26 +80,24 @@ impl ProxyRouter {
     pub fn model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject> {
         let resolution = self.lookup.resolution();
         let mut keys = ModelCostKeys::default();
-        full_model_info(
-            &self.cost_map,
-            &resolution,
-            &self.hf,
+        let request = MetadataRequest {
             model,
             custom_llm_provider,
-            &mut keys,
-        )
-        .now_or_never()
-        .flatten()
+            api_base: None,
+            api_key: None,
+        };
+        full_model_info(&self.cost_map, &resolution, &self.hf, &request, &mut keys)
+            .now_or_never()
+            .flatten()
     }
 }
 
 // B2225's get_model_info: the parameters, the helper metadata and the provider overlay as one record.
-async fn full_model_info<'call, 'resolution>(
-    cost_map: &'call ModelCostMap,
-    resolution: &'call ResolutionContext<'resolution>,
-    hf: &'call HfConfigClient<NoHfConfig>,
-    model: &str,
-    custom_llm_provider: Option<&str>,
+async fn full_model_info(
+    cost_map: &ModelCostMap,
+    resolution: &ResolutionContext<'_>,
+    hf: &HfConfigClient<NoHfConfig>,
+    request: &MetadataRequest<'_>,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
     let environment = model_metadata_environment(cost_map, resolution);
@@ -102,7 +106,7 @@ async fn full_model_info<'call, 'resolution>(
         dynamic: &NoDynamicMetadata,
         hf,
     };
-    let fireworks = fireworks_catalog(cost_map, custom_llm_provider, model);
+    let fireworks = fireworks_catalog(cost_map, request.custom_llm_provider, request.model);
     let generation = keys.generation;
     let parameters = OpenAiParameters {
         resolution,
@@ -116,18 +120,12 @@ async fn full_model_info<'call, 'resolution>(
         },
         parameters: &parameters,
     };
-    let request = MetadataRequest {
-        model,
-        custom_llm_provider,
-        api_base: None,
-        api_key: None,
-    };
     // MetadataCaches owns its caches, so a disabled cache stands in for the router's and serves no pre-build record
     let caches = MetadataCaches {
         full: ModelInfoCache::new(0),
         helper: ModelInfoCache::new(0),
     };
-    get_model_info(&request, &sources, keys, &caches)
+    get_model_info(request, &sources, keys, &caches)
         .await
         .ok()
         .map(record_fields)
