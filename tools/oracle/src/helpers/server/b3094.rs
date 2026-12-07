@@ -35,7 +35,7 @@ pub(crate) enum Input {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Caller {
+pub(crate) struct Caller {
     #[serde(default)]
     user_id: Option<String>,
     #[serde(default)]
@@ -49,8 +49,8 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input {
-            Input::UserQuery { query } => query_value(&user_entity_query(query.clone())),
-            Input::TeamQuery { query } => query_value(&team_entity_query(query.clone())),
+            Input::UserQuery { query } => Ok(query_value(&user_entity_query(query.clone()))),
+            Input::TeamQuery { query } => Ok(query_value(&team_entity_query(query.clone()))),
             Input::ResolveUser { caller, query } => resolve_value(caller, query),
             Input::Resolvers => Ok(json!({
                 "user": resolver_value(&USER_RESOLVER),
@@ -71,8 +71,8 @@ fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
 
-fn query_value(query: &EntityQuery) -> HelperResult {
-    Ok(json!({
+fn query_value(query: &EntityQuery) -> serde_json::Value {
+    json!({
         "entity_ids": query.entity_ids,
         "exclude_entity_ids": query.exclude_entity_ids,
         "api_key": query.api_key_hash,
@@ -81,7 +81,7 @@ fn query_value(query: &EntityQuery) -> HelperResult {
         "model": query.model,
         "timezone_offset_minutes": query.timezone_offset_minutes,
         "include_current_utc_day": query.include_current_utc_day,
-    }))
+    })
 }
 
 fn resolve_value(caller: &Caller, query: &UserQueryParams) -> HelperResult {
