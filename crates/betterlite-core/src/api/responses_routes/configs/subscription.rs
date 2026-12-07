@@ -26,6 +26,8 @@ use crate::api::subscription_dispatch::{
 };
 use crate::api::vector_store_http_write::error::BaseLlmException;
 
+mod create;
+
 // The leaves raise their own exceptions with a status; handle_error reads the status off this carrier
 fn failure<Source>(status: u16, source: &Source) -> ConfigFailure
 where
