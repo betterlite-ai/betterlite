@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
@@ -157,7 +158,8 @@ fn replays_the_config_yaml_corpus(
     let source = fs::read_to_string(&path).expect("every corpus seed is readable");
     let invalid = path
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().contains("-invalid"));
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.contains("-invalid"));
     let lookup: BTreeMap<String, String> = BTreeMap::new();
     let loaded = ConfigLoader { lookup }.load(&source);
     if invalid {
