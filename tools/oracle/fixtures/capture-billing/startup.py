@@ -2,7 +2,6 @@ import os
 from typing import Final
 
 import httpx
-
 from litellm.llms.openai import organization_costs
 
 MODE_VARIABLE: Final = "CAPTURE_BILLING_FIXTURE"
