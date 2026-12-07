@@ -13,6 +13,7 @@ use reqwest::redirect::Policy;
 use serde_json::Value;
 
 pub mod browser_flow;
+pub mod capture_billing;
 #[path = "http/native_feature_eligibility/native_feature_eligibility.rs"]
 pub mod native_feature_eligibility;
 pub mod postgres;
