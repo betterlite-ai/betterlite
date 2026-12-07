@@ -253,6 +253,7 @@ def cleanup_call(call: CallInput) -> JsonValue:
     hook = HookSpy(call["hook"], journal, hooks)
     lock = lock_for(call["lock"], journal)
     bind_fakes(delete, hook, FixedClock(call["now"]))
+    cleanup_module.LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_BATCH_SIZE = call["batch_size"]  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1725-L1732
     manager = cleanup_module.ExpiredUISessionKeyCleanupManager(
         prisma_client=FakePrismaClient(FakeDatabase(table)),
         user_api_key_cache=UserApiKeyCache(),
