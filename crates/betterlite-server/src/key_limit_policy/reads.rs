@@ -13,13 +13,14 @@ use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::key_repository::table::columns::TokenColumn;
-use betterlite_db::key_repository::table::{TokenFilter, TokenTableError, TokenValue};
+use betterlite_db::key_repository::table::{
+    TOKEN_TABLE_ATTRIBUTE, TokenFilter, TokenTableError, TokenValue,
+};
 use betterlite_db::key_repository::{TokenRepositoryError, VerificationTokenRepository};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 use serde::Deserialize;
 use serde_json::Error as JsonError;
-
-use crate::key_list_filters::postgres::PostgresTokenClient;
 
 // the two find_many(where=...) selectors LiteLLM builds from a team or an organization
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +91,10 @@ impl KeyLimitReads for PostgresKeyLimitReads {
         &self,
         owner: KeyOwner<'_>,
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyLimitReadError> {
-        let client = PostgresTokenClient { store: &self.store };
+        let client = StoreTableClient {
+            store: &self.store,
+            attributes: &[TOKEN_TABLE_ATTRIBUTE],
+        };
         let repository = VerificationTokenRepository {
             database: Some(WriterPinnedClient::Writer(&client)),
         };
