@@ -69,6 +69,26 @@ impl PostgresCustomerStore {
         }
     }
 
+    // The include read every customer response projects: the row with its budget and its permission.
+    pub async fn customer_response(&self, user_id: &str) -> Result<CustomerResponse, StoreError> {
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(|source| StoreError::Table(TableError::Database(source)))?;
+        let fetched = client
+            .query_opt(END_USER_ONE_SQL, &[&user_id])
+            .await
+            .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
+        let Some(row) = fetched else {
+            return Err(StoreError::MissingRow);
+        };
+        let text: String = row
+            .try_get(0)
+            .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
+        serde_json::from_str(&text).map_err(StoreError::Row)
+    }
+
     fn prisma(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: &self.store,
@@ -131,8 +151,7 @@ impl CustomerStore for PostgresCustomerStore {
         let Some(JsonData::String(user_id)) = fields.get("user_id") else {
             return Err(StoreError::MissingColumn { name: "user_id" });
         };
-        let text = include_row(self.store.as_ref(), user_id).await?;
-        serde_json::from_str(&text).map_err(StoreError::Row)
+        self.customer_response(user_id).await
     }
 
     async fn set_object_permission(
@@ -141,22 +160,6 @@ impl CustomerStore for PostgresCustomerStore {
     ) -> Result<(), ObjectPermissionError> {
         set_object_permission(data, Some(self.prisma()), &[]).await
     }
-}
-
-async fn include_row(store: &PostgresStore, user_id: &str) -> Result<String, StoreError> {
-    let client = store
-        .session()
-        .await
-        .map_err(|source| StoreError::Table(TableError::Database(source)))?;
-    let fetched = client
-        .query_opt(END_USER_ONE_SQL, &[&user_id])
-        .await
-        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
-    let Some(row) = fetched else {
-        return Err(StoreError::MissingRow);
-    };
-    row.try_get(0)
-        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))
 }
 
 // The permission value a customer insert passes to B816: the base's explicit nulls mean "unset".

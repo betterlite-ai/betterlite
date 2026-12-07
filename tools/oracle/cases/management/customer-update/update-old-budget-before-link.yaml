@@ -1,0 +1,85 @@
+name: customer-update-old-budget-before-link
+config: |
+  general_settings:
+    master_key: oracle-master-update-old-budget
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    budgets: [{budget_id: relink-target-budget, user_id: alice, max_budget: 25}]
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-old-budget
+      body:
+        user_id: old-budget-customer
+        max_budget: 10
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run
+    captures:
+      - name: old_budget
+        source:
+          body:
+            pointer: /budget_id
+  # max_budget and budget_id together update the linked budget, then relink the customer.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-old-budget
+      body:
+        user_id: old-budget-customer
+        max_budget: 20
+        budget_id: relink-target-budget
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /litellm_budget_table/created_at
+          why: the seeded row is inserted at a different instant in each run
+  # Relinking back to the first budget shows it kept the 20 the middle step wrote.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-old-budget
+      body:
+        user_id: old-budget-customer
+        budget_id: "{{capture:old_budget:raw}}"
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: the first budget's uuid differs between the two runs
+        - pointer: /litellm_budget_table/budget_id
+          why: the first budget's uuid differs between the two runs
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run

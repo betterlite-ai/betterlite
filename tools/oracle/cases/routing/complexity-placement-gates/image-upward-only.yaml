@@ -1,0 +1,41 @@
+kind: probe
+name: image-upward-only
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      complexity_placement_gates:
+        gate: modality
+        modality_routing: true
+        modality_pin_override: false
+        plugins: false
+        plan_mode_min_tier: null
+        tiers:
+          SIMPLE: vision-simple
+          MEDIUM: text-medium
+          REASONING: vision-reasoning
+        default_model: null
+        deployments:
+          - {group: vision-simple, model: null, supports_vision: true}
+          - {group: text-medium, model: null, supports_vision: false}
+          - {group: vision-reasoning, model: null, supports_vision: true}
+        vision: {}
+        resolved:
+          - {role: user, content: [{type: image_url}]}
+        native_input: null
+        request_kwargs:
+          metadata: {adaptive_router_chosen_model: text-medium}
+        fit: {facts: {}, needed: null}
+        response:
+          model: text-medium
+          routing_decision:
+            router_model_name: probe
+            router_type: complexity
+            routed_model: text-medium
+            cause: heuristic_scorer
+            conversation_continuing: true
+            tier: MEDIUM
+          session_affinity_ttl_seconds: null
+        answers: {}
+compare:
+  ignore: []

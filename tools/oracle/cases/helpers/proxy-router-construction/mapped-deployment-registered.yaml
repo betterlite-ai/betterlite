@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-mapped-deployment-registered
+call:
+  b10259:
+    model_list:
+      - {"model_name": "mapped-chat", "litellm_params": {"model": "gpt-4.1", "input_cost_per_token": 0.000003}, "model_info": {"id": "b10259-mapped-id"}}
+compare: {ignore: []}
+env: {}

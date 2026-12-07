@@ -5,7 +5,6 @@ from typing import Final, TypeAlias, cast
 from unittest.mock import patch
 
 import litellm
-import litellm.utils
 from litellm.harness.types import Harness as LiteLLMHarness
 from litellm.llms.azure_ai import common_utils as azure_ai_common
 from litellm.llms.bedrock.common_utils import BedrockModelInfo

@@ -22,6 +22,7 @@ use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_compact_http::service::facts::{Sent, transport_facts};
 use crate::api::responses_hook_policy::callbacks::{PolicyCallback, has_agentic_completion_hook};
 use crate::api::responses_hook_policy::safety::ApiSurface;
+use crate::api::responses_stream_driver::source::PayloadSource;
 use crate::api::responses_stream_hooks::cache::{converted_stream_requested, value_is_set};
 use crate::api::vector_store_http_write::error::{header_text, status_facts};
 use betterlite_http::client_kind::ClientKind;
@@ -29,6 +30,8 @@ use betterlite_http::client_kind::ClientKind;
 use super::super::config::CreateConfig;
 use super::super::error::{CreateError, Stage, provider_error};
 use super::hook::Applied;
+use super::item_ids::ItemIdSource;
+use super::request::step_or_provider;
 use super::{CreateOutcome, CreateSynthetic, SentReply, StreamSetup};
 use betterlite_logging::logging_pre_post::context::LogContext;
 
@@ -56,7 +59,16 @@ where
         CreateError::Provider(provider_error(&transport_facts(&error, sent), config))
     })?;
     match (stream, answer) {
-        (true, SentReply::Streaming(response)) => Ok(SentReply::Streaming(response)),
+        (true, SentReply::Streaming(response)) => {
+            let source: Box<dyn PayloadSource> = match config.stream_item_ids() {
+                Some(ids) => Box::new(ItemIdSource {
+                    inner: response,
+                    ids,
+                }),
+                None => response,
+            };
+            Ok(SentReply::Streaming(source))
+        }
         (false, SentReply::Streaming(_)) => Err(CreateError::StreamContract),
         (_, SentReply::Buffered(response)) => {
             // A streamed error answer is buffered like a nonstream one, so its status fails here too
@@ -92,10 +104,7 @@ where
     };
     config
         .transform_response(&raw, log.state, log.env)
-        .map_err(|source| CreateError::Step {
-            stage: Stage::Response,
-            source,
-        })
+        .map_err(|source| step_or_provider(Stage::Response, source))
 }
 
 // The buffered reply reaches transform_response_api_response after the send catch, as the source does

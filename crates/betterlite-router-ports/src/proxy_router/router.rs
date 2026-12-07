@@ -25,9 +25,11 @@ use betterlite_router::search_tool_routing::entry::SearchToolList;
 
 use super::build::{
     hf_client, inferred_names, log_initialized_models, model_cost_lookup, routing_group_index,
-    seed_catalog, seeded_registry,
+    seeded_registry,
 };
+use super::construction::build_catalog;
 use super::error::ProxyRouterError;
+use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
@@ -66,20 +68,30 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        let catalog = seed_catalog(&parts.entries);
         let aliases = alias::from_config(&parts.model_group_alias);
+        let bytes = (BundledCatalog::default().asset)()?;
+        let bundled_cost_map = ModelCostMap::parse(&bytes)?;
+        // the lookup resolves against every config entry's name, before the update names any deployment
+        let lookup = Arc::new(model_cost_lookup(&bytes, &parts.entries)?);
+        let inferred = inferred_names(Arc::clone(&lookup));
+        let mut registry = seeded_registry(&bytes)?;
+        let hf = hf_client();
+        let model_info_cache = ModelInfoCache::new(MODEL_INFO_CAPACITY);
+        let resolution = lookup.resolution();
+        let model_info = RouterModelInfo {
+            cost_map: &bundled_cost_map,
+            resolution: &resolution,
+            hf: &hf,
+            cache: &model_info_cache,
+        };
+        let (catalog, cost_map) = build_catalog(&parts, &model_info, &mut registry)?;
         // LiteLLM's known_model_names holds the deployments it created, not every config entry
         let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
         let routing_groups = routing_group_index(&parts, &known)?;
-        let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
-        let lookup = Arc::new(model_cost_lookup(&bytes, &catalog)?);
-        let inferred = inferred_names(Arc::clone(&lookup));
         let discovery = DiscoveryCache::for_deployments(catalog.models.len());
-        let registry = seeded_registry(&bytes)?;
         let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
         Ok(Self {
-            catalog: RwLock::new(Arc::new(catalog)),
+            catalog: RwLock::new(catalog),
             aliases,
             routing_groups,
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
@@ -90,8 +102,8 @@ impl ProxyRouter {
             fast_mode,
             inferred,
             lookup,
-            hf: hf_client(),
-            model_info_cache: ModelInfoCache::new(MODEL_INFO_CAPACITY),
+            hf,
+            model_info_cache,
             search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),

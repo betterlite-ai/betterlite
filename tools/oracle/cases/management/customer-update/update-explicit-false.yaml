@@ -1,0 +1,37 @@
+name: customer-update-explicit-false
+config: |
+  general_settings:
+    master_key: oracle-master-update-explicit-false
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-explicit-false
+      body:
+        user_id: explicit-false-customer
+        blocked: true
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # An explicitly supplied false survives the non-default filter, unlike the omitted boolean.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-explicit-false
+      body:
+        user_id: explicit-false-customer
+        blocked: false
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

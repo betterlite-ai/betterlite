@@ -32,6 +32,7 @@ mod cursor_responses_compat;
 mod customer_create;
 mod customer_read;
 mod customer_update;
+mod customer_validation;
 mod debug_report;
 pub(crate) mod embeddings;
 pub(crate) mod file_content;
