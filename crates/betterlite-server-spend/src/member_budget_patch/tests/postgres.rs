@@ -19,6 +19,7 @@ use crate::budget_api::service::BudgetContext;
 use crate::member_budget_patch::entity::{
     EntityBudgetContext, EntityBudgetData, handle_budget_for_entity,
 };
+use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::ports::BudgetTable;
 use crate::member_budget_patch::postgres::{PostgresBudgetTx, RepositoryBudgetTable};
 use crate::member_budget_patch::upsert::{MembershipTarget, upsert_budget_and_membership};
@@ -27,6 +28,7 @@ const SEED_DEFAULT: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", 
 const SEED_MEMBERSHIP: &str = "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") VALUES ('member', 'team', 'team-default')";
 const READ_LINKED: &str = "SELECT b.\"max_budget\", b.\"soft_budget\", b.\"budget_duration\", to_char(b.\"budget_reset_at\", 'YYYY-MM-DD\"T\"HH24:MI:SS'), b.\"allowed_models\", b.\"created_by\", b.\"updated_by\", jsonb_typeof(b.\"model_max_budget\")::text, m.\"budget_id\" FROM \"LiteLLM_TeamMembership\" AS m JOIN \"LiteLLM_BudgetTable\" AS b ON b.\"budget_id\" = m.\"budget_id\" WHERE m.\"user_id\" = 'member' AND m.\"team_id\" = 'team'";
 const SEED_OLD_BUDGET: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", \"max_budget\", \"created_by\", \"updated_by\") VALUES ('old-budget', 10.0, 'seed', 'seed')";
+const SEED_GHOST_BUDGET: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", \"max_budget\", \"created_by\", \"updated_by\") VALUES ('ghost-budget', 10.0, 'seed', 'seed')";
 const SEED_OLD_MEMBERSHIP: &str = "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") VALUES ('member', 'team', 'old-budget')";
 const REPOINT_MEMBERSHIP: &str = "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = 'old-budget' WHERE \"user_id\" = 'member' AND \"team_id\" = 'team'";
 const LINKED_BUDGET: &str = "SELECT \"budget_id\" FROM \"LiteLLM_TeamMembership\" WHERE \"user_id\" = 'member' AND \"team_id\" = 'team'";
@@ -209,6 +211,31 @@ async fn assert_repository_find_and_update(database: &Database) {
     assert_eq!(updated.max_budget, Some(Decimal::from(8_i32)));
 }
 
+// A disconnect with no membership row to clear fails the patch instead of silently succeeding.
+async fn assert_disconnect_requires_membership(database: &Database) {
+    database.execute(SEED_GHOST_BUDGET).await;
+    let shared = BTreeSet::new();
+    let target = MembershipTarget {
+        team_id: "team",
+        user_id: "ghost",
+        existing_budget_id: Some("ghost-budget"),
+        team_default_budget_id: None,
+        shared_budget_ids: &shared,
+    };
+    let reset_clock = TestClock::new();
+    let data = patch(r#"{"max_budget":null}"#);
+    let mut client = database.store.session().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
+    let outcome =
+        upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock())
+            .await;
+    assert!(matches!(outcome, Err(MemberBudgetError::MissingRow)));
+    transaction.rollback().await.unwrap();
+}
+
 async fn run_patch(client: &mut tokio_postgres::Client, target: &MembershipTarget<'_>, body: &str) {
     let reset_clock = TestClock::new();
     let transaction = client.transaction().await.unwrap();
@@ -271,6 +298,7 @@ pub(crate) async fn pinned_rows() {
     assert_cloned_row(&database).await;
     assert_entity_create_stores_jsonified_model(&database).await;
     assert_repository_find_and_update(&database).await;
+    assert_disconnect_requires_membership(&database).await;
     assert_private_update_and_disconnect(&database).await;
     database.close().await;
 }
