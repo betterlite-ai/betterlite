@@ -1,0 +1,37 @@
+kind: helper
+name: file-search-dispatch
+call:
+  responses_mcp_dispatch:
+    scenario: file_search
+    request: {input: what is the weather, model: gpt-5, previous_response_id: resp_previous}
+    call: {store: null, stream: true, tool_choice: null}
+    tools:
+      - {type: file_search, vector_store_ids: [vs_1]}
+    served_names: []
+    discovery_tools: []
+    tool_server_map: {}
+    refetched_tools: []
+    kwargs: {litellm_trace_id: trace-1}
+    file_search: true
+    skip_mcp_handler: false
+    script:
+      responses:
+        - id: resp_first
+          object: response
+          created_at: 1700000000
+          status: completed
+          model: gpt-5
+          output:
+            - {type: function_call, id: fc_fs, call_id: call_fs, name: litellm_file_search, arguments: '{"queries":["pricing"]}', status: completed}
+        - id: resp_final
+          object: response
+          created_at: 1700000000
+          status: completed
+          model: gpt-5
+          output:
+            - {type: message, id: msg_1, status: completed, role: assistant, content: [{type: output_text, text: around $20, annotations: []}]}
+      tool_results: []
+      search_results:
+        - {score: 0.9, file_id: file_1, filename: pricing.md, content: [{type: text, text: $20 per seat}]}
+env: {}
+compare: {ignore: []}

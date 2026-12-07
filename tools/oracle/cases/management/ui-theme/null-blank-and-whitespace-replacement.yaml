@@ -1,0 +1,60 @@
+kind: helper
+name: ui-theme-null-blank-and-whitespace-replacement
+call:
+  b1662:
+    operation: update
+    config:
+      general_settings:
+        master_key: oracle-master
+      litellm_settings:
+        num_retries: 2
+        ui_theme_config:
+          logo_url: https://old.example/logo.png
+          logo_url_dark: https://old.example/dark.png
+          favicon_url: https://old.example/favicon.ico
+    environment:
+      UI_LOGO_PATH: https://old.example/logo.png
+      UI_LOGO_PATH_DARK: https://old.example/dark.png
+      LITELLM_FAVICON_URL: https://old.example/favicon.ico
+    store_model_in_db: true
+    role: proxy_admin
+    body:
+      logo_url: null
+      logo_url_dark: "   "
+      favicon_url: https://new.example/favicon.ico
+calls:
+  - b1662:
+      operation: update
+      config: {}
+      environment:
+        UI_LOGO_PATH: https://old.example/logo.png
+      store_model_in_db: true
+      role: proxy_admin
+      body: {}
+  - b1662:
+      operation: update
+      config: {}
+      environment:
+        UI_LOGO_PATH: https://old.example/logo.png
+        UI_LOGO_PATH_DARK: https://old.example/dark.png
+        LITELLM_FAVICON_URL: https://old.example/favicon.ico
+      store_model_in_db: true
+      role: proxy_admin
+      body:
+        logo_url: "  https://cdn.example/logo.png  "
+        logo_url_dark: ""
+        favicon_url: null
+  - b1662:
+      operation: update
+      config:
+        litellm_settings:
+          ui_theme_config:
+            logo_url: https://old.example/logo.png
+      environment:
+        UI_LOGO_PATH: https://old.example/logo.png
+      store_model_in_db: true
+      role: proxy_admin
+      body:
+        logo_url: "\t \n "
+env: {}
+compare: {ignore: []}

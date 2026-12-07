@@ -1,0 +1,11 @@
+kind: helper
+name: custom-auth-structured-principal-and-invalid-string
+call:
+  custom_auth:
+    function: validate_result
+    responses:
+      - {token: sk-structured, user_id: u1, team_id: t1, end_user_id: eu-1, project_id: p1, models: [gpt-4]}
+      - sk-string
+      - {user_id: {nested: true}}
+env: {}
+compare: {ignore: []}
