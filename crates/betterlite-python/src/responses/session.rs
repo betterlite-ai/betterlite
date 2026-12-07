@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::loader::startup::process_environment;
+use betterlite_config::loader::{ConfigLoader, startup::process_environment};
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
@@ -192,7 +192,6 @@ impl SessionState {
     }
 }
 
-// The call-time module credentials and the globals every provider resolution falls back to.
 struct Credentials {
     api_key: Option<SecretString>,
     api_base: Option<String>,
@@ -230,7 +229,6 @@ fn session_credentials(api_key: Option<SecretString>, api_base: Option<String>) 
     }
 }
 
-// The outbound client, the catalog and the chat executor the bridged calls run on.
 #[cfg_attr(test, mutants::skip)]
 fn session_executor(
     environment: &BTreeMap<String, String>,
@@ -243,6 +241,8 @@ fn session_executor(
         text_models: completion.text_models,
     };
     let executor = ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: client.clone(),
         deployments: Vec::new(),
         catalog: capabilities,
