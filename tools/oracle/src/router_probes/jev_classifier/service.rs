@@ -93,7 +93,7 @@ fn classifier_config(payload: &Payload) -> Result<section::Config, OperationErro
 // the caller's ladder: the custom definitions or none, and one pool per named tier
 fn tier_set(payload: &Payload) -> TierSet {
     TierSet {
-        definitions: payload.tier_definitions.as_ref().map(definitions),
+        definitions: payload.tier_definitions.as_deref().map(definitions),
         pools: pools(&payload.tiers),
         labels: BTreeMap::new(),
         non_reasoning: false,

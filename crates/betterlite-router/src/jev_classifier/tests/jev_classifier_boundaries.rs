@@ -15,9 +15,10 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::classifier_context::settings::ContextSettings;
+use crate::classifier_verdict::call::RequestKwargs;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::llm_classifier::call::{CLASSIFIER_CALL_ORIGIN, INTERNAL_CALL_ORIGIN_KEY};
 use crate::tier_definitions::checks::ClassifierFallback;
@@ -104,7 +105,9 @@ fn the_verdict_byte_bound_counts_bytes_and_includes_the_limit() {
             assert_eq!(size, MAX_VERDICT_BYTES + 1);
             assert_eq!(limit, MAX_VERDICT_BYTES);
         }
-        other => panic!("expected TooLarge, got {other:?}"),
+        other @ (VerdictError::InvalidJson { .. } | VerdictError::InvalidField { .. }) => {
+            panic!("expected TooLarge, got {other:?}")
+        }
     }
 }
 
@@ -116,7 +119,9 @@ fn bytes_over_the_bound_are_refused_before_they_are_decoded() {
             assert_eq!(size, MAX_VERDICT_BYTES + 1);
             assert_eq!(limit, MAX_VERDICT_BYTES);
         }
-        other => panic!("expected TooLarge, got {other:?}"),
+        other @ (VerdictError::InvalidJson { .. } | VerdictError::InvalidField { .. }) => {
+            panic!("expected TooLarge, got {other:?}")
+        }
     }
 }
 
@@ -124,7 +129,9 @@ fn bytes_over_the_bound_are_refused_before_they_are_decoded() {
 fn bytes_that_are_not_json_name_the_json_error() {
     match parse_verdict(b"{not json").unwrap_err() {
         VerdictError::InvalidJson { source } => assert!(source.is_syntax()),
-        other => panic!("expected InvalidJson, got {other:?}"),
+        other @ (VerdictError::TooLarge { .. } | VerdictError::InvalidField { .. }) => {
+            panic!("expected InvalidJson, got {other:?}")
+        }
     }
 }
 
@@ -141,7 +148,9 @@ fn a_confidence_or_probability_outside_the_unit_interval_is_rejected(
 ) {
     match parse_verdict(&answer_body(confidence, probability)).unwrap_err() {
         VerdictError::InvalidField { field } => assert_eq!(field, "answers"),
-        other => panic!("expected InvalidField, got {other:?}"),
+        other @ (VerdictError::TooLarge { .. } | VerdictError::InvalidJson { .. }) => {
+            panic!("expected InvalidField, got {other:?}")
+        }
     }
 }
 
@@ -155,7 +164,10 @@ fn confidence_and_probabilities_inside_the_interval_are_kept(
 ) {
     let response = parse_verdict(&answer_body(confidence, probability)).unwrap();
     let answer = response.answers.get("tier").unwrap();
-    assert_eq!(answer.confidence, confidence.parse::<f64>().unwrap());
+    assert_eq!(
+        answer.confidence.to_bits(),
+        confidence.parse::<f64>().unwrap().to_bits()
+    );
     assert_eq!(
         answer.probabilities.get("SIMPLE"),
         Some(&probability.parse::<f64>().unwrap())
@@ -169,7 +181,9 @@ fn a_classifier_cost_outside_the_decimal_range_is_invalid_json(#[case] cost: &st
     let body = format!("{{\"answers\":{{}},\"classifier_cost\":{cost}}}");
     match parse_verdict(body.as_bytes()).unwrap_err() {
         VerdictError::InvalidJson { .. } => {}
-        other => panic!("expected InvalidJson, got {other:?}"),
+        other @ (VerdictError::TooLarge { .. } | VerdictError::InvalidField { .. }) => {
+            panic!("expected InvalidJson, got {other:?}")
+        }
     }
 }
 
@@ -377,7 +391,7 @@ fn the_timeout_is_at_least_a_millisecond_wide(
     let mut classifier = section_config();
     classifier.timeout_ms = millis;
     match (resolve(&classifier, None, None), expected) {
-        (Ok(resolved), Some(expected)) => assert_eq!(resolved.timeout, expected),
+        (Ok(resolved), Some(wanted)) => assert_eq!(resolved.timeout, wanted),
         (Err(error), None) => assert_eq!(error, SettingsError::InvalidTimeout),
         (other, _) => panic!("unexpected timeout resolution: {other:?}"),
     }
@@ -617,8 +631,7 @@ fn a_dispatch_without_a_parent_request_carries_only_the_origin() {
     );
 }
 
-#[test]
-fn a_dispatch_carries_the_parent_attribution_and_the_masked_body() {
+fn dispatch_kwargs() -> RequestKwargs {
     let mut metadata = IndexMap::new();
     metadata.insert(
         "user_api_key".to_owned(),
@@ -640,6 +653,12 @@ fn a_dispatch_carries_the_parent_attribution_and_the_masked_body() {
         Json::Text("session-7".to_owned()),
     );
     kwargs.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
+    kwargs
+}
+
+#[test]
+fn a_dispatch_carries_the_parent_attribution_and_the_masked_body() {
+    let kwargs = dispatch_kwargs();
     let dispatched = dispatch(
         &request(PROMPT, Some(&kwargs), None),
         &jev_body(),
@@ -763,8 +782,7 @@ fn a_deployment_answer_that_is_not_a_choice_is_refused() {
     assert!(deployment_verdict(&response).is_none());
 }
 
-#[test]
-fn the_log_record_attaches_the_parent_attribution() {
+fn log_kwargs() -> RequestKwargs {
     let mut metadata = IndexMap::new();
     metadata.insert("team".to_owned(), Json::Text("platform".to_owned()));
     let mut litellm_metadata = IndexMap::new();
@@ -785,6 +803,24 @@ fn the_log_record_attaches_the_parent_attribution() {
     );
     kwargs.insert("turn_off_message_logging".to_owned(), Json::Bool(true));
     kwargs.insert("user".to_owned(), Json::Text("caller".to_owned()));
+    kwargs
+}
+
+fn assert_record_identity(record: &JevLogRecord) {
+    assert_eq!(record.model, "typesafe/jev-latest");
+    assert_eq!(record.message_content, jev_body().state);
+    assert_eq!(record.call_type, "pass_through_endpoint");
+    assert_eq!(record.function_id, "jev_classifier");
+    assert_eq!(record.trace_id.as_deref(), Some("trace-9"));
+    assert_eq!(record.session_id.as_deref(), Some("session-7"));
+    assert_eq!(record.turn_off_message_logging, Some(true));
+    assert_eq!(record.user.as_deref(), Some("caller"));
+    assert_eq!(record.request_body_model, "jev-latest");
+}
+
+#[test]
+fn the_log_record_attaches_the_parent_attribution() {
+    let kwargs = log_kwargs();
     let started_at = SystemTime::now();
     let finished_at = SystemTime::now();
     let reply = http_reply(
@@ -793,13 +829,7 @@ fn the_log_record_attaches_the_parent_attribution() {
     );
     let record =
         JevLogRecord::new(&jev_body(), &reply, Some(&kwargs), started_at, finished_at).unwrap();
-    assert_eq!(record.model, "typesafe/jev-latest");
-    assert_eq!(record.message_content, jev_body().state);
-    assert_eq!(record.call_type, "pass_through_endpoint");
-    assert_eq!(record.function_id, "jev_classifier");
-    assert_eq!(record.trace_id.as_deref(), Some("trace-9"));
-    assert_eq!(record.session_id.as_deref(), Some("session-7"));
-    assert_eq!(record.turn_off_message_logging, Some(true));
+    assert_record_identity(&record);
     assert_eq!(
         record.metadata.get("team"),
         Some(&Json::Text("research".to_owned()))
@@ -808,8 +838,6 @@ fn the_log_record_attaches_the_parent_attribution() {
         record.metadata.get(INTERNAL_CALL_ORIGIN_KEY),
         Some(&Json::Text(CLASSIFIER_CALL_ORIGIN.to_owned()))
     );
-    assert_eq!(record.user.as_deref(), Some("caller"));
-    assert_eq!(record.request_body_model, "jev-latest");
     assert_eq!(record.url_route, "https://typesafe.test/v1/systemone");
     assert_eq!(record.custom_llm_provider, "typesafe");
     assert_eq!(record.response_model.as_deref(), Some("jev-latest"));
@@ -832,7 +860,10 @@ fn a_body_that_is_not_an_object_is_refused(#[case] body: &str) {
     .unwrap_err()
     {
         JevLogError::Body => {}
-        other => panic!("expected Body, got {other:?}"),
+        other @ (JevLogError::Usage
+        | JevLogError::Metadata(_)
+        | JevLogError::Verdict(_)
+        | JevLogError::Dispatch { .. }) => panic!("expected Body, got {other:?}"),
     }
 }
 
@@ -849,7 +880,10 @@ fn an_invalid_usage_is_refused() {
     .unwrap_err()
     {
         JevLogError::Usage => {}
-        other => panic!("expected Usage, got {other:?}"),
+        other @ (JevLogError::Body
+        | JevLogError::Metadata(_)
+        | JevLogError::Verdict(_)
+        | JevLogError::Dispatch { .. }) => panic!("expected Usage, got {other:?}"),
     }
 }
 
@@ -937,7 +971,7 @@ async fn a_cancelled_call_leaves_no_verdict_and_the_circuit_closed() {
     let mut transport = SlowThenVerdictTransport {
         calls: Arc::clone(&calls),
     };
-    let cancelled = tokio::time::timeout(
+    let cancelled = timeout(
         Duration::from_millis(5),
         classifier.classify(&request(PROMPT, None, None), &mut transport),
     )

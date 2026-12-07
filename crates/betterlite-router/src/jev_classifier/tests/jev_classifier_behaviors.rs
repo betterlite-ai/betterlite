@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::str::FromStr as _;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -69,24 +70,31 @@ pub(super) enum Reply {
     Hang,
 }
 
+// one recorded call, boxed on both sides so neither variant dwarfs the other
 #[derive(Clone)]
 enum RecordedCall {
-    Http {
-        url: String,
-        authorization: String,
-        body: Vec<u8>,
-        timeout: std::time::Duration,
-    },
-    Decisions {
-        model: String,
-        state: String,
-        questions: IndexMap<String, JevChoiceQuestion>,
-        timeout: std::time::Duration,
-        metadata: RequestKwargs,
-        proxy_server_request: Json,
-        turn_off_message_logging: Option<bool>,
-        session: RequestKwargs,
-    },
+    Http(Box<RecordedHttp>),
+    Decisions(Box<RecordedDispatch>),
+}
+
+#[derive(Clone)]
+struct RecordedHttp {
+    url: String,
+    authorization: String,
+    body: Vec<u8>,
+    timeout: Duration,
+}
+
+#[derive(Clone)]
+struct RecordedDispatch {
+    model: String,
+    state: String,
+    questions: IndexMap<String, JevChoiceQuestion>,
+    timeout: Duration,
+    metadata: RequestKwargs,
+    proxy_server_request: Json,
+    turn_off_message_logging: Option<bool>,
+    session: RequestKwargs,
 }
 
 #[derive(Default)]
@@ -118,6 +126,14 @@ impl ScriptedTransport {
             .cloned()
             .expect("the transport was never called")
     }
+
+    fn pop_reply(&self) -> Reply {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(Reply::Failed)
+    }
 }
 
 #[async_trait]
@@ -128,18 +144,18 @@ impl JevTransport for ScriptedTransport {
                 self.calls
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push(RecordedCall::Http {
+                    .push(RecordedCall::Http(Box::new(RecordedHttp {
                         url: request.url.clone(),
                         authorization: request.authorization.expose_secret().to_owned(),
                         body: request.body.clone(),
                         timeout: request.timeout,
-                    });
+                    })));
             }
             JevCall::Decisions(dispatch) => {
                 self.calls
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .push(RecordedCall::Decisions {
+                    .push(RecordedCall::Decisions(Box::new(RecordedDispatch {
                         model: dispatch.model.clone(),
                         state: dispatch.state.clone(),
                         questions: dispatch.questions.clone(),
@@ -148,52 +164,47 @@ impl JevTransport for ScriptedTransport {
                         proxy_server_request: dispatch.proxy_server_request.clone(),
                         turn_off_message_logging: dispatch.turn_off_message_logging,
                         session: dispatch.session.clone(),
-                    });
+                    })));
             }
         }
-        let reply = self
-            .replies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-            .unwrap_or(Reply::Failed);
-        match reply {
-            Reply::Http { status, body } => match call {
-                JevCall::Http(request) => Ok(JevReply::Http(Box::new(JevHttpReply {
-                    status,
-                    body,
-                    url: request.url.clone(),
-                }))),
-                JevCall::Decisions(_) => Ok(JevReply::Http(Box::new(JevHttpReply {
-                    status,
-                    body,
-                    url: "unused".to_owned(),
-                }))),
-            },
-            Reply::Decisions(response) => Ok(JevReply::Decisions(response)),
-            Reply::Crossed => match call {
-                JevCall::Http(_) => Ok(JevReply::Decisions(Box::new(decisions_response("SIMPLE")))),
-                JevCall::Decisions(_) => Ok(JevReply::Http(Box::new(JevHttpReply {
-                    status: 200,
-                    body: verdict_body("SIMPLE", 0.5_f64, &[("SIMPLE", 0.5_f64)], None, None),
-                    url: "crossed".to_owned(),
-                }))),
-            },
-            Reply::Failed => Err(JevTransportError::Failed {
-                message: "the provider failed".to_owned(),
-            }),
-            Reply::Unsupported => Err(JevTransportError::Unsupported { kind: "none" }),
-            Reply::Timeout => Err(JevTransportError::Timeout),
-            Reply::Hang => {
-                sleep(std::time::Duration::from_secs(60)).await;
-                Ok(JevReply::Http(Box::new(JevHttpReply {
-                    status: 200,
-                    body: Vec::new(),
-                    url: "hang".to_owned(),
-                })))
-            }
+        serve_call(call, self.pop_reply()).await
+    }
+}
+
+// the scripted reply as the reply kind the call asks for, or the failure it stands for
+async fn serve_call(call: JevCall<'_>, reply: Reply) -> Result<JevReply, JevTransportError> {
+    match reply {
+        Reply::Http { status, body } => match call {
+            JevCall::Http(request) => Ok(http_reply(status, body, &request.url)),
+            JevCall::Decisions(_) => Ok(http_reply(status, body, "unused")),
+        },
+        Reply::Decisions(response) => Ok(JevReply::Decisions(response)),
+        Reply::Crossed => match call {
+            JevCall::Http(_) => Ok(JevReply::Decisions(Box::new(decisions_response("SIMPLE")))),
+            JevCall::Decisions(_) => Ok(http_reply(
+                200,
+                verdict_body("SIMPLE", 0.5_f64, &[("SIMPLE", 0.5_f64)], None, None),
+                "crossed",
+            )),
+        },
+        Reply::Failed => Err(JevTransportError::Failed {
+            message: "the provider failed".to_owned(),
+        }),
+        Reply::Unsupported => Err(JevTransportError::Unsupported { kind: "none" }),
+        Reply::Timeout => Err(JevTransportError::Timeout),
+        Reply::Hang => {
+            sleep(Duration::from_secs(60)).await;
+            Ok(http_reply(200, Vec::new(), "hang"))
         }
     }
+}
+
+fn http_reply(status: u16, body: Vec<u8>, url: &str) -> JevReply {
+    JevReply::Http(Box::new(JevHttpReply {
+        status,
+        body,
+        url: url.to_owned(),
+    }))
 }
 
 #[derive(Default)]
@@ -398,22 +409,16 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             assert_eq!(verdict.label, "SIMPLE");
             assert_eq!(verdict.model, "jev-latest");
             assert_eq!(verdict.provider, "typesafe");
-            assert!((verdict.confidence - 0.75_f64).abs() < f64::EPSILON);
+            assert_eq!(verdict.confidence.to_bits(), 0.75_f64.to_bits());
             assert_eq!(verdict.cost, classification.classifier_cost);
             let call = transport.last_call();
-            let RecordedCall::Http {
-                url,
-                authorization,
-                body,
-                timeout,
-            } = call
-            else {
+            let RecordedCall::Http(record) = call else {
                 panic!("the direct branch sends an HTTP call");
             };
-            assert_eq!(url, "https://typesafe.test/v1/systemone");
-            assert_eq!(authorization, "Bearer sk-config");
-            assert_eq!(timeout, super::timeout(3000));
-            let request_body: JevSystemOneRequest = serde_json::from_slice(&body).unwrap();
+            assert_eq!(record.url, "https://typesafe.test/v1/systemone");
+            assert_eq!(record.authorization, "Bearer sk-config");
+            assert_eq!(record.timeout, super::timeout(3000));
+            let request_body: JevSystemOneRequest = serde_json::from_slice(&record.body).unwrap();
             assert_eq!(request_body.model, "jev-latest");
             assert!(request_body.state.contains("api"));
             let question = request_body.questions.get("tier").unwrap();
@@ -453,20 +458,13 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             let verdict = outcome.verdict.expect("a successful verdict");
             assert_eq!(verdict.model, "jev-latest");
             let call = transport.last_call();
-            let RecordedCall::Decisions {
-                model,
-                questions,
-                timeout,
-                proxy_server_request,
-                ..
-            } = call
-            else {
+            let RecordedCall::Decisions(record) = call else {
                 panic!("the deployment branch sends a Decisions call");
             };
-            assert_eq!(model, "typesafe/jev-latest");
-            assert_eq!(timeout, super::timeout(3000));
-            assert_eq!(questions.len(), 1);
-            let proxy = object(&proxy_server_request);
+            assert_eq!(record.model, "typesafe/jev-latest");
+            assert_eq!(record.timeout, super::timeout(3000));
+            assert_eq!(record.questions.len(), 1);
+            let proxy = object(&record.proxy_server_request);
             let body = object(proxy.get("body").expect("the call body"));
             assert_eq!(
                 body.get("model"),
@@ -775,7 +773,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .tier_set
                 .pools
                 .insert("REASONING".to_owned(), pool());
-            let (routed, mut second_transport, _clock) = harness(
+            let (routed, mut second_transport, _) = harness(
                 with_model,
                 None,
                 vec![Reply::Http {
@@ -840,7 +838,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
-            let (deployed, mut deployed_transport, _clock) = harness(
+            let (deployed, mut deployed_transport, _) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Crossed],
@@ -883,10 +881,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 Some("jev-classifier:premium")
             );
             let call = transport.last_call();
-            let RecordedCall::Http { body, .. } = call else {
+            let RecordedCall::Http(record) = call else {
                 panic!("the direct branch sends an HTTP call");
             };
-            let request_body: JevSystemOneRequest = serde_json::from_slice(&body).unwrap();
+            let request_body: JevSystemOneRequest = serde_json::from_slice(&record.body).unwrap();
             let criteria = &request_body.questions.get("tier").unwrap().criteria;
             assert_eq!(
                 criteria.get("budget").map(String::as_str),
@@ -910,23 +908,15 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .await
                 .unwrap();
             let call = transport.last_call();
-            let RecordedCall::Decisions {
-                state,
-                metadata,
-                proxy_server_request,
-                turn_off_message_logging,
-                session,
-                ..
-            } = call
-            else {
+            let RecordedCall::Decisions(record) = call else {
                 panic!("the deployment branch sends a Decisions call");
             };
-            assert!(state.contains("api"));
+            assert!(record.state.contains("api"));
             assert_eq!(
-                metadata.get(INTERNAL_CALL_ORIGIN_KEY),
+                record.metadata.get(INTERNAL_CALL_ORIGIN_KEY),
                 Some(&Json::Text(CLASSIFIER_CALL_ORIGIN.to_owned()))
             );
-            let proxy = object(&proxy_server_request);
+            let proxy = object(&record.proxy_server_request);
             let masked = object(
                 proxy
                     .get("originating_request_masked")
@@ -936,13 +926,13 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 masked.get("api_key"),
                 Some(&Json::Text("REDACTED".to_owned()))
             );
-            assert_eq!(turn_off_message_logging, Some(true));
+            assert_eq!(record.turn_off_message_logging, Some(true));
             assert_eq!(
-                session.get("litellm_session_id"),
+                record.session.get("litellm_session_id"),
                 Some(&Json::Text("session-7".to_owned()))
             );
             assert_eq!(
-                session.get("litellm_trace_id"),
+                record.session.get("litellm_trace_id"),
                 Some(&Json::Text("trace-9".to_owned()))
             );
         }

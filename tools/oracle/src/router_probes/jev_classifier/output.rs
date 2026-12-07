@@ -215,7 +215,10 @@ fn session_field(kwargs: &RequestKwargs, key: &str) -> Option<String> {
     Some(text.clone())
 }
 
-fn json_of<T: Serialize>(value: &T) -> Json {
+fn json_of<T>(value: &T) -> Json
+where
+    T: Serialize,
+{
     serde_json::to_string(value)
         .ok()
         .and_then(|text| serde_json::from_str::<Json>(&text).ok())

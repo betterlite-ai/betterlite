@@ -28,7 +28,8 @@ pub(super) async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let shared = Arc::new(Shared::new(payload.replies.clone()));
     let logs = Arc::new(Logs::default());
     let clock = Arc::new(AtomicU64::new(0));
-    let observer: Arc<dyn JevResponseObserver> = Arc::clone(&logs);
+    let sink: Arc<Logs> = Arc::clone(&logs);
+    let observer: Arc<dyn JevResponseObserver> = sink;
     let classifier = service(payload, observer, Arc::clone(&clock))?;
     let steps = if payload.steps.is_empty() {
         vec![Step::default()]
