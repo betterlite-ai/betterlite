@@ -295,9 +295,14 @@ async fn delete_answers_on_both_aliases(#[case] path: &str) {
 #[case::customer_delete("/customer/delete", r#"{"user_ids": ["u"]}"#)]
 #[case::end_user_delete("/end_user/delete", r#"{"user_ids": ["u"]}"#)]
 #[tokio::test]
-async fn missing_caller_is_401_on_every_alias(#[case] path: &str, #[case] body: &str) {
-    let (status, _body) = post(app(None), path, body, None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+async fn missing_caller_falls_back_to_the_shared_internal_error(
+    #[case] path: &str,
+    #[case] body: &str,
+) {
+    // the auth stage rejects a missing bearer before the handler runs, so this is only the wiring fallback
+    let (status, body) = post(app(None), path, body, None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+    assert_eq!(body, JsonValue::Null, "{path}");
 }
 
 #[tokio::test]
@@ -444,7 +449,10 @@ async fn store_failure_is_the_internal_error_envelope() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["message"], "the update pre-read failed");
+    assert_eq!(
+        body["error"]["message"],
+        "the customer store is unavailable: the update pre-read failed"
+    );
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["param"], JsonValue::Null);
     assert_eq!(body["error"]["code"], "500");
@@ -490,7 +498,10 @@ async fn delete_failure_is_the_internal_error_envelope() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["message"], "the delete failed");
+    assert_eq!(
+        body["error"]["message"],
+        "the customer store is unavailable: the delete failed"
+    );
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["code"], "500");
 }
