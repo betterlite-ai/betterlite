@@ -47,7 +47,8 @@ use super::replayer::{
     replay_batch,
 };
 
-const MINIMAL_RECORD: &str = r#"{"status":"success","standard_logging_payload":{},"extra":true}"#;
+const MINIMAL_BATCH: &str =
+    r#"{"records":[{"status":"success","standard_logging_payload":{},"extra":true}]}"#;
 
 fn decoded(json: &str) -> Vec<CallbackLogRecord> {
     decode_callback_logs(json.as_bytes()).unwrap()
@@ -91,7 +92,7 @@ fn counting_clock(start: i64) -> impl FnMut() -> DateTime<FixedOffset> {
 
 #[test]
 fn decodes_a_minimal_batch_and_ignores_extra_fields() {
-    let record = only_record(MINIMAL_RECORD);
+    let record = only_record(MINIMAL_BATCH);
     assert_eq!(record.status, CallbackLogStatus::Success);
     assert_eq!(record.standard_logging_payload, empty_object());
     assert_eq!(record.error, None);
