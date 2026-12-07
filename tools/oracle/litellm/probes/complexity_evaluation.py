@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 from importlib.resources import files
 from typing import Final, Literal
 
-from litellm import Router
+from litellm.router import Router
 from litellm.router_strategy.complexity_router.complexity_router import ComplexityRouter
 from litellm.router_strategy.complexity_router.evals.eval_complexity_router import (
     EVAL_CASES,
@@ -18,6 +18,8 @@ from typing_extensions import override
 from probes.protocol import Operation, ProbeError, Strict
 
 # pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
+# LiteLLM's run_eval returns a bare failure dict, which strict mode types as partially unknown
+# pyright: reportUnknownVariableType=false
 
 Function = Literal["classifications", "accuracy", "report", "classify", "presets", "preset", "fuse_catalog"]
 
