@@ -1,0 +1,497 @@
+#![cfg(test)]
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
+use betterlite_auth::reservation_settlement::counters::ScopeHold;
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
+use betterlite_auth::spend_increments::SpendIncrementInput;
+use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use chrono::NaiveDateTime;
+use rust_decimal::Decimal;
+use serde_json::Number;
+use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
+
+use super::event::SuccessCall;
+use super::logger::{run_spend_event, serialize_event};
+use super::ports::{
+    CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpend, CallbackSpendWrite,
+    SpendCacheUpdates,
+};
+use super::response::CallbackResponse;
+use super::tracker::{CostTracker, track_success};
+use crate::alerting::budget_alerts::CustomerSpend;
+use crate::spend::estimates::ports::SystemClock;
+use crate::spend::settlement::ports::{
+    CounterBatchScope, ReservationSettlement, SpendCounterIncrement,
+};
+use crate::spend_cache_update::SpendCacheUpdateError;
+use crate::spend_cache_update::UpdateInput;
+use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
+use betterlite_redis::request_batch::batches::RequestRedisBatches;
+
+type Journal = Arc<Mutex<Vec<String>>>;
+
+#[derive(Clone, Default)]
+struct Recorder {
+    events: Journal,
+}
+
+impl Recorder {
+    fn push(&self, name: &str) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name.to_owned());
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+struct FakeReservations {
+    recorder: Recorder,
+}
+
+#[async_trait]
+impl ReservationSettlement for FakeReservations {
+    async fn reconcile(
+        &self,
+        _reservation: &ReservationHandle,
+        _actual_cost: Decimal,
+        _finality: ReservationFinality,
+        _mode: AdjustmentMode,
+    ) -> Result<(), SettlementError> {
+        self.recorder.push("reconcile");
+        Ok(())
+    }
+
+    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        self.recorder.push("release");
+        Ok(())
+    }
+
+    async fn invalidate(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        self.recorder.push("invalidate");
+        Ok(())
+    }
+}
+
+struct Hold;
+
+impl ScopeHold for Hold {}
+
+struct FakeBatch {
+    recorder: Recorder,
+}
+
+impl CounterBatchScope for FakeBatch {
+    fn open(&self, _counter_keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
+        self.recorder.push("batch");
+        Box::new(Hold)
+    }
+}
+
+struct FakeCache;
+
+#[async_trait]
+impl SpendCache for FakeCache {
+    fn management_ttl(&self) -> f64 {
+        60.0
+    }
+
+    fn declare(
+        &self,
+        _keys: &[String],
+        _batches: &RequestRedisBatches,
+    ) -> Result<Option<ArmedSpendRead>, SpendCacheUpdateError> {
+        Ok(None)
+    }
+
+    async fn read(
+        &self,
+        keys: &[String],
+        _local_only: bool,
+    ) -> Result<Vec<Option<Json>>, SpendCacheUpdateError> {
+        Ok(vec![None; keys.len()])
+    }
+
+    async fn resolve(
+        &self,
+        _armed: ArmedSpendRead,
+    ) -> Result<Vec<Option<Json>>, SpendCacheUpdateError> {
+        Ok(Vec::new())
+    }
+
+    async fn cached_key(&self, _key: &str) -> Option<Json> {
+        None
+    }
+
+    async fn write(&self, _entries: &[(String, Json)], _ttl: f64, _local_only: bool) {}
+}
+
+struct FakeWrite {
+    charged: bool,
+    recorder: Recorder,
+}
+
+#[async_trait]
+impl CallbackSpendWrite for FakeWrite {
+    async fn write(&self, spend: &CallbackSpend<'_>) -> bool {
+        self.recorder.push("write");
+        assert_eq!(spend.response_cost, Decimal::new(25, 1));
+        self.charged
+    }
+}
+
+struct FakeCounters {
+    recorder: Recorder,
+}
+
+impl SpendCounterIncrement for FakeCounters {
+    async fn increment(&self, _input: &SpendIncrementInput<'_>) -> Result<(), SpendIncrementError> {
+        self.recorder.push("counters");
+        Ok(())
+    }
+}
+
+struct FakeUpdates {
+    recorder: Recorder,
+}
+
+impl SpendCacheUpdates for FakeUpdates {
+    fn submit(&self, input: UpdateInput) {
+        assert_eq!(input.user_id.as_deref(), Some("u1"));
+        self.recorder.push("cache_update");
+    }
+}
+
+struct FakeAlerts {
+    recorder: Recorder,
+}
+
+#[async_trait]
+impl CallbackAlerts for FakeAlerts {
+    async fn customer_spend(&self, spend: CustomerSpend<'_>) {
+        assert_eq!(spend.end_user_id, Some("eu1"));
+        self.recorder.push("alert");
+    }
+
+    async fn failed_tracking(&self, _error_message: &str, _failing_model: &str) {
+        self.recorder.push("failed_alert");
+    }
+}
+
+struct Harness {
+    recorder: Recorder,
+    reservations: Arc<FakeReservations>,
+    tracker: Arc<CostTracker>,
+    _tracebacks: watch::Sender<TracebackPolicy>,
+    tasks: TaskTracker,
+}
+
+fn harness(charged: bool) -> Harness {
+    let recorder = Recorder::default();
+    let reservations = Arc::new(FakeReservations {
+        recorder: recorder.clone(),
+    });
+    let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let tracker = Arc::new(tracker(&recorder, &reservations, charged, tracebacks));
+    let tasks = tracker.tasks.clone();
+    Harness {
+        recorder,
+        reservations,
+        tracker,
+        _tracebacks: sender,
+        tasks,
+    }
+}
+
+fn tracker(
+    recorder: &Recorder,
+    reservations: &Arc<FakeReservations>,
+    charged: bool,
+    tracebacks: watch::Receiver<TracebackPolicy>,
+) -> CostTracker {
+    let counters: Arc<dyn CallbackCounters> = Arc::new(FakeCounters {
+        recorder: recorder.clone(),
+    });
+    CostTracker {
+        settings: settings(),
+        reservations: Arc::clone(reservations) as Arc<dyn ReservationSettlement>,
+        batch: Arc::new(FakeBatch {
+            recorder: recorder.clone(),
+        }),
+        cache: Arc::new(FakeCache),
+        counters,
+        write: Arc::new(FakeWrite {
+            charged,
+            recorder: recorder.clone(),
+        }),
+        updates: Some(Arc::new(FakeUpdates {
+            recorder: recorder.clone(),
+        })),
+        alerts: Arc::new(FakeAlerts {
+            recorder: recorder.clone(),
+        }),
+        identity: None,
+        deployments: None,
+        clock: Arc::new(SystemClock),
+        tracebacks,
+        tasks: TaskTracker::new(),
+    }
+}
+
+fn settings() -> CallbackSettings {
+    CallbackSettings {
+        spend_updates: SpendUpdates::Allowed,
+        store_bodies: false,
+        cache_configured: false,
+        polling: betterlite_interactions::poll_settings::PollSettings {
+            initial_interval: std::time::Duration::from_secs(5),
+            max_interval: std::time::Duration::from_secs(60),
+            timeout: std::time::Duration::from_secs(3600),
+            enabled: true,
+        },
+        end_user: EndUserCostTrackingSettings::default(),
+    }
+}
+
+fn metadata() -> JsonObject {
+    let mut internal = JsonObject::new();
+    internal.insert(
+        "user_api_key".to_owned(),
+        Json::Text("hashed-key".to_owned()),
+    );
+    internal.insert(
+        "user_api_key_user_id".to_owned(),
+        Json::Text("u1".to_owned()),
+    );
+    internal.insert(
+        "user_api_key_team_id".to_owned(),
+        Json::Text("t1".to_owned()),
+    );
+    internal.insert(
+        "user_api_key_end_user_id".to_owned(),
+        Json::Text("eu1".to_owned()),
+    );
+    internal.insert(
+        "user_api_key_budget_reservation".to_owned(),
+        Json::Object(reservation_payload()),
+    );
+    let mut params = JsonObject::new();
+    params.insert("litellm_metadata".to_owned(), Json::Object(internal));
+    params.insert("metadata".to_owned(), Json::Object(JsonObject::new()));
+    params
+}
+
+fn reservation_payload() -> JsonObject {
+    let mut entry = JsonObject::new();
+    entry.insert("entity_type".to_owned(), Json::Text("key".to_owned()));
+    entry.insert("entity_id".to_owned(), Json::Text("hashed-key".to_owned()));
+    let mut payload = JsonObject::new();
+    payload.insert(
+        "reserved_cost".to_owned(),
+        Json::Number(Number::from_f64(1.0).unwrap()),
+    );
+    payload.insert("entries".to_owned(), Json::List(vec![Json::Object(entry)]));
+    payload.insert("finalized".to_owned(), Json::Bool(false));
+    payload.insert("callback_bound".to_owned(), Json::Bool(false));
+    payload
+}
+
+fn cost(value: f64) -> Json {
+    Json::Number(Number::from_f64(value).unwrap())
+}
+
+fn call(cost_value: Json, call_type: &str, response: CallbackResponse) -> SuccessCall {
+    let mut kwargs = JsonObject::new();
+    kwargs.insert("call_type".to_owned(), Json::Text(call_type.to_owned()));
+    kwargs.insert("model".to_owned(), Json::Text("gpt-test".to_owned()));
+    kwargs.insert("stream".to_owned(), Json::Bool(false));
+    kwargs.insert("litellm_params".to_owned(), Json::Object(metadata()));
+    let mut standard = JsonObject::new();
+    standard.insert("response_cost".to_owned(), cost_value);
+    standard.insert("model_id".to_owned(), Json::Text("deployment-1".to_owned()));
+    kwargs.insert("standard_logging_object".to_owned(), Json::Object(standard));
+    SuccessCall {
+        kwargs,
+        response,
+        start_time: moment(),
+        end_time: moment(),
+    }
+}
+
+fn moment() -> SpendTimestamp {
+    SpendTimestamp::Naive(
+        NaiveDateTime::parse_from_str("2026-01-02T03:04:05", "%Y-%m-%dT%H:%M:%S").unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn settles_write_counters_cache_update_and_alert_in_order() {
+    let harness = harness(true);
+    track_success(
+        &harness.tracker,
+        call(cost(2.5), "acompletion", CallbackResponse::Absent),
+    )
+    .await;
+    assert_eq!(
+        harness.recorder.names(),
+        vec![
+            "reconcile",
+            "batch",
+            "write",
+            "counters",
+            "cache_update",
+            "alert"
+        ]
+    );
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn false_charged_stops_cache_update_and_alert_after_release() {
+    let harness = harness(false);
+    track_success(
+        &harness.tracker,
+        call(cost(2.5), "acompletion", CallbackResponse::Absent),
+    )
+    .await;
+    assert_eq!(
+        harness.recorder.names(),
+        vec!["reconcile", "batch", "write", "release"]
+    );
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn standard_object_null_cost_suppresses_the_kwargs_cost() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.insert("response_cost".to_owned(), cost(9.0));
+    track_success(&harness.tracker, success).await;
+    let names = harness.recorder.names();
+    assert!(names.iter().any(|name| name == "release"));
+    assert!(!names.iter().any(|name| name == "write"));
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn nonfinal_batch_retrieve_releases_without_a_write() {
+    let harness = harness(true);
+    let response = CallbackResponse::Batch(super::response::BatchFields {
+        status: Some("in_progress".to_owned()),
+        output_file_id: None,
+        request_counts: None,
+    });
+    track_success(
+        &harness.tracker,
+        call(cost(2.5), "aretrieve_batch", response),
+    )
+    .await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn final_batch_retrieve_charges() {
+    let harness = harness(true);
+    let response = CallbackResponse::Batch(super::response::BatchFields {
+        status: Some("completed".to_owned()),
+        output_file_id: Some("file-out".to_owned()),
+        request_counts: None,
+    });
+    track_success(
+        &harness.tracker,
+        call(cost(2.5), "aretrieve_batch", response),
+    )
+    .await;
+    assert!(harness.recorder.names().iter().any(|name| name == "write"));
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn missing_cost_without_a_standard_object_reports_a_tracking_failure() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.shift_remove("standard_logging_object");
+    track_success(&harness.tracker, success).await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release", "failed_alert"]);
+}
+
+#[tokio::test]
+async fn missing_cost_stream_without_a_complete_response_reports_nothing() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.insert("stream".to_owned(), Json::Bool(true));
+    track_success(&harness.tracker, success).await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn websocket_missing_cost_skips_without_a_standard_object() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "_arealtime", CallbackResponse::Absent);
+    success.kwargs.shift_remove("standard_logging_object");
+    track_success(&harness.tracker, success).await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn present_standard_object_without_cost_still_reports_for_a_nonstreaming_call() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.insert("response_cost".to_owned(), cost(3.0));
+    success.kwargs.shift_remove("model");
+    track_success(&harness.tracker, success).await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release", "failed_alert"]);
+}
+
+#[tokio::test]
+async fn serialized_event_reaches_the_same_write_path() {
+    let harness = harness(true);
+    let success = call(cost(2.5), "acompletion", CallbackResponse::Absent);
+    let line = serialize_event(&harness.tracker, &success).unwrap();
+    run_spend_event(&harness.tracker, &line).await;
+    assert!(harness.recorder.names().iter().any(|name| name == "write"));
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn undecodable_event_is_discarded_without_a_write() {
+    let harness = harness(true);
+    run_spend_event(&harness.tracker, b"{\"version\":").await;
+    assert!(harness.recorder.names().is_empty());
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}

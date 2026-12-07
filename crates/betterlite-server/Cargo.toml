@@ -34,6 +34,7 @@ betterlite-error = { path = "../betterlite-error" }
 betterlite-foundry = { path = "../betterlite-foundry" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
+betterlite-interactions = { path = "../betterlite-interactions" }
 betterlite-lens = { path = "../betterlite-lens" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-mcp = { path = "../betterlite-mcp" }
