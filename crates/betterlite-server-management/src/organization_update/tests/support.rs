@@ -611,11 +611,15 @@ impl JwtMappingSource for FakeJwt {
             .lock()
             .unwrap()
             .push(hashed_tokens.to_vec());
-        let session = self.store.session().await.map_err(|_| mapping_failure())?;
+        let session = self
+            .store
+            .session()
+            .await
+            .map_err(|_error| mapping_failure())?;
         let row = session
             .query_one(TOKEN_COUNT_SQL, &[])
             .await
-            .map_err(|_| mapping_failure())?;
+            .map_err(|_error| mapping_failure())?;
         let stored: i64 = row.get(0);
         self.records
             .token_counts
