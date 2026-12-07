@@ -221,7 +221,7 @@ struct ChatBody<'body> {
 }
 
 // masked_originating_request: the parent request's body with every credential-named value replaced
-fn masked_originating_request(request_kwargs: Option<&RequestKwargs>) -> Json {
+pub(crate) fn masked_originating_request(request_kwargs: Option<&RequestKwargs>) -> Json {
     let Some(body) = request_kwargs.and_then(|kwargs| {
         let Some(Json::Object(request)) = kwargs.get("proxy_server_request") else {
             return None;

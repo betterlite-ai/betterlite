@@ -1,0 +1,46 @@
+name: customer-update-permission-merge
+config: |
+  general_settings:
+    master_key: oracle-master-update-permission-merge
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-permission-merge
+      body:
+        user_id: permission-merge-customer
+        object_permission:
+          mcp_servers: [server-1]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /object_permission_id
+          why: both sides mint a fresh uuid for the created permission row
+        - pointer: /object_permission/object_permission_id
+          why: both sides mint a fresh uuid for the created permission row
+  # The sent grants merge over the stored row, whose null tool map is rewritten as the JSON string "null".
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-permission-merge
+      body:
+        user_id: permission-merge-customer
+        object_permission:
+          mcp_servers: [server-2]
+          vector_stores: [store-1]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: both sides fail while decoding the stored tool permissions, and each runtime words its decode failure differently

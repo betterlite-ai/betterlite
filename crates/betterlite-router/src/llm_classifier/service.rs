@@ -17,11 +17,12 @@ use super::call::{
     CallRequest, ClassifierCall, ClassifierCallError, ClassifierCompletion, classifier_call,
     messages_for_call,
 };
-use super::circuit::ClassifierCircuit;
+use super::circuit::{ClassifierCircuit, PermitGuard};
 use super::error::ClassifierError;
 use super::outcome::{CIRCUIT_OPEN_SIGNAL, Classification, ClassifierOutcome};
 use super::settings::{LlmSettings, Settings};
-use super::short_circuit::{Gate, failure_outcome, resolve_scored, short_circuit};
+pub(crate) use super::short_circuit::{FallbackSource, failure_outcome};
+use super::short_circuit::{Gate, resolve_scored, short_circuit};
 
 // everything one classification reads from the request, after B384's extraction and the config's bounds
 pub struct ClassifierRequest<'request> {
@@ -207,39 +208,4 @@ enum Attempt {
     Verdict(Tier, Option<Decimal>),
     Cancelled,
     Failed { is_timeout: bool },
-}
-
-// the permit is recorded exactly once: by an explicit outcome, or by the drop that means cancellation
-struct PermitGuard<'circuit> {
-    circuit: &'circuit ClassifierCircuit,
-    permit: u64,
-    armed: bool,
-}
-
-impl<'circuit> PermitGuard<'circuit> {
-    const fn new(circuit: &'circuit ClassifierCircuit, permit: u64) -> Self {
-        Self {
-            circuit,
-            permit,
-            armed: true,
-        }
-    }
-
-    fn record_success(&mut self) {
-        self.circuit.record_success(self.permit);
-        self.armed = false;
-    }
-
-    fn record_failure(&mut self, is_timeout: bool) {
-        self.circuit.record_failure(self.permit, is_timeout);
-        self.armed = false;
-    }
-}
-
-impl Drop for PermitGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.circuit.record_failure(self.permit, false);
-        }
-    }
 }
