@@ -27,6 +27,10 @@ async fn a_cancelled_call_reopens_the_half_open_circuit() {
             status: 200,
             body: verdict_body("SIMPLE", 0.9_f64, &[("SIMPLE", 0.9_f64)], None, None),
         },
+        Reply::Http {
+            status: 200,
+            body: verdict_body("SIMPLE", 0.9_f64, &[("SIMPLE", 0.9_f64)], None, None),
+        },
     ]);
     let first = classifier
         .classify(&request(PROMPT, None, None), &mut transport)
@@ -53,6 +57,15 @@ async fn a_cancelled_call_reopens_the_half_open_circuit() {
         Tier::BuiltIn(ComplexityTier::Simple)
     );
     assert_eq!(transport.call_count(), 3);
+    let closed = classifier
+        .classify(&request(PROMPT, None, None), &mut transport)
+        .await
+        .unwrap();
+    assert_eq!(
+        classified(&closed.outcome).tier,
+        Tier::BuiltIn(ComplexityTier::Simple)
+    );
+    assert_eq!(transport.call_count(), 4);
 }
 
 #[tokio::test]
