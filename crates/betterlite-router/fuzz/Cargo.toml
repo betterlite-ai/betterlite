@@ -96,3 +96,10 @@ path = "fuzz_targets/solver_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "jev_verdict"
+path = "fuzz_targets/jev_verdict.rs"
+test = false
+doc = false
+bench = false
