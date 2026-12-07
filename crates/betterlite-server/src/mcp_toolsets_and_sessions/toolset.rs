@@ -5,7 +5,7 @@ use axum::{Extension, Json};
 use betterlite_config::sections::mcp_toolset_storage::{MCPToolset, NewMCPToolsetRequest};
 
 use crate::auth::auth_identity::AuthContext;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::error::RouteError;
 use super::{RequestParentSpan, ToolsetState, manage};

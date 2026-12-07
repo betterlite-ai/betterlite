@@ -5,7 +5,7 @@ use betterlite_config::sections::mcp_toolset_storage::{MCPToolsetStorageError, M
 use betterlite_db::auxiliary_repository::repository::TableError;
 
 use crate::proxy_helpers::checks::ProxyCheckError;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::error::{
     CREATE_FORBIDDEN, DELETE_FORBIDDEN, DETAIL_FORBIDDEN, NO_SELECTORS, RouteError,

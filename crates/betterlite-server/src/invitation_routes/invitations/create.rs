@@ -15,8 +15,8 @@ use super::super::state::{InvitationDatabase, InvitationRouteState};
 use super::super::{Caller, InvitationRouteError};
 use super::{RouteResult, role_text};
 use crate::auth::auth_resource_grants::denial_response;
-use crate::search_tool_routes::body::decode_body;
 use crate::user_invitation::InvitationRecord;
+use betterlite_server_base::json_body::decode_body;
 
 #[derive(Deserialize)]
 struct NewInvitation {

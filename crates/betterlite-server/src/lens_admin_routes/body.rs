@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::search_tool_routes::body::{BodyError, decode_body};
+use betterlite_server_base::json_body::BodyError;
+use betterlite_server_base::json_body::decode_body;
 
 #[derive(Debug, Serialize)]
 pub struct Issue {

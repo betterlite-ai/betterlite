@@ -13,7 +13,7 @@ use super::ports::SessionsStore;
 use super::query::{SessionExpansionQuery, decode_session_query};
 use super::rows::{SessionSpendRow, session_row_count_query, session_rows_query};
 use crate::auth::auth_identity::AuthContext;
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::spend::log_payload::metadata::hydrate_log_metadata;
 use crate::spend::visibility::roles::{can_user_view_spend_log, is_admin_view_safe};
 use crate::spend::visibility::service::SpendLogVisibility;

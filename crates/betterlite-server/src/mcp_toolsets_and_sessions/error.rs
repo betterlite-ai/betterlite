@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::mcp::server_admin::error::Issue;
 use crate::proxy_helpers::checks::ProxyCheckError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use self::database::database_unavailable;
 
