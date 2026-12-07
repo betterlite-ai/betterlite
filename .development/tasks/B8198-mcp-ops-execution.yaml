@@ -58,6 +58,7 @@ dod:
     proof: [mutants]
 
 checks:
+  mutants_tests: 'test(/^mcp::ops_execution::/)'
   optional: [mutants]
   commands:
     - id: execution-tests
