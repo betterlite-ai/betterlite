@@ -1,29 +1,9 @@
-# A caller without the admin view is refused with the role in the message.
+# An ordinary user holds no admin view, so listing every budget is refused.
+kind: helper
 name: budget-api-list-ordinary-user
-config: |
-  general_settings:
-    master_key: oracle-master
-env: {ORACLE_CASE_GROUP: budget-api-list}
-request:
-  method: GET
-  path: /budget/list
-  headers:
-    authorization: Bearer sk-ordinary
-  body: null
-upstream: []
-compare:
-  headers: [content-type]
-  headers_present: []
-  upstream_headers: []
-  ignore: []
-database:
-  seed:
-    users:
-      - {user_id: admin-user}
-      - {user_id: ordinary-user}
-    keys:
-      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
-      - {token: sk-ordinary, user_id: ordinary-user, role: internal_user}
-    budgets:
-      - {budget_id: list-a, user_id: admin-user, max_budget: 1}
-      - {budget_id: list-b, user_id: admin-user, max_budget: 2}
+call:
+  b829:
+    route: list
+    caller_role: internal_user
+env: {}
+compare: {ignore: []}

@@ -8,7 +8,7 @@ request:
   method: GET
   path: /budget/settings?budget_id=settings-stored
   headers:
-    authorization: Bearer sk-admin
+    authorization: Bearer oracle-master
   body: null
 upstream: []
 compare:

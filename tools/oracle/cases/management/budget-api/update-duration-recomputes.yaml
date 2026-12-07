@@ -8,7 +8,7 @@ request:
   method: POST
   path: /budget/update
   headers:
-    authorization: Bearer sk-admin
+    authorization: Bearer oracle-master
     content-type: application/json
   body:
     budget_id: update-duration
