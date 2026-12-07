@@ -130,12 +130,18 @@ scope:
     - crates/betterlite-server/src/credentials/rotation.rs
     - crates/betterlite-server/src/credentials.rs
     - crates/betterlite-server/src/credentials/store.rs
-    - crates/betterlite-server/src/lib.rs
+    - crates/betterlite-server/src/credentials/state.rs
+    - crates/betterlite-server/src/credentials/merge.rs
+    - crates/betterlite-server/src/credentials/error.rs
+    - crates/betterlite-server/src/credentials/create.rs
+    - crates/betterlite-server/src/credentials/tests/support.rs
+    - tools/oracle/src/helpers/server/model_effective_fields/answers.rs
+    - tools/oracle/src/helpers/server/model_effective_fields/support.rs
+    - tools/oracle/src/helpers/server/model_ptu_pricing/answers.rs
     - crates/betterlite-server/src/model_effective_fields.rs
     - crates/betterlite-server/src/model_effective_fields/**
     - crates/betterlite-server/src/model_ptu_pricing.rs
     - crates/betterlite-server/src/model_ptu_pricing/**
-    - crates/betterlite-server-management/src/lib.rs
     - crates/betterlite-server-management/src/credential_store.rs
     - crates/betterlite-server-management/src/model_effective_fields.rs
     - crates/betterlite-server-management/src/model_effective_fields/**
