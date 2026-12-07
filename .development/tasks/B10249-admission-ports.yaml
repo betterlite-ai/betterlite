@@ -173,6 +173,8 @@ description: >-
   key-model-denial cases.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/identity_store/tests/support.rs"
+    - "crates/betterlite-server/src/auth/identity_store/tests.rs"
     - crates/betterlite-auth/src/auth_admission/input.rs
     - crates/betterlite-auth/src/auth_admission/managed.rs
     - crates/betterlite-auth/src/auth_admission/order.rs
