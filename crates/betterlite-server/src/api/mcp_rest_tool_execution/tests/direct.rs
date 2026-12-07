@@ -196,6 +196,7 @@ async fn direct_call_does_not_forward_an_empty_auth_header() {
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
     assert_eq!(executed[0].headers.mcp_auth_header, None);
+    drop(executed);
     let log_data = state.logs.call_data.lock().expect("log data");
     assert!(!log_data[0].contains_key("mcp_auth_header"));
     // significant_drop_tightening cannot see that the assertion reads through the guard
