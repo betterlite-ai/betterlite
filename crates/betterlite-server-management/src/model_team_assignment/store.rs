@@ -208,11 +208,8 @@ fn row_write(model: &PreparedModel) -> Result<RowWrite, ModelTeamAssignmentError
         "model_name".to_owned(),
         JsonData::String(model.model_name.clone()),
     );
-    record.insert(
-        "litellm_params".to_owned(),
-        json_data(&model.litellm_params)?,
-    );
-    record.insert("model_info".to_owned(), json_data(&model.model_info)?);
+    insert_json(&mut record, "litellm_params", &model.litellm_params)?;
+    insert_json(&mut record, "model_info", &model.model_info)?;
     record.insert(
         "created_by".to_owned(),
         JsonData::String(model.created_by.clone()),
@@ -230,17 +227,21 @@ fn update_write(update: &PreparedUpdate) -> Result<RowWrite, ModelTeamAssignment
         "model_name".to_owned(),
         JsonData::String(update.model_name.clone()),
     );
-    record.insert(
-        "litellm_params".to_owned(),
-        json_data(&update.litellm_params)?,
-    );
-    record.insert("model_info".to_owned(), json_data(&update.model_info)?);
+    insert_json(&mut record, "litellm_params", &update.litellm_params)?;
+    insert_json(&mut record, "model_info", &update.model_info)?;
     if let Some(blocked) = update.blocked {
         record.insert("blocked".to_owned(), JsonData::Bool(blocked));
     }
     Ok(RowWrite(record))
 }
 
-fn json_data(text: &str) -> Result<JsonData, ModelTeamAssignmentError> {
-    serde_json::from_str(text).map_err(|source| ModelTeamAssignmentError::Row { source })
+fn insert_json(
+    record: &mut BTreeMap<String, JsonData>,
+    name: &str,
+    text: &str,
+) -> Result<(), ModelTeamAssignmentError> {
+    let value =
+        serde_json::from_str(text).map_err(|source| ModelTeamAssignmentError::Row { source })?;
+    record.insert(name.to_owned(), value);
+    Ok(())
 }

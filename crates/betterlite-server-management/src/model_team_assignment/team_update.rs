@@ -2,9 +2,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use uuid::Uuid;
 
-use super::add::setup_new_team_model_assignment;
+use super::add::setup_team_model_assignment;
 use super::error::ModelTeamAssignmentError;
-use super::existing::update_existing_team_model_assignment;
+use super::existing::update_existing_assignment;
 use super::json::{text_field, without_nulls};
 use super::patch::update_db_model;
 use super::ptu::{
@@ -59,9 +59,9 @@ where
     let update = update_db_model(db_model, &effective, sources).await?;
     let row = context.writer.update(&db_model.model_id, &update).await?;
     if is_new {
-        setup_new_team_model_assignment(patch_team_id, &public, teams).await?;
+        setup_team_model_assignment(patch_team_id, &public, teams).await?;
     } else {
-        update_existing_team_model_assignment(patch_team_id, &public, db_model, teams).await?;
+        update_existing_assignment(patch_team_id, &public, db_model, teams).await?;
     }
     Ok(row)
 }

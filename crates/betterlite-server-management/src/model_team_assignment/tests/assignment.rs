@@ -8,9 +8,9 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_model_cleanup::deployments::DeploymentRow;
 
-use super::super::add::{add_model_to_db, add_team_model_to_db, setup_new_team_model_assignment};
+use super::super::add::{add_model_to_db, add_team_model_to_db, setup_team_model_assignment};
 use super::super::error::ModelTeamAssignmentError;
-use super::super::existing::update_existing_team_model_assignment;
+use super::super::existing::update_existing_assignment;
 use super::super::team_update::{get_public_model_name, update_team_model_in_db};
 use super::super::types::{
     ModelWriter, StoredDeployment, TeamAssignment, TeamUpdateContext, UpdateDeployment,
@@ -22,20 +22,11 @@ use super::support::{
 };
 
 fn team_deployment(model_name: &str, team_id: &str) -> JsonObject {
-    object(vec![
-        ("model_name", text(model_name)),
-        (
-            "litellm_params",
-            Json::Object(object(vec![("model", text("m"))])),
-        ),
-        (
-            "model_info",
-            Json::Object(object(vec![
-                ("team_id", text(team_id)),
-                ("id", text("model-1")),
-            ])),
-        ),
-    ])
+    let mut deployment = plain_deployment(model_name);
+    if let Some(Json::Object(info)) = deployment.get_mut("model_info") {
+        info.insert("team_id".to_owned(), text(team_id));
+    }
+    deployment
 }
 
 fn plain_deployment(model_name: &str) -> JsonObject {
@@ -325,7 +316,7 @@ async fn setup_writes_the_public_grant() {
         cache: &cache,
         caller: &caller,
     };
-    setup_new_team_model_assignment("team-1", "public", &teams)
+    setup_team_model_assignment("team-1", "public", &teams)
         .await
         .expect("the grant is written");
     assert_eq!(store.appended(), vec![vec![String::from("public")]]);
@@ -343,7 +334,7 @@ async fn setup_without_a_store_is_refused() {
         cache: &cache,
         caller: &caller,
     };
-    let error = setup_new_team_model_assignment("team-1", "public", &teams)
+    let error = setup_team_model_assignment("team-1", "public", &teams)
         .await
         .expect_err("a grant needs a database");
     assert!(matches!(error, ModelTeamAssignmentError::TeamModels(_)));
@@ -373,8 +364,10 @@ async fn a_new_team_gets_an_internal_name() {
     let merge = Merge::new();
     let db_model = db_model_with_team();
     let patch = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-b"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
     let teams = TeamAssignment {
         store: Some(&store),
@@ -414,8 +407,9 @@ async fn the_same_team_keeps_its_internal_name() {
     let db_model = db_model_with_team();
     let patch = UpdateDeployment {
         model_name: Some(String::from("claimed")),
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-a"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
     let teams = TeamAssignment {
         store: Some(&store),
@@ -452,8 +446,10 @@ async fn authorization_runs_before_any_write() {
     let merge = Merge::new();
     let db_model = db_model_with_team();
     let patch = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-x"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
     let teams = TeamAssignment {
         store: Some(&store),
@@ -494,11 +490,13 @@ async fn ptu_validation_runs_before_the_write() {
         object(vec![("team_id", text("team-a"))]),
     );
     let patch = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
         model_info: Some(object(vec![
             ("team_id", text("team-a")),
             ("ptu_count", number(3)),
         ])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
     let teams = TeamAssignment {
         store: Some(&store),
@@ -534,7 +532,9 @@ async fn no_patch_team_merges_only() {
     let db_model = stored("model-1", "legacy-name", object(vec![]), object(vec![]));
     let patch = UpdateDeployment {
         model_name: Some(String::from("renamed")),
-        ..UpdateDeployment::default()
+        litellm_params: None,
+        model_info: None,
+        blocked: None,
     };
     let teams = TeamAssignment {
         store: Some(&store),
@@ -561,8 +561,9 @@ async fn no_patch_team_merges_only() {
 fn public_name_patch(model_name: &str, team_id: Option<&str>) -> UpdateDeployment {
     UpdateDeployment {
         model_name: Some(model_name.to_owned()),
+        litellm_params: None,
         model_info: team_id.map(|team_id| object(vec![("team_id", text(team_id))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     }
 }
 
@@ -697,7 +698,7 @@ async fn a_missing_old_public_name_adds_the_new_one() {
         ]),
     );
     let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
-    update_existing_team_model_assignment("team-1", "public-new", &db_model, &teams)
+    update_existing_assignment("team-1", "public-new", &db_model, &teams)
         .await
         .expect("the grant is added");
     assert_eq!(store.appended(), vec![vec![String::from("public-new")]]);
@@ -722,7 +723,7 @@ async fn an_unchanged_name_does_nothing() {
         object(vec![("team_public_model_name", text("public"))]),
     );
     let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
-    update_existing_team_model_assignment("team-1", "public", &db_model, &teams)
+    update_existing_assignment("team-1", "public", &db_model, &teams)
         .await
         .expect("the unchanged name is a no-op");
     assert!(store.appended().is_empty());
@@ -756,7 +757,7 @@ async fn a_sibling_keeps_the_old_grant() {
         ]),
     );
     let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
-    update_existing_team_model_assignment("team-1", "renamed", &db_model, &teams)
+    update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect("the new grant is added");
     assert_eq!(
@@ -782,7 +783,7 @@ async fn a_lone_rename_retires_the_old_grant() {
         ]),
     );
     let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
-    update_existing_team_model_assignment("team-1", "renamed", &db_model, &teams)
+    update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect("the old grant is retired");
     assert_eq!(store.models(), Some(vec![String::from("renamed")]));
@@ -810,7 +811,7 @@ async fn a_missing_db_handle_skips_the_rename() {
         cache: &cache,
         caller: &caller,
     };
-    update_existing_team_model_assignment("team-1", "renamed", &db_model, &teams)
+    update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect("the warning path is not an error");
     assert!(store.appended().is_empty());
@@ -834,7 +835,7 @@ async fn a_failed_delete_keeps_the_added_grant() {
         ]),
     );
     let teams = rename_world(&store, &deployments, &cache, &team_access, &caller);
-    let error = update_existing_team_model_assignment("team-1", "renamed", &db_model, &teams)
+    let error = update_existing_assignment("team-1", "renamed", &db_model, &teams)
         .await
         .expect_err("the delete fails");
     assert!(matches!(error, ModelTeamAssignmentError::TeamModels(_)));

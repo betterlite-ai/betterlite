@@ -55,14 +55,9 @@ pub(crate) fn cipher() -> DbCipher {
 
 // no signing key: every encrypt_value call fails with MissingKey
 pub(crate) fn failing_cipher() -> DbCipher {
-    DbCipher {
-        settings: CipherSettings {
-            signing_key: None,
-            algorithm: Algorithm::XSalsa20Poly1305,
-        },
-        nonces: OsNonces,
-        diagnostics: TracingDiagnostics,
-    }
+    let mut cipher = cipher();
+    cipher.settings.signing_key = None;
+    cipher
 }
 
 pub(crate) fn sealed(text: &str) -> String {
@@ -239,7 +234,13 @@ impl ModelTable for FakeModelTable {
                 message: String::from("the insert failed"),
             });
         }
-        from_prepared(model)
+        parsed(
+            &model.model_id,
+            &model.model_name,
+            &model.litellm_params,
+            &model.model_info,
+            false,
+        )
     }
 
     async fn update(
@@ -256,32 +257,30 @@ impl ModelTable for FakeModelTable {
                 message: String::from("the update failed"),
             });
         }
-        from_update(model_id, update)
+        parsed(
+            model_id,
+            &update.model_name,
+            &update.litellm_params,
+            &update.model_info,
+            update.blocked.unwrap_or(false),
+        )
     }
 }
 
-fn from_prepared(model: &PreparedModel) -> Result<StoredDeployment, ModelTeamAssignmentError> {
-    let parse = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
-    Ok(StoredDeployment {
-        model_id: model.model_id.clone(),
-        model_name: model.model_name.clone(),
-        litellm_params: serde_json::from_str(&model.litellm_params).map_err(parse)?,
-        model_info: serde_json::from_str(&model.model_info).map_err(parse)?,
-        blocked: false,
-    })
-}
-
-fn from_update(
+fn parsed(
     model_id: &str,
-    update: &PreparedUpdate,
+    model_name: &str,
+    litellm_params: &str,
+    model_info: &str,
+    blocked: bool,
 ) -> Result<StoredDeployment, ModelTeamAssignmentError> {
     let parse = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
     Ok(StoredDeployment {
         model_id: model_id.to_owned(),
-        model_name: update.model_name.clone(),
-        litellm_params: serde_json::from_str(&update.litellm_params).map_err(parse)?,
-        model_info: serde_json::from_str(&update.model_info).map_err(parse)?,
-        blocked: update.blocked.unwrap_or(false),
+        model_name: model_name.to_owned(),
+        litellm_params: serde_json::from_str(litellm_params).map_err(parse)?,
+        model_info: serde_json::from_str(model_info).map_err(parse)?,
+        blocked,
     })
 }
 
@@ -653,7 +652,7 @@ impl FakeCatalog {
 }
 
 impl AutoRouterCatalog for FakeCatalog {
-    fn remove_auto_router_catalog_entries(&mut self, model_ids: &BTreeSet<String>) {
+    fn remove_catalog_entries(&mut self, model_ids: &BTreeSet<String>) {
         self.removed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -29,18 +29,25 @@ fn split(update: &PreparedUpdate) -> (JsonObject, JsonObject) {
     (decode(&update.litellm_params), decode(&update.model_info))
 }
 
-fn params_patch(entries: Vec<(&str, Json)>) -> UpdateDeployment {
+fn empty_patch() -> UpdateDeployment {
     UpdateDeployment {
-        litellm_params: Some(object(entries)),
-        ..UpdateDeployment::default()
+        model_name: None,
+        litellm_params: None,
+        model_info: None,
+        blocked: None,
     }
 }
 
+fn params_patch(entries: Vec<(&str, Json)>) -> UpdateDeployment {
+    let mut patch = empty_patch();
+    patch.litellm_params = Some(object(entries));
+    patch
+}
+
 fn info_patch(entries: Vec<(&str, Json)>) -> UpdateDeployment {
-    UpdateDeployment {
-        model_info: Some(object(entries)),
-        ..UpdateDeployment::default()
-    }
+    let mut patch = empty_patch();
+    patch.model_info = Some(object(entries));
+    patch
 }
 
 fn float(value: f64) -> Json {
@@ -184,13 +191,17 @@ async fn empty_name_preserved() {
     let db_model = stored("model-1", "stored-name", object(vec![]), object(vec![]));
     let empty = UpdateDeployment {
         model_name: Some(String::new()),
-        ..UpdateDeployment::default()
+        litellm_params: None,
+        model_info: None,
+        blocked: None,
     };
     let empty_update = updated(&fixture, &db_model, &empty).await;
     assert_eq!(empty_update.model_name, "stored-name");
     let renamed = UpdateDeployment {
         model_name: Some(String::from("new-name")),
-        ..UpdateDeployment::default()
+        litellm_params: None,
+        model_info: None,
+        blocked: None,
     };
     let renamed_update = updated(&fixture, &db_model, &renamed).await;
     assert_eq!(renamed_update.model_name, "new-name");
@@ -463,14 +474,18 @@ async fn blocked_omitted_or_false() {
     assert_eq!(omitted.blocked, None);
     assert_eq!(omitted.model_name, "gpt-4o");
     let unblocked = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
+        model_info: None,
         blocked: Some(false),
-        ..UpdateDeployment::default()
     };
     let unblocked_update = updated(&fixture, &db_model, &unblocked).await;
     assert_eq!(unblocked_update.blocked, Some(false));
     let shown = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
+        model_info: None,
         blocked: Some(true),
-        ..UpdateDeployment::default()
     };
     let shown_update = updated(&fixture, &db_model, &shown).await;
     assert_eq!(shown_update.blocked, Some(true));

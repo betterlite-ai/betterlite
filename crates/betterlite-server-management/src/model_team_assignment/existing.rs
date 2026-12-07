@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
 
-use super::add::setup_new_team_model_assignment;
+use super::add::setup_team_model_assignment;
 use super::error::ModelTeamAssignmentError;
 use super::json::text_field;
 use super::types::{StoredDeployment, TeamAssignment};
@@ -11,7 +11,7 @@ use crate::team_models::service::team_model_delete;
 use crate::team_models::store::TeamModelStore;
 
 // _update_existing_team_model_assignment: a rename adds the new public name before it retires the old one.
-pub async fn update_existing_team_model_assignment<S>(
+pub async fn update_existing_assignment<S>(
     team_id: &str,
     public_model_name: &str,
     db_model: &StoredDeployment,
@@ -24,7 +24,7 @@ where
         text_field(&db_model.model_info, "team_public_model_name").filter(|name| !name.is_empty());
     let Some(old_public) = old_public else {
         if !public_model_name.is_empty() {
-            setup_new_team_model_assignment(team_id, public_model_name, teams).await?;
+            setup_team_model_assignment(team_id, public_model_name, teams).await?;
         }
         return Ok(());
     };
@@ -38,7 +38,7 @@ where
         return Ok(());
     };
     let siblings = sibling_rows(rows, team_id, db_model, old_public).await?;
-    setup_new_team_model_assignment(team_id, public_model_name, teams).await?;
+    setup_team_model_assignment(team_id, public_model_name, teams).await?;
     if siblings.is_empty() {
         delete_grant(teams, team_id, old_public).await?;
     }

@@ -137,5 +137,5 @@ pub trait ConfigChangePublisher: Send + Sync {
 }
 
 pub trait AutoRouterCatalog {
-    fn remove_auto_router_catalog_entries(&mut self, model_ids: &BTreeSet<String>);
+    fn remove_catalog_entries(&mut self, model_ids: &BTreeSet<String>);
 }

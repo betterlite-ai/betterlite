@@ -10,7 +10,9 @@ use std::time::Duration;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::model_secrets::ModelSecretsError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -25,11 +27,12 @@ use tokio_postgres::NoTls;
 
 use crate::model_reconcile_lock::ModelReconcileLock;
 use crate::model_write_fields::access::ModelWriteAccess;
+use crate::team_model_cleanup::deployments::DeploymentRows;
 
 use super::super::add::{add_model_to_db, add_team_model_to_db};
 use super::super::delete::{CONFIG_OBJECT_TYPE, delete_team_models};
 use super::super::error::ModelTeamAssignmentError;
-use super::super::existing::update_existing_team_model_assignment;
+use super::super::existing::update_existing_assignment;
 use super::super::store::{PostgresModelTable, PostgresTeamDeletion};
 use super::super::team_update::update_team_model_in_db;
 use super::super::types::{
@@ -213,18 +216,81 @@ fn deployment(id: &str, model_name: &str, team: Option<&str>) -> JsonObject {
     ])
 }
 
-fn teams<'a>(
-    store: &'a FakeStore,
-    cache: &'a FakeCache,
-    team_access: &'a TeamAccess,
-    caller: &'a TeamCaller,
-) -> TeamAssignment<'a, FakeStore> {
-    TeamAssignment {
-        store: Some(store),
-        deployments: None,
-        access: Some(team_access),
-        cache,
-        caller,
+// A database, its table, a team store and the cipher, writer and assignment the add path consumes.
+struct AssignmentWorld<'a> {
+    table: PostgresModelTable<'a>,
+    store: FakeStore,
+    cache: FakeCache,
+    access: TeamAccess,
+    caller: TeamCaller,
+    cipher: DbCipher,
+}
+
+impl<'a> AssignmentWorld<'a> {
+    fn new(db: &'a Database, store: FakeStore) -> Self {
+        Self {
+            table: db.table(),
+            store,
+            cache: FakeCache::default(),
+            access: access(),
+            caller: proxy_admin(),
+            cipher: super::support::cipher(),
+        }
+    }
+
+    fn writer(&self) -> ModelWriter<'_> {
+        ModelWriter {
+            table: &self.table,
+            slot: None,
+            cipher: &self.cipher,
+            new_master_key: None,
+            actor: None,
+        }
+    }
+
+    fn teams(&self, deployments: Option<&dyn DeploymentRows>) -> TeamAssignment<'_, FakeStore> {
+        TeamAssignment {
+            store: Some(&self.store),
+            deployments,
+            access: Some(&self.access),
+            cache: &self.cache,
+            caller: &self.caller,
+        }
+    }
+}
+
+// The same world plus the team rows and merge sources the update path authorizes and merges through.
+struct UpdateWorld<'a> {
+    assignment: AssignmentWorld<'a>,
+    rows: FakeTeamRows,
+    sources: MergeSources,
+}
+
+impl<'a> UpdateWorld<'a> {
+    fn new(db: &'a Database, store: FakeStore, team_id: &str) -> Self {
+        Self {
+            assignment: AssignmentWorld::new(db, store),
+            rows: FakeTeamRows::with_team(team_id),
+            sources: MergeSources::new(),
+        }
+    }
+
+    async fn update(
+        &self,
+        db_model: &StoredDeployment,
+        patch: &UpdateDeployment,
+        deployments: Option<&dyn DeploymentRows>,
+    ) -> Result<StoredDeployment, ModelTeamAssignmentError> {
+        let write_access = ModelWriteAccess {
+            teams: &self.rows,
+            team_access: &self.assignment.access,
+        };
+        let context = TeamUpdateContext {
+            writer: &self.assignment.table,
+            model_write: &write_access,
+        };
+        let teams = self.assignment.teams(deployments);
+        update_team_model_in_db(db_model, patch, &self.sources.sources(), &teams, &context).await
     }
 }
 
@@ -310,46 +376,25 @@ pub(crate) async fn capability_slot_create(db: &Database) {
 }
 
 pub(crate) async fn no_team_no_create(db: &Database) {
-    let table = db.table();
-    let store = FakeStore::absent("team-none");
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let cipher = super::support::cipher();
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &cipher,
-        new_master_key: None,
-        actor: None,
-    };
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    let row = add_team_model_to_db(&deployment("none-1", "gpt-4o", None), &writer, &assignment)
-        .await
-        .expect("the record is judged");
+    let world = AssignmentWorld::new(db, FakeStore::absent("team-none"));
+    let row = add_team_model_to_db(
+        &deployment("none-1", "gpt-4o", None),
+        &world.writer(),
+        &world.teams(None),
+    )
+    .await
+    .expect("the record is judged");
     assert!(row.is_none());
+    assert!(world.store.models().is_none());
     assert_eq!(db.count("none-1").await, 0);
 }
 
 pub(crate) async fn team_public_name_before_internal_name(db: &Database) {
-    let table = db.table();
-    let store = FakeStore::present("team-name", Some(vec![]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let cipher = super::support::cipher();
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &cipher,
-        new_master_key: None,
-        actor: None,
-    };
-    let assignment = teams(&store, &cache, &team_access, &caller);
+    let world = AssignmentWorld::new(db, FakeStore::present("team-name", Some(vec![])));
     let row = add_team_model_to_db(
         &deployment("name-1", "public-name", Some("team-name")),
-        &writer,
-        &assignment,
+        &world.writer(),
+        &world.teams(None),
     )
     .await
     .expect("the row is created")
@@ -360,104 +405,83 @@ pub(crate) async fn team_public_name_before_internal_name(db: &Database) {
         Some(&text("public-name"))
     );
     assert_eq!(db.count("name-1").await, 1);
-    assert_eq!(store.appended(), vec![vec![String::from("public-name")]]);
+    assert_eq!(
+        world.store.appended(),
+        vec![vec![String::from("public-name")]]
+    );
 }
 
 pub(crate) async fn empty_public_name_no_grant(db: &Database) {
-    let table = db.table();
-    let store = FakeStore::present("team-empty", Some(vec![]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let cipher = super::support::cipher();
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &cipher,
-        new_master_key: None,
-        actor: None,
-    };
-    let assignment = teams(&store, &cache, &team_access, &caller);
+    let world = AssignmentWorld::new(db, FakeStore::present("team-empty", Some(vec![])));
     let row = add_team_model_to_db(
         &deployment("empty-1", "", Some("team-empty")),
-        &writer,
-        &assignment,
+        &world.writer(),
+        &world.teams(None),
     )
     .await
     .expect("the row is created")
     .expect("a team deployment returns its row");
     assert!(row.model_name.starts_with("model_name_team-empty_"));
     assert!(!row.model_info.contains_key("team_public_model_name"));
-    assert!(store.appended().is_empty());
+    assert!(world.store.appended().is_empty());
+    assert_eq!(world.store.models(), Some(vec![]));
+    assert_eq!(stored_row(db, "empty-1").await.model_name, row.model_name);
     assert_eq!(db.count("empty-1").await, 1);
 }
 
-pub(crate) async fn team_move_new_internal_name(db: &Database) {
+pub(crate) async fn internal_name_follows_the_team(db: &Database) {
+    // a move to another team rewrites the internal name and registers the public one there
     seed(db, "move-1", "team-from", Some("public-move")).await;
-    let table = db.table();
-    let db_model = stored_row(db, "move-1").await;
-    let store = FakeStore::present("team-to", Some(vec![]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let rows = FakeTeamRows::with_team("team-to");
-    let write_access = ModelWriteAccess {
-        teams: &rows,
-        team_access: &team_access,
-    };
-    let context = TeamUpdateContext {
-        writer: &table,
-        model_write: &write_access,
-    };
-    let sources = MergeSources::new();
-    let patch = UpdateDeployment {
+    let moved = stored_row(db, "move-1").await;
+    let world = UpdateWorld::new(db, FakeStore::present("team-to", Some(vec![])), "team-to");
+    let move_patch = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-to"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    let row = update_team_model_in_db(&db_model, &patch, &sources.sources(), &assignment, &context)
+    let moved_row = world
+        .update(&moved, &move_patch, None)
         .await
         .expect("the move updates the row");
-    assert!(row.model_name.starts_with("model_name_team-to_"));
+    assert!(moved_row.model_name.starts_with("model_name_team-to_"));
     assert_eq!(
-        db.field("model_name", "move-1").as_deref(),
-        Some(row.model_name.as_str())
+        stored_row(db, "move-1").await.model_name,
+        moved_row.model_name
     );
-    assert_eq!(store.appended(), vec![vec![String::from("public-move")]]);
-}
-
-pub(crate) async fn same_team_keeps_internal_name(db: &Database) {
+    assert_eq!(
+        world.store.appended(),
+        vec![vec![String::from("public-move")]]
+    );
+    assert_eq!(
+        stored_row(db, "move-1").await.model_info.get("team_id"),
+        Some(&text("team-to")),
+        "the row moves to the new team"
+    );
+    // an update within the same team keeps the row's internal name and adds no grant
     seed(db, "same-1", "team-same", Some("public-same")).await;
-    let table = db.table();
-    let db_model = stored_row(db, "same-1").await;
-    let store = FakeStore::present("team-same", Some(vec![String::from("public-same")]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let rows = FakeTeamRows::with_team("team-same");
-    let write_access = ModelWriteAccess {
-        teams: &rows,
-        team_access: &team_access,
-    };
-    let context = TeamUpdateContext {
-        writer: &table,
-        model_write: &write_access,
-    };
-    let sources = MergeSources::new();
-    let patch = UpdateDeployment {
+    let kept = stored_row(db, "same-1").await;
+    let same_world = UpdateWorld::new(
+        db,
+        FakeStore::present("team-same", Some(vec![String::from("public-same")])),
+        "team-same",
+    );
+    let kept_patch = UpdateDeployment {
+        model_name: None,
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-same"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    let row = update_team_model_in_db(&db_model, &patch, &sources.sources(), &assignment, &context)
+    let kept_row = same_world
+        .update(&kept, &kept_patch, None)
         .await
         .expect("the patch updates the row");
-    assert_eq!(row.model_name, "model_name_team-same_same-1");
+    assert_eq!(kept_row.model_name, "model_name_team-same_same-1");
     assert_eq!(
         db.field("model_name", "same-1").as_deref(),
         Some("model_name_team-same_same-1")
     );
-    assert!(store.appended().is_empty());
+    assert!(same_world.store.appended().is_empty());
 }
 
 pub(crate) async fn sibling_db_grant_retained(db: &Database) {
@@ -481,7 +505,7 @@ pub(crate) async fn sibling_db_grant_retained(db: &Database) {
         cache: &cache,
         caller: &caller,
     };
-    update_existing_team_model_assignment("team-sibling", "renamed", &db_model, &assignment)
+    update_existing_assignment("team-sibling", "renamed", &db_model, &assignment)
         .await
         .expect("the grant is kept");
     assert_eq!(
@@ -493,21 +517,23 @@ pub(crate) async fn sibling_db_grant_retained(db: &Database) {
     );
 }
 
-pub(crate) async fn first_public_name_add(db: &Database) {
+pub(crate) async fn public_name_add_or_no_op(db: &Database) {
+    // a row without a stored public name gains the update's name as a grant
     seed(db, "first-1", "team-first", None).await;
-    let db_model = stored_row(db, "first-1").await;
-    let store = FakeStore::present("team-first", Some(vec![]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    update_existing_team_model_assignment("team-first", "public-first", &db_model, &assignment)
+    let first = stored_row(db, "first-1").await;
+    let world = AssignmentWorld::new(db, FakeStore::present("team-first", Some(vec![])));
+    update_existing_assignment("team-first", "public-first", &first, &world.teams(None))
         .await
         .expect("the first public name is added");
-    assert_eq!(store.appended(), vec![vec![String::from("public-first")]]);
-}
-
-pub(crate) async fn unchanged_name_no_op(db: &Database) {
+    assert_eq!(
+        world.store.appended(),
+        vec![vec![String::from("public-first")]]
+    );
+    assert_eq!(
+        stored_row(db, "first-1").await.model_info.get("team_id"),
+        Some(&text("team-first"))
+    );
+    // an update that repeats the stored public name keeps the row and adds no grant
     seed(
         db,
         "unchanged-1",
@@ -515,24 +541,31 @@ pub(crate) async fn unchanged_name_no_op(db: &Database) {
         Some("public-unchanged"),
     )
     .await;
-    let db_model = stored_row(db, "unchanged-1").await;
-    let store = FakeStore::present(
-        "team-unchanged",
-        Some(vec![String::from("public-unchanged")]),
+    let unchanged = stored_row(db, "unchanged-1").await;
+    let unchanged_world = AssignmentWorld::new(
+        db,
+        FakeStore::present(
+            "team-unchanged",
+            Some(vec![String::from("public-unchanged")]),
+        ),
     );
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    update_existing_team_model_assignment(
+    update_existing_assignment(
         "team-unchanged",
         "public-unchanged",
-        &db_model,
-        &assignment,
+        &unchanged,
+        &unchanged_world.teams(None),
     )
     .await
     .expect("the unchanged name is a no-op");
-    assert!(store.appended().is_empty());
+    assert!(unchanged_world.store.appended().is_empty());
+    assert_eq!(
+        stored_row(db, "unchanged-1")
+            .await
+            .model_info
+            .get("team_public_model_name"),
+        Some(&text("public-unchanged")),
+        "the stored public name is untouched"
+    );
 }
 
 // Deployment.__init__ mirrors each price in litellm_params onto model_info, and a null price stays unmirrored.
@@ -608,11 +641,16 @@ pub(crate) async fn cipher_failure_no_write(db: &Database) {
     let error = add_model_to_db(&deployment("cipher-fail", "gpt-4o", None), &writer)
         .await
         .expect_err("the secret cannot be sealed");
-    assert!(matches!(error, ModelTeamAssignmentError::Secrets(_)));
+    assert!(matches!(
+        error,
+        ModelTeamAssignmentError::Secrets(ModelSecretsError::Encryption { key, .. })
+            if key == "api_key"
+    ));
     assert_eq!(db.count("cipher-fail").await, 0);
 }
 
-pub(crate) async fn write_failure_no_grant(db: &Database) {
+pub(crate) async fn failed_writes_keep_the_row(db: &Database) {
+    // a duplicate row write fails and writes no grant
     db.insert(
         "dup-1",
         "existing-name",
@@ -620,95 +658,64 @@ pub(crate) async fn write_failure_no_grant(db: &Database) {
         &object(vec![("id", text("dup-1"))]),
     )
     .await;
-    let table = db.table();
-    let store = FakeStore::present("team-write", Some(vec![]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let cipher = super::support::cipher();
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &cipher,
-        new_master_key: None,
-        actor: None,
-    };
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    add_team_model_to_db(
+    let world = AssignmentWorld::new(db, FakeStore::present("team-write", Some(vec![])));
+    let error = add_team_model_to_db(
         &deployment("dup-1", "public-dup", Some("team-write")),
-        &writer,
-        &assignment,
+        &world.writer(),
+        &world.teams(None),
     )
     .await
     .expect_err("the duplicate row cannot be created");
-    assert!(store.appended().is_empty());
+    assert!(matches!(error, ModelTeamAssignmentError::Table(_)));
+    assert_eq!(stored_row(db, "dup-1").await.model_name, "existing-name");
+    assert!(world.store.appended().is_empty());
     assert_eq!(db.count("dup-1").await, 1);
-}
-
-pub(crate) async fn grant_failure_keeps_row(db: &Database) {
-    let table = db.table();
-    let store = FakeStore::absent("team-grant");
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let cipher = super::support::cipher();
-    let writer = ModelWriter {
-        table: &table,
-        slot: None,
-        cipher: &cipher,
-        new_master_key: None,
-        actor: None,
-    };
-    let assignment = teams(&store, &cache, &team_access, &caller);
-    let error = add_team_model_to_db(
+    // a failed grant append leaves the row it already wrote
+    let missing = AssignmentWorld::new(db, FakeStore::absent("team-grant"));
+    let grant_error = add_team_model_to_db(
         &deployment("grant-1", "public-grant", Some("team-grant")),
-        &writer,
-        &assignment,
+        &missing.writer(),
+        &missing.teams(None),
     )
     .await
     .expect_err("the grant cannot be written");
-    assert!(matches!(error, ModelTeamAssignmentError::TeamModels(_)));
+    assert!(matches!(
+        grant_error,
+        ModelTeamAssignmentError::TeamModels(_)
+    ));
+    assert!(missing.store.appended().is_empty());
+    assert_eq!(
+        stored_row(db, "grant-1")
+            .await
+            .model_info
+            .get("team_public_model_name"),
+        Some(&text("public-grant"))
+    );
     assert_eq!(db.count("grant-1").await, 1);
 }
 
 pub(crate) async fn add_before_delete_failure(db: &Database) {
     seed(db, "order-1", "team-order", Some("public-order")).await;
     let db_model = stored_row(db, "order-1").await;
-    let table = db.table();
-    let store =
-        FakeStore::failing_second_write("team-order", Some(vec![String::from("public-order")]));
-    let cache = FakeCache::default();
-    let team_access = access();
-    let caller = proxy_admin();
-    let rows = FakeTeamRows::with_team("team-order");
-    let write_access = ModelWriteAccess {
-        teams: &rows,
-        team_access: &team_access,
-    };
-    let context = TeamUpdateContext {
-        writer: &table,
-        model_write: &write_access,
-    };
-    let sources = MergeSources::new();
+    let world = UpdateWorld::new(
+        db,
+        FakeStore::failing_second_write("team-order", Some(vec![String::from("public-order")])),
+        "team-order",
+    );
     let patch = UpdateDeployment {
         model_name: Some(String::from("claimed")),
+        litellm_params: None,
         model_info: Some(object(vec![("team_id", text("team-order"))])),
-        ..UpdateDeployment::default()
+        blocked: None,
     };
     let deployments = FakeDeployments::of(vec![]);
-    let assignment = TeamAssignment {
-        store: Some(&store),
-        deployments: Some(&deployments),
-        access: Some(&team_access),
-        cache: &cache,
-        caller: &caller,
-    };
-    update_team_model_in_db(&db_model, &patch, &sources.sources(), &assignment, &context)
+    world
+        .update(&db_model, &patch, Some(&deployments))
         .await
         .expect_err("the delete fails after the add");
     assert_eq!(db.count("order-1").await, 1);
     assert_eq!(
-        store.models(),
+        world.store.models(),
         Some(vec![String::from("public-order"), String::from("claimed")])
     );
 }
@@ -735,7 +742,7 @@ pub(crate) async fn missing_db_warn_skip_rename() {
         cache: &cache,
         caller: &caller,
     };
-    update_existing_team_model_assignment("team-missing", "renamed", &db_model, &assignment)
+    update_existing_assignment("team-missing", "renamed", &db_model, &assignment)
         .await
         .expect("the missing handle warns and skips");
     assert!(store.appended().is_empty());

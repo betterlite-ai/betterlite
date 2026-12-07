@@ -62,7 +62,7 @@ where
 }
 
 // _setup_new_team_model_assignment: register a newly team-assigned model's public name on the team.
-pub async fn setup_new_team_model_assignment<S>(
+pub async fn setup_team_model_assignment<S>(
     team_id: &str,
     public_model_name: &str,
     teams: &TeamAssignment<'_, S>,

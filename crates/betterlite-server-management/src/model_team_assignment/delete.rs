@@ -16,7 +16,7 @@ pub async fn delete_team_models(
     }
     let ids: BTreeSet<String> = deleted.iter().cloned().collect();
     let _held = effects.lock.lock().await;
-    effects.catalog.remove_auto_router_catalog_entries(&ids);
+    effects.catalog.remove_catalog_entries(&ids);
     if let Some(router) = &mut effects.router {
         for model_id in &deleted {
             router.delete_deployment(model_id);

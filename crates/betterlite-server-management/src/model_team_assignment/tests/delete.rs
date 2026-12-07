@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::super::delete::{CONFIG_OBJECT_TYPE, delete_team_models};
@@ -21,7 +22,8 @@ fn expected(values: &[&str]) -> BTreeSet<String> {
 async fn deletions_publish_then_evict() {
     let deletion = FakeDeletion {
         ids: ids(&["model-1", "model-2"]),
-        ..FakeDeletion::default()
+        fail: false,
+        team_ids: Mutex::new(Vec::new()),
     };
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
@@ -82,7 +84,8 @@ async fn an_empty_delete_does_not_publish() {
 async fn a_publish_failure_stops_local_removal() {
     let deletion = FakeDeletion {
         ids: ids(&["model-1"]),
-        ..FakeDeletion::default()
+        fail: false,
+        team_ids: Mutex::new(Vec::new()),
     };
     let publisher = FakePublisher::failing();
     let lock = ModelReconcileLock::default();
@@ -108,8 +111,9 @@ async fn a_publish_failure_stops_local_removal() {
 #[tokio::test]
 async fn a_delete_failure_stops_everything() {
     let deletion = FakeDeletion {
+        ids: Vec::new(),
         fail: true,
-        ..FakeDeletion::default()
+        team_ids: Mutex::new(Vec::new()),
     };
     let publisher = FakePublisher::default();
     let lock = ModelReconcileLock::default();
@@ -136,7 +140,8 @@ async fn the_reconcile_lock_precedes_removal() {
     let guard = held.lock().await;
     let deletion = FakeDeletion {
         ids: ids(&["model-1"]),
-        ..FakeDeletion::default()
+        fail: false,
+        team_ids: Mutex::new(Vec::new()),
     };
     let publisher = FakePublisher::default();
     let mut catalog = FakeCatalog::default();
