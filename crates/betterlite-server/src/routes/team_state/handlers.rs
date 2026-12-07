@@ -90,13 +90,7 @@ pub(crate) async fn available_teams(
     State(routes): State<TeamStateRoutes>,
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<LiteLLMTeamTable>>, TeamStateError> {
-    let user_id = match caller
-        .as_ref()
-        .and_then(|extension| extension.0.principal.source_key.0.as_ref())
-    {
-        Some(key) => Caller::from_auth(key)?.user_id,
-        None => None,
-    };
+    let user_id = caller_identity(caller.as_ref())?.user_id;
     let configured = match &routes.available_teams {
         AvailableTeams::Absent => TeamsSetting::Absent,
         AvailableTeams::Configured(teams) => TeamsSetting::Configured(teams),
