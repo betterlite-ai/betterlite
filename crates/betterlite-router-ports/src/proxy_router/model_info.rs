@@ -68,28 +68,43 @@ impl ModelMetadataSource for RouterModelMetadata<'_> {
     async fn get_model_info(
         &self,
         model: &str,
-        _keys: &mut ModelCostKeys,
+        keys: &mut ModelCostKeys,
     ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.router.model_info(model, None))
+        Ok(router_model_info(self.router, model, None, keys).await)
     }
 }
 
-impl ProxyRouter {
-    // litellm.get_model_info: the full record, or none where LiteLLM raises because the model is not mapped
+// The router's model info read; a trait because multiple_inherent_impl leaves ProxyRouter its one inherent impl block in router.rs.
+pub trait RouterModelInfoLookup {
     #[must_use]
-    pub fn model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject> {
-        let resolution = self.lookup.resolution();
+    fn model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject>;
+}
+
+impl RouterModelInfoLookup for ProxyRouter {
+    // litellm.get_model_info: the full record, or none where LiteLLM raises because the model is not mapped
+    fn model_info(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<JsonObject> {
         let mut keys = ModelCostKeys::default();
-        let request = MetadataRequest {
-            model,
-            custom_llm_provider,
-            api_base: None,
-            api_key: None,
-        };
-        full_model_info(&self.cost_map, &resolution, &self.hf, &request, &mut keys)
+        router_model_info(self, model, custom_llm_provider, &mut keys)
             .now_or_never()
             .flatten()
     }
+}
+
+// The one full read under both calls: the request over the router's resolver, cost map and HTTP client.
+async fn router_model_info(
+    router: &ProxyRouter,
+    model: &str,
+    custom_llm_provider: Option<&str>,
+    keys: &mut ModelCostKeys,
+) -> Option<JsonObject> {
+    let resolution = router.lookup.resolution();
+    let request = MetadataRequest {
+        model,
+        custom_llm_provider,
+        api_base: None,
+        api_key: None,
+    };
+    full_model_info(&router.cost_map, &resolution, &router.hf, &request, keys).await
 }
 
 // B2225's get_model_info: the parameters, the helper metadata and the provider overlay as one record.
@@ -128,6 +143,7 @@ async fn full_model_info(
     get_model_info(request, &sources, keys, &caches)
         .await
         .ok()
+        .as_ref()
         .map(record_fields)
 }
 
@@ -146,7 +162,7 @@ fn model_metadata_environment<'environment>(
 }
 
 // the record a caller reads, after the cache handle hands it over
-fn record_fields(handle: ModelInfoHandle) -> JsonObject {
+fn record_fields(handle: &ModelInfoHandle) -> JsonObject {
     handle
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

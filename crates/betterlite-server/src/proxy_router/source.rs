@@ -16,7 +16,9 @@ use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
-use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
+use betterlite_router_ports::proxy_router::model_info::{
+    RouterModelInfoLookup as _, RouterModelMetadata,
+};
 use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
 use futures_util::FutureExt as _;
 

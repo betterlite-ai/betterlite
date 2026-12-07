@@ -3,6 +3,7 @@ use betterlite_config::types::RouterSettings;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;

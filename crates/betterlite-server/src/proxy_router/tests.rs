@@ -12,6 +12,7 @@ use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use serde_json::Number;
 use uuid::Uuid;

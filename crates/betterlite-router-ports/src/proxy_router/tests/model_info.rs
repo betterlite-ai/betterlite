@@ -8,7 +8,7 @@ use betterlite_router::deployment_model_info::metadata::ModelMetadataSource as _
 use futures_util::FutureExt as _;
 
 use super::{load_config, router_from_config};
-use crate::proxy_router::model_info::RouterModelMetadata;
+use crate::proxy_router::model_info::{RouterModelInfoLookup as _, RouterModelMetadata};
 
 // A config entry whose backend model the cost map does not know, registered under its own deployment id.
 const REGISTERED_CONFIG: &str = "
