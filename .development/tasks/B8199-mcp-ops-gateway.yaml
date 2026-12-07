@@ -15,6 +15,7 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/ops_execution/virtual_dispatch.rs"
     - crates/betterlite-server/src/mcp/ops_gateway.rs
     - crates/betterlite-server/src/mcp/ops_gateway/**
     - crates/betterlite-server/Cargo.toml
