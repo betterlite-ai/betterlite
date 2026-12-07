@@ -1,0 +1,22 @@
+kind: helper
+name: team-member-resets-counter-publication
+call:
+  b809:
+    endpoint: spend
+    caller: {user_id: admin, user_role: proxy_admin}
+    team_id: t1
+    user_id: u1
+    team: {}
+    membership: {spend: 4.0}
+    body: {reset_to: 1.5}
+calls:
+  - b809:
+      endpoint: budget
+      caller: {user_id: admin, user_role: proxy_admin}
+      team_id: t1
+      user_id: u1
+      team: {member_budget_id: b1}
+      membership: {spend: 4.0, budget_id: b1}
+      budgets: [b1]
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,30 @@
+task: B8292
+deviations:
+  - what: The route is registered at start. LiteLLM imports the module on the first request under /langfuse.
+    why: The lazy load is a startup optimisation of Python and shows no difference to a client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L261-L265
+  - what: The base URL is parsed with the url crate. LiteLLM uses httpx.URL, and a parse-error answer carries the url crate's text.
+    why: Both normalise http and https hosts the same way; a host that httpx accepts and url refuses becomes a 400 here, and the url crate supplies the text after the Invalid Langfuse host prefix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L54-L79
+  - what: "The forwarded path keeps a surviving percent as %25, writes a caret as %5E, and writes a decoded question mark or hash as %3F or %23. httpx leaves the percent and the caret bare and raises InvalidURL for a path that holds a question mark or hash."
+    why: "url's set_path quotes its path set but leaves a bare percent alone, so the route writes the escape itself. The percent and caret forms decode to the same path at Langfuse, and the question-mark and hash forms are forwarded where LiteLLM's unhandled InvalidURL answers 500."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L131-L132
+  - what: The Basic value is decoded with the standard alphabet in strict mode. Python's b64decode discards characters outside the alphabet before its padding check.
+    why: A value with a stray character is a 500 here and may decode in LiteLLM. The route's contract is a Langfuse SDK Basic header, which is always valid standard base64 with padding.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L172
+  - what: A raw path whose percent escapes are not valid UTF-8 is answered 400 by axum's path extractor before the route runs. LiteLLM's unquote replaces the invalid bytes with U+FFFD and forwards the path.
+    why: The route receives its endpoint from a typed path extractor; validate_path still applies the U+FFFD replacement for escapes that reach it after the first decode.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L45-L51
+  - what: A method outside the route's five is answered 405 with an empty body, where FastAPI writes a JSON body whose detail is Method Not Allowed.
+    why: axum's method router answers the 405 itself and strips the body. The status code matches, no Langfuse SDK sends another method, and the empty body names nothing a caller can use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L149-L153
+  - what: The /langfuse wildcard needs at least one character after the slash, so /langfuse and /langfuse/ answer 404. Starlette's path convertor matches /langfuse/ with an empty endpoint and redirects /langfuse to it, relaying to the Langfuse base root.
+    why: The axum wildcard captures a non-empty tail, and no Langfuse SDK calls either empty form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L149-L153
+kept_bugs:
+  - what: A Basic header with bad base64, bad UTF-8 or no colon is answered 500 with the gateway's generic internal error body, not a 4xx.
+    why: LiteLLM leaves the decode exception unhandled and Starlette answers 500; the route keeps that status for parity even though a 400 would name the bad header.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L167-L174
+  - what: A missing LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY is sent upstream as the text None inside the Basic header instead of failing fast.
+    why: LiteLLM formats the None return of get_secret into the f-string; a Langfuse setup that has its keys set never sees it, and the task requires the same text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vertex_ai_endpoints/langfuse_endpoints.py#L104-L121

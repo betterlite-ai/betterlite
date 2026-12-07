@@ -1,0 +1,21 @@
+kind: http_scenario
+name: key-delete-archive-before-delete-failure
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: a-failed-delete-keeps-the-archived-row
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {keys: [sk-failing-key]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message text, and the source diagnostic dump is a recorded deviation

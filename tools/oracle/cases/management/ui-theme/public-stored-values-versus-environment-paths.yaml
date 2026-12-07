@@ -1,0 +1,50 @@
+kind: helper
+name: ui-theme-public-stored-values-versus-environment-paths
+call:
+  b1662:
+    operation: get
+    config:
+      litellm_settings:
+        ui_theme_config:
+          logo_url: /srv/brand/logo.png
+          logo_url_dark: ""
+          favicon_url: https://cdn.example/favicon.ico
+    environment:
+      UI_LOGO_PATH: https://env.example/logo.png
+      UI_LOGO_PATH_DARK: https://env.example/dark.png
+      LITELLM_FAVICON_URL: /etc/passwd
+    store_model_in_db: false
+    role: proxy_admin
+calls:
+  - b1662:
+      operation: get
+      config: {}
+      environment:
+        UI_LOGO_PATH: /etc/passwd
+        UI_LOGO_PATH_DARK: https://env.example/dark.png
+        LITELLM_FAVICON_URL: file:///etc/passwd
+      store_model_in_db: false
+      role: proxy_admin
+  - b1662:
+      operation: get
+      config:
+        litellm_settings: null
+      environment: {}
+      store_model_in_db: false
+      role: proxy_admin
+  - b1662:
+      operation: get
+      config:
+        litellm_settings:
+          ui_theme_config:
+            logo_url: "  "
+            logo_url_dark: https://cdn.example/dark.png
+            favicon_url: https://cdn.example/favicon.ico
+      environment:
+        UI_LOGO_PATH: https://env.example/logo.png
+        UI_LOGO_PATH_DARK: https://env.example/dark.png
+        LITELLM_FAVICON_URL: https://env.example/favicon.ico
+      store_model_in_db: false
+      role: proxy_admin
+env: {}
+compare: {ignore: []}
