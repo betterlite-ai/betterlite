@@ -71,6 +71,7 @@ scope:
     - "crates/betterlite-openai/src/chat/execution.rs"
     - "crates/betterlite-server/src/server/chat_setup/regional_defaults/tests.rs"
     - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/tests.rs"
     - "crates/betterlite-provider/src/vertex_embedding_binding/calls/tests.rs"
     - "crates/betterlite-core/src/api/summary_execution/tests/executor.rs"
     - "crates/betterlite-core/src/api/messages_compaction/tests/support.rs"
