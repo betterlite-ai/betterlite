@@ -1,0 +1,15 @@
+task: B1215
+deviations:
+  - what: A successful create answers created_at and updated_at as null; LiteLLM answers the Prisma row its insert returned, including the database-default timestamps.
+    why: betterlite's plain model insert returns the values it wrote and does not read the row back, so only a later read can supply the database defaults. The HTTP success oracle case ignores exactly /created_at and /updated_at.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1523-L1525
+  - what: A body that leaves out the top-level model_name or litellm_params answers FastAPI's 422 validation issue; LiteLLM's Deployment.__init__ raises TypeError while validating the body, which its stack answers as a 500.
+    why: a 500 where a 4xx belongs; the missing required argument is a client error. The shared request decoder refuses it as one FastAPI-shaped issue, proven by model_create::tests::a_missing_model_name_is_one_validation_issue.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L654-L676
+  - what: A successful create writes no LiteLLM_ProxyModelTable audit record and reads no litellm-changed-by header; LiteLLM schedules create_object_audit_log with the created row, dispatches the configured audit callbacks, and passes the caller's user id as litellm_changed_by.
+    why: B065's audit delivery is built, but the running server constructs no AuditEventSink and mounts no route that submits an object audit yet, so the record cannot be scheduled from inside this task's scope; the row write, the response body and the degraded-serving verdict are unaffected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2514-L2529
+  - what: The 500 raised after a durable write when the reload leaves the model not live renders the missing and collateral model ids comma-joined (m1) where LiteLLM prints Python's list form (['m1']); status, type, param and code match.
+    why: B841's raise_if_reload_degraded_serving builds that message and B1215 calls it; the wording and its id rendering belong to B841, and the reload-failure helper case ignores only this message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L3212
+kept_bugs: []

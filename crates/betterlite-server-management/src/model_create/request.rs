@@ -13,6 +13,7 @@ use serde::de::Error as _;
 use crate::model_write_fields::fields::ModelPatch;
 
 // add_new_model's Deployment body: the shared decoder turns serde's issues into FastAPI's 422 shape.
+// Deployment.__init__ defaults model_info to an empty ModelInfo, so the body may leave it out.
 #[derive(Deserialize)]
 struct ModelRequestPayload {
     model_name: String,
