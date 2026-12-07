@@ -332,15 +332,6 @@ class ClientFactory:
         return self.transport
 
 
-class ProbeRouter(ComplexityRouter):
-    async def jev_outcome(
-        self,
-        prompt: str,
-        request_kwargs: dict[str, object] | None,
-    ) -> ClassificationOutcome:
-        return await self._jev_classifier_outcome(prompt, None, request_kwargs, None)
-
-
 class JevClassifier(Operation):
     model: str = "jev-latest"
     instructions: str | None = None
@@ -377,7 +368,7 @@ class JevClassifier(Operation):
             patch.object(TypeSafePassthroughLoggingHandler, "typesafe_passthrough_handler", recorder.handle),
             patch.object(GLOBAL_LOGGING_WORKER, "ensure_initialized_and_enqueue", recorder.enqueue),
         ):
-            router: Final = ProbeRouter(
+            router: Final = ComplexityRouter(
                 model_name="probe",
                 litellm_router_instance=litellm_router,
                 complexity_router_config=self.probe_config(),
@@ -392,14 +383,14 @@ class JevClassifier(Operation):
             return self.env_api_base
         return None
 
-    async def drive(self, router: ProbeRouter, transport: ScriptedTransport) -> list[Outcome]:
+    async def drive(self, router: ComplexityRouter, transport: ScriptedTransport) -> list[Outcome]:
         outcomes: list[Outcome] = []
         for step in self.steps or [Step()]:
             if step.advance_ms:
                 advance(step.advance_ms)
             target: Final = len(transport.calls) + 1
             task: Final[asyncio.Task[ClassificationOutcome]] = asyncio.create_task(
-                router.jev_outcome(self.prompt, self.call_kwargs())
+                router.aclassify(self.prompt, None, self.call_kwargs(), None)
             )
             if step.cancel:
                 await settle(transport, target)
