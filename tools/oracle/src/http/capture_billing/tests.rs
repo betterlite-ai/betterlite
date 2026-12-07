@@ -237,7 +237,7 @@ fn boot(mode: &str, suffix: &str) -> Booted {
     .expect("the fixture database provisions");
     let directory = group_dir(suffix);
     let config_path = directory.join("config.yaml");
-    let url = serde_json::to_string(configured.expose_secret())
+    let url = serde_json::to_string(database.options.url.expose_secret())
         .expect("the database URL serializes as a YAML string");
     let config =
         format!("general_settings:\n  database_url: {url}\n  disable_prisma_schema_update: true\n");
