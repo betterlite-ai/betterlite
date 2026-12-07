@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::key_repository::decode::decode_token_record;
-use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_db::user_repository::projection::user_record_to_model;
 use serde::{Deserialize, Serialize};
+
+use super::decode::{caller_auth, key_from_json, team_from_json, user_from_json};
+use crate::team_delete::error::TeamDeleteError;
 
 // the stage a scenario makes fail; Read and AuditRead are the two reads the route answers differently
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -116,31 +118,21 @@ pub struct World {
 
 impl World {
     pub fn from_spec(spec: &Spec) -> Result<Self, String> {
-        let mut teams = BTreeMap::new();
-        for row in &spec.teams {
-            let team = team_from_json(row)?;
-            teams.insert(team.fields.base.team_id.clone(), team);
-        }
-        let mut audit_teams = BTreeMap::new();
-        for row in &spec.audit_teams {
-            let team = team_from_json(row)?;
-            audit_teams.insert(team.fields.base.team_id.clone(), team);
-        }
-        let mut keys = Vec::with_capacity(spec.keys.len());
-        for row in &spec.keys {
-            keys.push(key_from_json(row)?);
-        }
-        let mut users = Vec::with_capacity(spec.users.len());
-        for row in &spec.users {
-            users.push(user_from_json(row)?);
-        }
+        let teams = teams_by_id(&spec.teams)?;
+        let audit_teams = teams_by_id(&spec.audit_teams)?;
+        let keys = spec
+            .keys
+            .iter()
+            .map(key_from_json)
+            .collect::<Result<Vec<_>, String>>()?;
+        let users = spec
+            .users
+            .iter()
+            .map(user_from_json)
+            .collect::<Result<Vec<_>, String>>()?;
         let mut memberships = Vec::with_capacity(spec.memberships.len());
         for row in &spec.memberships {
-            let membership: MembershipSpec = serde_json::from_str(
-                &serde_json::to_string(row).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-            memberships.push((membership.user_id, membership.team_id));
+            memberships.push(membership_of(row)?);
         }
         Ok(Self {
             teams,
@@ -187,6 +179,75 @@ impl World {
             self.deleted.insert(team_id.clone());
         }
     }
+
+    pub fn record_joined(&mut self, name: &str, values: &[String]) {
+        self.events.push(format!("{name}:{}", values.join(",")));
+    }
+
+    #[must_use]
+    pub fn should_fail(&self, stage: Stage) -> bool {
+        self.fail_at == Some(stage)
+    }
+
+    pub fn fail_database(&self, stage: Stage) -> Result<(), TeamDeleteError> {
+        if self.should_fail(stage) {
+            return Err(TeamDeleteError::Database(DbError::NoDbConnected));
+        }
+        Ok(())
+    }
+
+    pub fn fail_query(&self, stage: Stage) -> Result<(), TeamQueryError> {
+        if self.should_fail(stage) {
+            return Err(TeamQueryError::Database {
+                source: DbError::NoDbConnected,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn drop_keys(&mut self, team_ids: &[String]) {
+        self.keys
+            .retain(|key| key.team_id.as_ref().is_none_or(|id| !team_ids.contains(id)));
+    }
+
+    #[must_use]
+    pub fn keys_for(&self, team_ids: &[String]) -> Vec<LiteLLMVerificationToken> {
+        self.keys
+            .iter()
+            .filter(|key| key.team_id.as_ref().is_some_and(|id| team_ids.contains(id)))
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn users_by_email(&self, emails: &[String]) -> Vec<LiteLLMUserTable> {
+        let wanted: BTreeSet<String> = emails.iter().map(|email| email.to_lowercase()).collect();
+        self.users
+            .iter()
+            .filter(|user| {
+                user.user_email
+                    .as_ref()
+                    .is_some_and(|email| wanted.contains(&email.to_lowercase()))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+fn teams_by_id(rows: &[JsonData]) -> Result<BTreeMap<String, LiteLLMTeamTable>, String> {
+    let mut teams = BTreeMap::new();
+    for row in rows {
+        let team = team_from_json(row)?;
+        teams.insert(team.fields.base.team_id.clone(), team);
+    }
+    Ok(teams)
+}
+
+fn membership_of(row: &JsonData) -> Result<(String, String), String> {
+    let encoded = serde_json::to_string(row).map_err(|error| error.to_string())?;
+    let membership: MembershipSpec =
+        serde_json::from_str(&encoded).map_err(|error| error.to_string())?;
+    Ok((membership.user_id, membership.team_id))
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -194,95 +255,4 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         Ok(guard) => guard,
         Err(poison) => poison.into_inner(),
     }
-}
-
-pub fn team_from_json(value: &JsonData) -> Result<LiteLLMTeamTable, String> {
-    let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
-    let record = TeamRecord::parse(text.as_bytes()).map_err(|error| error.to_string())?;
-    let team = decode_team_record(record.as_ref()).map_err(|error| error.to_string())?;
-    team.ok_or_else(|| String::from("a team row is required"))
-}
-
-pub fn key_from_json(value: &JsonData) -> Result<LiteLLMVerificationToken, String> {
-    let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
-    decode_token_record(text.as_bytes()).map_err(|error| error.to_string())
-}
-
-pub fn user_from_json(value: &JsonData) -> Result<LiteLLMUserTable, String> {
-    let user = user_record_to_model(Some(value)).map_err(|error| error.to_string())?;
-    user.ok_or_else(|| String::from("a user row is required"))
-}
-
-pub fn caller_auth(spec: &CallerSpec) -> Result<UserAPIKeyAuth, String> {
-    let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
-    insert(&mut fields, "user_id", spec.user_id.as_ref());
-    insert(&mut fields, "user_role", spec.user_role.as_ref());
-    insert(&mut fields, "api_key", spec.api_key.as_ref());
-    insert(&mut fields, "team_id", spec.team_id.as_ref());
-    if let Some(metadata) = &spec.metadata {
-        fields.insert(String::from("metadata"), metadata.clone());
-    }
-    if let Some(metadata) = &spec.team_metadata {
-        fields.insert(String::from("team_metadata"), metadata.clone());
-    }
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(|error| error.to_string())
-}
-
-fn insert(fields: &mut BTreeMap<String, JsonData>, name: &str, value: Option<&String>) {
-    if let Some(value) = value {
-        fields.insert(String::from(name), JsonData::String(value.clone()));
-    }
-}
-
-// the five text-encoded archive fields and the four instants compare structurally on both sides
-pub fn normalize_archive(value: &mut JsonValue) {
-    normalize_value(value, true);
-}
-
-pub fn normalize_value(value: &mut JsonValue, field: bool) {
-    match value {
-        JsonValue::Object(fields) => {
-            for (name, field) in fields {
-                if is_instant(name) && !field.is_null() {
-                    *field = JsonValue::String(String::from("<timestamp>"));
-                    continue;
-                }
-                let encoded = is_json_encoded(name) && matches!(field, JsonValue::String(_));
-                normalize_value(field, encoded);
-            }
-        }
-        JsonValue::Array(entries) => {
-            for entry in entries {
-                normalize_value(entry, false);
-            }
-        }
-        JsonValue::String(text) if field => {
-            let parsed = serde_json::from_str::<JsonValue>(text);
-            if let Ok(mut parsed) = parsed {
-                normalize_value(&mut parsed, false);
-                *value = parsed;
-            }
-        }
-        JsonValue::String(_) => {}
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
-    }
-}
-
-fn is_instant(name: &str) -> bool {
-    matches!(
-        name,
-        "created_at" | "updated_at" | "deleted_at" | "budget_reset_at"
-    )
-}
-
-fn is_json_encoded(name: &str) -> bool {
-    matches!(
-        name,
-        "members_with_roles"
-            | "metadata"
-            | "model_spend"
-            | "model_max_budget"
-            | "router_settings"
-            | "before_value"
-    )
 }

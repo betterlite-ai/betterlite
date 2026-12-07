@@ -9,10 +9,15 @@ use betterlite_server_base::team_access::access::TeamAccess;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use super::actors::{
-    FakeAudit, FakeCache, FakeJwt, FakeModels, FakeOrgRoles, FakeTables, JournalGauge,
-};
-use super::world::{Spec, World, lock, normalize_archive};
+use super::actors::FakeTables;
+use super::audit::FakeAudit;
+use super::cache::FakeCache;
+use super::gauge::JournalGauge;
+use super::jwt::FakeJwt;
+use super::models::FakeModels;
+use super::normalize::normalize_archive;
+use super::org_roles::FakeOrgRoles;
+use super::world::{Spec, World, lock};
 use crate::key_archive::clock::ArchiveClock;
 use crate::team_delete::error::{FailureStatus, TeamDeleteError};
 use crate::team_delete::ports::TeamDeleteTables;
@@ -75,6 +80,84 @@ pub async fn run_with_tables(
     run_with_world(spec, world, tables).await
 }
 
+struct Fakes {
+    metrics: Arc<Mutex<Vec<String>>>,
+    gauge: GaugeField<JournalGauge>,
+    settings: PrometheusLabelSettings,
+    models: FakeModels,
+    audit: FakeAudit,
+    cache: FakeCache,
+    jwt: FakeJwt,
+    access: TeamAccess,
+    clock: FixedClock,
+}
+
+fn journal_gauge(metrics: &Arc<Mutex<Vec<String>>>) -> GaugeField<JournalGauge> {
+    GaugeField {
+        metric_name: TEAM_MEMBERS_METRIC,
+        supported_labels: SUPPORTED_LABELS
+            .iter()
+            .map(|label| (*label).to_owned())
+            .collect(),
+        collector: JournalGauge {
+            journal: Arc::clone(metrics),
+            labels: Vec::new(),
+        },
+    }
+}
+
+fn build_fakes(spec: &Spec, world: &Arc<Mutex<World>>) -> Fakes {
+    let metrics: Arc<Mutex<Vec<String>>> = Arc::default();
+    let gauge = journal_gauge(&metrics);
+    let models = FakeModels {
+        state: Arc::clone(world),
+    };
+    let audit = FakeAudit {
+        state: Arc::clone(world),
+    };
+    let cache = FakeCache {
+        state: Arc::clone(world),
+    };
+    let jwt = FakeJwt {
+        state: Arc::clone(world),
+    };
+    Fakes {
+        metrics,
+        gauge,
+        settings: PrometheusLabelSettings::with_defaults(),
+        models,
+        audit,
+        cache,
+        jwt,
+        access: TeamAccess {
+            org_roles: Arc::new(FakeOrgRoles {
+                org_admin: spec.caller.org_admin,
+            }),
+        },
+        clock: FixedClock,
+    }
+}
+
+fn service_for<'deps>(
+    fakes: &'deps Fakes,
+    tables: &'deps dyn TeamDeleteTables,
+) -> TeamDelete<'deps, JournalGauge> {
+    TeamDelete {
+        tables,
+        models: &fakes.models,
+        access: &fakes.access,
+        jwt: &fakes.jwt,
+        audit: &fakes.audit,
+        cache: &fakes.cache,
+        gauge: Some(&fakes.gauge),
+        labels: LabelSource::Values {
+            settings: &fakes.settings,
+            end_user_settings: EndUserCostTrackingSettings::default(),
+        },
+        clock: &fakes.clock,
+    }
+}
+
 async fn run_with_world(
     spec: &Spec,
     world: Arc<Mutex<World>>,
@@ -84,51 +167,8 @@ async fn run_with_world(
         let state = lock(&world);
         (state.auth.clone(), state.litellm_changed_by.clone())
     };
-    let metrics: Arc<Mutex<Vec<String>>> = Arc::default();
-    let gauge = GaugeField {
-        metric_name: TEAM_MEMBERS_METRIC,
-        supported_labels: SUPPORTED_LABELS
-            .iter()
-            .map(|label| (*label).to_owned())
-            .collect(),
-        collector: JournalGauge {
-            journal: Arc::clone(&metrics),
-            labels: Vec::new(),
-        },
-    };
-    let settings = PrometheusLabelSettings::with_defaults();
-    let models = FakeModels {
-        state: Arc::clone(&world),
-    };
-    let audit = FakeAudit {
-        state: Arc::clone(&world),
-    };
-    let cache = FakeCache {
-        state: Arc::clone(&world),
-    };
-    let jwt = FakeJwt {
-        state: Arc::clone(&world),
-    };
-    let access = TeamAccess {
-        org_roles: Arc::new(FakeOrgRoles {
-            org_admin: spec.caller.org_admin,
-        }),
-    };
-    let clock = FixedClock;
-    let service = TeamDelete {
-        tables,
-        models: &models,
-        access: &access,
-        jwt: &jwt,
-        audit: &audit,
-        cache: &cache,
-        gauge: Some(&gauge),
-        labels: LabelSource::Values {
-            settings: &settings,
-            end_user_settings: EndUserCostTrackingSettings::default(),
-        },
-        clock: &clock,
-    };
+    let fakes = build_fakes(spec, &world);
+    let service = service_for(&fakes, tables);
     let outcome = service
         .delete_teams(&spec.team_ids, &auth, header.as_deref())
         .await;
@@ -142,7 +182,7 @@ async fn run_with_world(
         ),
         Err(_) => (500_u16, String::from("Internal Server Error"), Vec::new()),
     };
-    render(&world, status, error, deleted_teams, &metrics)
+    render(&world, status, error, deleted_teams, &fakes.metrics)
 }
 
 fn render(
@@ -157,13 +197,7 @@ fn render(
     for record in &mut archives {
         normalize_archive(record);
     }
-    let mut audits = Vec::with_capacity(state.audits.len());
-    for record in &state.audits {
-        let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
-        normalize_archive(&mut value);
-        audits.push(value);
-    }
-    audits.sort_by_key(|value| value["object_id"].as_str().unwrap_or_default().to_owned());
+    let audits = audit_records(&state)?;
     let users = state
         .users
         .iter()
@@ -197,7 +231,24 @@ fn render(
     })
 }
 
-fn status_code(status: FailureStatus) -> u16 {
+fn audit_records(state: &World) -> Result<Vec<JsonValue>, String> {
+    let mut audits = Vec::with_capacity(state.audits.len());
+    for record in &state.audits {
+        let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        normalize_archive(&mut value);
+        audits.push(value);
+    }
+    audits.sort_by_key(|value| {
+        value
+            .get("object_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    });
+    Ok(audits)
+}
+
+const fn status_code(status: FailureStatus) -> u16 {
     match status {
         FailureStatus::Internal => 500,
         FailureStatus::BadRequest => 400,
