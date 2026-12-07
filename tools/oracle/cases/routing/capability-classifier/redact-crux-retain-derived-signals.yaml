@@ -1,0 +1,48 @@
+kind: probe
+name: redact-crux-retain-derived-signals
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      capability_classifier:
+        function: decision
+        request_kwargs:
+          standard_callback_dynamic_params:
+            turn_off_message_logging: true
+        decision:
+          router_model_name: probe
+          router_type: complexity
+          routed_model: probe-simple
+          cause: capability_classifier
+          tier: SIMPLE
+          signals:
+            - capability-boundary:supported
+            - capability-rule:SUP-1
+          matched_keyword: ticket
+          escalation_keyword: escalate
+          classifier_crux: quote the ticket text
+          classifier_primary_rule: SUP-1
+          classifier_capability_boundary: supported
+          classifier_p_solve: 0.8
+          classifier_threshold: 0.5
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      capability_classifier:
+        function: decision
+        decision:
+          router_model_name: probe
+          router_type: complexity
+          routed_model: probe-simple
+          cause: capability_classifier
+          tier: SIMPLE
+          signals:
+            - capability-boundary:supported
+            - capability-rule:SUP-1
+          matched_keyword: ticket
+          escalation_keyword: escalate
+          classifier_crux: quote the ticket text
+          classifier_primary_rule: SUP-1
+          classifier_capability_boundary: supported
+          classifier_p_solve: 0.8
+          classifier_threshold: 0.5

@@ -28,6 +28,7 @@ from .types import (
     CallerSeed,
 )
 
+
 # the proxy tables the member reset reaches, as the Prisma client would hand them over
 class TeamTable:
     def __init__(self, row: LiteLLM_TeamTable) -> None:
