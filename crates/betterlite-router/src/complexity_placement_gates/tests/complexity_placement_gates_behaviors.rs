@@ -40,6 +40,7 @@ enum Case {
     HealthStaysInDecidedTier,
     HealthSkipsUnfitPeer,
     HealthDoesNotReprobeRoutedModel,
+    HealthUnfitPoolWidensWindow,
 }
 
 #[rstest]
@@ -70,6 +71,7 @@ enum Case {
 #[case::health_stays_in_decided_tier(Case::HealthStaysInDecidedTier)]
 #[case::health_skips_unfit_peer(Case::HealthSkipsUnfitPeer)]
 #[case::health_does_not_reprobe_routed_model(Case::HealthDoesNotReprobeRoutedModel)]
+#[case::health_unfit_pool_widens_window(Case::HealthUnfitPoolWidensWindow)]
 fn complexity_placement_gates_behaviors(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -105,6 +107,7 @@ async fn run(case: Case) {
         Case::HealthStaysInDecidedTier => health_stays_in_decided_tier().await,
         Case::HealthSkipsUnfitPeer => health_skips_unfit_peer().await,
         Case::HealthDoesNotReprobeRoutedModel => health_does_not_reprobe_routed_model().await,
+        Case::HealthUnfitPoolWidensWindow => health_unfit_pool_widens_window().await,
     }
 }
 
@@ -899,6 +902,34 @@ async fn health_skips_unfit_peer() {
     let calls = answers.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].group, "down");
+}
+
+async fn health_unfit_pool_widens_window() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["down", "narrow"])
+        .tier("MEDIUM", &["mid"])
+        .deployment("down", None)
+        .deployment("narrow", None)
+        .deployment("mid", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("mid")]);
+    let answers = Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .fit(fit(
+            &[("narrow", Some(105), false), ("mid", Some(200), false)],
+            100,
+        ));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "mid");
+    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("health_failover")
+    );
+    assert_eq!(decision_signals(&response), vec!["health_displaced:down"]);
 }
 
 async fn health_does_not_reprobe_routed_model() {
