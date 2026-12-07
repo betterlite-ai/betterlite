@@ -63,7 +63,10 @@ impl CapabilityService {
             return self.attempted(self.attempt(request).await);
         };
         let Some(permit) = circuit.acquire_permit() else {
-            return Ok(self.failure_outcome(Some(CIRCUIT_OPEN_SIGNAL)));
+            return Ok(Classification::fallback(
+                self.settings.capable_tier.clone(),
+                Some(CIRCUIT_OPEN_SIGNAL),
+            ));
         };
         let mut guard = PermitGuard::new(circuit, permit);
         match self.attempt(request).await {
@@ -77,7 +80,10 @@ impl CapabilityService {
             }
             Attempt::Failed { is_timeout } => {
                 guard.record_failure(is_timeout);
-                Ok(self.failure_outcome(None))
+                Ok(Classification::fallback(
+                    self.settings.capable_tier.clone(),
+                    None,
+                ))
             }
         }
     }
@@ -86,7 +92,10 @@ impl CapabilityService {
         match attempt {
             Attempt::Forecast { route, cost } => Ok(self.classified(route, cost)),
             Attempt::Cancelled => Err(CapabilityError::Cancelled),
-            Attempt::Failed { .. } => Ok(self.failure_outcome(None)),
+            Attempt::Failed { .. } => Ok(Classification::fallback(
+                self.settings.capable_tier.clone(),
+                None,
+            )),
         }
     }
 
@@ -97,10 +106,6 @@ impl CapabilityService {
             self.settings.capable_tier.clone()
         };
         Classification::capability(tier, route.forecast, cost)
-    }
-
-    fn failure_outcome(&self, signal: Option<&str>) -> Classification {
-        Classification::fallback(self.settings.capable_tier.clone(), signal)
     }
 
     // _classify_with_capability_llm plus its bounded await: a route, a cancellation, or a failure

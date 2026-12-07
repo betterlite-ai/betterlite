@@ -26,11 +26,9 @@ pub(super) fn outcome_of(classification: &Classification) -> Json {
     fields.insert("cause".to_owned(), cause_json(classification.cause));
     fields.insert(
         "cost".to_owned(),
-        optional_text(
-            classification
-                .classifier_cost
-                .map(|cost| format!("{cost:.6}")),
-        ),
+        classification
+            .classifier_cost
+            .map_or(Json::Null, |cost| Json::Text(format!("{cost:.6}"))),
     );
     fields.insert(
         "forecast".to_owned(),
@@ -70,7 +68,7 @@ pub(super) fn call_out(call: &CapabilityCall) -> Json {
     fields.insert("metadata".to_owned(), Json::Object(call.metadata.clone()));
     fields.insert(
         "session_id".to_owned(),
-        optional_text(string_field(&call.session, "litellm_session_id")),
+        string_field(&call.session, "litellm_session_id").map_or(Json::Null, Json::Text),
     );
     fields.insert(
         "logging_off".to_owned(),
@@ -78,10 +76,6 @@ pub(super) fn call_out(call: &CapabilityCall) -> Json {
     );
     fields.insert("request".to_owned(), call.proxy_server_request.clone());
     Json::Object(fields)
-}
-
-fn optional_text(value: Option<String>) -> Json {
-    value.map_or(Json::Null, Json::Text)
 }
 
 fn cause_json(cause: RoutingDecisionCause) -> Json {
