@@ -209,6 +209,19 @@ for my $m (@mods) {
 }
 sub is_test { my $f = shift; return $testflag{$f} || $f =~ m{(^|/)tests?(/|\.rs$)} ? 1 : 0 }
 @rs = grep { /\.rs$/ } @files;
+# a [[test]], [[bench]] or [[example]] whose root sits in a moved module goes to the new crate's manifest, and its files are test code
+my $target_re = qr/^\[\[(?:test|bench|example)\]\]\n(?:[^\[\n][^\n]*\n)*/m;
+my $mods_re = join "|", map { quotemeta } @mods;
+my @moved_targets = grep { /^path = "src\/(?:$mods_re)[\/.]/m } slurp("$S/Cargo.toml") =~ /($target_re)/g;
+my %target_files;
+walk("$S/" . (/^path = "([^"]+)"/m)[0], 1, \%target_files) for @moved_targets;
+for my $f (sort keys %target_files) {
+    $testflag{$f} = 1;
+    my $c = strip(slurp($f));
+    while ($c =~ /\bbetterlite_server::(\w+)/g) {
+        die "$f, a file of a moved [[test]], names betterlite_server::$1, which stays\n" unless $moved{$1};
+    }
+}
 
 # ---- re-exports ----
 # a path through a module's top-level `pub(crate) use` names the use's target once that target sits in another module or crate (a target inside the same module may be private there)
@@ -349,6 +362,40 @@ for my $m (@mods) {
     git("mv", "$S/src/$m", "$C/src/$m") if -d "$S/src/$m";
 }
 my @moved_files = map { s{^\Q$S\E/}{$C/}r } @files;
+for my $f (map { s{^\Q$S\E/}{$C/}r } keys %target_files) {
+    my $t = slurp($f);
+    spit($f, $t) if $t =~ s/\bbetterlite_server::(?=(?:$mods_re)\b)/${LIB}::/g;
+}
+
+# files outside src that only moved modules include (data and asset JSON) move along; both crates sit in crates/, so the relative paths stay valid
+sub canon {
+    my @out;
+    for my $seg (split m{/}, shift) {
+        next if $seg eq '.' || $seg eq '';
+        if ($seg eq '..' && @out && $out[-1] ne '..') { pop @out } else { push @out, $seg }
+    }
+    return join "/", @out;
+}
+my %kept_include;
+for my $f (grep { /\.rs$/ && -f $_ } tracked("$S/src", "$S/tests", "$S/benches", "$S/examples")) {
+    my $t = slurp($f);
+    $kept_include{ canon(dirname($f) . "/$1") } = 1 while $t =~ /include_(?:str|bytes)!\(\s*"([^"]+)"/g;
+}
+my $included_moved = 0;
+for my $f (grep { /\.rs$/ } @moved_files) {
+    my $old_dir = dirname($f =~ s{^\Q$C\E/}{$S/}r);
+    my $t = slurp($f);
+    while ($t =~ /include_(?:str|bytes)!\(\s*"([^"]+)"/g) {
+        my $src = canon("$old_dir/$1");
+        next if $src !~ m{^\Q$S\E/} || $src =~ m{^\Q$S\E/fuzz/} || !-f $src;
+        die "$f includes $src, which stays in betterlite-server's src\n" if $src =~ m{^\Q$S\E/src/};
+        die "$src is included by $f and by kept code; move it by hand\n" if $kept_include{$src};
+        my $dst = $src =~ s{^\Q$S\E/}{$C/}r;
+        make_path(dirname($dst));
+        git("mv", $src, $dst);
+        $included_moved++;
+    }
+}
 
 # the references the moved files keep: other crates that took modules earlier
 my $refs = 0;
@@ -378,6 +425,7 @@ my $toml = "[package]\nname = \"$PKG\"\n" . join("", map { "$_\n" } @pkg_lines) 
 $toml .= "[features]\ntesting = []\n\n" if $has_testing;
 $toml .= "[dependencies]\n" . join("", map { "$dep{$_}\n" } sort { lc $a cmp lc $b } keys %dep) . "\n" if %dep;
 $toml .= "[dev-dependencies]\n" . join("", map { "$dev{$_}\n" } sort { lc $a cmp lc $b } keys %dev) . "\n" if %dev;
+$toml .= join "", map { "$_\n" } ($old =~ /($target_re)/g), @moved_targets;
 $toml .= "[lints]\nworkspace = true\n";
 spit("$C/Cargo.toml", $toml);
 my @attrs = slurp("$S/src/lib.rs") =~ /^(#!\[.*)$/mg;
@@ -407,6 +455,7 @@ elsif ($alias_line) { $lib =~ s/^((?:#\[.*\n)*(?:pub )?mod )/$alias_line$1/m or 
 spit("$S/src/lib.rs", $lib);
 # a rewrite of the dependency tables
 my $st = slurp("$S/Cargo.toml");
+$st =~ s/\Q$_\E\n?// for @moved_targets;
 $st = add_dep($st, "dependencies", "$PKG = { path = \"../$PKG\" }");
 if ($has_testing) {
     $st =~ s/^testing = \[(.*?)\]$/my @i = ($1 =~ m{"([^"]+)"}g, "$PKG\/testing"); my %u = map { $_ => 1 } @i; "testing = [" . join(", ", map { "\"$_\"" } sort keys %u) . "]"/me;
@@ -802,6 +851,7 @@ print "moved to $C: @mods\n";
 print "files moved: " . scalar(@moved_files) . " (" . scalar(@rs) . " rust), lines moved: $lines_moved\n";
 print "references rewritten: " . ($refs + $outside) . " ($refs inside the moved files, $outside outside)\n";
 print "files that now name a re-export's target: $resolved_files\n";
+print "included data files moved: $included_moved\n";
 print "items made pub: " . scalar(grep { !/^UNRESOLVED/ } @made_pub) . "\n";
 print "  $_\n" for @made_pub;
 print "fuzz targets moved: " . (@fuzz ? "@fuzz" : "none") . "\n";
