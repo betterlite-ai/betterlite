@@ -146,6 +146,7 @@ dod:
     proof: [vertex-http-cases, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^vertex_completion_dispatch::/) | test(/^vertex_dispatch::/) | test(/^vertex_partner_dispatch::/) | test(/vertex_dispatch_settings::/) | test(/^sections::vertex_embedding_dispatch::/) | test(/^server::chat_setup::/) | test(/^api::batch_list_route::/) | test(/^routes::(chat|completions)::streaming::/) | test(/^chat::deployment::/) | test(/^legacy_vertex::/)'
   commands:
     - id: vertex-core-dispatch
       run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^vertex_completion_dispatch::/)'
