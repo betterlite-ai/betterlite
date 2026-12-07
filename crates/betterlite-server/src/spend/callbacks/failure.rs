@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_interactions::polling::status::{
+    is_pollable_interaction, missing_usage_is_expected,
+};
 use betterlite_logging::langfuse_projections::steering::truthiness;
 use betterlite_logging::spend_error::log_spend_error;
 use betterlite_logging::spend_metadata::merged_spend_metadata;
@@ -7,7 +10,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::facts::Facts;
-use super::interaction;
 use super::json::{json_text, object_of, text_of};
 use super::reservation::release_reservation;
 use super::response::CallbackResponse;
@@ -17,9 +19,10 @@ use crate::spend::failure::fields::metadata_keys;
 // The missing-cost branch and the outer catch: release first, then decide whether to report.
 pub async fn missing_cost(context: &Context<'_, '_>, facts: &Facts<'_>) -> Result<(), TrackError> {
     if let CallbackResponse::Interaction(response) = &context.call.response
-        && interaction::is_unbilled(response)
+        && response.usage.is_none()
+        && missing_usage_is_expected(response)
     {
-        if interaction::is_deferred(response, &context.tracker.settings.polling) {
+        if context.tracker.settings.polling.enabled && is_pollable_interaction(response) {
             return Ok(());
         }
         release_reservation(context.tracker.reservations.as_ref(), context.reservation).await?;

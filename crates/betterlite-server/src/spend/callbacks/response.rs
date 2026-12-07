@@ -59,7 +59,9 @@ pub fn classify(call_type: &str, response: Option<&Json>) -> CallbackResponse {
         });
     }
     if interaction::INTERACTION_CALL_TYPES.contains(&call_type)
-        && let Some(parsed) = response.and_then(interaction::parse_response)
+        && let Some(value) = response
+        && let Ok(text) = serde_json::to_string(value)
+        && let Ok(parsed) = serde_json::from_str::<InteractionsApiResponse>(&text)
     {
         return CallbackResponse::Interaction(Box::new(parsed));
     }

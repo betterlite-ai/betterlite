@@ -7,6 +7,7 @@ use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::collector_producer::{Fallback, FallbackError, SpendEventProducer};
 use betterlite_logging::spend_event::build::{BuildInput, build_spend_event};
 use betterlite_logging::spend_event::decode::decode_spend_event;
+use betterlite_logging::spend_event::error::SpendEventBuildError;
 use betterlite_logging::spend_event::input::{
     CachePresence, ResponseBody, ResponseObject, TypedAuths,
 };
@@ -20,6 +21,14 @@ use super::response::CallbackResponse;
 use super::tracker::{CostTracker, track_success};
 
 pub const CALLBACK_NAME: &str = "_ProxyDBLogger";
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SerializeError {
+    #[error("the response object cannot be serialized")]
+    Response,
+    #[error(transparent)]
+    Build(#[from] SpendEventBuildError),
+}
 
 // _ProxyDBLogger: offload an eligible success event, and run the same pipeline in process for the rest
 pub struct ProxyDbLogger {
@@ -89,7 +98,7 @@ impl ProxyDbLogger {
 pub(super) fn serialize_event(
     tracker: &CostTracker,
     call: &SuccessCall,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SerializeError> {
     let response = match &call.response {
         CallbackResponse::Absent => ResponseObject::Absent,
         CallbackResponse::Mapping(fields) => ResponseObject::Mapping(ResponseBody {
@@ -97,7 +106,7 @@ pub(super) fn serialize_event(
             tool_call_names: Vec::new(),
         }),
         CallbackResponse::Batch(_) | CallbackResponse::Interaction(_) | CallbackResponse::Other => {
-            return Err("the response object cannot be serialized".to_owned());
+            return Err(SerializeError::Response);
         }
     };
     let typed = TypedAuths::default();
@@ -114,7 +123,7 @@ pub(super) fn serialize_event(
             CachePresence::Off
         },
     };
-    build_spend_event(&input).map_err(|error| error.to_string())
+    build_spend_event(&input).map_err(SerializeError::from)
 }
 
 // the fallback closure owns the tracker, so a dropped requester still finishes the in-process callback

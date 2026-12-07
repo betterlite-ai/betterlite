@@ -233,15 +233,11 @@ fn event_time(
         serde_json::to_string(value).map_err(|source| CallbackEventError::Encode { source })?;
     let text: String =
         serde_json::from_str(&encoded).map_err(|source| CallbackEventError::Encode { source })?;
-    timestamp_text(&text, field)
-}
-
-fn timestamp_text(text: &str, field: &'static str) -> Result<SpendTimestamp, CallbackEventError> {
-    if let Ok(aware) = DateTime::parse_from_rfc3339(text) {
+    if let Ok(aware) = DateTime::parse_from_rfc3339(&text) {
         return Ok(SpendTimestamp::Aware(aware));
     }
-    NaiveDateTime::parse_from_str(text, NAIVE_FORMAT)
-        .or_else(|_parse| NaiveDateTime::parse_from_str(text, SPACED_FORMAT))
+    NaiveDateTime::parse_from_str(&text, NAIVE_FORMAT)
+        .or_else(|_parse| NaiveDateTime::parse_from_str(&text, SPACED_FORMAT))
         .map(SpendTimestamp::Naive)
         .map_err(|_parse| CallbackEventError::Time { field })
 }

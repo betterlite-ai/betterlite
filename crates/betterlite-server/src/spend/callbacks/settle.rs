@@ -39,7 +39,12 @@ pub(super) async fn settle(
 ) -> Result<bool, TrackError> {
     let tags = tag_slice(settlement.tags);
     let tag_data = tags.map(data_values).transpose()?;
-    let group_data = group_data(settlement.groups);
+    let group_data: Vec<JsonData> = settlement
+        .groups
+        .iter()
+        .cloned()
+        .map(JsonData::String)
+        .collect();
     let read_keys = cache_read_keys(
         settlement.user_id,
         settlement.end_user_id,
@@ -63,10 +68,6 @@ pub(super) async fn settle(
         counters: &adapter,
     };
     Ok(settle_spend_write(&input, &write, &ports).await?)
-}
-
-fn group_data(groups: &[String]) -> Vec<JsonData> {
-    groups.iter().cloned().map(JsonData::String).collect()
 }
 
 fn input<'spend>(

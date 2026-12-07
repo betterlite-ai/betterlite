@@ -24,8 +24,8 @@ pub fn handle_from_metadata(metadata: &JsonObject) -> Option<ReservationHandle> 
     let input_cost = decimal(fields.get("input_cost")).unwrap_or(Decimal::ZERO);
     let handle = ReservationHandle::new(reserved_cost, entries, input_cost);
     let mut state = lock(&handle.0);
-    state.finalized = boolean(fields.get("finalized"));
-    state.callback_bound = boolean(fields.get("callback_bound"));
+    state.finalized = matches!(fields.get("finalized"), Some(Json::Bool(true)));
+    state.callback_bound = matches!(fields.get("callback_bound"), Some(Json::Bool(true)));
     drop(state);
     Some(handle)
 }
@@ -90,8 +90,4 @@ fn decimal(value: Option<&Json>) -> Option<Decimal> {
         Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
-}
-
-fn boolean(value: Option<&Json>) -> bool {
-    matches!(value, Some(Json::Bool(true)))
 }

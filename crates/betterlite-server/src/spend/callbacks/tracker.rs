@@ -7,7 +7,9 @@ use betterlite_config::collector::TracebackPolicy;
 use betterlite_core::cost::batch_status::batch_cost_is_final;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::end_user::{
-    CostTrackingService, EndUserIdError, get_end_user_id_for_cost_tracking,
+    CostTrackingService,
+    EndUserIdError,
+    get_end_user_id_for_cost_tracking as end_user_for_cost_tracking, // ast-grep-ignore: no-long-names
 };
 use betterlite_logging::langfuse_projections::steering::truthiness;
 use betterlite_logging::spend_metadata::{SpendMetadataError, merged_spend_metadata};
@@ -95,7 +97,7 @@ async fn attempt(tracker: &CostTracker, call: &SuccessCall) -> Result<(), TrackE
     let litellm_params = object_of(kwargs.get("litellm_params"))
         .cloned()
         .unwrap_or_default();
-    let end_user_id = get_end_user_id_for_cost_tracking(
+    let end_user_id = end_user_for_cost_tracking(
         &litellm_params,
         CostTrackingService::LitellmLogging,
         &tracker.settings.end_user,

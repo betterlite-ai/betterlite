@@ -3,7 +3,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use rust_decimal::Decimal;
-use serde_json::Number;
 
 use super::tracker::TrackError;
 
@@ -11,16 +10,14 @@ use super::tracker::TrackError;
 pub(super) fn cost_of(value: Option<&Json>) -> Result<Option<Decimal>, TrackError> {
     match value {
         None | Some(Json::Null) => Ok(None),
-        Some(Json::Number(number)) => number_cost(number).map(Some),
+        Some(Json::Number(number)) => parse_decimal_lexeme(&number.to_string())
+            .map_err(|source| TrackError::Cost { source })
+            .map(Some),
         Some(Json::Bool(flag)) => Ok(Some(if *flag { Decimal::ONE } else { Decimal::ZERO })),
         Some(Json::Text(_) | Json::List(_) | Json::Object(_)) => Err(TrackError::FieldType {
             field: "response_cost",
         }),
     }
-}
-
-fn number_cost(number: &Number) -> Result<Decimal, TrackError> {
-    parse_decimal_lexeme(&number.to_string()).map_err(|source| TrackError::Cost { source })
 }
 
 // a metadata amount that is not a number reads as absent, as the Python int/float checks do

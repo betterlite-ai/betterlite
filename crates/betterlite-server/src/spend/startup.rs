@@ -8,6 +8,7 @@ use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_config::spend_storage::callbacks::load_spend_callback_settings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
+use betterlite_interactions::poll_settings::PollSettingsError;
 use betterlite_logging::collector_producer::SpendEventProducer;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
@@ -64,6 +65,12 @@ pub struct SpendSettings<'a> {
     pub tracebacks: watch::Receiver<TracebackPolicy>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CallbackSettingsError {
+    #[error("background interaction polling: {0}")]
+    Polling(#[from] PollSettingsError),
+}
+
 // The producer B8662 stores in Shared and B8613 drains on shutdown.
 pub struct SpendProducerHandle {
     producer: Arc<Mutex<SpendEventProducer>>,
@@ -73,6 +80,7 @@ impl SpendProducerHandle {
     pub async fn drain(&self) {
         let mut producer = self.producer.lock().await;
         producer.close().await;
+        tracing::info!("spend collector: producer flushed on shutdown");
     }
 }
 
@@ -121,9 +129,8 @@ pub async fn start(inputs: SpendStartup<'_>) -> Option<SpendProducerHandle> {
 fn callback_settings(
     picker: &SpendSettings<'_>,
     cache_configured: bool,
-) -> Result<CallbackSettings, String> {
-    let polling = load_spend_callback_settings(picker.environment)
-        .map_err(|error| format!("background interaction polling: {error}"))?;
+) -> Result<CallbackSettings, CallbackSettingsError> {
+    let polling = load_spend_callback_settings(picker.environment)?;
     Ok(CallbackSettings {
         spend_updates: picker.spend_updates,
         store_bodies: picker.store_bodies,

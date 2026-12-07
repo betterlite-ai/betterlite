@@ -7,7 +7,6 @@ use betterlite_db::spend_writer::request::{PayloadFuture, SpendPayloadSource, Sp
 use betterlite_logging::payload::deps::PayloadClock;
 use betterlite_models::decisions::Json;
 use chrono::Utc;
-use serde::Serialize;
 use tokio::sync::watch;
 
 use super::ports::{CallbackSpend, CallbackSpendWrite};
@@ -105,14 +104,7 @@ impl SpendPayloadSource for SuccessPayloads<'_> {
                 tracebacks: self.tracebacks,
             };
             let payload = get_logging_payload(&request, &self.settings, &Utc)?;
-            encode(&payload)
+            serde_json::to_vec(&payload).map_err(|source| CallbackWriteError::Encode { source })
         })
     }
-}
-
-fn encode<T>(payload: &T) -> Result<Vec<u8>, CallbackWriteError>
-where
-    T: Serialize,
-{
-    serde_json::to_vec(payload).map_err(|source| CallbackWriteError::Encode { source })
 }
