@@ -1,0 +1,33 @@
+kind: probe
+name: parser-byte-bound
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply:
+          kind: padded
+          content: '{"crux":"routed verdict","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient misses a step","p_solve":0.4},"capable":{"likely_failure":"capable misses a step","p_solve":0.5}}}'
+          pad: " "
+          pad_len: 1048293
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply:
+          kind: padded
+          content: '{"crux":"routed verdict","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient misses a step","p_solve":0.4},"capable":{"likely_failure":"capable misses a step","p_solve":0.5}}}'
+          pad: " "
+          pad_len: 2097152
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/two_solver_classifier/decision
+      reference: {kind: routed, tier: SIMPLE, use_efficient: true, efficient: "0.400000", capable: "0.500000", max_quality_gap: "0.100000", calibration_version: null, signals: ["llm-v2:prompt=llm-v2-1", "llm-v2:reasoning=multistep", "llm-v2:scope=coupled", "llm-v2:specification=ambiguous", "llm-v2:verification=partial", "llm-v2:raw-efficient=0.400000", "llm-v2:raw-capable=0.500000", "llm-v2:efficient=0.400000", "llm-v2:capable=0.500000", "llm-v2:max-quality-gap=0.100000", "llm-v2:calibration=none"], cause: llm_v2_classifier}
+      rust: {kind: fallback, tier: REASONING, signals: [llm-v2:fallback-capable], cause: llm_v2_fallback}
+      why: betterlite refuses a solver reply past 1048576 bytes before decoding it, a bound LiteLLM's str parser has no equivalent for
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/llm_v2.py#L21-L231
