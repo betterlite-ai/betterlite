@@ -86,7 +86,7 @@ def payload_values(
     trusted: Mapping[str, JsonValue],
 ) -> dict[str, CallValue]:
     body: dict[str, CallValue] = {
-        name: JSON.validate_python(value) for name, value in named.items() if value is not None
+        name: value for name, value in named.items() if value is not None
     }
     headers = merged_headers(named.get("extra_headers"), kwargs.get("headers"))
     if headers is not None:
