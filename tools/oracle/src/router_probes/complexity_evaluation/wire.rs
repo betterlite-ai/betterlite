@@ -1,6 +1,6 @@
 use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::fuse_presets::FusePresetCatalog;
-use betterlite_server::public_endpoints::router_presets::catalog::{
+use betterlite_server_ops::public_endpoints::router_presets::catalog::{
     AutoRouterPresetRecord, PresetCatalog,
 };
 use serde::{Deserialize, Serialize};
