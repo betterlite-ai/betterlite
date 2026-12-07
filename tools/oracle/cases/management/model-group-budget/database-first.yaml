@@ -1,0 +1,31 @@
+kind: helper
+name: model-access-group-budget-database-first
+call:
+  b825:
+    calls:
+      - method: get
+        access_group: production-models
+        body: null
+        authenticated: true
+        database: null
+        caller: {user_id: user-1}
+      - method: put
+        access_group: production-models
+        body: '{}'
+        authenticated: true
+        database: null
+        caller: {user_id: user-1}
+      - method: put
+        access_group: production-models
+        body: '{"budget_duration": "abc"}'
+        authenticated: true
+        database: null
+        caller: {user_id: user-1}
+      - method: delete
+        access_group: production-models
+        body: null
+        authenticated: true
+        database: null
+        caller: {user_id: user-1}
+env: {}
+compare: {ignore: []}
