@@ -13,6 +13,7 @@ use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
@@ -337,6 +338,16 @@ fn call(cost_value: Json, call_type: &str, response: CallbackResponse) -> Succes
     }
 }
 
+fn interaction(status: &str, id: Option<&str>) -> CallbackResponse {
+    let id = match id {
+        Some(value) => format!("\"{value}\""),
+        None => "null".to_owned(),
+    };
+    let text = format!("{{\"id\":{id},\"status\":\"{status}\"}}");
+    let parsed: InteractionsApiResponse = serde_json::from_str(&text).unwrap();
+    CallbackResponse::Interaction(Box::new(parsed))
+}
+
 fn moment() -> SpendTimestamp {
     SpendTimestamp::Naive(
         NaiveDateTime::parse_from_str("2026-01-02T03:04:05", "%Y-%m-%dT%H:%M:%S").unwrap(),
@@ -494,4 +505,69 @@ async fn undecodable_event_is_discarded_without_a_write() {
     assert!(harness.recorder.names().is_empty());
     harness.tasks.close();
     harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn a_pollable_unbilled_interaction_keeps_the_reservation() {
+    let harness = harness(true);
+    track_success(
+        &harness.tracker,
+        call(
+            Json::Null,
+            "acreate_interaction",
+            interaction("queued", Some("int-1")),
+        ),
+    )
+    .await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert!(harness.recorder.names().is_empty());
+}
+
+#[tokio::test]
+async fn an_unpollable_unbilled_interaction_releases_without_an_alert() {
+    let harness = harness(true);
+    track_success(
+        &harness.tracker,
+        call(
+            Json::Null,
+            "acreate_interaction",
+            interaction("failed", Some("int-1")),
+        ),
+    )
+    .await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+}
+
+#[tokio::test]
+async fn requires_action_without_usage_releases_and_reports_the_failure() {
+    let harness = harness(true);
+    track_success(
+        &harness.tracker,
+        call(
+            Json::Null,
+            "acreate_interaction",
+            interaction("requires_action", Some("int-1")),
+        ),
+    )
+    .await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release", "failed_alert"]);
+}
+
+#[test]
+fn only_absent_and_mapping_responses_can_leave_the_process() {
+    assert!(CallbackResponse::Absent.is_offloadable());
+    assert!(CallbackResponse::Mapping(JsonObject::new()).is_offloadable());
+    assert!(!CallbackResponse::Other.is_offloadable());
+    assert!(!interaction("in_progress", Some("int-1")).is_offloadable());
+    let batch = CallbackResponse::Batch(super::response::BatchFields {
+        status: Some("in_progress".to_owned()),
+        output_file_id: None,
+        request_counts: None,
+    });
+    assert!(!batch.is_offloadable());
 }
