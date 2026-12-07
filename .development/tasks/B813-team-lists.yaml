@@ -62,6 +62,8 @@ description: >-
   B1100 registers routes/team_lists.rs as a stub, so fill only crates/betterlite-server/src/routes/team_lists.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
     - crates/betterlite-server-management/src/team_lists.rs
     - crates/betterlite-server-management/src/team_lists/**
     - crates/betterlite-server/Cargo.toml
@@ -101,21 +103,18 @@ checks:
         - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/team-lists/v2-defaults-and-bounds.yaml
-  - tools/oracle/cases/management/team-lists/scope-before-status.yaml
-  - tools/oracle/cases/management/team-lists/no-results-short-circuit.yaml
   - tools/oracle/cases/management/team-lists/sort-column-order-matrix.yaml
   - tools/oracle/cases/management/team-lists/live-counts-and-group-unions.yaml
   - tools/oracle/cases/management/team-lists/deleted-page-projection.yaml
   - tools/oracle/cases/management/team-lists/page-beyond-total.yaml
-  - tools/oracle/cases/management/team-lists/legacy-explicit-self-scope.yaml
   - tools/oracle/cases/management/team-lists/legacy-memberships-and-keys.yaml
   - tools/oracle/cases/management/team-lists/legacy-alias-and-org-filter.yaml
   - tools/oracle/cases/management/team-lists/ui-defaults-and-and-search.yaml
   - tools/oracle/cases/management/team-lists/ui-empty-filter-and-page.yaml
-  - tools/oracle/cases/management/team-lists/ui-middleware-policy.yaml
   - tools/oracle/cases/management/team-lists/database-status-differences.yaml
 deviations: []
 out_of_scope:
+  - "The four cases that send a seeded virtual key (scope-before-status, no-results-short-circuit, legacy-explicit-self-scope, ui-middleware-policy under tools/oracle/cases/management/team-lists/) stay on the branch but leave oracle_cases: the server installs no database key authentication until B10265, so betterlite answers No connected db. B10265 lists them."
   - 'litellm/proxy/management_endpoints/team_endpoints.py: B801 owns _as_object (L238-L239), _as_list
     (L242-L245), _UserIdRow.user_id (L250-L250), _user_id_rows_db (L253-L254), _ModelDumpRow.model_dump
     (L258-L258), _TeamIdRow.team_id (L263-L263), _ObjectPermissionRow.object_permission_id (L271-L271),
