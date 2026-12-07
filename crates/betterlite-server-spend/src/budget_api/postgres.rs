@@ -54,18 +54,27 @@ impl PostgresBudgetStore {
     }
 
     async fn write(&self, write: BudgetWrite) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        let table = self.repository().table().map_err(access_error)?;
+        let table = self
+            .repository()
+            .table()
+            .map_err(|error| access_error(&error))?;
         let row = match write {
-            BudgetWrite::Create(values) => {
-                Some(table.create(RowWrite(values)).await.map_err(create_error)?)
-            }
+            BudgetWrite::Create(values) => Some(
+                table
+                    .create(RowWrite(values))
+                    .await
+                    .map_err(|error| create_error(&error))?,
+            ),
             BudgetWrite::Update { budget_id, values } => table
                 .update(RowWrite(values), budget_id)
                 .await
-                .map_err(table_error)?,
-            BudgetWrite::Delete(budget_id) => table.delete(budget_id).await.map_err(table_error)?,
+                .map_err(|error| table_error(&error))?,
+            BudgetWrite::Delete(budget_id) => table
+                .delete(budget_id)
+                .await
+                .map_err(|error| table_error(&error))?,
         };
-        row.map(decode_value).transpose()
+        row.as_ref().map(decode_value).transpose()
     }
 
     async fn rows(
@@ -73,7 +82,11 @@ impl PostgresBudgetStore {
         sql: &str,
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<BudgetRow>, BudgetStoreError> {
-        let client = self.store.session().await.map_err(access_error)?;
+        let client = self
+            .store
+            .session()
+            .await
+            .map_err(|error| access_error(&error))?;
         let rows =
             client
                 .query(sql, parameters)
@@ -92,20 +105,20 @@ impl PostgresBudgetStore {
     }
 }
 
-fn access_error(error: DbError<Infallible>) -> BudgetStoreError {
+fn access_error(error: &DbError<Infallible>) -> BudgetStoreError {
     BudgetStoreError::Database {
         message: error.to_string(),
     }
 }
 
-fn table_error(error: TableError) -> BudgetStoreError {
+fn table_error(error: &TableError) -> BudgetStoreError {
     BudgetStoreError::Database {
         message: error.to_string(),
     }
 }
 
-fn create_error(error: TableError) -> BudgetStoreError {
-    if let TableError::Database(database) = &error
+fn create_error(error: &TableError) -> BudgetStoreError {
+    if let TableError::Database(database) = error
         && is_unique_violation(database)
     {
         return BudgetStoreError::Duplicate;
@@ -119,8 +132,8 @@ fn decode_row(text: &str) -> Result<BudgetRow, BudgetStoreError> {
     })
 }
 
-fn decode_value(value: JsonData) -> Result<BudgetRow, BudgetStoreError> {
-    let text = serde_json::to_string(&value).map_err(|error| BudgetStoreError::Decode {
+fn decode_value(value: &JsonData) -> Result<BudgetRow, BudgetStoreError> {
+    let text = serde_json::to_string(value).map_err(|error| BudgetStoreError::Decode {
         message: error.to_string(),
     })?;
     decode_row(&text)

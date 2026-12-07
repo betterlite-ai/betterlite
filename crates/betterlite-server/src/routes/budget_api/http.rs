@@ -58,9 +58,9 @@ enum WriteRequest {
     Delete(BudgetDeleteRequest),
 }
 
-fn validation_error<E>(error: E) -> Response
+fn validation_error<E>(error: &E) -> Response
 where
-    E: Display,
+    E: Display + ?Sized,
 {
     let body = ValidationBody {
         detail: error.to_string(),
@@ -81,16 +81,16 @@ fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Response>
     match path {
         NEW_BUDGET_PATH => BudgetNewRequest::from_value(value)
             .map(WriteRequest::Create)
-            .map_err(validation_error),
+            .map_err(|error| validation_error(&error)),
         UPDATE_BUDGET_PATH => BudgetNewRequest::from_value(value)
             .map(WriteRequest::Update)
-            .map_err(validation_error),
+            .map_err(|error| validation_error(&error)),
         INFO_BUDGET_PATH => BudgetRequest::from_value(value)
             .map(WriteRequest::Info)
-            .map_err(validation_error),
+            .map_err(|error| validation_error(&error)),
         _ => BudgetDeleteRequest::from_value(value)
             .map(WriteRequest::Delete)
-            .map_err(validation_error),
+            .map_err(|error| validation_error(&error)),
     }
 }
 
@@ -155,7 +155,7 @@ async fn write_budget(
 ) -> Response {
     let value: JsonValue = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(error) => return validation_error(error),
+        Err(error) => return validation_error(&error),
     };
     let request = match decode_write(path, &value) {
         Ok(request) => request,

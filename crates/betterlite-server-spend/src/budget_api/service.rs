@@ -56,20 +56,15 @@ fn guard_request(
 }
 
 impl BudgetContext<'_> {
-    fn require_store(&self, status: StatusCode) -> Result<&dyn BudgetStore, BudgetApiError> {
-        match self.store {
-            Some(store) => Ok(store),
-            None => Err(BudgetApiError::DbNotConnected { status }),
-        }
-    }
-
     pub async fn write(
         &self,
         mode: ValuesMode,
         request: BudgetNewRequest,
         clock: &BudgetResetClock<'_>,
     ) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
         let target = match mode {
             ValuesMode::Create => None,
             ValuesMode::Update => {
@@ -115,7 +110,9 @@ impl BudgetContext<'_> {
     }
 
     pub async fn settings(&self, budget_id: &str) -> Result<Vec<ConfigList>, BudgetApiError> {
-        let store = self.require_store(StatusCode::BAD_REQUEST)?;
+        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
+            status: StatusCode::BAD_REQUEST,
+        })?;
         require_admin_view(self.caller)?;
         let row = store
             .find_one(budget_id)
@@ -125,13 +122,17 @@ impl BudgetContext<'_> {
     }
 
     pub async fn list(&self) -> Result<Vec<BudgetRow>, BudgetApiError> {
-        let store = self.require_store(StatusCode::BAD_REQUEST)?;
+        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
+            status: StatusCode::BAD_REQUEST,
+        })?;
         require_admin_view(self.caller)?;
         store.list().await.map_err(BudgetApiError::Store)
     }
 
     pub async fn delete(&self, request: BudgetDeleteRequest) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let store = self.store.ok_or(BudgetApiError::DbNotConnected {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
         require_proxy_admin(self.caller)?;
         let deleted = store
             .delete(&request.id)

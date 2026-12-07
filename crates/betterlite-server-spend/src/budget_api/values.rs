@@ -108,11 +108,6 @@ pub fn values_for(
                     values.insert(field.to_owned(), value);
                 }
             }
-            if request.budget_reset_at.is_none()
-                && let Some(duration) = request.budget_duration.as_deref()
-            {
-                values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
-            }
             values.insert(
                 String::from("created_by"),
                 JsonData::String(actor.to_owned()),
@@ -127,6 +122,32 @@ pub fn values_for(
                     );
                 }
             }
+        }
+    }
+    apply_reset_rules(mode, request, clock, &mut values)?;
+    values.insert(
+        String::from("updated_by"),
+        JsonData::String(actor.to_owned()),
+    );
+    Ok(values)
+}
+
+// The reset field each mode writes: create derives it when absent, update follows the patch.
+fn apply_reset_rules(
+    mode: ValuesMode,
+    request: &BudgetNewRequest,
+    clock: &BudgetResetClock<'_>,
+    values: &mut BTreeMap<String, JsonData>,
+) -> Result<(), BudgetApiError> {
+    match mode {
+        ValuesMode::Create => {
+            if request.budget_reset_at.is_none()
+                && let Some(duration) = request.budget_duration.as_deref()
+            {
+                values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
+            }
+        }
+        ValuesMode::Update => {
             if !request.supplied.contains(BUDGET_RESET_AT) {
                 match request.budget_duration.as_deref() {
                     Some(duration) => {
@@ -140,9 +161,5 @@ pub fn values_for(
             }
         }
     }
-    values.insert(
-        String::from("updated_by"),
-        JsonData::String(actor.to_owned()),
-    );
-    Ok(values)
+    Ok(())
 }

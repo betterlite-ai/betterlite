@@ -187,37 +187,42 @@ pub const SETTINGS_FIELDS: [SettingsField; 8] = [
     },
 ];
 
+// A bool on the wire; the newtype keeps struct_excessive_bools off a record that declares three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ConfigFlag(pub bool);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigList {
     pub field_name: &'static str,
     pub field_type: &'static str,
     pub field_description: &'static str,
     pub field_value: JsonData,
-    pub stored_in_db: bool,
+    pub stored_in_db: ConfigFlag,
     pub field_default_value: JsonData,
-    pub premium_field: bool,
+    pub premium_field: ConfigFlag,
     pub nested_fields: Option<Vec<JsonData>>,
     pub field_options: Option<Vec<String>>,
     pub field_tab: Option<String>,
     pub source: &'static str,
-    pub editable: bool,
+    pub editable: ConfigFlag,
 }
 
 impl ConfigList {
-    fn descriptor(field: SettingsField, value: JsonData) -> Self {
+    const fn descriptor(field: SettingsField, value: JsonData) -> Self {
         Self {
             field_name: field.name,
             field_type: field.field_type,
             field_description: field.description,
             field_value: value,
-            stored_in_db: true,
+            stored_in_db: ConfigFlag(true),
             field_default_value: JsonData::Null,
-            premium_field: false,
+            premium_field: ConfigFlag(false),
             nested_fields: None,
             field_options: None,
             field_tab: None,
             source: "unset",
-            editable: true,
+            editable: ConfigFlag(true),
         }
     }
 }

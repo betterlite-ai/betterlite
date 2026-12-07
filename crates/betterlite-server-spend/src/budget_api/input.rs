@@ -16,11 +16,11 @@ pub fn validate_amounts(
     max_budget: Option<LimitAmount>,
     soft_budget: Option<LimitAmount>,
 ) -> Result<(), BudgetApiError> {
-    validate_budget(MAX_BUDGET, max_budget).map_err(amount_rejection)?;
-    validate_budget(SOFT_BUDGET, soft_budget).map_err(amount_rejection)
+    validate_budget(MAX_BUDGET, max_budget).map_err(|error| amount_rejection(&error))?;
+    validate_budget(SOFT_BUDGET, soft_budget).map_err(|error| amount_rejection(&error))
 }
 
-fn amount_rejection(error: KeyPatchError) -> BudgetApiError {
+fn amount_rejection(error: &KeyPatchError) -> BudgetApiError {
     BudgetApiError::BadRequest {
         detail: error.to_string(),
     }
