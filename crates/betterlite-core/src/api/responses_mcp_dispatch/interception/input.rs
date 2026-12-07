@@ -100,10 +100,10 @@ pub(super) fn streaming_auth(kwargs: &ParameterMap) -> Result<StreamingAuth, Int
 pub(super) fn discovery_auth(
     kwargs: &ParameterMap,
 ) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
-    let Some(found) = direct_auth(kwargs)? else {
-        return execution_auth(kwargs);
-    };
-    Ok(Some(found))
+    if let Some(found) = direct_auth(kwargs)? {
+        return Ok(Some(found));
+    }
+    execution_auth(kwargs)
 }
 
 // the same lookup at L327, which the tool round and the second listing read
