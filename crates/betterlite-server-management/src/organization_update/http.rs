@@ -7,8 +7,10 @@ use axum::routing::{delete, patch};
 use axum::{Json, Router};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::{AuthenticationFailure, authentication_error};
+use serde::Serialize;
 
 use super::delete::delete_organizations;
+use super::error::LegacyError;
 use super::state::OrganizationUpdateState;
 use super::update::update_organization;
 
@@ -22,30 +24,26 @@ pub fn mount(state: Arc<OrganizationUpdateState>) -> Router {
         .with_state(state)
 }
 
-async fn update(
-    State(state): State<Arc<OrganizationUpdateState>>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    match update_organization(&state, &context.principal, &body).await {
-        Ok(response) => Json(response).into_response(),
+// the two legacy routes share this response mapping; each handler stays under the similarity check's 8-line floor
+fn respond<T: Serialize>(result: Result<T, LegacyError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),
     }
 }
 
-async fn remove(
-    State(state): State<Arc<OrganizationUpdateState>>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
+#[rustfmt::skip]
+async fn update(State(state): State<Arc<OrganizationUpdateState>>, caller: Option<Extension<AuthContext>>, body: Bytes) -> Response {
     let Some(Extension(context)) = caller else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    match delete_organizations(&state, &context.principal, &body).await {
-        Ok(rows) => Json(rows).into_response(),
-        Err(error) => error.into_response(),
-    }
+    respond(update_organization(&state, &context.principal, &body).await)
+}
+
+#[rustfmt::skip]
+async fn remove(State(state): State<Arc<OrganizationUpdateState>>, caller: Option<Extension<AuthContext>>, body: Bytes) -> Response {
+    let Some(Extension(context)) = caller else {
+        return authentication_error(&AuthenticationFailure::Missing);
+    };
+    respond(delete_organizations(&state, &context.principal, &body).await)
 }

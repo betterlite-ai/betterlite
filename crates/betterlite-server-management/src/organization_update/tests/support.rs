@@ -129,6 +129,9 @@ const SEED_TOKEN_SQL: &str =
     r#"INSERT INTO "LiteLLM_VerificationToken" (token, organization_id) VALUES ($1, $2)"#;
 const INSERT_FAILURE_SQL: &str = r#"INSERT INTO test_failures (stage, target) VALUES ($1, $2)"#;
 
+// budget_id and the optional object_permission_id a seeded organization points at
+type OrganizationLinks<'a> = (&'a str, Option<&'a str>);
+
 const ORGANIZATION_ROW_SQL: &str = r#"SELECT row_to_json(t)::text FROM "LiteLLM_OrganizationTable" AS t WHERE t."organization_id" = $1"#;
 const METADATA_TEXT_SQL: &str =
     r#"SELECT ("metadata" #>> '{}') FROM "LiteLLM_OrganizationTable" WHERE "organization_id" = $1"#;
@@ -202,72 +205,40 @@ impl TestDatabase {
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
+    async fn query_all<T>(&self, sql: &str, map: fn(&tokio_postgres::Row) -> T) -> Vec<T> {
+        let client = self.pool.get().await.unwrap();
+        let rows = client.query(sql, &[]).await.unwrap();
+        rows.iter().map(map).collect()
+    }
+
     pub(crate) async fn seed_budget(&self, budget_id: &str) {
         self.execute(SEED_BUDGET_SQL, &[&budget_id]).await;
     }
 
-    pub(crate) async fn seed_organization(
-        &self,
-        organization_id: &str,
-        alias: &str,
-        metadata: &str,
-    ) {
-        self.seed_organization_on(organization_id, alias, metadata, "budget-1")
+    pub(crate) async fn seed_organization(&self, id: &str, alias: &str, metadata: &str) {
+        self.seed_organization_linked(id, alias, metadata, ("budget-1", None))
             .await;
     }
 
-    pub(crate) async fn seed_organization_with_permission(
+    pub(crate) async fn seed_organization_linked(
         &self,
-        organization_id: &str,
+        id: &str,
         alias: &str,
         metadata: &str,
-        permission_id: &str,
+        links: OrganizationLinks<'_>,
     ) {
+        let (budget_id, permission_id) = links;
         self.execute(
             SEED_ORGANIZATION_SQL,
-            &[
-                &organization_id,
-                &alias,
-                &Some("budget-1"),
-                &metadata,
-                &Some(permission_id),
-            ],
-        )
-        .await;
-    }
-
-    pub(crate) async fn seed_organization_on(
-        &self,
-        organization_id: &str,
-        alias: &str,
-        metadata: &str,
-        budget_id: &str,
-    ) {
-        self.execute(
-            SEED_ORGANIZATION_SQL,
-            &[
-                &organization_id,
-                &alias,
-                &budget_id,
-                &metadata,
-                &Option::<&str>::None,
-            ],
+            &[&id, &alias, &budget_id, &metadata, &permission_id],
         )
         .await;
     }
 
     // metadata stored the way a Prisma Json column holds an object rather than a jsonify_object string
-    pub(crate) async fn seed_organization_object(
-        &self,
-        organization_id: &str,
-        alias: &str,
-        metadata: &str,
-    ) {
-        self.execute(
-            SEED_ORGANIZATION_OBJECT_SQL,
-            &[&organization_id, &alias, &metadata],
-        )
-        .await;
+    pub(crate) async fn seed_organization_object(&self, id: &str, alias: &str, metadata: &str) {
+        self.execute(SEED_ORGANIZATION_OBJECT_SQL, &[&id, &alias, &metadata])
+            .await;
     }
 
     pub(crate) async fn seed_permission(&self, permission_id: &str, servers: &[&str]) {
@@ -342,17 +313,11 @@ impl TestDatabase {
     }
 
     pub(crate) async fn permission_servers(&self) -> Vec<JsonData> {
-        let client = self.pool.get().await.unwrap();
-        client
-            .query(PERMISSION_SERVERS_SQL, &[])
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| {
-                let servers: Vec<String> = row.get(0);
-                JsonData::Array(servers.into_iter().map(JsonData::String).collect())
-            })
-            .collect()
+        self.query_all(PERMISSION_SERVERS_SQL, |row| {
+            let servers: Vec<String> = row.get(0);
+            JsonData::Array(servers.into_iter().map(JsonData::String).collect())
+        })
+        .await
     }
 
     pub(crate) async fn permission_count(&self) -> i64 {
@@ -364,14 +329,8 @@ impl TestDatabase {
     }
 
     pub(crate) async fn token_organizations(&self) -> Vec<Option<String>> {
-        let client = self.pool.get().await.unwrap();
-        client
-            .query(TOKEN_ORGANIZATIONS_SQL, &[])
+        self.query_all(TOKEN_ORGANIZATIONS_SQL, |row| row.get(0))
             .await
-            .unwrap()
-            .iter()
-            .map(|row| row.get(0))
-            .collect()
     }
 
     pub(crate) async fn membership_count(&self) -> i64 {
@@ -424,56 +383,32 @@ pub(crate) struct Calls {
 }
 
 impl Calls {
-    fn new(caller: LegacyCaller, outcome: AccessOutcome) -> Arc<Self> {
+    fn for_caller(user_id: Option<&str>, role: Option<&str>, outcome: AccessOutcome) -> Arc<Self> {
         Arc::new(Self {
-            caller,
+            caller: LegacyCaller {
+                user_id: user_id.map(str::to_owned),
+                user_role: role.map(str::to_owned),
+                admin_view: false,
+            },
             outcome,
             verified: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn allowing(user_id: &str) -> Arc<Self> {
-        Self::new(
-            LegacyCaller {
-                user_id: Some(user_id.to_owned()),
-                user_role: None,
-                admin_view: false,
-            },
-            AccessOutcome::Allow,
-        )
+        Self::for_caller(Some(user_id), None, AccessOutcome::Allow)
     }
 
     pub(crate) fn denying(user_id: &str) -> Arc<Self> {
-        Self::new(
-            LegacyCaller {
-                user_id: Some(user_id.to_owned()),
-                user_role: None,
-                admin_view: false,
-            },
-            AccessOutcome::Deny,
-        )
+        Self::for_caller(Some(user_id), None, AccessOutcome::Deny)
     }
 
     pub(crate) fn without_actor() -> Arc<Self> {
-        Self::new(
-            LegacyCaller {
-                user_id: None,
-                user_role: None,
-                admin_view: false,
-            },
-            AccessOutcome::Deny,
-        )
+        Self::for_caller(None, None, AccessOutcome::Deny)
     }
 
     pub(crate) fn with_role(user_id: &str, role: Option<&str>) -> Arc<Self> {
-        Self::new(
-            LegacyCaller {
-                user_id: Some(user_id.to_owned()),
-                user_role: role.map(str::to_owned),
-                admin_view: false,
-            },
-            AccessOutcome::Allow,
-        )
+        Self::for_caller(Some(user_id), role, AccessOutcome::Allow)
     }
 
     pub(crate) fn verified(&self) -> Vec<String> {
@@ -533,11 +468,16 @@ pub(crate) enum BudgetMode {
     Persist,
 }
 
+#[derive(Default)]
+struct BudgetRecords {
+    requests: Mutex<Vec<BTreeMap<String, JsonData>>>,
+    subjects: Mutex<Vec<String>>,
+}
+
 pub(crate) struct RecordingBudget {
     store: Arc<PostgresStore>,
     mode: BudgetMode,
-    requests: Mutex<Vec<BTreeMap<String, JsonData>>>,
-    subjects: Mutex<Vec<String>>,
+    records: BudgetRecords,
 }
 
 impl RecordingBudget {
@@ -545,17 +485,16 @@ impl RecordingBudget {
         Arc::new(Self {
             store,
             mode,
-            requests: Mutex::new(Vec::new()),
-            subjects: Mutex::new(Vec::new()),
+            records: BudgetRecords::default(),
         })
     }
 
     pub(crate) fn requests(&self) -> Vec<BTreeMap<String, JsonData>> {
-        self.requests.lock().unwrap().clone()
+        self.records.requests.lock().unwrap().clone()
     }
 
     pub(crate) fn subjects(&self) -> Vec<String> {
-        self.subjects.lock().unwrap().clone()
+        self.records.subjects.lock().unwrap().clone()
     }
 }
 
@@ -569,8 +508,9 @@ impl BudgetWrite for RecordingBudget {
         principal: &Principal,
         request: BTreeMap<String, JsonData>,
     ) -> Result<(), LegacyError> {
-        self.requests.lock().unwrap().push(request.clone());
-        self.subjects
+        self.records.requests.lock().unwrap().push(request.clone());
+        self.records
+            .subjects
             .lock()
             .unwrap()
             .push(principal.subject.clone());
@@ -612,11 +552,16 @@ pub(crate) enum JwtMode {
     Mapped,
 }
 
+#[derive(Default)]
+struct JwtRecords {
+    calls: Mutex<Vec<Vec<String>>>,
+    token_counts: Mutex<Vec<usize>>,
+}
+
 pub(crate) struct FakeJwt {
     store: Arc<PostgresStore>,
     mode: JwtMode,
-    calls: Mutex<Vec<Vec<String>>>,
-    token_counts: Mutex<Vec<usize>>,
+    records: JwtRecords,
 }
 
 impl FakeJwt {
@@ -624,17 +569,16 @@ impl FakeJwt {
         Arc::new(Self {
             store,
             mode,
-            calls: Mutex::new(Vec::new()),
-            token_counts: Mutex::new(Vec::new()),
+            records: JwtRecords::default(),
         })
     }
 
     pub(crate) fn calls(&self) -> Vec<Vec<String>> {
-        self.calls.lock().unwrap().clone()
+        self.records.calls.lock().unwrap().clone()
     }
 
     pub(crate) fn token_counts(&self) -> Vec<usize> {
-        self.token_counts.lock().unwrap().clone()
+        self.records.token_counts.lock().unwrap().clone()
     }
 }
 
@@ -662,14 +606,19 @@ impl JwtMappingSource for FakeJwt {
         &self,
         hashed_tokens: &[String],
     ) -> Result<Vec<JwtMappingRow>, JwtError> {
-        self.calls.lock().unwrap().push(hashed_tokens.to_vec());
+        self.records
+            .calls
+            .lock()
+            .unwrap()
+            .push(hashed_tokens.to_vec());
         let session = self.store.session().await.map_err(|_| mapping_failure())?;
         let row = session
             .query_one(TOKEN_COUNT_SQL, &[])
             .await
             .map_err(|_| mapping_failure())?;
         let stored: i64 = row.get(0);
-        self.token_counts
+        self.records
+            .token_counts
             .lock()
             .unwrap()
             .push(usize::try_from(stored).unwrap());
@@ -896,13 +845,7 @@ impl Reply {
     pub(crate) fn text(&self, name: &str) -> String {
         match self.field(name) {
             JsonData::String(text) => text,
-            other @ (JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_)) => {
-                panic!("the response field {name} is not text: {other:?}")
-            }
+            other => panic!("the response field {name} is not text: {other:?}"),
         }
     }
 

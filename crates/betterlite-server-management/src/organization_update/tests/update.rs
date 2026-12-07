@@ -347,7 +347,12 @@ async fn legacy_permission_wrapper_result() {
     app.db().seed_budget("budget-1").await;
     app.db().seed_permission("perm-1", &["a"]).await;
     app.db()
-        .seed_organization_with_permission("org-1", "existing", r#"{"a":1}"#, "perm-1")
+        .seed_organization_linked(
+            "org-1",
+            "existing",
+            r#"{"a":1}"#,
+            ("budget-1", Some("perm-1")),
+        )
         .await;
 
     // the existing permission row is reused, not replaced
@@ -440,7 +445,7 @@ async fn legacy_no_budget_skips_write() {
         .seed_organization("org-1", "existing", r#"{"a":1}"#)
         .await;
     app.db()
-        .seed_organization_on("org-2", "second", r#"{"b":2}"#, "")
+        .seed_organization_linked("org-2", "second", r#"{"b":2}"#, ("", None))
         .await;
 
     let alias_reply = app

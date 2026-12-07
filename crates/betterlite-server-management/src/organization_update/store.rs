@@ -145,6 +145,51 @@ async fn load_budget(
     Ok(Some(serde_json::from_str(&text)?))
 }
 
+async fn delete_rows(
+    store: &PostgresStore,
+    sql: &str,
+    organization_id: &str,
+) -> Result<(), LegacyError> {
+    let client = store.session().await?;
+    client
+        .execute(sql, &[&organization_id])
+        .await
+        .map_err(backend)?;
+    Ok(())
+}
+
+enum TokenAction {
+    Hashes,
+    Delete,
+}
+
+// one repository build for the two token-table operations, so the filter and table encoding live in one place
+async fn apply_token_action(
+    store: &PostgresStore,
+    organization_id: &str,
+    action: TokenAction,
+) -> Result<Vec<String>, LegacyError> {
+    let client = StoreTableClient {
+        store,
+        attributes: &[TOKEN_TABLE_ATTRIBUTE],
+    };
+    let repository = VerificationTokenRepository {
+        database: Some(WriterPinnedClient::Writer(&client)),
+    };
+    let table = repository.table()?;
+    let filter = organization_filter(organization_id);
+    match action {
+        TokenAction::Hashes => {
+            let rows = table.find_many(&filter, None).await?;
+            rows.iter().map(token_text).collect()
+        }
+        TokenAction::Delete => {
+            table.delete(&filter).await?;
+            Ok(Vec::new())
+        }
+    }
+}
+
 pub struct PostgresOrganizationTables;
 
 #[async_trait]
@@ -154,12 +199,7 @@ impl OrganizationTables for PostgresOrganizationTables {
         store: &PostgresStore,
         organization_id: &str,
     ) -> Result<(), LegacyError> {
-        let client = store.session().await?;
-        client
-            .execute(DELETE_TEAMS_SQL, &[&organization_id])
-            .await
-            .map_err(backend)?;
-        Ok(())
+        delete_rows(store, DELETE_TEAMS_SQL, organization_id).await
     }
 
     async fn delete_memberships(
@@ -167,12 +207,7 @@ impl OrganizationTables for PostgresOrganizationTables {
         store: &PostgresStore,
         organization_id: &str,
     ) -> Result<(), LegacyError> {
-        let client = store.session().await?;
-        client
-            .execute(DELETE_MEMBERSHIPS_SQL, &[&organization_id])
-            .await
-            .map_err(backend)?;
-        Ok(())
+        delete_rows(store, DELETE_MEMBERSHIPS_SQL, organization_id).await
     }
 
     async fn read_token_hashes(
@@ -180,18 +215,7 @@ impl OrganizationTables for PostgresOrganizationTables {
         store: &PostgresStore,
         organization_id: &str,
     ) -> Result<Vec<String>, LegacyError> {
-        let client = StoreTableClient {
-            store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
-        let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
-        };
-        let table = repository.table()?;
-        let rows = table
-            .find_many(&organization_filter(organization_id), None)
-            .await?;
-        rows.iter().map(token_text).collect()
+        apply_token_action(store, organization_id, TokenAction::Hashes).await
     }
 
     async fn delete_tokens(
@@ -199,16 +223,9 @@ impl OrganizationTables for PostgresOrganizationTables {
         store: &PostgresStore,
         organization_id: &str,
     ) -> Result<(), LegacyError> {
-        let client = StoreTableClient {
-            store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
-        let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
-        };
-        let table = repository.table()?;
-        table.delete(&organization_filter(organization_id)).await?;
-        Ok(())
+        apply_token_action(store, organization_id, TokenAction::Delete)
+            .await
+            .map(|_| ())
     }
 
     async fn delete_organization(

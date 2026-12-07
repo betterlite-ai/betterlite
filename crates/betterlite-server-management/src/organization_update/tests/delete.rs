@@ -143,7 +143,7 @@ async fn delete_retains_shared_rows() {
     let db = app.db();
     db.seed_budget("budget-1").await;
     db.seed_permission("perm-1", &["a"]).await;
-    db.seed_organization_with_permission("org-1", "first", r#"{"a":1}"#, "perm-1")
+    db.seed_organization_linked("org-1", "first", r#"{"a":1}"#, ("budget-1", Some("perm-1")))
         .await;
     db.seed_organization("org-2", "second", r#"{"b":2}"#).await;
     db.seed_user("user-1").await;
