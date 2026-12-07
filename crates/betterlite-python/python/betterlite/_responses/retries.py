@@ -1,7 +1,8 @@
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
-from typing import Final, TypeAlias
+from collections.abc import Awaitable
+from functools import partial
+from typing import Final, Protocol
 
 from betterlite._endpoints.payload import CallValue
 from betterlite._responses.calls import aresponses, responses
@@ -10,8 +11,17 @@ from betterlite._responses.results import ResponsesAnswer
 DEFAULT_RETRIES: Final = 3
 BACKOFF_LIMIT: Final = 10.0
 
-RetryCall: TypeAlias = Callable[..., ResponsesAnswer | Awaitable[ResponsesAnswer]]
-AsyncRetryCall: TypeAlias = Callable[..., Awaitable[ResponsesAnswer]]
+
+class RetryCall(Protocol):
+    def __call__(
+        self, *args: CallValue, **kwargs: CallValue
+    ) -> ResponsesAnswer | Awaitable[ResponsesAnswer]: ...
+
+
+class AsyncRetryCall(Protocol):
+    def __call__(
+        self, *args: CallValue, **kwargs: CallValue
+    ) -> Awaitable[ResponsesAnswer]: ...
 
 
 # tenacity's stop_after_attempt(n) stops after n attempts and still makes the first one
@@ -41,7 +51,7 @@ def responses_with_retries(
     retry_strategy: str | None = None,
     **kwargs: CallValue,
 ) -> ResponsesAnswer | Awaitable[ResponsesAnswer]:
-    function: RetryCall = responses if original_function is None else original_function
+    function: RetryCall = original_function if original_function is not None else partial(responses)
     attempts = attempts_for(num_retries)
     exponential = retry_kwargs(kwargs, retry_strategy)
     for attempt in range(1, attempts):
@@ -60,7 +70,9 @@ async def aresponses_with_retries(
     retry_strategy: str | None = None,
     **kwargs: CallValue,
 ) -> ResponsesAnswer:
-    function: AsyncRetryCall = aresponses if original_function is None else original_function
+    function: AsyncRetryCall = (
+        original_function if original_function is not None else partial(aresponses)
+    )
     attempts = attempts_for(num_retries)
     exponential = retry_kwargs(kwargs, retry_strategy)
     remaining = attempts - 1

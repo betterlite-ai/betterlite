@@ -108,14 +108,12 @@ impl McpToolListing for ResponsesMcpPorts {
         &self,
         request: &AllowedServersRequest<'_, UserAPIKeyAuth>,
     ) -> Result<Vec<MCPServer>, ResponsesPortsError> {
-        let auth = auth_json(request.auth)?;
-        let converted = AllowedServersRequest {
-            auth: auth.as_ref(),
-            permissions: request.permissions,
-            servers: request.servers,
-        };
         self.service
-            .allowed_servers(&converted)
+            .allowed_servers(&AllowedServersRequest {
+                auth: auth_json(request.auth)?.as_ref(),
+                permissions: request.permissions,
+                servers: request.servers,
+            })
             .await
             .map_err(ResponsesPortsError::from)
     }
@@ -124,13 +122,11 @@ impl McpToolListing for ResponsesMcpPorts {
         &self,
         request: &ToolsetLookupRequest<'_, UserAPIKeyAuth>,
     ) -> Result<ToolsetLookup, ResponsesPortsError> {
-        let auth = auth_json(request.auth)?;
-        let converted = ToolsetLookupRequest {
-            auth: auth.as_ref(),
-            name: request.name,
-        };
         self.service
-            .lookup_toolset(&converted)
+            .lookup_toolset(&ToolsetLookupRequest {
+                auth: auth_json(request.auth)?.as_ref(),
+                name: request.name,
+            })
             .await
             .map_err(ResponsesPortsError::from)
     }
