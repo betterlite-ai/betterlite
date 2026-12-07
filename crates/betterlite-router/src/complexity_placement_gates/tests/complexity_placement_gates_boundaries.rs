@@ -36,6 +36,8 @@ enum Case {
     HealthPlanFloorRejectsDefault,
     PlanOffDefaultUsed,
     ProbeErrorMatrix,
+    HealthStartAtDecidedTier,
+    ContextOnlyPeerFilter,
 }
 
 #[rstest]
@@ -59,6 +61,8 @@ enum Case {
 #[case::health_plan_floor_rejects_default(Case::HealthPlanFloorRejectsDefault)]
 #[case::plan_off_default_used(Case::PlanOffDefaultUsed)]
 #[case::probe_error_matrix(Case::ProbeErrorMatrix)]
+#[case::health_start_at_decided_tier(Case::HealthStartAtDecidedTier)]
+#[case::context_only_peer_filter(Case::ContextOnlyPeerFilter)]
 fn complexity_placement_gates_boundaries(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -85,6 +89,8 @@ async fn run(case: Case) {
         Case::HealthPlanFloorRejectsDefault => health_plan_floor_rejects_default().await,
         Case::PlanOffDefaultUsed => plan_off_default_used().await,
         Case::ProbeErrorMatrix => probe_error_matrix().await,
+        Case::HealthStartAtDecidedTier => health_start_at_decided_tier().await,
+        Case::ContextOnlyPeerFilter => context_only_peer_filter().await,
     }
 }
 
@@ -403,8 +409,13 @@ async fn declares_vision_support() {
         .deployment("declared", Some(true))
         .deployment_on("mixed", "declared", Some(true))
         .deployment_on("mixed", "other", Some(false))
-        .deployment_on("fallback", "mapped", None);
-    let vision = MapVision::new(&[("mapped", Verdict::Supported), ("off", Verdict::Disabled)]);
+        .deployment_on("fallback", "mapped", None)
+        .deployment_on("fallback-empty", "", None);
+    let vision = MapVision::new(&[
+        ("mapped", Verdict::Supported),
+        ("off", Verdict::Disabled),
+        ("fallback-empty", Verdict::Supported),
+    ]);
     assert!(model_declares_vision_support(
         &vision,
         &world.deployments,
@@ -434,6 +445,11 @@ async fn declares_vision_support() {
         &vision,
         &world.deployments,
         "fallback"
+    ));
+    assert!(model_declares_vision_support(
+        &vision,
+        &world.deployments,
+        "fallback-empty"
     ));
 }
 
@@ -633,4 +649,54 @@ async fn probe_error_matrix() {
             false
         ]
     );
+}
+
+async fn health_start_at_decided_tier() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["vision-simple"])
+        .tier("MEDIUM", &["text-medium"])
+        .tier("REASONING", &["vision-reasoning"])
+        .deployment("vision-simple", None)
+        .deployment("text-medium", None)
+        .deployment("vision-reasoning", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
+    let answers = Answers::new(&[("text-medium", Answer::NoHealthy)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("text-medium")
+        .decision(context_escalated(
+            decision("text-medium", Some("MEDIUM"), "heuristic_scorer"),
+            "SIMPLE",
+        ));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "vision-reasoning");
+    assert_eq!(decision_tier(&response).as_deref(), Some("REASONING"));
+    let calls = picker.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tier, "REASONING");
+}
+
+async fn context_only_peer_filter() {
+    let mut world = World::new();
+    world
+        .modality()
+        .tier("SIMPLE", &["down"])
+        .tier("MEDIUM", &["medium-unknown"])
+        .deployment("down", Some(true))
+        .deployment("medium-unknown", Some(true));
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("medium-unknown")]);
+    let answers = Answers::new(&[
+        ("down", Answer::NoHealthy),
+        ("medium-unknown", Answer::Live),
+    ]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .resolved(vec![user_image()])
+        .fit(fit(&[("medium-unknown", Some(106), true)], 100));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "medium-unknown");
+    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
 }

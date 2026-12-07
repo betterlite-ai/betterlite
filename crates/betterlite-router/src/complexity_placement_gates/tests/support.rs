@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -80,6 +80,7 @@ pub struct PickCall {
     pub tier: String,
     pub allowed: Vec<String>,
     pub retained: Option<String>,
+    pub resolved: Option<usize>,
 }
 
 pub enum Scripted {
@@ -117,6 +118,7 @@ impl TierPicker for ScriptedPicker {
             tier: tier.clone(),
             allowed: request.allowed_models.to_vec(),
             retained: request.retained_pin.map(|pin| pin.model.clone()),
+            resolved: request.resolved_messages.map(<[ChatMessage]>::len),
         });
         drop(calls);
         let Some(outcome) = self
@@ -165,6 +167,7 @@ impl VisionLookup for MapVision {
 pub enum Answer {
     Live,
     NoHealthy,
+    NoHealthyOnce,
     BadRequest,
     ContextWindowExceeded,
     RateLimited,
@@ -186,6 +189,7 @@ pub struct AnswerCall {
 pub struct Answers {
     answers: BTreeMap<String, Answer>,
     calls: Mutex<Vec<AnswerCall>>,
+    seen: Mutex<BTreeSet<String>>,
     pop_bookkeeping: bool,
     active: AtomicUsize,
     max_active: AtomicUsize,
@@ -200,6 +204,7 @@ impl Answers {
                 .map(|(group, answer)| ((*group).to_owned(), *answer))
                 .collect(),
             calls: Mutex::new(Vec::new()),
+            seen: Mutex::new(BTreeSet::new()),
             pop_bookkeeping,
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
@@ -241,7 +246,7 @@ impl Drop for CancelGuard {
 fn answer_error(answer: Answer, group: &str) -> Result<bool, EligibilityError> {
     match answer {
         Answer::Live | Answer::Pending | Answer::SlowLive => Ok(true),
-        Answer::NoHealthy => Err(EligibilityError::NoHealthyDeployments {
+        Answer::NoHealthy | Answer::NoHealthyOnce => Err(EligibilityError::NoHealthyDeployments {
             model_group: group.to_owned(),
         }),
         Answer::BadRequest => Err(EligibilityError::BadRequest {
@@ -297,6 +302,18 @@ impl GroupEligibility for Answers {
                 tokio::task::yield_now().await;
                 self.active.fetch_sub(1, Ordering::SeqCst);
                 Ok(true)
+            }
+            Some(Answer::NoHealthyOnce) => {
+                let first = self
+                    .seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(group.clone());
+                if first {
+                    Err(EligibilityError::NoHealthyDeployments { model_group: group })
+                } else {
+                    Ok(true)
+                }
             }
             Some(answer) => answer_error(*answer, &group),
             None => Ok(true),
@@ -794,6 +811,17 @@ fn decision_text(
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }
+}
+
+pub fn decision_field(
+    response: &crate::cache_cost_routing::PreRoutingResponse,
+    key: &str,
+) -> Option<Json> {
+    response
+        .routing_decision
+        .as_ref()
+        .and_then(|record| record.get(key))
+        .cloned()
 }
 
 pub fn decision_tier(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
