@@ -9,7 +9,7 @@ use super::health_gate_cases::{
     native_input_health_recovery, same_tier_health_recovery, unknown_fault_reads_live,
 };
 use super::support::{
-    Answers, MapVision, Run, Scripted, ScriptedPicker, World, decision, decision_cause,
+    Answers, CaseTask, MapVision, Run, Scripted, ScriptedPicker, World, decision, decision_cause,
     decision_field, decision_signals, decision_tier, metadata_chosen, runtime, system_text,
     user_image, user_text, world_with,
 };
@@ -18,225 +18,43 @@ use crate::complexity_placement_gates::error::GateError;
 use crate::complexity_scoring::decision::RoutingDecision;
 use crate::complexity_scoring::tier::ComplexityTier;
 
-#[derive(Clone, Copy)]
-enum Case {
-    ImageUpwardOnly,
-    ImageSameTierRepick,
-    ImagePinRetained,
-    ImagePinOverride,
-    SameTierHealthRecovery,
-    HealthDefaultFallback,
-    ContextUpwardKnownFitOnly,
-    PluginRejectsDefault,
-    PlanFloorRejectsDefault,
-    HealthProbeKeepsRetryBookkeeping,
-    UnknownProbeFailureStillFinalChecks,
-    NativeInputHealthRecovery,
-    ModalityGatesOff,
-    DefaultFallbackPluginPolicy,
-    DefaultFallbackSameModel,
-    DefaultFallbackFitRejected,
-    DefaultFallbackIneligibleModel,
-    DefaultFallbackUnliveModel,
-    ImageModelAcceptedNoop,
-    NoImageNoop,
-    DisplacedDefaultMarker,
-    RewriteKeepsPriorFacts,
-    HealthPeerNeedsVision,
-    DefaultDisplacedByModality,
-    HealthStaysInDecidedTier,
-    HealthSkipsUnfitPeer,
-    HealthDoesNotReprobeRoutedModel,
-    HealthUnfitPoolWidensWindow,
-    HealthModalityOffIgnoresImage,
-    EmptyDefaultModelNotUsed,
-    EmptyCauseReadsAsAbsent,
-    ModalityWithoutMessagesIsNoop,
-}
-
 #[rstest]
-#[case::image_upward_only(Case::ImageUpwardOnly)]
-#[case::image_same_tier_repick(Case::ImageSameTierRepick)]
-#[case::image_pin_retained(Case::ImagePinRetained)]
-#[case::image_pin_override(Case::ImagePinOverride)]
-#[case::same_tier_health_recovery(Case::SameTierHealthRecovery)]
-#[case::health_default_fallback(Case::HealthDefaultFallback)]
-#[case::context_upward_known_fit_only(Case::ContextUpwardKnownFitOnly)]
-#[case::plugin_rejects_default(Case::PluginRejectsDefault)]
-#[case::plan_floor_rejects_default(Case::PlanFloorRejectsDefault)]
-#[case::health_probe_keeps_retry_bookkeeping(Case::HealthProbeKeepsRetryBookkeeping)]
-#[case::unknown_probe_failure_still_final_checks(Case::UnknownProbeFailureStillFinalChecks)]
-#[case::native_input_health_recovery(Case::NativeInputHealthRecovery)]
-#[case::modality_gates_off(Case::ModalityGatesOff)]
-#[case::default_fallback_plugin_policy(Case::DefaultFallbackPluginPolicy)]
-#[case::default_fallback_same_model(Case::DefaultFallbackSameModel)]
-#[case::default_fallback_fit_rejected(Case::DefaultFallbackFitRejected)]
-#[case::default_fallback_ineligible_model(Case::DefaultFallbackIneligibleModel)]
-#[case::default_fallback_unlive_model(Case::DefaultFallbackUnliveModel)]
-#[case::image_model_accepted_noop(Case::ImageModelAcceptedNoop)]
-#[case::no_image_noop(Case::NoImageNoop)]
-#[case::displaced_default_marker(Case::DisplacedDefaultMarker)]
-#[case::rewrite_keeps_prior_facts(Case::RewriteKeepsPriorFacts)]
-#[case::health_peer_needs_vision(Case::HealthPeerNeedsVision)]
-#[case::default_displaced_by_modality(Case::DefaultDisplacedByModality)]
-#[case::health_stays_in_decided_tier(Case::HealthStaysInDecidedTier)]
-#[case::health_skips_unfit_peer(Case::HealthSkipsUnfitPeer)]
-#[case::health_does_not_reprobe_routed_model(Case::HealthDoesNotReprobeRoutedModel)]
-#[case::health_unfit_pool_widens_window(Case::HealthUnfitPoolWidensWindow)]
-#[case::health_modality_off_ignores_image(Case::HealthModalityOffIgnoresImage)]
-#[case::empty_default_model_not_used(Case::EmptyDefaultModelNotUsed)]
-#[case::empty_cause_reads_as_absent(Case::EmptyCauseReadsAsAbsent)]
-#[case::modality_without_messages_is_noop(Case::ModalityWithoutMessagesIsNoop)]
-fn complexity_placement_gates_behaviors(#[case] case: Case) {
-    runtime().block_on(run(case));
-}
-
-async fn run(case: Case) {
-    if matches!(
-        case,
-        Case::ImageUpwardOnly
-            | Case::ImageSameTierRepick
-            | Case::ImagePinRetained
-            | Case::ImagePinOverride
-            | Case::ModalityGatesOff
-            | Case::ImageModelAcceptedNoop
-            | Case::NoImageNoop
-            | Case::DisplacedDefaultMarker
-            | Case::RewriteKeepsPriorFacts
-            | Case::DefaultDisplacedByModality
-            | Case::EmptyCauseReadsAsAbsent
-    ) {
-        run_modality(case).await;
-    } else if matches!(
-        case,
-        Case::ContextUpwardKnownFitOnly
-            | Case::PluginRejectsDefault
-            | Case::PlanFloorRejectsDefault
-            | Case::DefaultFallbackPluginPolicy
-            | Case::DefaultFallbackSameModel
-            | Case::DefaultFallbackFitRejected
-            | Case::DefaultFallbackIneligibleModel
-            | Case::DefaultFallbackUnliveModel
-            | Case::EmptyDefaultModelNotUsed
-            | Case::ModalityWithoutMessagesIsNoop
-    ) {
-        run_default(case).await;
-    } else {
-        run_health(case).await;
-    }
-}
-
-async fn run_modality(case: Case) {
-    match case {
-        Case::ImageUpwardOnly => image_upward_only().await,
-        Case::ImageSameTierRepick => image_same_tier_repick().await,
-        Case::ImagePinRetained => image_pin(false).await,
-        Case::ImagePinOverride => image_pin(true).await,
-        Case::ModalityGatesOff => modality_gates_off().await,
-        Case::ImageModelAcceptedNoop => noop(Noop::Image).await,
-        Case::NoImageNoop => noop(Noop::Text).await,
-        Case::DisplacedDefaultMarker => displaced_default_marker().await,
-        Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
-        Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
-        Case::EmptyCauseReadsAsAbsent => empty_cause_reads_as_absent().await,
-        Case::SameTierHealthRecovery
-        | Case::HealthDefaultFallback
-        | Case::ContextUpwardKnownFitOnly
-        | Case::PluginRejectsDefault
-        | Case::PlanFloorRejectsDefault
-        | Case::HealthProbeKeepsRetryBookkeeping
-        | Case::UnknownProbeFailureStillFinalChecks
-        | Case::NativeInputHealthRecovery
-        | Case::DefaultFallbackPluginPolicy
-        | Case::DefaultFallbackSameModel
-        | Case::DefaultFallbackFitRejected
-        | Case::DefaultFallbackIneligibleModel
-        | Case::DefaultFallbackUnliveModel
-        | Case::HealthPeerNeedsVision
-        | Case::HealthStaysInDecidedTier
-        | Case::HealthSkipsUnfitPeer
-        | Case::HealthDoesNotReprobeRoutedModel
-        | Case::HealthUnfitPoolWidensWindow
-        | Case::HealthModalityOffIgnoresImage
-        | Case::EmptyDefaultModelNotUsed
-        | Case::ModalityWithoutMessagesIsNoop => (),
-    }
-}
-
-async fn run_default(case: Case) {
-    match case {
-        Case::ContextUpwardKnownFitOnly => context_upward_known_fit_only().await,
-        Case::PluginRejectsDefault => plugin_rejects_default().await,
-        Case::PlanFloorRejectsDefault => plan_floor_rejects_default().await,
-        Case::DefaultFallbackPluginPolicy => fallback(FallbackCase::PluginPolicy).await,
-        Case::DefaultFallbackSameModel => fallback(FallbackCase::SameModel).await,
-        Case::DefaultFallbackFitRejected => fallback(FallbackCase::FitRejected).await,
-        Case::DefaultFallbackIneligibleModel => fallback(FallbackCase::Ineligible).await,
-        Case::DefaultFallbackUnliveModel => fallback(FallbackCase::Unlive).await,
-        Case::EmptyDefaultModelNotUsed => empty_default_model_not_used().await,
-        Case::ModalityWithoutMessagesIsNoop => modality_without_messages_is_noop().await,
-        Case::ImageUpwardOnly
-        | Case::ImageSameTierRepick
-        | Case::ImagePinRetained
-        | Case::ImagePinOverride
-        | Case::SameTierHealthRecovery
-        | Case::HealthDefaultFallback
-        | Case::HealthProbeKeepsRetryBookkeeping
-        | Case::UnknownProbeFailureStillFinalChecks
-        | Case::NativeInputHealthRecovery
-        | Case::ModalityGatesOff
-        | Case::ImageModelAcceptedNoop
-        | Case::NoImageNoop
-        | Case::DisplacedDefaultMarker
-        | Case::RewriteKeepsPriorFacts
-        | Case::HealthPeerNeedsVision
-        | Case::DefaultDisplacedByModality
-        | Case::HealthStaysInDecidedTier
-        | Case::HealthSkipsUnfitPeer
-        | Case::HealthDoesNotReprobeRoutedModel
-        | Case::HealthUnfitPoolWidensWindow
-        | Case::HealthModalityOffIgnoresImage
-        | Case::EmptyCauseReadsAsAbsent => (),
-    }
-}
-
-async fn run_health(case: Case) {
-    match case {
-        Case::SameTierHealthRecovery => same_tier_health_recovery().await,
-        Case::HealthDefaultFallback => health_default_fallback().await,
-        Case::HealthProbeKeepsRetryBookkeeping => health_probe_keeps_retry_bookkeeping().await,
-        Case::UnknownProbeFailureStillFinalChecks => unknown_fault_reads_live().await,
-        Case::NativeInputHealthRecovery => native_input_health_recovery().await,
-        Case::HealthPeerNeedsVision => health_peer(PeerCase::TextPeer).await,
-        Case::HealthStaysInDecidedTier => health_stays(StayCase::DecidedTierOnly).await,
-        Case::HealthSkipsUnfitPeer => health_window(WindowCase::SkipsUnfitPeer).await,
-        Case::HealthDoesNotReprobeRoutedModel => {
-            health_stays(StayCase::RoutedModelNotReprobed).await;
-        }
-        Case::HealthUnfitPoolWidensWindow => health_window(WindowCase::WidensWindow).await,
-        Case::HealthModalityOffIgnoresImage => health_peer(PeerCase::ImageIgnored).await,
-        Case::ImageUpwardOnly
-        | Case::ImageSameTierRepick
-        | Case::ImagePinRetained
-        | Case::ImagePinOverride
-        | Case::ContextUpwardKnownFitOnly
-        | Case::PluginRejectsDefault
-        | Case::PlanFloorRejectsDefault
-        | Case::ModalityGatesOff
-        | Case::DefaultFallbackPluginPolicy
-        | Case::DefaultFallbackSameModel
-        | Case::DefaultFallbackFitRejected
-        | Case::DefaultFallbackIneligibleModel
-        | Case::DefaultFallbackUnliveModel
-        | Case::ImageModelAcceptedNoop
-        | Case::NoImageNoop
-        | Case::DisplacedDefaultMarker
-        | Case::RewriteKeepsPriorFacts
-        | Case::DefaultDisplacedByModality
-        | Case::EmptyDefaultModelNotUsed
-        | Case::EmptyCauseReadsAsAbsent
-        | Case::ModalityWithoutMessagesIsNoop => (),
-    }
+#[case::image_upward_only(Box::pin(image_upward_only()))]
+#[case::image_same_tier_repick(Box::pin(image_same_tier_repick()))]
+#[case::image_pin_retained(Box::pin(image_pin(false)))]
+#[case::image_pin_override(Box::pin(image_pin(true)))]
+#[case::same_tier_health_recovery(Box::pin(same_tier_health_recovery()))]
+#[case::health_default_fallback(Box::pin(health_default_fallback()))]
+#[case::context_upward_known_fit_only(Box::pin(context_upward_known_fit_only()))]
+#[case::plugin_rejects_default(Box::pin(plugin_rejects_default()))]
+#[case::plan_floor_rejects_default(Box::pin(plan_floor_rejects_default()))]
+#[case::health_probe_keeps_retry_bookkeeping(Box::pin(health_probe_keeps_retry_bookkeeping()))]
+#[case::unknown_probe_failure_still_final_checks(Box::pin(unknown_fault_reads_live()))]
+#[case::native_input_health_recovery(Box::pin(native_input_health_recovery()))]
+#[case::modality_gates_off(Box::pin(modality_gates_off()))]
+#[case::default_fallback_plugin_policy(Box::pin(fallback(FallbackCase::PluginPolicy)))]
+#[case::default_fallback_same_model(Box::pin(fallback(FallbackCase::SameModel)))]
+#[case::default_fallback_fit_rejected(Box::pin(fallback(FallbackCase::FitRejected)))]
+#[case::default_fallback_ineligible_model(Box::pin(fallback(FallbackCase::Ineligible)))]
+#[case::default_fallback_unlive_model(Box::pin(fallback(FallbackCase::Unlive)))]
+#[case::image_model_accepted_noop(Box::pin(noop(Noop::Image)))]
+#[case::no_image_noop(Box::pin(noop(Noop::Text)))]
+#[case::displaced_default_marker(Box::pin(displaced_default_marker()))]
+#[case::rewrite_keeps_prior_facts(Box::pin(rewrite_keeps_prior_facts()))]
+#[case::health_peer_needs_vision(Box::pin(health_peer(PeerCase::TextPeer)))]
+#[case::default_displaced_by_modality(Box::pin(default_displaced_by_modality()))]
+#[case::health_stays_in_decided_tier(Box::pin(health_stays(StayCase::DecidedTierOnly)))]
+#[case::health_skips_unfit_peer(Box::pin(health_window(WindowCase::SkipsUnfitPeer)))]
+#[case::health_does_not_reprobe_routed_model(Box::pin(health_stays(
+    StayCase::RoutedModelNotReprobed
+)))]
+#[case::health_unfit_pool_widens_window(Box::pin(health_window(WindowCase::WidensWindow)))]
+#[case::health_modality_off_ignores_image(Box::pin(health_peer(PeerCase::ImageIgnored)))]
+#[case::empty_default_model_not_used(Box::pin(empty_default_model_not_used()))]
+#[case::empty_cause_reads_as_absent(Box::pin(empty_cause_reads_as_absent()))]
+#[case::modality_without_messages_is_noop(Box::pin(modality_without_messages_is_noop()))]
+fn complexity_placement_gates_behaviors(#[case] task: CaseTask) {
+    runtime().block_on(task);
 }
 
 fn vision_world() -> World {

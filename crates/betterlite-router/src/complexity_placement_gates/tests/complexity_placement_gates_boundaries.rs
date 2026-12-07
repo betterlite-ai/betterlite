@@ -5,8 +5,8 @@ use rstest::rstest;
 use tokio::time::Instant;
 
 use super::support::{
-    Answer, Answers, MapVision, Run, Scripted, ScriptedPicker, World, context_escalated, decision,
-    decision_cause, decision_tier, fit, runtime, system_text, user_image,
+    Answer, Answers, CaseTask, MapVision, Run, Scripted, ScriptedPicker, World, context_escalated,
+    decision, decision_cause, decision_tier, fit, runtime, system_text, user_image,
 };
 use super::vision_catalog;
 use crate::complexity_placement::error::TierPlacementError;
@@ -16,136 +16,33 @@ use crate::complexity_placement_gates::vision::Verdict;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::router_predicates::JsonMap;
 
-#[derive(Clone, Copy)]
-enum Case {
-    NoVisionCandidateExact,
-    UnknownCause,
-    PickerFailuresContinueToDefault,
-    PickerDrawFails,
-    PlacementPickerDelegates,
-    ExpiredDeadlineReadsAsCapacity,
-    CancelledGateDropsProbe,
-    SemaphoreBoundsFanOut,
-    KnownFitAtBoundary,
-    KnownFitJustPastBoundary,
-    MixedGroupDisqualified,
-    DeclarationOverridesMap,
-    DeclaresVisionSupport,
-    HealthWithoutDecision,
-    UnknownDecidedTier,
-    EmptyCandidatePool,
-    EligibleFilterSkipsTextPeer,
-    HealthPlanFloorRejectsDefault,
-    PlanOffDefaultUsed,
-    ProbeErrorMatrix,
-    HealthStartAtDecidedTier,
-    ContextOnlyPeerFilter,
-}
-
 #[rstest]
-#[case::no_vision_candidate_exact(Case::NoVisionCandidateExact)]
-#[case::unknown_cause(Case::UnknownCause)]
-#[case::picker_failures_continue_to_default(Case::PickerFailuresContinueToDefault)]
-#[case::picker_draw_fails(Case::PickerDrawFails)]
-#[case::placement_picker_delegates(Case::PlacementPickerDelegates)]
-#[case::expired_deadline_reads_as_capacity(Case::ExpiredDeadlineReadsAsCapacity)]
-#[case::cancelled_gate_drops_probe(Case::CancelledGateDropsProbe)]
-#[case::semaphore_bounds_fan_out(Case::SemaphoreBoundsFanOut)]
-#[case::known_fit_at_boundary(Case::KnownFitAtBoundary)]
-#[case::known_fit_just_past_boundary(Case::KnownFitJustPastBoundary)]
-#[case::mixed_group_disqualified(Case::MixedGroupDisqualified)]
-#[case::declaration_overrides_map(Case::DeclarationOverridesMap)]
-#[case::declares_vision_support(Case::DeclaresVisionSupport)]
-#[case::health_without_decision(Case::HealthWithoutDecision)]
-#[case::unknown_decided_tier(Case::UnknownDecidedTier)]
-#[case::empty_candidate_pool(Case::EmptyCandidatePool)]
-#[case::eligible_filter_skips_text_peer(Case::EligibleFilterSkipsTextPeer)]
-#[case::health_plan_floor_rejects_default(Case::HealthPlanFloorRejectsDefault)]
-#[case::plan_off_default_used(Case::PlanOffDefaultUsed)]
-#[case::probe_error_matrix(Case::ProbeErrorMatrix)]
-#[case::health_start_at_decided_tier(Case::HealthStartAtDecidedTier)]
-#[case::context_only_peer_filter(Case::ContextOnlyPeerFilter)]
-fn complexity_placement_gates_boundaries(#[case] case: Case) {
-    runtime().block_on(run(case));
-}
-
-async fn run(case: Case) {
-    if matches!(
-        case,
-        Case::NoVisionCandidateExact
-            | Case::UnknownCause
-            | Case::PickerFailuresContinueToDefault
-            | Case::PickerDrawFails
-            | Case::PlacementPickerDelegates
-            | Case::ExpiredDeadlineReadsAsCapacity
-            | Case::CancelledGateDropsProbe
-            | Case::SemaphoreBoundsFanOut
-            | Case::KnownFitAtBoundary
-            | Case::KnownFitJustPastBoundary
-            | Case::MixedGroupDisqualified
-    ) {
-        run_recovery(case).await;
-    } else {
-        run_health(case).await;
-    }
-}
-
-async fn run_recovery(case: Case) {
-    match case {
-        Case::NoVisionCandidateExact => no_vision_candidate_exact().await,
-        Case::UnknownCause => unknown_cause().await,
-        Case::PickerFailuresContinueToDefault => picker_failures_continue_to_default().await,
-        Case::PickerDrawFails => picker_draw_fails().await,
-        Case::PlacementPickerDelegates => placement_picker_delegates().await,
-        Case::ExpiredDeadlineReadsAsCapacity => expired_deadline_reads_as_capacity().await,
-        Case::CancelledGateDropsProbe => cancelled_gate_drops_probe().await,
-        Case::SemaphoreBoundsFanOut => semaphore_bounds_fan_out().await,
-        Case::KnownFitAtBoundary => known_fit_at_boundary().await,
-        Case::KnownFitJustPastBoundary => known_fit_just_past_boundary().await,
-        Case::MixedGroupDisqualified => mixed_group_disqualified().await,
-        Case::DeclarationOverridesMap
-        | Case::DeclaresVisionSupport
-        | Case::HealthWithoutDecision
-        | Case::UnknownDecidedTier
-        | Case::EmptyCandidatePool
-        | Case::EligibleFilterSkipsTextPeer
-        | Case::HealthPlanFloorRejectsDefault
-        | Case::PlanOffDefaultUsed
-        | Case::ProbeErrorMatrix
-        | Case::HealthStartAtDecidedTier
-        | Case::ContextOnlyPeerFilter => (),
-    }
-}
-
-async fn run_health(case: Case) {
-    match case {
-        Case::DeclarationOverridesMap => declaration_overrides_map().await,
-        Case::DeclaresVisionSupport => vision_catalog::declares_vision_support(),
-        Case::HealthWithoutDecision => health_without_decision().await,
-        Case::UnknownDecidedTier => health_boundary_case(HealthBoundaryCase::UnknownTier).await,
-        Case::EmptyCandidatePool => empty_candidate_pool().await,
-        Case::EligibleFilterSkipsTextPeer => {
-            health_boundary_case(HealthBoundaryCase::EligibleFilter).await;
-        }
-        Case::HealthPlanFloorRejectsDefault => health_plan_floor_rejects_default().await,
-        Case::PlanOffDefaultUsed => plan_off_default_used().await,
-        Case::ProbeErrorMatrix => probe_error_matrix().await,
-        Case::HealthStartAtDecidedTier => {
-            health_boundary_case(HealthBoundaryCase::StartAtDecided).await;
-        }
-        Case::ContextOnlyPeerFilter => health_boundary_case(HealthBoundaryCase::ContextOnly).await,
-        Case::NoVisionCandidateExact
-        | Case::UnknownCause
-        | Case::PickerFailuresContinueToDefault
-        | Case::PickerDrawFails
-        | Case::PlacementPickerDelegates
-        | Case::ExpiredDeadlineReadsAsCapacity
-        | Case::CancelledGateDropsProbe
-        | Case::SemaphoreBoundsFanOut
-        | Case::KnownFitAtBoundary
-        | Case::KnownFitJustPastBoundary
-        | Case::MixedGroupDisqualified => (),
-    }
+#[case::no_vision_candidate_exact(Box::pin(no_vision_candidate_exact()))]
+#[case::unknown_cause(Box::pin(unknown_cause()))]
+#[case::picker_failures_continue_to_default(Box::pin(picker_failures_continue_to_default()))]
+#[case::picker_draw_fails(Box::pin(picker_draw_fails()))]
+#[case::placement_picker_delegates(Box::pin(placement_picker_delegates()))]
+#[case::expired_deadline_reads_as_capacity(Box::pin(expired_deadline_reads_as_capacity()))]
+#[case::cancelled_gate_drops_probe(Box::pin(cancelled_gate_drops_probe()))]
+#[case::semaphore_bounds_fan_out(Box::pin(semaphore_bounds_fan_out()))]
+#[case::known_fit_at_boundary(Box::pin(known_fit_at_boundary()))]
+#[case::known_fit_just_past_boundary(Box::pin(known_fit_just_past_boundary()))]
+#[case::mixed_group_disqualified(Box::pin(mixed_group_disqualified()))]
+#[case::declaration_overrides_map(Box::pin(declaration_overrides_map()))]
+#[case::declares_vision_support(Box::pin(async {
+    vision_catalog::declares_vision_support()
+}))]
+#[case::health_without_decision(Box::pin(health_without_decision()))]
+#[case::unknown_decided_tier(Box::pin(unknown_tier_keeps_routed()))]
+#[case::empty_candidate_pool(Box::pin(empty_candidate_pool()))]
+#[case::eligible_filter_skips_text_peer(Box::pin(image_peer_recovery(false)))]
+#[case::health_plan_floor_rejects_default(Box::pin(health_plan_floor_rejects_default()))]
+#[case::plan_off_default_used(Box::pin(plan_off_default_used()))]
+#[case::probe_error_matrix(Box::pin(probe_error_matrix()))]
+#[case::health_start_at_decided_tier(Box::pin(health_start_at_decided_tier()))]
+#[case::context_only_peer_filter(Box::pin(image_peer_recovery(true)))]
+fn complexity_placement_gates_boundaries(#[case] task: CaseTask) {
+    runtime().block_on(task);
 }
 
 async fn no_vision_candidate_exact() {
@@ -466,23 +363,6 @@ async fn health_without_decision() {
     assert_eq!(response.model, "a");
     assert!(response.routing_decision.is_none());
     assert!(answers.calls().is_empty());
-}
-
-#[derive(Clone, Copy)]
-enum HealthBoundaryCase {
-    UnknownTier,
-    EligibleFilter,
-    StartAtDecided,
-    ContextOnly,
-}
-
-async fn health_boundary_case(case: HealthBoundaryCase) {
-    match case {
-        HealthBoundaryCase::UnknownTier => unknown_tier_keeps_routed().await,
-        HealthBoundaryCase::EligibleFilter => image_peer_recovery(false).await,
-        HealthBoundaryCase::StartAtDecided => health_start_at_decided_tier().await,
-        HealthBoundaryCase::ContextOnly => image_peer_recovery(true).await,
-    }
 }
 
 async fn unknown_tier_keeps_routed() {

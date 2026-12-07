@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::future::pending;
+use std::future::{Future, pending};
 use std::mem::take;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -58,6 +59,9 @@ const BOOKKEEPING: [&str; 3] = [
     "_excluded_deployment_ids",
     "_retry_skipped_deployment_ids",
 ];
+
+// one rstest case runs one scenario to completion
+pub(super) type CaseTask = Pin<Box<dyn Future<Output = ()>>>;
 
 pub(super) fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().unwrap()
