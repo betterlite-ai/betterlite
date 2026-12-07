@@ -1,0 +1,21 @@
+task: B069
+deviations:
+  - what: Startup installs no managed-batch polling hook and never synthesizes a managed-file charge; a public provider batch retrieve keeps its normal accounting path.
+    why: The pinned open-source checkout has no enterprise implementation and betterlite builds no managed files (decision 2026-10-31).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10912-L10942
+  - what: Until B118 lands, startup registers no ShadowEvalLogger, so a stored shadow evaluation job samples no request and spends nothing.
+    why: Shadow evals and LLM judges wait for a later release (value split, 2026-11-19); B118 adds the registration and depends on this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2751-L2759
+  - what: The failed-tracking alert message carries the typed failure text, the model and the call type, but no Python traceback block.
+    why: There is no Python stack to print, and a fabricated one would be noise; the alert still fires with the same trigger and model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/proxy_track_cost_callback.py#L479-L482
+  - what: A BACKGROUND_INTERACTION_COST_POLL_* value that does not parse keeps the server serving with no spend callback registered, where LiteLLM raises at import and never boots.
+    why: B3496's loader returns Result and betterlite reports a wrong-typed setting as an error instead of aborting the process from module loading; fail-closed keeps the bad value from changing which reservations the callback would hold.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1831-L1843
+  - what: LITELLM_COLLECTOR_* settings that fail validation keep tracking in process instead of aborting startup.
+    why: The collector is optional, B1708's loader returns Result, and an unsupported collector address already runs the pipeline in process.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_event_producer.py#L46-L63
+  - what: The capture-billing oracle fixture replaces organization_costs.get_async_httpx_client instead of an httpx module binding.
+    why: At the pinned commit provider_billing_get builds its client through that imported factory and organization_costs binds no client of its own, so the fixture patches that name and leaves the real billing request, route, auth and service code intact.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/organization_costs.py#L62-L69
+kept_bugs: []
