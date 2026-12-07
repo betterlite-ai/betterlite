@@ -20,6 +20,7 @@ use tower::ServiceExt as _;
 use super::http;
 use super::state::BudgetApiState;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth::route_match::admit;
 
 struct StubStore;
 
@@ -223,5 +224,5 @@ async fn a_missing_caller_answers_the_internal_error_body() {
 #[case::settings("/budget/settings", "GET")]
 #[case::list("/budget/list", "GET")]
 fn the_route_match_admits_the_budget_paths(#[case] path: &str, #[case] method: &str) {
-    crate::auth::route_match::admit(path, method).unwrap();
+    admit(path, method).unwrap();
 }

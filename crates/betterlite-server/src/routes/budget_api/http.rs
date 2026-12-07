@@ -68,29 +68,31 @@ where
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn authenticated_caller(authenticated: Option<Extension<AuthContext>>) -> Result<Caller, Response> {
-    let Some(Extension(context)) = authenticated else {
-        return Err(authentication_error(&AuthenticationFailure::Missing));
+fn authenticated_caller(auth: Option<Extension<AuthContext>>) -> Result<Caller, Box<Response>> {
+    let Some(Extension(context)) = auth else {
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Missing,
+        )));
     };
     Caller::from_principal(&context.principal)
-        .map_err(|error| BudgetApiError::Caller(error).into_response())
+        .map_err(|error| Box::new(BudgetApiError::Caller(error).into_response()))
 }
 
 // Each POST path binds its own request contract; only the four registered paths reach this function.
-fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Response> {
+fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Box<Response>> {
     match path {
         NEW_BUDGET_PATH => BudgetNewRequest::from_value(value)
             .map(WriteRequest::Create)
-            .map_err(|error| validation_error(&error)),
+            .map_err(|error| Box::new(validation_error(&error))),
         UPDATE_BUDGET_PATH => BudgetNewRequest::from_value(value)
             .map(WriteRequest::Update)
-            .map_err(|error| validation_error(&error)),
+            .map_err(|error| Box::new(validation_error(&error))),
         INFO_BUDGET_PATH => BudgetRequest::from_value(value)
             .map(WriteRequest::Info)
-            .map_err(|error| validation_error(&error)),
+            .map_err(|error| Box::new(validation_error(&error))),
         _ => BudgetDeleteRequest::from_value(value)
             .map(WriteRequest::Delete)
-            .map_err(|error| validation_error(&error)),
+            .map_err(|error| Box::new(validation_error(&error))),
     }
 }
 
@@ -121,7 +123,7 @@ async fn budget_route(
 ) -> Response {
     let caller = match authenticated_caller(authenticated) {
         Ok(caller) => caller,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let context = BudgetContext {
         store: state.store.as_deref(),
@@ -159,15 +161,15 @@ async fn write_budget(
     };
     let request = match decode_write(path, &value) {
         Ok(request) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let clock = reset_clock(state);
     match request {
         WriteRequest::Create(new_budget) => {
             respond(context.write(ValuesMode::Create, new_budget, &clock).await)
         }
-        WriteRequest::Update(patch) => {
-            respond(context.write(ValuesMode::Update, patch, &clock).await)
+        WriteRequest::Update(changes) => {
+            respond(context.write(ValuesMode::Update, changes, &clock).await)
         }
         WriteRequest::Info(ids) => respond(context.info(ids).await),
         WriteRequest::Delete(removal) => respond(context.delete(removal).await),
