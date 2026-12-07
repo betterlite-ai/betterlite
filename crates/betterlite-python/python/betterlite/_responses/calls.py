@@ -112,21 +112,14 @@ def execute(values: Mapping[str, CallValue]) -> ResponsesAnswer:
     return answer(kind, value)
 
 
-async def execute_async(values: Mapping[str, CallValue]) -> ResponsesAnswer:
+async def execute_async(
+    values: Mapping[str, CallValue], *, with_mcp: bool
+) -> ResponsesAnswer:
     payload = to_call_payload(values)
     session = await asyncio.to_thread(NativeResponsesSession, session_settings())
+    method = session.aresponses_api_with_mcp if with_mcp else session.aresponses
     try:
-        kind, value = await session.aresponses(payload.text, payload.blobs)
-    except NativeResponsesError as failure:
-        raise_native_error(failure)
-    return answer(kind, value)
-
-
-async def execute_with_mcp(values: Mapping[str, CallValue]) -> ResponsesAnswer:
-    payload = to_call_payload(values)
-    session = await asyncio.to_thread(NativeResponsesSession, session_settings())
-    try:
-        kind, value = await session.aresponses_api_with_mcp(payload.text, payload.blobs)
+        kind, value = await method(payload.text, payload.blobs)
     except NativeResponsesError as failure:
         raise_native_error(failure)
     return answer(kind, value)
@@ -180,7 +173,7 @@ def responses(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/b
     }
     values = payload_values(named, kwargs, trusted_flags(kwargs))
     if asynchronous:
-        return execute_async(values)
+        return execute_async(values, with_mcp=False)
     return execute(values)
 
 
@@ -231,7 +224,9 @@ async def aresponses(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
         ("extra_body", extra_body), ("timeout", timeout),
         ("custom_llm_provider", custom_llm_provider),
     ]
-    return await execute_async(payload_values(dict(pairs), kwargs, trusted_flags(kwargs)))
+    return await execute_async(
+        payload_values(dict(pairs), kwargs, trusted_flags(kwargs)), with_mcp=False
+    )
 
 
 async def aresponses_api_with_mcp(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L157-L186
@@ -274,4 +269,6 @@ async def aresponses_api_with_mcp(  # noqa: PLR0913, PLR0917  # https://github.c
         "extra_body": extra_body, "timeout": timeout,
         "custom_llm_provider": custom_llm_provider,
     }
-    return await execute_with_mcp(payload_values(named, kwargs, trusted_flags(kwargs)))
+    return await execute_async(
+        payload_values(named, kwargs, trusted_flags(kwargs)), with_mcp=True
+    )
