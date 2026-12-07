@@ -3,7 +3,7 @@ mod finish;
 
 use std::convert::Infallible;
 use std::error::Error;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 
 use async_trait::async_trait;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
@@ -109,7 +109,7 @@ where
         if !guardrail.is_custom_guardrail() || guardrail.use_native_lifecycle_hooks() {
             return Ok(false);
         }
-        if already_run.iter().any(|seen| eq(*seen, guardrail)) {
+        if already_run.iter().any(|seen| addr_eq(*seen, guardrail)) {
             return Ok(false);
         }
         for hook in hooks {

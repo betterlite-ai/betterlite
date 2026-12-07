@@ -17,7 +17,7 @@ aes = "0.9.3"
 aho-corasick = "1.1.5"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
-axum = { workspace = true, features = ["query"] }
+axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
 betterlite-analytics = { path = "../betterlite-analytics" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
@@ -169,7 +169,3 @@ path = "src/public_endpoints/resource_hubs/routes.rs"
 
 [lints]
 workspace = true
-
-# typos reads the nearest config carrier, and the content route logs LiteLLM's own "occured" text
-[package.metadata.typos.default.extend-words]
-occured = "occured"
