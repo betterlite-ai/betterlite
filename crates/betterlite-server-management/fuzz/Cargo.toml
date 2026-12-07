@@ -137,6 +137,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stored_sso_settings"
+path = "fuzz_targets/stored_sso_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stored_ui_settings"
 path = "fuzz_targets/stored_ui_settings.rs"
 test = false
@@ -153,6 +160,13 @@ bench = false
 [[bin]]
 name = "team_request_contracts"
 path = "fuzz_targets/team_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_theme_input"
+path = "fuzz_targets/ui_theme_input.rs"
 test = false
 doc = false
 bench = false
