@@ -224,6 +224,14 @@ async fn cleanup_delete_before_hook() {
 }
 
 #[tokio::test]
+async fn cleanup_hook_null_response_becomes_empty_object() {
+    let mut harness = Harness::default();
+    assert_eq!(harness.cleanup().await.unwrap(), 1);
+    let record = guard(&harness.record);
+    assert_eq!(record.hooks[0].response, data("{}"));
+}
+
+#[tokio::test]
 async fn cleanup_hook_failure_keeps_deleted_rows() {
     let mut harness = Harness::default();
     harness.rows = vec![row(Some("session-a")), row(Some("session-b"))];
