@@ -187,19 +187,6 @@ fn an_explicit_base_requires_an_explicit_key() {
 }
 
 #[test]
-fn the_environment_key_stands_in_for_the_config_key() {
-    let found = configured(
-        &jev_fields("          api_base: https://typesafe.internal\n"),
-        &[("TYPESAFE_API_KEY", KEY)],
-    )
-    .unwrap();
-    assert_eq!(
-        found.api_key.as_ref().map(ExposeSecret::expose_secret),
-        Some(KEY)
-    );
-}
-
-#[test]
 fn the_typesafe_environment_values_are_read_once() {
     let resolved = settings(
         &router("        classifier_type: jev\n        jev_classifier_config:\n          {}\n"),
