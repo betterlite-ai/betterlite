@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use crate::judge_targets::call::JudgeCall;
 use crate::judge_targets::error::JudgeDispatchError;
 use crate::judge_targets::router::JudgeRouter;
-use betterlite_server_base::router_dependencies::classify_strategy_router_model;
+use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 
 // The proxy's router as start-time validation reads it: the model list lookups and the strategy-router classification, no dispatch.
 pub struct ShadowEvalRouter<'router> {

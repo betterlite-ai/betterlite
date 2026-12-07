@@ -213,6 +213,7 @@ oracle_cases:
   - tools/oracle/cases/management/model-public-settings/post--model-hub-update-useful-links-invalid-target.yaml
   - tools/oracle/cases/management/key-management/owner-assignment-and-team-failure.yaml
   - tools/oracle/cases/management/key-management/route-error-mapping-difference.yaml
+  - tools/oracle/cases/http/callback-replay/admin-viewer-forbidden.yaml
 deviations: []
 out_of_scope:
   - The database key source, the shared table client and the read ports are B10266's.

@@ -5,6 +5,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesTool;
 use betterlite_prompts::arguments::json::Object;
+use serde::Serialize;
 
 use crate::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use crate::api::responses_create::call::ResponsesCreateCall;
@@ -64,8 +65,11 @@ pub(crate) fn prepare_tools(
 }
 
 // a tool the config cannot read is never a gateway tool, and its raw form still reaches the provider
-fn config_or_other(tool: &ResponsesTool) -> McpToolConfig {
-    transcode(&tool.0).unwrap_or_else(|_error| McpToolConfig {
+pub(crate) fn config_or_other<T>(tool: &T) -> McpToolConfig
+where
+    T: Serialize + ?Sized,
+{
+    transcode(tool).unwrap_or_else(|_error| McpToolConfig {
         kind: None,
         server_url: None,
         allowed_tools: None,
@@ -103,27 +107,29 @@ pub(crate) fn server_entries(fields: &[Fields]) -> Vec<ServerEntry> {
         .collect()
 }
 
-// the create call the base service or the aresponses adapter runs
-pub(crate) fn create_call(call: &DispatchCall) -> Result<ResponsesCreateCall, PublicDecline> {
-    let mut keyword: BTreeMap<String, JsonValue> = call
-        .params
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    keyword.insert(
-        "input".to_owned(),
-        transcode(&call.input).map_err(|_error| PublicDecline::Request)?,
-    );
-    keyword.insert("model".to_owned(), JsonValue::Text(call.model.clone()));
-    keyword.insert("tools".to_owned(), tools_value(call.tools.as_deref()));
-    if let Some(previous) = &call.previous_response_id {
+impl DispatchCall {
+    // the create call the base service or the aresponses adapter runs, built once for every gateway caller
+    pub fn create_call(&self) -> Result<ResponsesCreateCall, PublicDecline> {
+        let mut keyword: BTreeMap<String, JsonValue> = self
+            .params
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
         keyword.insert(
-            "previous_response_id".to_owned(),
-            JsonValue::Text(previous.clone()),
+            "input".to_owned(),
+            transcode(&self.input).map_err(|_error| PublicDecline::Request)?,
         );
+        keyword.insert("model".to_owned(), JsonValue::Text(self.model.clone()));
+        keyword.insert("tools".to_owned(), tools_value(self.tools.as_deref()));
+        if let Some(previous) = &self.previous_response_id {
+            keyword.insert(
+                "previous_response_id".to_owned(),
+                JsonValue::Text(previous.clone()),
+            );
+        }
+        let projection = public_request(PublicSignature::Async, &[], &keyword)?;
+        projection.create_call()
     }
-    let projection = public_request(PublicSignature::Async, &[], &keyword)?;
-    projection.create_call()
 }
 
 pub(crate) fn tools_value(tools: Option<&[ResponsesTool]>) -> JsonValue {

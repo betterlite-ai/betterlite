@@ -1,0 +1,24 @@
+kind: helper
+name: daily-activity-scopes-query-shapes
+call:
+  b3094:
+    function: user_query
+    query: {start_date: "2026-01-01", end_date: "2026-01-31", model: "gpt-4o", api_key: "sk-live", user_id: "", timezone: 480, include_current_utc_day: true}
+calls:
+  - b3094:
+      function: user_query
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: null, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: user_query
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: "alice,bob", timezone: null, include_current_utc_day: true}
+  - b3094:
+      function: user_query
+      query: {start_date: null, end_date: null, model: "", api_key: "", user_id: "alice", timezone: -300, include_current_utc_day: false}
+  - b3094:
+      function: team_query
+      query: {team_ids: "t1,t2", start_date: "2026-02-01", end_date: "2026-02-28", model: "", api_key: "", exclude_team_ids: "t3", timezone: -60}
+  - b3094:
+      function: team_query
+      query: {team_ids: "", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: "", timezone: 60}
+env: {}
+compare: {ignore: []}

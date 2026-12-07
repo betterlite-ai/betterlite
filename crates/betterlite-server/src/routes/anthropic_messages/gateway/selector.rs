@@ -12,6 +12,7 @@ const CLAUDE: &str = "claude";
 pub(crate) enum GatewayMessagesConfig {
     Anthropic,
     VertexAi,
+    GithubCopilot,
     Host(MessagesHostConfig),
     Unbuilt(&'static str),
 }
@@ -43,9 +44,10 @@ impl MessagesConfigSelector<GatewayMessagesConfig> for GatewaySelector {
         if provider == "vertex_ai" && lowered.contains(CLAUDE) {
             return Some(GatewayMessagesConfig::VertexAi);
         }
-        if matches!(provider, "bedrock_mantle" | "azure_ai" | "github_copilot")
-            && lowered.contains(CLAUDE)
-        {
+        if provider == "github_copilot" && lowered.contains(CLAUDE) {
+            return Some(GatewayMessagesConfig::GithubCopilot);
+        }
+        if matches!(provider, "bedrock_mantle" | "azure_ai") && lowered.contains(CLAUDE) {
             return Some(GatewayMessagesConfig::Unbuilt(provider_entry(provider)));
         }
         json_provider_arm(provider, &self.registry)

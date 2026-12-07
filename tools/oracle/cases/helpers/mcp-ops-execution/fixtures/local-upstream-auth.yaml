@@ -1,0 +1,39 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-execution-local-upstream-auth",
+  "call": {
+    "b8198": {
+      "name": "srv-probe",
+      "allowed": [
+        {
+          "server_id": "srv-id",
+          "name": "srv",
+          "transport": "http",
+          "auth_type": "none"
+        }
+      ],
+      "servers": [
+        {
+          "server_id": "srv-id",
+          "name": "srv",
+          "transport": "http",
+          "auth_type": "none"
+        }
+      ],
+      "owners": {
+        "probe": "srv"
+      },
+      "requested_server_id": null,
+      "local": "upstream_auth",
+      "upstream_auth": {
+        "status": 401,
+        "www_authenticate": "Bearer resource_metadata=\"https://idp.test/.well-known\"",
+        "server_name": "srv"
+      }
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
