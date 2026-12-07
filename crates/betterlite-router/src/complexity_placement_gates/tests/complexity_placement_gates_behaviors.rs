@@ -102,8 +102,18 @@ async fn run(case: Case) {
             default_fallback_case(FallbackCase::Ineligible).await
         }
         Case::DefaultFallbackUnliveModel => default_fallback_case(FallbackCase::Unlive).await,
-        Case::ImageModelAcceptedNoop => modality_noop_case(NoopCase::AcceptedModel).await,
-        Case::NoImageNoop => modality_noop_case(NoopCase::NoImage).await,
+        Case::ImageModelAcceptedNoop => {
+            modality_noop_scenario("vision-simple", "SIMPLE", user_image(), vec![]).await
+        }
+        Case::NoImageNoop => {
+            modality_noop_scenario(
+                "text-medium",
+                "MEDIUM",
+                user_text("hello"),
+                vec![Scripted::Model("vision-reasoning")],
+            )
+            .await
+        }
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
@@ -643,67 +653,22 @@ async fn default_fallback_case(case: FallbackCase) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum NoopCase {
-    AcceptedModel,
-    NoImage,
-}
-
-async fn modality_noop_case(case: NoopCase) {
-    match case {
-        NoopCase::AcceptedModel => {
-            let mut world = World::new();
-            world
-                .modality()
-                .tier("SIMPLE", &["vision-simple"])
-                .tier("MEDIUM", &["text-medium"])
-                .deployment("vision-simple", Some(true))
-                .deployment("text-medium", Some(false));
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers = Answers::new(&[]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("vision-simple")
-                .decision(decision(
-                    "vision-simple",
-                    Some("SIMPLE"),
-                    "heuristic_scorer",
-                ))
-                .resolved(vec![user_image()]);
-            let response = run.modality().await.unwrap();
-            assert_eq!(response.model, "vision-simple");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-            assert!(picker.calls().is_empty());
-        }
-        NoopCase::NoImage => {
-            let mut world = World::new();
-            world
-                .modality()
-                .tier("SIMPLE", &["vision-simple"])
-                .tier("MEDIUM", &["text-medium"])
-                .tier("REASONING", &["vision-reasoning"])
-                .deployment("vision-simple", Some(true))
-                .deployment("text-medium", Some(false))
-                .deployment("vision-reasoning", Some(true));
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
-            let answers = Answers::new(&[]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("text-medium")
-                .decision(decision("text-medium", Some("MEDIUM"), "heuristic_scorer"))
-                .resolved(vec![user_text("hello")]);
-            let response = run.modality().await.unwrap();
-            assert_eq!(response.model, "text-medium");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-            assert!(picker.calls().is_empty());
-        }
-    }
+async fn modality_noop_scenario(model: &str, tier: &str, resolved: Json, script: Vec<Scripted>) {
+    let world = vision_world();
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(script);
+    let answers = Answers::new(&[]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model(model)
+        .decision(decision(model, Some(tier), "heuristic_scorer"))
+        .resolved(vec![resolved]);
+    let response = run.modality().await.unwrap();
+    assert_eq!(response.model, model);
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert!(picker.calls().is_empty());
 }
 
 async fn displaced_default_marker() {

@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use crate::affinity_claims::AffinityClaims;
 use crate::affinity_claims::local::LocalPins;
+use crate::cache_cost_routing::PreRoutingResponse;
 use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::complexity_placement::TierPlacement;
 use crate::complexity_placement::error::TierPlacementError;
@@ -801,10 +802,7 @@ pub fn metadata_chosen(model: &str) -> JsonMap {
     kwargs(&[("metadata", Json::Object(metadata))])
 }
 
-fn decision_text(
-    response: &crate::cache_cost_routing::PreRoutingResponse,
-    key: &str,
-) -> Option<String> {
+fn decision_text(response: &PreRoutingResponse, key: &str) -> Option<String> {
     match decision_field(response, key) {
         Some(Json::Text(found)) => Some(found),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
@@ -812,10 +810,7 @@ fn decision_text(
     }
 }
 
-pub fn decision_field(
-    response: &crate::cache_cost_routing::PreRoutingResponse,
-    key: &str,
-) -> Option<Json> {
+pub fn decision_field(response: &PreRoutingResponse, key: &str) -> Option<Json> {
     response
         .routing_decision
         .as_ref()
