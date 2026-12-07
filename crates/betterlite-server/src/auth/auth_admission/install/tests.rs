@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;

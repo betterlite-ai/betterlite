@@ -242,7 +242,19 @@ async fn seed_rows(pool: &Pool) {
 
 async fn assert_seeded_rows(ports: &CentralPorts) {
     assert_team_user_and_end_user(ports).await;
-    assert_project(ports).await;
+    let project = ports
+        .fetches
+        .project("project-1")
+        .await
+        .expect("the project reads")
+        .expect("the seeded project exists");
+    assert_eq!(project.project.project_id, "project-1");
+    assert!(
+        project
+            .last_refreshed_at
+            .is_some_and(|refreshed| refreshed > 1.0e9_f64),
+        "the project cache stamp is the read clock, not zero or one"
+    );
     assert_default_budget(ports).await;
     assert_membership(ports).await;
     assert_proxy_spend(ports).await;
@@ -279,22 +291,6 @@ async fn assert_team_user_and_end_user(ports: &CentralPorts) {
         .expect("the end user reads")
         .expect("the seeded end user exists");
     assert_eq!(end_user.user_id, "end-user-1");
-}
-
-async fn assert_project(ports: &CentralPorts) {
-    let project = ports
-        .fetches
-        .project("project-1")
-        .await
-        .expect("the project reads")
-        .expect("the seeded project exists");
-    assert_eq!(project.project.project_id, "project-1");
-    assert!(
-        project
-            .last_refreshed_at
-            .is_some_and(|refreshed| refreshed > 1.0e9_f64),
-        "the project cache stamp is the read clock, not zero or one"
-    );
 }
 
 async fn assert_default_budget(ports: &CentralPorts) {

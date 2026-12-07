@@ -61,5 +61,4 @@ impl ProductionNames {
     }
 }
 
-#[cfg(test)]
 mod tests;

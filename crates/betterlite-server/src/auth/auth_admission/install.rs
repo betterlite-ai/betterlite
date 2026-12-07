@@ -291,5 +291,4 @@ async fn path_models(request: &mut Request<Body>) -> PathModels {
     found
 }
 
-#[cfg(test)]
 mod tests;

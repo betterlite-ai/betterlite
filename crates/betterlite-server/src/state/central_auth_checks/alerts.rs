@@ -51,5 +51,4 @@ fn call_info(alert: &ProxyBudgetAlert) -> CallInfo {
     }
 }
 
-#[cfg(test)]
 mod tests;
