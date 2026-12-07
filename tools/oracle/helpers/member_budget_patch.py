@@ -60,7 +60,9 @@ def actual_value(value: PrismaValue) -> ActualValue:
         case "scalar":
             return value["value"]
         case "list":
-            return [actual_value(item) for item in value["items"]]
+            converted: list[ActualValue] = []
+            converted.extend(actual_value(item) for item in value["items"])
+            return converted
         case "tuple":
             return tuple(actual_value(item) for item in value["items"])
 
@@ -80,9 +82,9 @@ def describe_actual(value: ActualValue) -> PrismaValue:
 def run(input_value: Input) -> JsonValue | PrismaValue:
     match input_value["function"]:
         case "member_budget_patch":
-            request = TeamMemberUpdateRequest.model_validate(
-                {"team_id": "team", "user_id": "member", **input_value["fields"]}
-            )
+            payload: dict[str, JsonValue] = {"team_id": "team", "user_id": "member"}
+            payload.update(input_value["fields"])
+            request = TeamMemberUpdateRequest.model_validate(payload)
             patch = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_utils.py#L492-L501
                 Mapping[str, JsonValue | datetime], member_budget_patch(request)
             )
