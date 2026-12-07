@@ -82,10 +82,10 @@ fn assert_columns(columns: &str, wanted: &[&str]) {
     }
 }
 
-fn case_seed() -> DatabaseFixture {
+fn seeded_member(user_id: &str, token: &str, role: Option<CallerRole>) -> FixtureSeed {
     let mut seed = FixtureSeed::default();
     seed.users.push(UserRow {
-        user_id: "fixture-admin".to_owned(),
+        user_id: user_id.to_owned(),
         user_email: None,
     });
     seed.teams.push(TeamRow {
@@ -93,15 +93,20 @@ fn case_seed() -> DatabaseFixture {
         team_alias: Some("Fixture Team".to_owned()),
     });
     seed.memberships.push(Membership {
-        user_id: "fixture-admin".to_owned(),
+        user_id: user_id.to_owned(),
         team_id: "fixture-team".to_owned(),
     });
     seed.keys.push(KeyRow {
-        token: SecretString::from("sk-pinned".to_owned()),
-        user_id: "fixture-admin".to_owned(),
+        token: SecretString::from(token.to_owned()),
+        user_id: user_id.to_owned(),
         team_id: Some("fixture-team".to_owned()),
-        role: Some(CallerRole::ProxyAdmin),
+        role,
     });
+    seed
+}
+
+fn case_seed() -> DatabaseFixture {
+    let mut seed = seeded_member("fixture-admin", "sk-pinned", Some(CallerRole::ProxyAdmin));
     seed.budgets.push(BudgetRow {
         budget_id: "budget-case".to_owned(),
         user_id: "fixture-admin".to_owned(),
@@ -255,25 +260,7 @@ fn extension_scim() -> ScimSeed {
 }
 
 fn extension_seed() -> DatabaseFixture {
-    let mut seed = FixtureSeed::default();
-    seed.users.push(UserRow {
-        user_id: "fixture-user".to_owned(),
-        user_email: None,
-    });
-    seed.teams.push(TeamRow {
-        team_id: "fixture-team".to_owned(),
-        team_alias: Some("Fixture Team".to_owned()),
-    });
-    seed.memberships.push(Membership {
-        user_id: "fixture-user".to_owned(),
-        team_id: "fixture-team".to_owned(),
-    });
-    seed.keys.push(KeyRow {
-        token: SecretString::from("sk-extension".to_owned()),
-        user_id: "fixture-user".to_owned(),
-        team_id: Some("fixture-team".to_owned()),
-        role: None,
-    });
+    let mut seed = seeded_member("fixture-user", "sk-extension", None);
     seed.daily_usage = Some(extension_daily_usage());
     seed.scim = Some(extension_scim());
     DatabaseFixture { seed }

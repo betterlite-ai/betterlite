@@ -411,28 +411,6 @@ fn seeded_budget_fixture(runtime: &Runtime, admin_url: &SecretString) -> Postgre
         .unwrap()
 }
 
-fn setup_budget_fixture(runtime: &Runtime, admin_url: &SecretString) -> PostgresFixture {
-    let fixture = runtime
-        .block_on(async {
-            PostgresFixture::provision_with_statements(Some(admin_url), Vec::new())
-                .resolve()
-                .await
-        })
-        .unwrap();
-    let mut setup = ScenarioSetup::default();
-    setup.users.push(UserRow {
-        user_id: "setup-user".to_owned(),
-        user_email: None,
-    });
-    setup.budgets.push(budget_row(
-        "budget-setup",
-        "setup-user",
-        Some(Decimal::new(3, 0)),
-    ));
-    apply_setup(&fixture.options, &setup).unwrap();
-    fixture
-}
-
 fn budget_rows(runtime: &Runtime, fixture: &PostgresFixture) -> String {
     runtime.block_on(fixture_scalar::<String>(fixture, BUDGET_ROWS))
 }
@@ -447,7 +425,24 @@ fn budget_rows_write_soft_budget() {
         "budget-with|6|3,budget-without|6|<null>"
     );
     seeded.close().unwrap();
-    let setup = setup_budget_fixture(&runtime, &admin_url);
-    assert_eq!(budget_rows(&runtime, &setup), "budget-setup|6|3");
-    setup.close().unwrap();
+    let setup_fixture = runtime
+        .block_on(async {
+            PostgresFixture::provision_with_statements(Some(&admin_url), Vec::new())
+                .resolve()
+                .await
+        })
+        .unwrap();
+    let mut setup = ScenarioSetup::default();
+    setup.users.push(UserRow {
+        user_id: "setup-user".to_owned(),
+        user_email: None,
+    });
+    setup.budgets.push(budget_row(
+        "budget-setup",
+        "setup-user",
+        Some(Decimal::new(3, 0)),
+    ));
+    apply_setup(&setup_fixture.options, &setup).unwrap();
+    assert_eq!(budget_rows(&runtime, &setup_fixture), "budget-setup|6|3");
+    setup_fixture.close().unwrap();
 }
