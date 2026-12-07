@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use axum::body::to_bytes;
+use axum::http::StatusCode;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
@@ -15,7 +17,7 @@ use self::support::{
 use super::checks::NoMemberRouter;
 use super::error::{CreateFailure, DB_NOT_CONNECTED};
 use super::request::decode;
-use super::response::created_row;
+use super::response::{created_row, failure};
 use super::service::{Dependencies, create_stored_model};
 use crate::model_block::reload::WriteReload;
 use crate::model_effective_fields::error::Refusal;
@@ -547,4 +549,21 @@ async fn postgres_pinned_rows() {
 #[tokio::test]
 async fn postgres_failure_effects() {
     postgres::failure_effects().await;
+}
+
+#[tokio::test]
+async fn a_refused_create_answers_the_openai_error_envelope() {
+    let response = failure(&CreateFailure::http(
+        400,
+        "Authentication Error, x".to_owned(),
+    ));
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads");
+    let text = String::from_utf8(body.to_vec()).expect("the body is utf8");
+    assert_eq!(
+        text,
+        "{\"error\":{\"message\":\"Authentication Error, x\",\"type\":\"auth_error\",\"param\":\"None\",\"code\":\"400\"}}"
+    );
 }
