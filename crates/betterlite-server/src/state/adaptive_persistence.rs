@@ -114,10 +114,10 @@ impl Slot {
             let raw = self
                 .deployments
                 .iter()
-                .find(|deployment| &deployment.model_name == model)
-                .and_then(|deployment| deployment.preferences.as_ref());
+                .find(|candidate| &candidate.model_name == model)
+                .and_then(|candidate| candidate.preferences.as_ref());
             let resolved = match raw {
-                Some(raw) => AdaptiveRouterPreferences::resolve(raw)?,
+                Some(resolved_raw) => AdaptiveRouterPreferences::resolve(resolved_raw)?,
                 None => default_preferences(),
             };
             preferences.insert(model.clone(), resolved);

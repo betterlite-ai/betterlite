@@ -541,15 +541,13 @@ fn failed_rows_are_discarded_and_not_retried() {
             .unwrap();
         assert_eq!(flush(&service, FlushKind::State).await, 2);
         assert_eq!(service.queue_size().await.state_pending, 0);
-        {
-            let db = store.db();
-            assert_eq!(db.state_calls.len(), 2);
-            assert!(
-                db.states
-                    .contains_key(&(RequestType::General, "smart".to_owned()))
-            );
-            drop(db)
-        };
+        assert_eq!(store.db().state_calls.len(), 2);
+        assert!(
+            store
+                .db()
+                .states
+                .contains_key(&(RequestType::General, "smart".to_owned()))
+        );
         assert_eq!(flush(&service, FlushKind::State).await, 0);
         assert_eq!(store.db().state_calls.len(), 2);
     });

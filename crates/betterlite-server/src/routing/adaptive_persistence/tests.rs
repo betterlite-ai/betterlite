@@ -7,7 +7,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_persistence::key::{SessionKey, StateKey};
-use betterlite_router::adaptive_persistence::store::{AdaptiveStore, SessionValues, StateDelta};
+use betterlite_router::adaptive_persistence::store::{
+    AdaptiveStore as _, SessionValues, StateDelta,
+};
 use betterlite_router::bandit_math::BanditCell;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -76,7 +78,7 @@ impl Database {
         let url = Environment::parse_from(["adaptive-persistence-tests"])
             .url
             .map(SecretString::from);
-        let statements = schema.map_or_else(Vec::new, |schema| vec![schema.to_owned()]);
+        let statements = schema.map_or_else(Vec::new, |sql| vec![sql.to_owned()]);
         let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
             .resolve()
             .await

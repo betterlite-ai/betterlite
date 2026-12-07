@@ -73,10 +73,10 @@ fn state_row(row: &Row) -> Result<StateRow, AdaptiveStoreError> {
 }
 
 fn i32_column(value: i64, column: &'static str) -> Result<i32, AdaptiveStoreError> {
-    let Ok(value) = i32::try_from(value) else {
+    let Ok(narrowed) = i32::try_from(value) else {
         return Err(AdaptiveStoreError::IntegerOverflow { column });
     };
-    Ok(value)
+    Ok(narrowed)
 }
 
 #[async_trait]
