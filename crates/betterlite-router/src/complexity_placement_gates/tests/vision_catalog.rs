@@ -2,7 +2,7 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 
 use super::support::{MapVision, World};
 use crate::complexity_placement_gates::vision::{
-    CatalogVision, Verdict, model_declares_vision_support,
+    CatalogVision, Verdict, VisionLookup, model_declares_vision_support,
 };
 
 fn declaration_world() -> World {
