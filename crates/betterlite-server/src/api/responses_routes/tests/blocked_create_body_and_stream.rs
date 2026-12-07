@@ -5,6 +5,7 @@ use crate::api::responses_routes::{
     handler::{CreateState, create},
     stream::StreamState,
 };
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::tests::state_for;
 use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_data_generator::types::SseDataGenerator;
@@ -31,12 +32,16 @@ use tower::ServiceExt as _;
 pub(super) fn services(config: &Config) -> CreateState {
     let server = state_for(config);
     let read = ResponsesReadState::from_server(&server);
+    let chat = ChatCalls::new(&server.config, Arc::clone(&server.executor), &server)
+        .map(Arc::new)
+        .map_err(Arc::new);
     CreateState {
         pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
         read,
         server,
         guardrail: None,
         failure: None,
+        chat,
         generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),

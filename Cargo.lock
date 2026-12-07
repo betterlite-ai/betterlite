@@ -4674,6 +4674,7 @@ dependencies = [
  "caseless",
  "chrono",
  "fancy-regex 0.19.2",
+ "futures-util",
  "hex",
  "indexmap 2.14.2",
  "jiff",

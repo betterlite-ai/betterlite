@@ -6,7 +6,6 @@ pub mod merge;
 pub mod registry;
 pub mod request;
 pub mod state;
-pub mod store;
 
 mod context;
 mod create;

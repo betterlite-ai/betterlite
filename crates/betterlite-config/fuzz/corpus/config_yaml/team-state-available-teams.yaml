@@ -1,0 +1,6 @@
+litellm_settings:
+  default_internal_user_params:
+    user_role: internal_user
+    available_teams:
+      - team-alpha
+      - team-beta

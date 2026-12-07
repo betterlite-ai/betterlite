@@ -1,0 +1,20 @@
+# Updating a budget without a database answers the database error before the id check.
+name: budget-api-update-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: budget-api-no-database}
+request:
+  method: POST
+  path: /budget/update
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    budget_id: any-budget
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

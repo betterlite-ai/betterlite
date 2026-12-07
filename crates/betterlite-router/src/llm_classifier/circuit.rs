@@ -86,3 +86,38 @@ impl ClassifierCircuit {
         state.opened_at = Some((self.clock)());
     }
 }
+
+// the permit is recorded exactly once: by an explicit outcome, or by the drop that means cancellation
+pub(crate) struct PermitGuard<'circuit> {
+    circuit: &'circuit ClassifierCircuit,
+    permit: u64,
+    armed: bool,
+}
+
+impl<'circuit> PermitGuard<'circuit> {
+    pub(crate) const fn new(circuit: &'circuit ClassifierCircuit, permit: u64) -> Self {
+        Self {
+            circuit,
+            permit,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn record_success(&mut self) {
+        self.circuit.record_success(self.permit);
+        self.armed = false;
+    }
+
+    pub(crate) fn record_failure(&mut self, is_timeout: bool) {
+        self.circuit.record_failure(self.permit, is_timeout);
+        self.armed = false;
+    }
+}
+
+impl Drop for PermitGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.circuit.record_failure(self.permit, false);
+        }
+    }
+}

@@ -189,6 +189,85 @@ async fn managed_store_optional() {
 }
 
 #[tokio::test]
+async fn missing_managed_port_skips_plain_token() {
+    let world = World::default();
+    let mut fixture = Fixture::new(key(PLAIN_KEY));
+    fixture.managed_port = false;
+    let outcome = fixture
+        .authorize(&world, false)
+        .await
+        .expect("an ordinary key needs no managed port");
+    assert!(matches!(outcome, AdmissionOutcome::Proceed));
+    let events = world.events();
+    assert!(
+        !events.iter().any(|event| event == "admit"),
+        "no port means no admit call: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event == "checks:false"),
+        "the central checks still run: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn missing_managed_port_refuses_agent_token() {
+    let world = World::default();
+    // the empty string is a present agent_id, and LiteLLM's `is not None` admits it to the managed path
+    let mut fixture = Fixture::new(key(r#"{"api_key":"sk-test","agent_id":""}"#));
+    fixture.managed_port = false;
+    let error = fixture
+        .authorize(&world, false)
+        .await
+        .err()
+        .expect("an agent token without a managed port is refused");
+    let AdmissionFailure::Handled(HandlerError::Rejected(raised)) = error else {
+        panic!("the missing-port refusal is answered by B757");
+    };
+    assert_eq!(raised.failure.exception().code, "503");
+    assert_eq!(
+        raised.failure.exception().message,
+        "Managed agent policy requires a database"
+    );
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| event.starts_with("checks:")),
+        "the refusal lands before the central checks"
+    );
+    assert!(world.checks_bodies().is_empty());
+}
+
+#[tokio::test]
+async fn missing_managed_port_refuses_invocation_target() {
+    let world = World::default();
+    let mut fixture = Fixture::new(key(PLAIN_KEY));
+    fixture.body = json_object(r#"{"model":"a2a/agent-7"}"#);
+    fixture.managed_port = false;
+    let error = fixture
+        .authorize(&world, false)
+        .await
+        .err()
+        .expect("an invocation target without a managed port is refused");
+    let AdmissionFailure::Handled(HandlerError::Rejected(raised)) = error else {
+        panic!("the missing-port refusal is answered by B757");
+    };
+    assert_eq!(raised.failure.exception().code, "503");
+    assert_eq!(
+        raised.failure.exception().message,
+        "Managed agent policy requires a database"
+    );
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| event.starts_with("checks:")),
+        "the refusal lands before the central checks"
+    );
+    assert!(world.checks_bodies().is_empty());
+}
+
+#[tokio::test]
 async fn actor_admit_before_route_gate() {
     let world = World::default();
     let mut token = key(r#"{"api_key":"sk-test","agent_id":"agent-1"}"#);

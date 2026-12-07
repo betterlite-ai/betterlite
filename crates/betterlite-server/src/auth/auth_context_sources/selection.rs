@@ -1,15 +1,14 @@
 use betterlite_auth::auth_context_sources::claude::{
     AliasMap, ClaudeNormalization, ClaudeNormalizationInput, normalize_claude_model,
 };
-use betterlite_auth::auth_context_sources::context::{ModelContext, context_failure};
+use betterlite_auth::auth_context_sources::context::ModelContext;
 use betterlite_auth::auth_context_sources::router_alias::{
     RouterAliasInput, RouterAliasState, resolve_router_alias,
 };
-use betterlite_auth::auth_request_models::catalog::Collaborators;
+use betterlite_auth::auth_request_models::catalog::{CatalogError, Collaborators};
 use betterlite_auth::auth_request_models::sources::{
     DispatchContext, is_pass_through_dispatch, is_provider_pass_through,
 };
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -17,20 +16,20 @@ use super::alias::resolve_model_group_alias;
 use super::rewrite::{Markers, RewriteRule};
 use crate::state::ServerState;
 
-pub(super) struct Selection<'request> {
-    pub route: &'request str,
-    pub body: &'request JsonObject,
-    pub headers: &'request JsonObject,
-    pub query: &'request JsonObject,
-    pub raw_available: bool,
+pub(crate) struct Selection<'request> {
+    pub(crate) route: &'request str,
+    pub(crate) body: &'request JsonObject,
+    pub(crate) headers: &'request JsonObject,
+    pub(crate) query: &'request JsonObject,
+    pub(crate) raw_available: bool,
 }
 
-pub(super) async fn select_model(
+pub(crate) async fn select_model(
     state: &ServerState,
     rule: &RewriteRule,
     markers: &mut Markers,
     input: Selection<'_>,
-) -> Result<Option<String>, Box<ProxyException>> {
+) -> Result<Option<String>, CatalogError> {
     let slot = &state.auth_context_sources;
     let collaborators = Collaborators {
         catalog: Some(state.auth_request_models.resolver.catalog.as_ref()),
@@ -62,8 +61,7 @@ pub(super) async fn select_model(
         },
         rule,
     )
-    .await
-    .map_err(|error| Box::new(context_failure(&error)))?;
+    .await?;
     Ok(apply_alias(rule, markers, input, claude).await)
 }
 

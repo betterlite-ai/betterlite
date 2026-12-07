@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use axum::response::Response;
+use betterlite_auth::auth_context_sources::context::context_failure;
 use betterlite_auth::auth_context_sources::router_settings::TeamRouterSettings;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
@@ -50,6 +51,10 @@ pub struct Markers {
     pub resolved: bool,
     pub client_model: Option<String>,
 }
+
+// whether the raw JSON body request_data.get("model") reads was there; the admission's name pass needs it again
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawBodyAvailable(pub(crate) bool);
 
 #[async_trait]
 impl TeamRouterSettings for RewriteRule {
@@ -191,8 +196,11 @@ async fn rewrite(
         },
     )
     .await
-    .map_err(StageFailure::AuthContextSources)?;
+    .map_err(|error| StageFailure::AuthContextSources(Box::new(context_failure(&error))))?;
     request.extensions_mut().insert(markers);
+    request
+        .extensions_mut()
+        .insert(RawBodyAvailable(raw_available));
     Ok(cache_rewrite(request, input, decoded, target))
 }
 
