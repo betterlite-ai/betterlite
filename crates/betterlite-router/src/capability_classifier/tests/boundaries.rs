@@ -511,7 +511,7 @@ async fn capability_classifier_boundaries(#[case] boundary: BoundaryCase) {
                 service.classify(&request("summarise the ticket queue", &[], None)),
             )
             .await;
-            assert!(dropped.is_err());
+            dropped.unwrap_err();
             clock.store(60_000, Ordering::SeqCst);
             let after = service
                 .classify(&request("summarise the ticket queue", &[], None))

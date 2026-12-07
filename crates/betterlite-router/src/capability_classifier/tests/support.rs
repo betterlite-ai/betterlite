@@ -169,11 +169,6 @@ impl Fixture {
         self
     }
 
-    pub(super) fn with_fallback(mut self, fallback: section::ClassifierFallback) -> Self {
-        self.fallback = fallback;
-        self
-    }
-
     pub(super) fn with_system_prompt(mut self, prompt: &str) -> Self {
         self.system_prompt = Some(prompt.to_owned());
         self

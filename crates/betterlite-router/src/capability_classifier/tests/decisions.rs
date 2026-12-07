@@ -50,11 +50,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
                 "efficient_p_solve".to_owned(),
                 number(0.7_f64),
             )]));
-            let mut forecasts = Forecasts::default();
-            forecasts.heuristic_v2_forecast = Some(heuristic.clone());
-            forecasts.jev_verdict = Some(jev());
-            forecasts.llm_v2_forecast = Some(llm_v2(None));
-            forecasts.capability_forecast = Some(capability_forecast(None));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: Some(heuristic.clone()),
+                jev_verdict: Some(jev()),
+                llm_v2_forecast: Some(llm_v2(None)),
+                capability_forecast: Some(capability_forecast(None)),
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             assert_eq!(enriched.get("heuristic_v2_forecast"), Some(&heuristic));
             assert_eq!(enriched.get("cause"), Some(&cause()));
@@ -63,9 +64,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             assert!(!enriched.contains_key("classifier_crux"));
         }
         DecisionCase::JevForecastAddsProbabilities => {
-            let mut forecasts = Forecasts::default();
-            forecasts.jev_verdict = Some(jev());
-            forecasts.capability_forecast = Some(capability_forecast(None));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: Some(jev()),
+                llm_v2_forecast: None,
+                capability_forecast: Some(capability_forecast(None)),
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             let Some(Json::Object(probabilities)) = enriched.get("classifier_probabilities") else {
                 panic!("the jev verdict must add its per-tier probabilities");
@@ -79,9 +83,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             assert!(!enriched.contains_key("classifier_crux"));
         }
         DecisionCase::LlmV2ForecastAddsRawAndCalibrated => {
-            let mut forecasts = Forecasts::default();
-            forecasts.llm_v2_forecast = Some(llm_v2(Some("cal-v1")));
-            forecasts.capability_forecast = Some(capability_forecast(None));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: Some(llm_v2(Some("cal-v1"))),
+                capability_forecast: Some(capability_forecast(None)),
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             assert_eq!(
                 enriched.get("classifier_efficient_p_solve"),
@@ -114,8 +121,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             assert!(!enriched.contains_key("classifier_crux"));
         }
         DecisionCase::LlmV2WithoutCalibration => {
-            let mut forecasts = Forecasts::default();
-            forecasts.llm_v2_forecast = Some(llm_v2(None));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: Some(llm_v2(None)),
+                capability_forecast: None,
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             assert_eq!(
                 enriched.get("classifier_efficient_p_solve"),
@@ -125,8 +136,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             assert!(!enriched.contains_key("classifier_calibration_version"));
         }
         DecisionCase::CapabilityForecastAddsVerdict => {
-            let mut forecasts = Forecasts::default();
-            forecasts.capability_forecast = Some(capability_forecast(Some("cap-v1")));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: None,
+                capability_forecast: Some(capability_forecast(Some("cap-v1"))),
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             assert_eq!(
                 enriched.get("classifier_crux"),
@@ -152,8 +167,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             );
         }
         DecisionCase::CapabilityWithoutCalibration => {
-            let mut forecasts = Forecasts::default();
-            forecasts.capability_forecast = Some(capability_forecast(None));
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: None,
+                capability_forecast: Some(capability_forecast(None)),
+            };
             let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
             assert_eq!(enriched.get("classifier_p_solve"), Some(&number(0.9_f64)));
             assert_eq!(enriched.get("classifier_threshold"), Some(&number(0.5_f64)));
@@ -163,8 +182,12 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
         DecisionCase::NonFiniteForecastRejected => {
             let mut forecast = capability_forecast(None);
             forecast.verdict.p_solve = f64::NAN;
-            let mut forecasts = Forecasts::default();
-            forecasts.capability_forecast = Some(forecast);
+            let forecasts = Forecasts {
+                heuristic_v2_forecast: None,
+                jev_verdict: None,
+                llm_v2_forecast: None,
+                capability_forecast: Some(forecast),
+            };
             let error = with_classifier_forecast(base_decision(), &forecasts).unwrap_err();
             assert!(matches!(
                 error,

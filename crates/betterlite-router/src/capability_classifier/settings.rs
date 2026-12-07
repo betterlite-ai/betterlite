@@ -20,7 +20,7 @@ pub struct Settings {
     pub circuit_cooldown_seconds: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmSettings {
     pub model: String,
     pub system_prompt: String,

@@ -189,8 +189,8 @@ fn content_parts(text: &str, images: &[ImagePart]) -> Result<Vec<ContentPart>, s
     let encoded = serde_json::to_vec(&TextPart { kind: "text", text })?;
     parts.push(serde_json::from_slice(&encoded)?);
     for image in images {
-        let encoded = serde_json::to_vec(image)?;
-        parts.push(serde_json::from_slice(&encoded)?);
+        let image_encoded = serde_json::to_vec(image)?;
+        parts.push(serde_json::from_slice(&image_encoded)?);
     }
     Ok(parts)
 }

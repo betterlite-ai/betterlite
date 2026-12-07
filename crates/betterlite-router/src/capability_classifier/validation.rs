@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::capability_forecast::config::Config;
 use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
-use crate::tier_definitions::model::TierSet;
+use crate::tier_definitions::model::{TierPool, TierSet};
 
 // ComplexityRouterConfig's capability validators, in the order LiteLLM runs them
 #[derive(Debug, Error)]
@@ -48,10 +48,9 @@ pub fn validate_config(
     capability: Option<&Config>,
 ) -> Result<(), ValidationError> {
     if classifier_type != ClassifierKind::Capability {
-        return match capability {
-            Some(_configured) => Err(ValidationError::RequiresCapabilityType),
-            None => Ok(()),
-        };
+        return capability.map_or(Ok(()), |_configured| {
+            Err(ValidationError::RequiresCapabilityType)
+        });
     }
     if capability.is_none() {
         return Err(ValidationError::MissingCapabilityConfig);
@@ -77,7 +76,7 @@ pub fn validate_tiers(capability: &Config, tiers: &TierSet) -> Result<(), Valida
                 active: names.join(", "),
             });
         }
-        if tiers.pools.get(tier).is_none_or(|pool| pool.is_empty()) {
+        if tiers.pools.get(tier).is_none_or(TierPool::is_empty) {
             return Err(ValidationError::EmptyTierPool {
                 field,
                 tier: tier.clone(),
