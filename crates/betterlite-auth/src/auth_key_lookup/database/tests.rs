@@ -183,6 +183,8 @@ async fn grace_hits_survive_the_deprecated_row() {
         .expect("a key read")
         .expect("the shared cache resolves the live key");
     assert_eq!(second.token.token.unwrap().expose_secret(), live.as_str());
+    let pinned = source.read_key(&old, true, None).await.expect("a key read");
+    assert!(pinned.is_none());
     let fresh = key_source(&database, cache());
     let missing = fresh.read_key(&old, false, None).await.expect("a key read");
     assert!(missing.is_none());
