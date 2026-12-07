@@ -1,0 +1,18 @@
+task: B352
+deviations:
+  - what: The vision verdicts list the deployments stored under the model's own group name; LiteLLM asks Router.get_model_list, which also resolves aliases and team-scoped names before answering.
+    why: The deployment catalog is the router's normalized view, and a name that reaches a deployment only through an alias falls back to the model cost map instead of that deployment's declared supports_vision.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3534
+  - what: Speculative eligibility probes fan out at most 8 at a time and give up at the caller's remaining deadline, where LiteLLM gathers every peer with no bound; a probe still running at the deadline reads as live.
+    why: The probe runs on the request's own path, and an unbounded gather over every peer of every tier can outlive the request it is deciding.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3798
+  - what: A previous routing decision whose cause is not one of betterlite's RoutingDecisionCause values fails the request with a 500 named gate error, where LiteLLM carries the unknown string through as the base cause.
+    why: The cause is typed in betterlite, and a record the service cannot name is corrupt rather than a routing fact it should rewrite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3632
+  - what: "The no-vision-candidate 400 carries the same status, type and body text without LiteLLM's \"litellm.BadRequestError: \" message prefix, because the prefix belongs to the Python exception class."
+    why: The error class, status, type, param and code match; only the message text a caller reads differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L232
+kept_bugs:
+  - what: A speculative eligibility probe that fails for a reason other than the router's own "nothing can serve" answers reads as live, so the group stays routable.
+    why: LiteLLM fails open here on purpose and a working setup may rely on a transient probe fault never removing a group; betterlite keeps that reading.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3745

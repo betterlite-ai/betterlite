@@ -12,12 +12,11 @@ use crate::complexity_scoring::tier::Tier;
 use crate::complexity_turn_overrides::plan::{apply_plan_mode_floor, matched_plan_mode_signal};
 use crate::context_placement::placement::PlacementRequest;
 use crate::router_predicates::JsonMap;
+use crate::tier_definitions::model::tier_label;
 
 use super::super::SessionRouting;
 use super::super::error::SessionError;
-use super::super::pins::{
-    SessionPin, escalated_pin, pinned_model_for_tier, tier_for_model, tier_label,
-};
+use super::super::pins::{SessionPin, escalated_pin, pinned_model_for_tier, tier_for_model};
 use super::ReplayRequest;
 
 const BOUNDARIES: TierBoundaries = TierBoundaries {
