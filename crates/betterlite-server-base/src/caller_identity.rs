@@ -1,6 +1,9 @@
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::Role;
+use secrecy::SecretString;
 use serde::Deserialize;
+
+use crate::audit_events::identity::CallerIdentity;
 
 pub const PROXY_ADMIN_ROLE: &str = "proxy_admin";
 const PROXY_ADMIN_VIEWER_ROLE: &str = "proxy_admin_viewer";
@@ -18,6 +21,8 @@ pub struct Identity {
 struct KeyIdentityView {
     user_id: Option<String>,
     user_role: Option<String>,
+    #[serde(rename = "api_key")]
+    hashed_api_key: Option<String>,
 }
 
 // the identity LiteLLM reads off user_api_key_dict, from the caller's key or its user record
@@ -32,6 +37,17 @@ pub fn caller_identity(principal: &Principal) -> Result<Identity, serde_json::Er
     Ok(Identity {
         user_id,
         user_role: Some(user_role),
+    })
+}
+
+// the caller the audit row records, from the same key view: its user_id and hashed api_key
+pub fn audit_identity(principal: &Principal) -> Result<CallerIdentity, serde_json::Error> {
+    let key = key_identity(principal)?.unwrap_or_default();
+    Ok(CallerIdentity {
+        user_id: key.user_id,
+        api_key: key.hashed_api_key.map(SecretString::from),
+        metadata: None,
+        team_metadata: None,
     })
 }
 
@@ -53,3 +69,5 @@ fn fallback_role(roles: &[Role]) -> &'static str {
         INTERNAL_USER_ROLE
     }
 }
+
+mod tests;
