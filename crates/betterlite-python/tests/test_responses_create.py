@@ -182,11 +182,14 @@ def restore_module_globals(snapshot: GlobalsSnapshot) -> None:
 
 # the module globals both packages read at call time; the test unsets the environment's copies
 def pin_module_globals(server_url: str, api_key: str | None, openai_key: str | None) -> None:
-    for module in (betterlite, litellm):
-        module.api_key = api_key
-        module.api_base = server_url
-        module.openai_key = openai_key
-        module.drop_params = True
+    betterlite.api_key = api_key
+    betterlite.api_base = server_url
+    betterlite.openai_key = openai_key
+    betterlite.drop_params = True
+    litellm.api_key = api_key
+    litellm.api_base = server_url
+    litellm.openai_key = openai_key
+    litellm.drop_params = True
 
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
