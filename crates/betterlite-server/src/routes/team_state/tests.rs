@@ -253,7 +253,7 @@ async fn live_team_reads_fill_the_null_array_columns() {
         team.fields.base.access_group_ids,
         Some(Vec::<String>::new())
     );
-    assert_eq!(team.fields.base.policies, Some(Vec::<String>::new()));
+    assert_eq!(team.fields.policies, Some(Vec::<String>::new()));
     assert_eq!(
         team.fields.base.default_team_member_models,
         Some(Vec::<String>::new())
