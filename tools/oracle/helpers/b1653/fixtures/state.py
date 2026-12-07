@@ -11,7 +11,7 @@ from litellm.proxy.management_helpers import audit_logs
 from litellm.proxy.proxy_server import ProxyConfig
 from pydantic import JsonValue, TypeAdapter
 
-from ..wire import JSON, AuditData, Call, Probe
+from b1653.wire import JSON, AuditData, Call, Probe
 
 PROXY_MODULE: Final = "litellm.proxy.proxy_server"
 GENERAL_SETTINGS: Final = "general_settings"
@@ -19,7 +19,7 @@ AUDIT_DATA: Final = TypeAdapter(AuditData)
 
 real_proxy_server.user_config_file_path = "/config.yaml"
 
-ENVIRONMENT_TARGET: Final = real_proxy_server._environment_has_redis_connection_target  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4894-L4907
+ENVIRONMENT_TARGET: Final = real_proxy_server._environment_has_redis_connection_target  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4894-L4907
 
 
 class EndpointsHooks(Protocol):
@@ -134,7 +134,7 @@ async def count_invalidation(param_name: str) -> None:
     PROXY.invalidated += 1
 
 
-def audit_enabled(store_audit_logs: bool | None = None) -> bool:
+def audit_enabled(store_audit_logs: bool | None = None) -> bool:  # noqa: FBT001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L27
     if store_audit_logs is None:
         return PROXY.audit_enabled
     return store_audit_logs
