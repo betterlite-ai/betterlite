@@ -169,6 +169,29 @@ async fn get_prompt_rejects_a_name_whose_prefix_names_no_allowed_server(#[case] 
     );
 }
 
+fn expected_prompt_calls() -> Vec<Call> {
+    vec![
+        Call::RequestScope {
+            names: Some(vec!["srv".to_owned()]),
+            client_ip: Some("10.0.0.9".to_owned()),
+            forwarded: Forwarded {
+                client_ip: Some("10.0.0.9".to_owned()),
+                ..Forwarded::default()
+            },
+        },
+        Call::GetPrompt {
+            server: "srv".to_owned(),
+            prompt: "a-b".to_owned(),
+            arguments: Some(vec!["x".to_owned()]),
+            header_auth: true,
+            forwarded: Forwarded {
+                client_ip: Some("10.0.0.9".to_owned()),
+                ..Forwarded::default()
+            },
+        },
+    ]
+}
+
 #[tokio::test]
 async fn get_prompt_splits_at_the_first_separator_and_reads_the_bare_name() {
     let script = Script {
@@ -196,33 +219,11 @@ async fn get_prompt_splits_at_the_first_separator_and_reads_the_bare_name() {
         panic!("expected a prompt")
     };
     assert_eq!(prompt.description.as_deref(), Some("the prompt"));
-    assert_eq!(
-        fake.calls(),
-        vec![
-            Call::RequestScope {
-                names: Some(vec!["srv".to_owned()]),
-                client_ip: Some("10.0.0.9".to_owned()),
-                forwarded: Forwarded {
-                    client_ip: Some("10.0.0.9".to_owned()),
-                    ..Forwarded::default()
-                },
-            },
-            Call::GetPrompt {
-                server: "srv".to_owned(),
-                prompt: "a-b".to_owned(),
-                arguments: Some(vec!["x".to_owned()]),
-                header_auth: true,
-                forwarded: Forwarded {
-                    client_ip: Some("10.0.0.9".to_owned()),
-                    ..Forwarded::default()
-                },
-            },
-        ]
-    );
+    assert_eq!(fake.calls(), expected_prompt_calls());
 }
 
 #[tokio::test]
-async fn get_prompt_forwards_the_request_credentials_to_the_scope_and_the_detail_call() {
+async fn get_prompt_forwards_the_request_credentials_to_the_scope() {
     let script = Script {
         request_scope: Ok(vec![fake::server("srv")]),
         ..fake::script()
@@ -245,35 +246,52 @@ async fn get_prompt_forwards_the_request_credentials_to_the_scope_and_the_detail
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::RequestScope {
-        forwarded: scope_forwarded,
-        ..
-    } = &calls[0]
-    else {
+    let Call::RequestScope { forwarded, .. } = &calls[0] else {
         panic!("expected the scope request")
     };
     assert_eq!(
-        scope_forwarded,
+        forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             client_ip: Some("10.0.0.9".to_owned()),
             ..Forwarded::default()
         }
     );
-    let Call::GetPrompt {
-        forwarded: detail_forwarded,
-        ..
-    } = &calls[1]
-    else {
+}
+
+#[tokio::test]
+async fn get_prompt_forwards_the_request_credentials_to_the_detail_call() {
+    let script = Script {
+        request_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.9".to_owned());
+    let params = GetPromptRequestParams {
+        name: "srv-greet".to_owned(),
+        arguments: None,
+    };
+    operations
+        .execute(GatewayOperation::GetPrompt(params), &context)
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::GetPrompt { forwarded, .. } = &calls[1] else {
         panic!("expected the prompt read")
     };
     assert_eq!(
-        detail_forwarded,
+        forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,
             client_ip: Some("10.0.0.9".to_owned()),
-            ..Forwarded::default()
         }
     );
 }
@@ -466,13 +484,9 @@ async fn read_resource_reads_from_the_only_allowed_server() {
 }
 
 #[tokio::test]
-async fn read_resource_forwards_the_request_credentials_to_the_scope_and_the_detail_call() {
+async fn read_resource_forwards_the_request_credentials_to_the_scope() {
     let script = Script {
         request_scope: Ok(vec![fake::server("srv")]),
-        read_resource: Ok(serde_json::from_str(
-            r#"{"contents":[{"uri":"https://example.test/resource","text":"body"}]}"#,
-        )
-        .unwrap()),
         ..fake::script()
     };
     let fake = Fake::new(script);
@@ -490,35 +504,49 @@ async fn read_resource_forwards_the_request_credentials_to_the_scope_and_the_det
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::RequestScope {
-        forwarded: scope_forwarded,
-        ..
-    } = &calls[0]
-    else {
+    let Call::RequestScope { forwarded, .. } = &calls[0] else {
         panic!("expected the scope request")
     };
     assert_eq!(
-        scope_forwarded,
+        forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             client_ip: Some("10.0.0.9".to_owned()),
             ..Forwarded::default()
         }
     );
-    let Call::ReadResource {
-        forwarded: detail_forwarded,
-        ..
-    } = &calls[1]
-    else {
+}
+
+#[tokio::test]
+async fn read_resource_forwards_the_request_credentials_to_the_detail_call() {
+    let script = Script {
+        request_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.9".to_owned());
+    let url = Url::parse("https://example.test/resource").unwrap();
+    operations
+        .execute(GatewayOperation::ReadResource(url), &context)
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::ReadResource { forwarded, .. } = &calls[1] else {
         panic!("expected the resource read")
     };
     assert_eq!(
-        detail_forwarded,
+        forwarded,
         &Forwarded {
             credentials: vec![Credential::Auth],
             raw_headers: 1,
             client_ip: Some("10.0.0.9".to_owned()),
-            ..Forwarded::default()
         }
     );
 }

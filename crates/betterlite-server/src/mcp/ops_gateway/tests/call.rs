@@ -10,7 +10,7 @@ use betterlite_mcp::wire_compat::contracts::AuthorizedToolCall;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Object;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -18,6 +18,7 @@ use super::fake::{self, Call, Credential, Fake, Forwarded, Progress, Script};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::types::RequestData;
+use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{AuthorizedCall, CallToolParams, GatewayOperation};
 use crate::mcp::ops_gateway::results::GatewayResult;
@@ -42,8 +43,8 @@ fn tool_text(result: &GatewayResult) -> (String, bool) {
             };
             (text, complete.is_error)
         }
-        GatewayResult::ToolCall(ToolCallResult::InputRequired(_)) => (String::new(), false),
-        GatewayResult::Discover(_)
+        GatewayResult::ToolCall(ToolCallResult::InputRequired(_))
+        | GatewayResult::Discover(_)
         | GatewayResult::ListTools(_)
         | GatewayResult::ListPrompts(_)
         | GatewayResult::GetPrompt(_)
@@ -58,6 +59,43 @@ fn params(name: &str, arguments: Option<ToolArguments>) -> CallToolParams {
         name: name.to_owned(),
         arguments,
     }
+}
+
+fn authenticated_context(server: &str, wire_compat: WireCompat) -> OperationContext {
+    let mut context = fake::context();
+    context.wire_compat = wire_compat;
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.mcp_auth_header = Some(SecretString::from("token"));
+    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
+        server.to_owned(),
+        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
+    )]));
+    context.oauth2_headers = Some(Headers::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer oauth"),
+    )]));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.7".to_owned());
+    context
+}
+
+fn assert_forwarded(forwarded: &Forwarded) {
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![
+                Credential::Auth,
+                Credential::Token,
+                Credential::ServerHeaders,
+                Credential::Oauth,
+            ],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
+    );
 }
 
 async fn call_failure(error: GatewayError) -> (String, bool) {
@@ -118,14 +156,14 @@ async fn call_tool_passes_the_resolved_servers_to_the_backend() {
     let calls = fake.calls();
     assert_eq!(
         calls[1],
-        Call::CallScope {
+        Call::Scoped {
             names: Some(vec!["srv-1".to_owned()]),
             forwarded: Forwarded::default(),
         }
     );
     assert_eq!(
         calls[2],
-        Call::CallTool {
+        Call::ToolCall {
             name: "srv-1-echo".to_owned(),
             arguments: Some(tool_arguments(r#"{"x":1}"#)),
             servers: vec!["srv-1".to_owned()],
@@ -139,6 +177,35 @@ async fn call_tool_passes_the_resolved_servers_to_the_backend() {
 }
 
 #[tokio::test]
+async fn call_tool_forwards_the_request_credentials_to_the_virtual_dispatch() {
+    let script = Script {
+        call_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &authenticated_context("srv", WireCompat::Legacy),
+        )
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::Virtual { forwarded, .. } = &calls[0] else {
+        panic!("expected the virtual dispatch")
+    };
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![Credential::Auth],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
+    );
+}
+
+#[tokio::test]
 async fn call_tool_forwards_the_request_credentials_to_the_backend() {
     let script = Script {
         call_scope: Ok(vec![fake::server("srv")]),
@@ -146,66 +213,18 @@ async fn call_tool_forwards_the_request_credentials_to_the_backend() {
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
-    let mut context = fake::context();
-    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
-    context.mcp_auth_header = Some(SecretString::from("token"));
-    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
-        "srv".to_owned(),
-        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
-    )]));
-    context.oauth2_headers = Some(Headers::from([(
-        "Authorization".to_owned(),
-        SecretString::from("Bearer oauth"),
-    )]));
-    context.raw_headers = vec![(
-        "x-litellm-trace-id".to_owned(),
-        SecretString::from("trace-9"),
-    )];
-    context.client_ip = Some("10.0.0.7".to_owned());
     operations
         .execute(
             GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
-            &context,
+            &authenticated_context("srv", WireCompat::Legacy),
         )
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::Virtual {
-        forwarded: virtual_forwarded,
-        ..
-    } = &calls[0]
-    else {
-        panic!("expected the virtual dispatch")
-    };
-    assert_eq!(
-        virtual_forwarded,
-        &Forwarded {
-            credentials: vec![Credential::Auth],
-            raw_headers: 1,
-            client_ip: Some("10.0.0.7".to_owned()),
-            ..Forwarded::default()
-        }
-    );
-    let Call::CallTool {
-        forwarded: tool_forwarded,
-        ..
-    } = &calls[3]
-    else {
+    let Call::ToolCall { forwarded, .. } = &calls[3] else {
         panic!("expected the backend tool call")
     };
-    assert_eq!(
-        tool_forwarded,
-        &Forwarded {
-            credentials: vec![
-                Credential::Auth,
-                Credential::Token,
-                Credential::ServerHeaders,
-                Credential::Oauth,
-            ],
-            raw_headers: 1,
-            client_ip: Some("10.0.0.7".to_owned()),
-        }
-    );
+    assert_forwarded(forwarded);
 }
 
 #[tokio::test]
@@ -296,7 +315,7 @@ async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
                 proxy_mode: false,
                 forwarded: Forwarded::default(),
             },
-            Call::CallTool {
+            Call::ToolCall {
                 name: "echo".to_owned(),
                 arguments: None,
                 servers: Vec::new(),
@@ -311,12 +330,11 @@ async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
 
 #[tokio::test]
 async fn call_tool_asks_for_the_scoped_denial_when_requested_servers_resolve_to_none() {
+    let denial = "The key is not allowed to access the requested MCP servers: ghost";
     let script = Script {
         denial: GatewayError::Http {
             status: 403,
-            detail: JsonValue::String(
-                "The key is not allowed to access the requested MCP servers: ghost".to_owned(),
-            ),
+            detail: JsonValue::String(denial.to_owned()),
         },
         ..fake::script()
     };
@@ -331,17 +349,11 @@ async fn call_tool_asks_for_the_scoped_denial_when_requested_servers_resolve_to_
         )
         .await
         .unwrap();
-    assert_eq!(
-        tool_text(&result),
-        (
-            "Error: The key is not allowed to access the requested MCP servers: ghost".to_owned(),
-            true
-        )
-    );
+    assert_eq!(tool_text(&result), (format!("Error: {denial}"), true));
     let calls = fake.calls();
     assert_eq!(
         calls[1],
-        Call::CallScope {
+        Call::Scoped {
             names: Some(vec!["ghost".to_owned()]),
             forwarded: Forwarded::default(),
         }
@@ -434,7 +446,7 @@ async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::CallTool {
+    let Call::ToolCall {
         request_data,
         wire_compat,
         ..
@@ -455,8 +467,7 @@ async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
     assert!(!calls.iter().any(|call| matches!(call, Call::Enrich { .. })));
 }
 
-#[tokio::test]
-async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
+async fn run_enriched_call() -> Vec<Call> {
     let mut enriched = RequestData::new();
     enriched.insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
     enriched.insert("name".to_owned(), Json::Text("spoofed".to_owned()));
@@ -481,7 +492,12 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         )
         .await
         .unwrap();
-    let calls = fake.calls();
+    fake.calls()
+}
+
+#[tokio::test]
+async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
+    let calls = run_enriched_call().await;
     let Call::Enrich { body, forwarded } = &calls[1] else {
         panic!("expected the logging enrichment")
     };
@@ -499,7 +515,12 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         body.get("litellm_trace_id"),
         Some(&Json::Text("trace-9".to_owned()))
     );
-    let Call::CallTool { request_data, .. } = &calls[3] else {
+}
+
+#[tokio::test]
+async fn call_tool_logs_the_enriched_body_without_the_bound_parameters() {
+    let calls = run_enriched_call().await;
+    let Call::ToolCall { request_data, .. } = &calls[3] else {
         panic!("expected the backend tool call")
     };
     assert_eq!(
@@ -542,7 +563,7 @@ async fn call_tool_formats_an_enrichment_failure() {
         !fake
             .calls()
             .iter()
-            .any(|call| matches!(call, Call::CallTool { .. }))
+            .any(|call| matches!(call, Call::ToolCall { .. }))
     );
 }
 
@@ -563,9 +584,9 @@ async fn call_tool_forwards_the_gateway_host_progress_callback() {
         )
         .await
         .unwrap();
-    assert_eq!(progress.seen(), vec![(0.5, Some(1.0))]);
+    assert_eq!(progress.seen(), vec![(0.5_f64, Some(1.0_f64))]);
     let calls = fake.calls();
-    let Call::CallTool {
+    let Call::ToolCall {
         progress: heard, ..
     } = &calls[2]
     else {
@@ -651,52 +672,22 @@ async fn call_tool_formats_each_failure_class_the_way_litellm_does(
     assert_eq!(call_failure(error).await, (expected.to_owned(), true));
 }
 
-#[tokio::test]
-async fn authorized_executes_the_call_with_its_resolved_fields() {
-    let script = Script {
-        execute_tool: Ok(fake::text_tool_result("authorized")),
-        ..fake::script()
-    };
-    let fake = Fake::new(script);
-    let host = Progress::default();
-    let operations = fake::operations(&fake).with_host_progress_callback(Arc::new(host.clone()));
-    let call_progress = Progress::default();
-    let start = Utc::now();
+fn authorized_wire(start: DateTime<Utc>, callback: Progress) -> AuthorizedToolCall<Progress> {
     let arguments: Object = serde_json::from_str(r#"{"x":1}"#).unwrap();
-    let guardrail_input: Object = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let guardrail: Object = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
     let logging: Object = serde_json::from_str(r#"{"requested_server_id":"srv-1"}"#).unwrap();
-    let wire = AuthorizedToolCall::<Progress> {
+    AuthorizedToolCall {
         name: "echo".to_owned(),
         arguments,
         allowed_mcp_servers: vec![fake::server("srv-1")],
         start_time: start,
-        host_progress_callback: Some(call_progress.clone()),
-        guardrail_context: Some(guardrail_input),
+        host_progress_callback: Some(callback),
+        guardrail_context: Some(guardrail),
         logging_data: logging,
-    };
-    let call = AuthorizedCall::from_wire(wire).unwrap();
-    let mut context = fake::context();
-    context.wire_compat = WireCompat::Modern;
-    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
-    context.mcp_auth_header = Some(SecretString::from("token"));
-    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
-        "srv-1".to_owned(),
-        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
-    )]));
-    context.oauth2_headers = Some(Headers::from([(
-        "Authorization".to_owned(),
-        SecretString::from("Bearer oauth"),
-    )]));
-    context.raw_headers = vec![(
-        "x-litellm-trace-id".to_owned(),
-        SecretString::from("trace-9"),
-    )];
-    context.client_ip = Some("10.0.0.7".to_owned());
-    let result = operations
-        .execute(GatewayOperation::Authorized(call), &context)
-        .await
-        .unwrap();
-    assert_eq!(tool_text(&result), ("authorized".to_owned(), false));
+    }
+}
+
+fn assert_executed(fake: &Fake, start: &DateTime<Utc>, call_progress: &Progress, host: &Progress) {
     let calls = fake.calls();
     let Call::ExecuteTool {
         name,
@@ -723,21 +714,32 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
     assert_eq!(*wire_compat, WireCompat::Modern);
     assert_eq!(*start_time, start.fixed_offset());
     assert!(*progress);
-    assert_eq!(
-        forwarded,
-        &Forwarded {
-            credentials: vec![
-                Credential::Auth,
-                Credential::Token,
-                Credential::ServerHeaders,
-                Credential::Oauth,
-            ],
-            raw_headers: 1,
-            client_ip: Some("10.0.0.7".to_owned()),
-        }
-    );
-    assert_eq!(call_progress.seen(), vec![(0.25, None)]);
+    assert_forwarded(forwarded);
+    assert_eq!(call_progress.seen(), vec![(0.25_f64, None)]);
     assert!(host.seen().is_empty());
+}
+
+#[tokio::test]
+async fn authorized_executes_the_call_with_its_resolved_fields() {
+    let fake = Fake::new(Script {
+        execute_tool: Ok(fake::text_tool_result("authorized")),
+        ..fake::script()
+    });
+    let host = Progress::default();
+    let operations = fake::operations(&fake).with_host_progress_callback(Arc::new(host.clone()));
+    let call_progress = Progress::default();
+    let start = Utc::now();
+    let wire = authorized_wire(start, call_progress.clone());
+    let call = AuthorizedCall::from_wire(wire).unwrap();
+    let result = operations
+        .execute(
+            GatewayOperation::Authorized(Box::new(call)),
+            &authenticated_context("srv-1", WireCompat::Modern),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("authorized".to_owned(), false));
+    assert_executed(&fake, &start, &call_progress, &host);
 }
 
 #[tokio::test]
@@ -762,7 +764,10 @@ async fn authorized_passes_a_backend_failure_on_instead_of_formatting_it() {
     };
     let call = AuthorizedCall::from_wire(wire).unwrap();
     let error = operations
-        .execute(GatewayOperation::Authorized(call), &fake::context())
+        .execute(
+            GatewayOperation::Authorized(Box::new(call)),
+            &fake::context(),
+        )
         .await
         .unwrap_err();
     let GatewayError::Http { status, detail } = error else {
@@ -800,7 +805,10 @@ async fn authorized_reads_the_requested_server_id_only_from_non_empty_text(
     };
     let call = AuthorizedCall::from_wire(wire).unwrap();
     operations
-        .execute(GatewayOperation::Authorized(call), &fake::context())
+        .execute(
+            GatewayOperation::Authorized(Box::new(call)),
+            &fake::context(),
+        )
         .await
         .unwrap();
     let calls = fake.calls();

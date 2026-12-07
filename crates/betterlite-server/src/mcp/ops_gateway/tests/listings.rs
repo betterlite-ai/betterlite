@@ -18,9 +18,8 @@ use crate::mcp::tool_search::virtual_tools::{
 };
 use crate::mcp::upstream_auth::Headers;
 
-#[tokio::test]
-async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
-    let script = Script {
+fn listing_with_outcomes() -> Script {
+    Script {
         list_tools: Ok(AggregateToolListing {
             tools: vec![fake::tool("srv-echo", "Echo tool")],
             outcomes: vec![
@@ -38,8 +37,12 @@ async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
             ],
         }),
         ..fake::script()
-    };
-    let fake = Fake::new(script);
+    }
+}
+
+#[tokio::test]
+async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
+    let fake = Fake::new(listing_with_outcomes());
     let operations = fake::operations(&fake);
     let result = operations
         .execute(GatewayOperation::ListTools, &fake::context())

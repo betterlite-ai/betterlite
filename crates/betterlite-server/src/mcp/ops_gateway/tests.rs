@@ -21,8 +21,7 @@ use super::context::{PrepareInput, prepare_context};
 use super::operation::AuthorizedCall;
 use crate::mcp::upstream_auth::Headers;
 
-#[test]
-fn prepare_context_carries_every_field_into_the_operation_context() {
+fn full_prepare_input() -> (PrepareInput, String) {
     let auth = fake::auth(r#"{"token":"key"}"#);
     let expected_auth = serde_json::to_string(&auth).unwrap();
     let per_server = ServerAuthHeaders::from([(
@@ -49,6 +48,12 @@ fn prepare_context_carries_every_field_into_the_operation_context() {
         wire_compat: WireCompat::Modern,
         protocol_version: Some("2025-06-18".to_owned()),
     };
+    (input, expected_auth)
+}
+
+#[test]
+fn prepare_context_carries_every_field_into_the_operation_context() {
+    let (input, expected_auth) = full_prepare_input();
     let context = prepare_context(input);
     assert_eq!(
         serde_json::to_string(context.user_api_key_auth.as_ref().unwrap()).unwrap(),

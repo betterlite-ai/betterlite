@@ -20,16 +20,42 @@ fn one_tool_script() -> Script {
     }
 }
 
+fn discovered_calls() -> Vec<Call> {
+    vec![
+        Call::ListTools {
+            log_to_spendlogs: false,
+            names: None,
+            client_ip: None,
+            proxy_mode: false,
+            forwarded: Forwarded::default(),
+        },
+        Call::Discover {
+            kind: "prompts",
+            names: None,
+            proxy_mode: false,
+            forwarded: Forwarded::default(),
+        },
+        Call::Discover {
+            kind: "resources",
+            names: None,
+            proxy_mode: false,
+            forwarded: Forwarded::default(),
+        },
+        Call::Discover {
+            kind: "templates",
+            names: None,
+            proxy_mode: false,
+            forwarded: Forwarded::default(),
+        },
+    ]
+}
+
 #[tokio::test]
 async fn discover_reports_the_capabilities_of_the_non_empty_listings() {
     let script = Script {
-        list_tools: Ok(AggregateToolListing {
-            tools: vec![fake::tool("srv-echo", "Echo tool")],
-            outcomes: Vec::new(),
-        }),
         prompts: vec![fake::prompt("greet")],
         templates: vec![fake::template("file:///{name}")],
-        ..fake::script()
+        ..one_tool_script()
     };
     let fake = Fake::new(script);
     let operations = fake::operations(&fake);
@@ -48,36 +74,7 @@ async fn discover_reports_the_capabilities_of_the_non_empty_listings() {
     assert!(discovery.capabilities.prompts.is_some());
     assert!(discovery.capabilities.resources.is_some());
     assert_eq!(discovery.result_type, ResultKind::Complete);
-    assert_eq!(
-        fake.calls(),
-        vec![
-            Call::ListTools {
-                log_to_spendlogs: false,
-                names: None,
-                client_ip: None,
-                proxy_mode: false,
-                forwarded: Forwarded::default(),
-            },
-            Call::Discover {
-                kind: "prompts",
-                names: None,
-                proxy_mode: false,
-                forwarded: Forwarded::default(),
-            },
-            Call::Discover {
-                kind: "resources",
-                names: None,
-                proxy_mode: false,
-                forwarded: Forwarded::default(),
-            },
-            Call::Discover {
-                kind: "templates",
-                names: None,
-                proxy_mode: false,
-                forwarded: Forwarded::default(),
-            },
-        ]
-    );
+    assert_eq!(fake.calls(), discovered_calls());
 }
 
 #[tokio::test]
