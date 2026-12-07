@@ -9,8 +9,9 @@ use http::{HeaderMap as HttpHeaders, Method};
 use url::Url;
 
 use crate::api::responses_compact_http::body::{SignedBody, signed_body_kwargs};
+use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_compact_http::service::SharedSession;
-use crate::api::vector_store_http_write::error::display_facts;
+use crate::api::vector_store_http_write::error::{BaseLlmException, display_facts};
 use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::{
@@ -55,7 +56,7 @@ where
 }
 
 // validate_environment reads the optional map's extra_headers, then the separate argument overlays them
-pub(super) fn validated_environment<C>(
+pub(super) async fn validated_environment<C>(
     config: &C,
     call: &CreateCall<'_>,
     applied: &Applied,
@@ -66,20 +67,24 @@ where
     let optional = hook::optional_headers(&applied.optional_params)?;
     let mut headers = config
         .validate_environment(optional, &applied.model, &applied.params)
-        .map_err(|source| CreateError::Step {
-            stage: Stage::Validate,
-            source,
-        })?;
+        .await
+        .map_err(|source| step_or_provider(Stage::Validate, source))?;
     if let Some(extra_headers) = call.extra_headers.filter(|supplied| !supplied.is_empty()) {
         headers.extend(extra_headers.clone());
     }
     let api_base = config
         .complete_url(&applied.params)
-        .map_err(|source| CreateError::Step {
-            stage: Stage::Url,
-            source,
-        })?;
+        .await
+        .map_err(|source| step_or_provider(Stage::Url, source))?;
     Ok((headers, api_base))
+}
+
+// A provider exception keeps its status the way handle_error reads it; every other failure is a step error
+pub(super) fn step_or_provider(stage: Stage, source: ConfigFailure) -> CreateError {
+    match source.source.downcast_ref::<BaseLlmException>() {
+        Some(exception) => CreateError::Provider(exception.clone()),
+        None => CreateError::Step { stage, source },
+    }
 }
 
 // The provider's transform, normalize and extra_body steps; the async handler awaits the off-loop transform
@@ -104,16 +109,10 @@ where
         ClientKind::Sync => config.transform_request(&transform),
         ClientKind::Asynchronous => config.transform_request_off_loop(&transform).await,
     }
-    .map_err(|source| CreateError::Step {
-        stage: Stage::Transform,
-        source,
-    })?;
+    .map_err(|source| step_or_provider(Stage::Transform, source))?;
     let mut data = config
         .normalize_request(transformed)
-        .map_err(|source| CreateError::Step {
-            stage: Stage::Normalize,
-            source,
-        })?;
+        .map_err(|source| step_or_provider(Stage::Normalize, source))?;
     // transform_extra_body gets the normalized data and its result overwrites the matching keys, as {**data, **extra}
     let Some(extra_body) = call.extra_body.filter(|body| !body.is_empty()) else {
         return Ok(data);
@@ -125,10 +124,7 @@ where
             model: &applied.model,
             params: &applied.params,
         })
-        .map_err(|source| CreateError::Step {
-            stage: Stage::Normalize,
-            source,
-        })?;
+        .map_err(|source| step_or_provider(Stage::Normalize, source))?;
     data.extend(normalized);
     Ok(data)
 }
@@ -163,10 +159,7 @@ where
         ClientKind::Sync => config.sign_request(request),
         ClientKind::Asynchronous => config.sign_request_off_loop(request).await,
     }
-    .map_err(|source| CreateError::Step {
-        stage: Stage::Sign,
-        source,
-    })
+    .map_err(|source| step_or_provider(Stage::Sign, source))
 }
 
 // The signing step sees the final body; a signed byte string replaces it, then pre-call logs the request

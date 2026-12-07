@@ -357,7 +357,7 @@ impl CreateConfig for Config {
         mut headers: Headers,
         _model: &str,
         params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
+    ) -> impl Future<Output = Result<Headers, ConfigFailure>> + Send {
         self.validated
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -372,15 +372,18 @@ impl CreateConfig for Config {
         headers
             .entry(String::from("Content-Type"))
             .or_insert_with(|| String::from("application/json"));
-        Ok(headers)
+        ready(Ok(headers))
     }
 
-    fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+    fn complete_url(
+        &self,
+        params: &CreateParams,
+    ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
         let base = params
             .api_base
             .as_deref()
             .unwrap_or("https://api.openai.com/v1");
-        Ok(format!("{}/responses", base.trim_end_matches('/')))
+        ready(Ok(format!("{}/responses", base.trim_end_matches('/'))))
     }
 
     fn transform_request(

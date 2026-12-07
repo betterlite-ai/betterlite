@@ -15,6 +15,7 @@ use betterlite_core::api::responses_create::{
 };
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
+use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_core::shadow_requests::surfaces::environment::{
     NoBridge, NoParameters, empty_cache,
 };
@@ -144,28 +145,39 @@ impl PayloadSource for ChatChunks {
     }
 }
 
+// LiteLLM's acompletion consumes these itself and keeps them out of the provider body; ChatCalls
+// takes the base, key and timeout from the deployment the route built
+const CONNECTION_KEYS: [&str; 4] = ["api_base", "api_key", "ssl_verify", "timeout"];
+
 impl CompletionClient for Provider {
-    type Error = ChatError;
+    type Error = ChatFailure;
     async fn completion(
         &self,
         arguments: &CompletionArguments,
-    ) -> Result<CompletionOutput, ChatError> {
+    ) -> Result<CompletionOutput, ChatFailure> {
         let mut fields = arguments.fields.clone();
         fields.shift_remove("_skip_responses_api_bridge");
+        for key in CONNECTION_KEYS {
+            fields.shift_remove(key);
+        }
         let request: ChatRequest = serde_json::to_vec(&fields)
             .and_then(|bytes| serde_json::from_slice(&bytes))
-            .map_err(|source| ChatError::Encode { source })?;
-        let deployment = &self.deployment;
+            .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+        let calls = self.chat.as_ref().map_err(|error| ChatFailure::Internal {
+            message: error.to_string(),
+        })?;
+        let control = calls.prepare(&request)?;
+        let input = ChatCallInput {
+            deployment: self.deployment.clone(),
+            request: &request,
+        };
         if request.stream {
-            let response = self.server.executor.stream(deployment, &request).await?;
-            return Ok(CompletionOutput::Stream(CompletionBody(
-                response.body_stream(),
-            )));
+            let answer = calls.stream(input, control).await?;
+            return Ok(CompletionOutput::Stream(CompletionBody(answer.body)));
         }
-        let outcome = self.server.executor.send(deployment, &request).await?;
-        let response = serde_json::to_vec(&outcome.response)
-            .and_then(|bytes| serde_json::from_slice(&bytes))
-            .map_err(|source| ChatError::Decode { source })?;
+        let answer = calls.complete(input, control).await?;
+        let response = serde_json::from_slice(&answer.body)
+            .map_err(|source| ChatFailure::Route(ChatError::Decode { source }))?;
         Ok(CompletionOutput::Response(Box::new(response)))
     }
 }

@@ -1,9 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_context::non_default_params::Params;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_prompts::arguments::json::Json;
@@ -19,10 +23,35 @@ use crate::api::responses_create_http::config::{
 };
 use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
+use crate::api::subscription_dispatch::SubscriptionRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 
 struct FakeEnvironment(BTreeMap<String, String>);
+
+fn provider_configs<'env>(
+    environment: &'env FakeEnvironment,
+    subscription: &'env SubscriptionRuntime,
+) -> ResponsesConfigs<'env> {
+    ResponsesConfigs {
+        environment,
+        subscription,
+        copilot_native: false,
+        normalize: Ok,
+    }
+}
+
+fn runtime() -> SubscriptionRuntime {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .expect("an empty config");
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a proxy policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("a proxied client");
+    SubscriptionRuntime::new(&config, &client)
+}
 
 impl EnvironmentLookup for FakeEnvironment {
     fn lookup(&self, name: &str) -> Option<String> {
@@ -49,24 +78,22 @@ fn request(provider: &str) -> ConfigRequest<'_> {
 }
 
 #[test]
-fn the_factory_answers_the_two_provider_bindings_only() {
+fn the_factory_answers_the_openai_and_subscription_bindings_only() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let configs = provider_configs(&env, &subscription);
     assert!(configs.create_config(&request("openai")).is_some());
     assert!(configs.create_config(&request("hosted_vllm")).is_some());
+    assert!(configs.create_config(&request("chatgpt")).is_some());
+    assert!(configs.create_config(&request("github_copilot")).is_some());
     assert!(configs.create_config(&request("anthropic")).is_none());
 }
 
 #[test]
 fn the_lookup_marks_encrypted_agent_messages_per_provider() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let configs = provider_configs(&env, &subscription);
     let openai = configs
         .responses_api_config("test-model", "openai", None)
         .unwrap();
@@ -75,6 +102,15 @@ fn the_lookup_marks_encrypted_agent_messages_per_provider() {
         .responses_api_config("test-model", "hosted_vllm", None)
         .unwrap();
     assert!(!hosted.encrypted_agent_messages);
+    let chatgpt = configs
+        .responses_api_config("test-model", "chatgpt", None)
+        .unwrap();
+    assert!(!chatgpt.encrypted_agent_messages);
+    assert!(
+        configs
+            .responses_api_config("test-model", "github_copilot", None)
+            .is_none()
+    );
     assert!(
         configs
             .responses_api_config("test-model", "anthropic", None)
@@ -85,10 +121,8 @@ fn the_lookup_marks_encrypted_agent_messages_per_provider() {
 #[test]
 fn the_supported_params_are_the_responses_request_fields() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("openai")).unwrap();
     let params = provider.supported_params("test-model").unwrap().unwrap();
     assert!(params.iter().any(|name| name == "input"));
@@ -101,10 +135,8 @@ fn the_supported_params_are_the_responses_request_fields() {
 #[test]
 fn the_token_minimum_clamps_small_requests() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("openai")).unwrap();
     let mut params = Params::new();
     params.insert(
@@ -130,10 +162,8 @@ fn the_token_minimum_clamps_small_requests() {
 #[test]
 fn the_capabilities_describe_the_native_binding() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let configs = provider_configs(&env, &subscription);
     let provider = configs.create_config(&request("hosted_vllm")).unwrap();
     assert!(provider.supports_native_file_search());
     assert!(!provider.should_fake_stream("test-model", Some(true), "hosted_vllm"));
@@ -143,8 +173,11 @@ fn the_capabilities_describe_the_native_binding() {
 #[test]
 fn normalization_calls_the_supplied_provider_port() {
     let env = environment(&[]);
+    let subscription = runtime();
     let configs = ResponsesConfigs {
         environment: &env,
+        subscription: &subscription,
+        copilot_native: false,
         normalize: |data| {
             assert_eq!(data.get("input"), Some(&Json::Text(String::from("before"))));
             Ok(IndexMap::from([(
@@ -166,7 +199,8 @@ fn normalization_calls_the_supplied_provider_port() {
 #[case::absent(None, "Bearer None")]
 #[case::empty(Some(""), "Bearer None")]
 #[case::environment(Some("sk-env"), "Bearer sk-env")]
-fn openai_environment_key_and_explicit_precedence(
+#[tokio::test]
+async fn openai_environment_key_and_explicit_precedence(
     #[case] key: Option<&str>,
     #[case] expected: &str,
 ) {
@@ -175,19 +209,19 @@ fn openai_environment_key_and_explicit_precedence(
         .map(|value| ("OPENAI_API_KEY", value))
         .collect();
     let env = environment(&pairs);
-    let factory = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
     let mut params = CreateParams::default();
     let headers = provider
         .validate_environment(Headers::new(), "gpt-4o", &params)
+        .await
         .unwrap();
     assert_eq!(&headers["Authorization"], expected);
     params.api_key = Some(SecretString::from("sk-explicit"));
     let explicit = provider
         .validate_environment(Headers::new(), "gpt-4o", &params)
+        .await
         .unwrap();
     assert_eq!(&explicit["Authorization"], "Bearer sk-explicit");
 }
@@ -198,21 +232,20 @@ fn openai_environment_key_and_explicit_precedence(
 #[case::base_url(&[("OPENAI_BASE_URL", "https://base.test/v1")], "https://base.test/v1/responses")]
 #[case::api_base(&[("OPENAI_API_BASE", "https://api.test/v1")], "https://api.test/v1/responses")]
 #[case::both(&[("OPENAI_BASE_URL", "https://base.test/v1"), ("OPENAI_API_BASE", "https://api.test/v1")], "https://base.test/v1/responses")]
-fn openai_base_environment_and_explicit_precedence(
+#[tokio::test]
+async fn openai_base_environment_and_explicit_precedence(
     #[case] pairs: &[(&str, &str)],
     #[case] expected: &str,
 ) {
     let env = environment(pairs);
-    let factory = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
     let mut params = CreateParams::default();
-    assert_eq!(provider.complete_url(&params).unwrap(), expected);
+    assert_eq!(provider.complete_url(&params).await.unwrap(), expected);
     params.api_base = Some(String::from("https://explicit.test/v1/"));
     assert_eq!(
-        provider.complete_url(&params).unwrap(),
+        provider.complete_url(&params).await.unwrap(),
         "https://explicit.test/v1/responses"
     );
 }
@@ -220,10 +253,8 @@ fn openai_base_environment_and_explicit_precedence(
 #[test]
 fn signing_and_provider_errors_preserve_transport_fields() {
     let env = environment(&[]);
-    let factory = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request("openai")).unwrap();
     let headers = Headers::from([(String::from("x-test"), String::from("preserved"))]);
     let signed = provider
@@ -258,10 +289,8 @@ fn provider_binding_prepares_input_ids(#[case] name: &str, #[case] retains_id: b
     use crate::api::responses_create_http::config::CreateTransformRequest;
     use betterlite_openai::response_input::ResponsesInput;
     let env = environment(&[]);
-    let factory = ResponsesConfigs {
-        environment: &env,
-        normalize: Ok,
-    };
+    let subscription = runtime();
+    let factory = provider_configs(&env, &subscription);
     let provider = factory.create_config(&request(name)).unwrap();
     let input: ResponsesInput = serde_json::from_str(r#"[{"type":"function_call","id":"foreign_a","call_id":"call_a","name":"lookup","arguments":"{}"}]"#).unwrap();
     let prepared = provider
