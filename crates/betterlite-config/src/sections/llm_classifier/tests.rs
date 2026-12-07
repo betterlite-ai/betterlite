@@ -295,16 +295,24 @@ fn a_whole_float_where_the_declaration_asks_for_an_int_is_rejected() {
 }
 
 #[rstest]
-#[case("heuristic_v2", ClassifierType::HeuristicV2)]
-#[case("llm", ClassifierType::Llm)]
-#[case("capability", ClassifierType::Capability)]
-#[case("llm_v2", ClassifierType::LlmV2)]
-#[case("custom", ClassifierType::Custom)]
-#[case("heuristic_first", ClassifierType::HeuristicFirst)]
-#[case("hybrid", ClassifierType::Hybrid)]
-#[case("jev", ClassifierType::Jev)]
-fn every_classifier_type_literal_parses(#[case] text: &str, #[case] expected: ClassifierType) {
-    let found = configured(&format!("        classifier_type: {text}\n"), &[]);
+#[case("heuristic_v2", ClassifierType::HeuristicV2, "")]
+#[case("llm", ClassifierType::Llm, "")]
+#[case("capability", ClassifierType::Capability, "")]
+#[case("llm_v2", ClassifierType::LlmV2, "")]
+#[case("custom", ClassifierType::Custom, "")]
+#[case("heuristic_first", ClassifierType::HeuristicFirst, "")]
+#[case("hybrid", ClassifierType::Hybrid, "")]
+#[case(
+    "jev",
+    ClassifierType::Jev,
+    "        jev_classifier_config:\n          {}\n"
+)]
+fn every_classifier_type_literal_parses(
+    #[case] text: &str,
+    #[case] expected: ClassifierType,
+    #[case] sibling: &str,
+) {
+    let found = configured(&format!("        classifier_type: {text}\n{sibling}"), &[]);
     if expected.uses_llm() {
         let error = found.unwrap_err();
         assert!(error.contains("classifier_llm_config"), "{error}");

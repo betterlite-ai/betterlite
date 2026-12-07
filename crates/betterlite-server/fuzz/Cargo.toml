@@ -17,7 +17,6 @@ betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
 betterlite-server = { path = "..", features = ["testing"] }
-betterlite-server-base = { path = "../../betterlite-server-base" }
 betterlite-server-management = { path = "../../betterlite-server-management" }
 chrono.workspace = true
 form_urlencoded = "1.2.2"
@@ -103,13 +102,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "blog_feed"
-path = "fuzz_targets/blog_feed.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "request_body"
 path = "fuzz_targets/request_body.rs"
 test = false
@@ -168,13 +160,6 @@ bench = false
 [[bin]]
 name = "roi_settings_body"
 path = "fuzz_targets/roi_settings_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "callback_config_body"
-path = "fuzz_targets/callback_config_body.rs"
 test = false
 doc = false
 bench = false
@@ -250,36 +235,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "plugin_session_claim"
-path = "fuzz_targets/plugin_session_claim.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "plugin_registry"
-path = "fuzz_targets/plugin_registry.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "spend_estimate"
 path = "fuzz_targets/spend_estimate.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "search_tool_body"
-path = "fuzz_targets/search_tool_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "coordination_settings"
-path = "fuzz_targets/coordination_settings.rs"
 test = false
 doc = false
 bench = false
@@ -376,13 +333,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "autorouter_presets"
-path = "fuzz_targets/autorouter_presets.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "sso_refresh_response"
 path = "fuzz_targets/sso_refresh_response.rs"
 test = false
@@ -432,13 +382,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "config_update"
-path = "fuzz_targets/config_update.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "mcp_user_env_vars_body"
 path = "fuzz_targets/mcp_user_env_vars_body.rs"
 test = false
@@ -467,13 +410,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "config_field_body"
-path = "fuzz_targets/config_field_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "tinyfish_body_fields"
 path = "fuzz_targets/tinyfish_body_fields.rs"
 test = false
@@ -490,20 +426,6 @@ bench = false
 [[bin]]
 name = "inspect_request"
 path = "fuzz_targets/inspect_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "policy_crud_request"
-path = "fuzz_targets/policy_crud_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "policy_version_request"
-path = "fuzz_targets/policy_version_request.rs"
 test = false
 doc = false
 bench = false

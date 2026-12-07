@@ -1,11 +1,13 @@
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::tls::TlsPolicy;
+use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ModelDeployment, RoutingStrategy};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
+use betterlite_http::user_url::fetch::UserUrlFetcher;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -16,6 +18,7 @@ use betterlite_openai::chat::deployment::{
 };
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -33,6 +36,7 @@ use anthropic_defaults::apply_anthropic_defaults;
 use mock::mock_settings;
 use uuid::Uuid;
 
+use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::state::azure_runtime;
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
@@ -61,6 +65,9 @@ pub fn chat_executor(
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
+        vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
+        // installed by the application builder once the process-wide credential state exists
+        vertex_chat: None,
         client: outbound_client(config, environment, &deployments)?,
         deployments,
         // the model cost map is not loaded yet, so no model counts as a catalog model
@@ -154,6 +161,8 @@ fn chat_deployments(
         }
         resolved.push(chat);
     }
+    // the builder owns the only model-list zip; the pins fill the deployment seam by id
+    vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
 }
 
@@ -216,6 +225,28 @@ fn unix_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+fn chat_fetcher(
+    config: &Config,
+    client: &ProxiedClient,
+) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
+    let policy = &config.sections.user_url_policy;
+    let validator = UrlValidator::new(
+        SystemResolver,
+        &policy.user_url_allowed_hosts,
+        &Verification::Enabled,
+    );
+    Fetcher::new(
+        client.clone(),
+        UserUrlFetcher {
+            validator,
+            validation: policy.user_url_validation,
+        },
+        config.sections.image_url_download.max_download_size_mb,
+        vertex_embedding::media_clock(),
+    )
+    .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
+}
+
 fn reject_other_strategies(config: &Config) -> Result<(), ChatSetupError> {
     match config.router_settings.routing_strategy {
         Some(strategy) if strategy != RoutingStrategy::SimpleShuffle => {
@@ -261,3 +292,6 @@ mod mock;
 pub(crate) mod provider_call;
 mod tests;
 pub mod vertex_embedding;
+// regional_defaults/tests.rs lost its parent module when B10232 removed regional_defaults.rs; this reaches it so its tests compile
+#[path = "chat_setup/regional_defaults/tests.rs"]
+mod vertex_seam_tests;

@@ -152,7 +152,7 @@ dod:
   - text: The Responses chat bridge sends through ChatCalls built once per mount, so every bridged provider reaches its adapter.
     proof: [route, regressions]
 checks:
-  optional: [mutants]
+  optional: []
   commands:
     - id: async-config
       why: CreateConfig still validates or builds the URL synchronously, so the subscription kinds can't read their tokens.

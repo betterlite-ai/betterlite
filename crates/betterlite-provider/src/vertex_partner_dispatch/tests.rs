@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod capture;
+mod compatible;
 mod parity;
 mod success;
 
@@ -24,7 +25,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::model_policy::error::VertexAiError;
@@ -35,7 +36,11 @@ use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
+use super::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerInput,
     VertexPartnerPrepared, VertexPartnerRequest, VertexPartnerResult, VertexPartnerRoute,
@@ -50,15 +55,60 @@ const LOCATION: &str = "us-central1";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn production_handlers() -> ProductionHandlers {
+    ProductionHandlers {
+        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
+    }
+}
+
+fn client() -> ProxiedClient {
     let proxy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
             .expect("an empty proxy environment resolves"),
     );
-    let client = ProxiedClient::outbound(&proxy).expect("the proxy client builds");
-    ProductionHandlers {
-        client,
-        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
-    }
+    ProxiedClient::outbound(&proxy).expect("the proxy client builds")
+}
+
+// the deployment's selected client dials the partner call, so a proxy that client configured applies
+#[tokio::test]
+async fn the_selected_client_dials_the_partner_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(success::exchange(listener, String::from("denied"), 429));
+    let environment = BTreeMap::from([(String::from("HTTP_PROXY"), format!("http://{address}"))]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
+        .expect("the proxy environment resolves");
+    let selected = ProxiedClient::outbound(&Arc::new(policy)).expect("the proxy client builds");
+    let handlers = production_handlers();
+    seed_credentials(&handlers);
+    let mut request = input("claude-sonnet-4-6", "{}");
+    request.messages =
+        serde_json::from_str::<Vec<ChatMessage>>(r#"[{"role":"user","content":"hello"}]"#)
+            .expect("the fixture carries one user message");
+    request.api_base = Some(String::from("http://partner.invalid"));
+    let error = timeout(
+        EXCHANGE_TIMEOUT,
+        Box::pin(completion(
+            request,
+            &ModelCatalog::default(),
+            &handlers,
+            &selected,
+        )),
+    )
+    .await
+    .expect("the proxy answers the partner call")
+    .err()
+    .expect("the proxy rejects the call");
+    assert_eq!(success::execute_error(error).status_code, 429_u16);
+    let captured = timeout(EXCHANGE_TIMEOUT, tasks.join_next())
+        .await
+        .expect("the proxy receives the call")
+        .expect("the proxy task runs")
+        .expect("the proxy task ends");
+    assert!(
+        captured.starts_with("POST http://partner.invalid"),
+        "{captured}"
+    );
 }
 
 struct TestClock;
@@ -115,7 +165,7 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
 fn prepare(
     request: VertexPartnerInput,
     catalog: &ModelCatalog,
-) -> Result<VertexPartnerPrepared, VertexAiError> {
+) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     let project = request
         .vertex_project
         .clone()
@@ -134,6 +184,15 @@ fn routed(route: VertexPartnerRoute, model: &str) -> VertexPartnerInput {
     VertexPartnerInput {
         route,
         ..input(model, "{}")
+    }
+}
+
+// the stage's own Vertex error, whichever stage refused the call
+fn vertex_error(error: &VertexPartnerPrepareError) -> &VertexAiError {
+    match error {
+        VertexPartnerPrepareError::Flag(source)
+        | VertexPartnerPrepareError::Model(source)
+        | VertexPartnerPrepareError::Target(source) => source,
     }
 }
 
@@ -183,6 +242,7 @@ impl Recorder {
 impl VertexPartnerHandlers for Recorder {
     fn codestral_fim(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("codestral_fim"))
@@ -190,6 +250,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn claude(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("claude"))
@@ -197,6 +258,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn openai_like(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("openai_like"))
@@ -204,6 +266,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn compatible(
         &self,
+        _client: &ProxiedClient,
         _call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("compatible"))
@@ -211,6 +274,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn gemma(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("gemma"))
@@ -218,6 +282,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn model_garden(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("model_garden"))
@@ -225,6 +290,7 @@ impl VertexPartnerHandlers for Recorder {
 
     fn count_tokens(
         &self,
+        _client: &ProxiedClient,
         _call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(self.recorded("count_tokens"))
@@ -234,7 +300,7 @@ impl VertexPartnerHandlers for Recorder {
 // runs the prepared call through the recorder, which fails with the arm's own 429
 async fn dispatched(prepared: &VertexPartnerPrepared) -> (String, u16) {
     let recorder = Recorder::default();
-    let Err(error) = execute(prepared, &recorder).await else {
+    let Err(error) = execute(prepared, &recorder, &client()).await else {
         panic!("the recorder fails every arm");
     };
     let calls = recorder.calls.lock().expect("the recorder lock");
@@ -334,8 +400,9 @@ fn stream_of_a_wrong_type_names_the_field() {
         &ModelCatalog::default(),
     )
     .expect_err("a text stream flag is refused");
-    assert_eq!(error.status_code, 400_u16);
-    assert_eq!(error.message, "optional_params.stream must be a boolean");
+    let vertex = vertex_error(&error);
+    assert_eq!(vertex.status_code, 400_u16);
+    assert_eq!(vertex.message, "optional_params.stream must be a boolean");
 }
 
 #[rstest]
@@ -400,15 +467,16 @@ fn a_missing_project_is_a_vertex_500() {
     let mut request = input("claude-sonnet-4-6", "{}");
     request.vertex_project = Some(String::new());
     let error = prepare(request, &ModelCatalog::default()).expect_err("the URL needs a project");
-    assert_eq!(error.status_code, 500_u16);
+    assert_eq!(vertex_error(&error).status_code, 500_u16);
 }
 
 #[test]
 fn unknown_partner_model_is_a_vertex_500() {
     let error = prepare(input("gemini-2.0-flash", "{}"), &ModelCatalog::default())
         .expect_err("gemini is not a partner model");
-    assert_eq!(error.status_code, 500_u16);
-    assert_eq!(error.message, "Unknown partner model: gemini-2.0-flash");
+    let vertex = vertex_error(&error);
+    assert_eq!(vertex.status_code, 500_u16);
+    assert_eq!(vertex.message, "Unknown partner model: gemini-2.0-flash");
 }
 
 #[rstest]
@@ -568,12 +636,16 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
         input("claude-sonnet-4-6", "{}"),
         &ModelCatalog::default(),
         &handlers,
+        &client(),
     )
     .await
     .err()
     .expect("the credential executor rejects missing credentials");
-    assert_eq!(error.status_code, 500_u16);
-    assert_eq!(error.message, "Could not resolve credentials");
+    assert!(matches!(
+        &error,
+        VertexPartnerCompletionError::Credentials(CredentialCacheError::MissingCredentials)
+    ));
+    assert_eq!(error.to_string(), "Could not resolve credentials");
 }
 
 #[test]
@@ -622,8 +694,7 @@ fn timeout_status_is_408_and_local_failures_are_unclassified() {
     use betterlite_vertex::gemma_call::error::FailureStatus as _;
     use url::Url;
 
-    let error = production_handlers()
-        .client
+    let error = client()
         .client
         .get("http://[::1")
         .build()

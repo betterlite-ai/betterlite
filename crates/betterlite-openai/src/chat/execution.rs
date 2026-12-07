@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{client_mock, mock_model};
+use crate::chat::deployment::vertex::VertexChatDispatch;
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::response::ChatResponse;
 use crate::chat::{
@@ -76,6 +78,9 @@ pub struct ChatOutcome {
 }
 
 pub struct ChatExecutor {
+    pub vertex_dispatch_settings: VertexDispatchSettings,
+    // the whole vertex_ai chat composition, built at startup beside the credential and token state
+    pub vertex_chat: Option<Arc<dyn VertexChatDispatch>>,
     pub client: ProxiedClient,
     pub deployments: Vec<ChatDeployment>,
     pub catalog: CatalogCapabilities,

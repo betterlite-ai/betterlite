@@ -2,19 +2,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::failures::stage_failure_response;
 use crate::state::ServerState;
 use crate::virtual_key_auth::Denied;
 use crate::virtual_key_auth::internal_job;
+use crate::virtual_key_auth::lifecycle;
 use crate::virtual_key_auth::ports::{InternalAdmission, PrincipalProjection};
 use crate::virtual_key_auth::tests::support::*;
 
@@ -69,7 +71,8 @@ impl RecordingAdmission {
 impl InternalAdmission for RecordingAdmission {
     async fn admit(
         &self,
-        _auth: &UserAPIKeyAuth,
+        _auth: &mut UserAPIKeyAuth,
+        _state: &Arc<ServerState>,
         route: &str,
         _request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
@@ -270,4 +273,73 @@ async fn internal_principal_error_propagates() {
         stage_failure_response(&failure.failure).status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
+}
+
+// the internal job path runs the production admission with force_virtual_key_checks=True
+#[tokio::test]
+async fn production_admission_refuses_an_agent_key() {
+    let state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let mut auth = token(&[
+        ("user_id", JsonData::String("user-1".to_owned())),
+        ("agent_id", JsonData::String("agent-1".to_owned())),
+    ]);
+    let request_data = JsonObject::new();
+    let Err(failure) = internal_job::ProductionAdmission
+        .admit(&mut auth, &state, "/v1/embeddings", &request_data)
+        .await
+    else {
+        panic!("an agent key without a managed port is refused");
+    };
+    assert_eq!(
+        stage_failure_response(&failure).status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+// api_key_header: the raw Authorization text, empty when the caller sent none
+#[test]
+fn raw_authorization_keeps_the_bearer_text() {
+    let with_header = request(
+        "GET",
+        "/v1/models",
+        &[("authorization", "Bearer sk-test")],
+        "",
+    );
+    assert_eq!(
+        lifecycle::raw_authorization(&with_header).expose_secret(),
+        "Bearer sk-test"
+    );
+    let without_header = request("GET", "/v1/models", &[], "");
+    assert_eq!(
+        lifecycle::raw_authorization(&without_header).expose_secret(),
+        ""
+    );
+}
+
+// an OAuth2 or JWT caller's admission runs on the dispatched path, before the handler
+#[tokio::test]
+async fn dispatched_admission_runs_before_the_handler() {
+    let state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let master = SecretString::from("sk-master".to_owned());
+    let auth = token(&[
+        ("user_id", JsonData::String("user-1".to_owned())),
+        ("agent_id", JsonData::String("agent-1".to_owned())),
+    ]);
+    let (parts, _body) = request("POST", "/v1/embeddings", &[], "").into_parts();
+    let bytes = Bytes::new();
+    let context = lifecycle::context(&state, &parts, &auth);
+    let call = lifecycle::DispatchedCall {
+        state: Arc::clone(&state),
+        parts,
+        bytes,
+        token: auth,
+        context,
+        master: Some(master),
+        failure_response: stage_failure_response,
+    };
+    let denied = match Box::pin(lifecycle::dispatched_request(call)).await {
+        Ok(_request) => panic!("an agent key is refused before the handler runs"),
+        Err(denied) => denied,
+    };
+    assert_eq!(denied_status(&denied), StatusCode::SERVICE_UNAVAILABLE);
 }
