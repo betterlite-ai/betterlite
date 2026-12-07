@@ -49,35 +49,45 @@ fn configured() -> section::Config {
 fn every_section_field_reaches_the_router_config() {
     let settings = configured();
     let converted = router_config(&settings).unwrap();
-    assert_eq!(converted.efficient_tier, "SIMPLE");
-    assert_eq!(converted.capable_tier, "REASONING");
     assert_eq!(
-        converted
-            .efficient_profile
-            .as_ref()
-            .map(AsRef::<str>::as_ref),
-        Some("efficient profile")
+        (
+            converted.efficient_tier.as_str(),
+            converted.capable_tier.as_str(),
+            converted
+                .efficient_profile
+                .as_ref()
+                .map(AsRef::<str>::as_ref),
+            converted.capable_profile.as_ref().map(AsRef::<str>::as_ref),
+            converted.harness.as_ref().map(AsRef::<str>::as_ref),
+        ),
+        (
+            "SIMPLE",
+            "REASONING",
+            Some("efficient profile"),
+            Some("capable profile"),
+            Some("harness profile"),
+        )
     );
     assert_eq!(
-        converted.capable_profile.as_ref().map(AsRef::as_ref),
-        Some("capable profile")
+        (
+            &converted.efficient_profile_preset,
+            &converted.capable_profile_preset,
+            &converted.harness_preset,
+        ),
+        (
+            &settings.efficient_profile_preset,
+            &settings.capable_profile_preset,
+            &settings.harness_preset,
+        )
     );
-    assert_eq!(
-        converted.harness.as_ref().map(AsRef::as_ref),
-        Some("harness profile")
-    );
-    assert_eq!(
-        converted.efficient_profile_preset,
-        settings.efficient_profile_preset
-    );
-    assert_eq!(
-        converted.capable_profile_preset,
-        settings.capable_profile_preset
-    );
-    assert_eq!(converted.harness_preset, settings.harness_preset);
     assert_eq!(converted.max_quality_gap.to_bits(), 0.25_f64.to_bits());
     assert_eq!(converted.max_output_tokens, 512);
     assert_eq!(converted.response_format, ResponseFormat::JsonObject);
+}
+
+#[test]
+fn the_calibration_reaches_the_router_config() {
+    let converted = router_config(&configured()).unwrap();
     assert_eq!(
         converted.calibration,
         Some(Calibration {
