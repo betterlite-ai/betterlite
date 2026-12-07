@@ -35,4 +35,18 @@ deviations:
       page and page_size are i64, the width this route's pagination contract uses, so a value past that
       range cannot reach the daily activity query without changing type.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L907-L908
+  - what: >-
+      JSON Schema validation in betterlite-core and betterlite-mcp builds jsonschema without its
+      arbitrary-precision feature, so schema bounds and instance numbers outside the signed 64-bit
+      range are checked with jsonschema's fixed-width comparisons instead of exact big-integer
+      arithmetic. LiteLLM validates with Python's jsonschema, which compares Python integers of any
+      width exactly.
+    why: >-
+      serde_json 1.0.157 is the first release patched for RUSTSEC-2026-0649 and RUSTSEC-2026-0650,
+      and it moved Number::from_string_unchecked into a hidden trait that no jsonschema release
+      available here imports, so jsonschema 0.60.2's arbitrary-precision feature no longer builds
+      (0.56.0, 0.60.2 and the latest 0.64.1 all call the removed inherent method). The default
+      jsonschema build still compares every number within the 64-bit range exactly, and the
+      advisories are reachable from untrusted request bodies, so this branch takes the security fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L99-L119
 kept_bugs: []
