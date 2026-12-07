@@ -6,25 +6,29 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::request_pricing::fields::{
-    echoed_cost_map_fields, echoed_cost_map_pricing_fields, without_server_derived_pricing,
+    echoed_cost_map_fields, echoed_cost_map_pricing_fields, same_value,
+    without_server_derived_pricing,
 };
 use betterlite_secrets::secret_codec::StoredValue;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::catalog::{cost_map_entry, loaded_catalog_entry};
-use super::effective::effective_complexity_config;
+use super::catalog::LiveCostMap;
 use super::error::ModelTeamAssignmentError;
-use super::json::{json_equal, without_nulls};
-use super::ptu::{
-    DeploymentBlobs, PtuPatch, check_ptu_fields_allowed, check_ptu_model_info,
-    explicitly_cleared_ptu_fields, ptu_pricing_delta, write_ptu_pricing,
-};
+use super::json::without_nulls;
 use super::types::{
     MIRRORED_PRICING_FIELDS, PatchSources, PreparedUpdate, StoredDeployment, UpdateDeployment,
 };
 use crate::jobs::ptu::attribution::PtuAttribution;
+use crate::model_effective_fields::{
+    effective::effective_complexity_config,
+    ptu::{check_ptu_fields_allowed, check_ptu_model_info, explicitly_cleared_ptu_fields},
+};
+use crate::model_ptu_pricing::DeploymentBlobs;
+use crate::model_ptu_pricing::catalog::loaded_catalog_entry;
+use crate::model_ptu_pricing::delta::{PtuPatch, ptu_pricing_delta};
+use crate::model_ptu_pricing::zeroed::write_ptu_pricing;
 use crate::scim_projections::timestamps::isoformat;
 
 const COMPLEXITY_ROUTER_CONFIG: &str = "complexity_router_config";
@@ -76,13 +80,6 @@ impl MergedBlobs {
             model_name,
             litellm_params: without_nulls(&db_model.litellm_params),
             model_info,
-        }
-    }
-
-    const fn blobs(&self) -> DeploymentBlobs<'_> {
-        DeploymentBlobs {
-            model_info: &self.model_info,
-            litellm_params: &self.litellm_params,
         }
     }
 }
@@ -167,13 +164,10 @@ async fn merge_model_info(
     sources: &PatchSources<'_>,
 ) {
     let supplied = without_nulls(incoming);
-    let live = cost_map_entry(
-        sources.live,
-        sources.cipher,
-        &db_model.litellm_params,
-        &supplied,
-    )
-    .await;
+    let live = sources
+        .live
+        .cost_entry(sources.cipher, &db_model.litellm_params, &supplied)
+        .await;
     let loaded = loaded_catalog_entry(&supplied, sources.loaded);
     let echoed = echoed_cost_map_fields(&supplied, &[&live, &loaded]);
     for (field, value) in without_server_derived_pricing(&supplied) {
@@ -183,7 +177,7 @@ async fn merge_model_info(
     }
     for field in echoed {
         let differs = match (merged.model_info.get(&field), supplied.get(&field)) {
-            (Some(stored), Some(submitted)) => !json_equal(stored, submitted),
+            (Some(stored), Some(submitted)) => !same_value(stored, submitted),
             (Some(_), None) | (None, _) => false,
         };
         if differs {
@@ -240,11 +234,15 @@ async fn apply_ptu_pricing(
     attribution: &dyn PtuAttribution,
 ) -> Result<(), ModelTeamAssignmentError> {
     let stored_info = without_nulls(&db_model.model_info);
+    let blobs = DeploymentBlobs {
+        model_info: &merged.model_info,
+        litellm_params: &merged.litellm_params,
+    };
     let ptu_patch = PtuPatch {
         litellm_params: patch.litellm_params.as_ref(),
         model_info: patch.model_info.as_ref(),
     };
-    let delta = ptu_pricing_delta(&stored_info, merged.blobs(), ptu_patch, attribution).await?;
+    let delta = ptu_pricing_delta(&stored_info, blobs, ptu_patch, attribution).await?;
     write_ptu_pricing(&delta.written, &mut merged.model_info)?;
     write_ptu_pricing(&delta.written, &mut merged.litellm_params)?;
     for field in delta.released {

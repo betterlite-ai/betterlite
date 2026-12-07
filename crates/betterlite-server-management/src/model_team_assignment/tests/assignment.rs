@@ -5,6 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
+use crate::model_effective_fields::error::ModelFieldError;
 use crate::model_write_fields::access::ModelWriteAccess;
 use crate::team_model_cleanup::deployments::DeploymentRow;
 
@@ -492,7 +493,10 @@ async fn ptu_validation_runs_before_the_write() {
     let error = update_team_model_in_db(&db_model, &patch, &merge.sources(), &teams, &context)
         .await
         .expect_err("the unpaired count is refused");
-    assert!(matches!(error, ModelTeamAssignmentError::PtuInvalid { .. }));
+    assert!(matches!(
+        error,
+        ModelTeamAssignmentError::Fields(ModelFieldError::PtuInvalid { .. })
+    ));
     assert!(table.updates().is_empty());
 }
 

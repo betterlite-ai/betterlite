@@ -7,13 +7,14 @@ use super::error::ModelTeamAssignmentError;
 use super::existing::update_existing_assignment;
 use super::json::{text_field, without_nulls};
 use super::patch::update_db_model;
-use super::ptu::{
-    check_ptu_fields_allowed, check_ptu_model_info, check_ptu_unpriced, merged_ptu_model_info,
-};
 use super::types::{
     PatchSources, StoredDeployment, TeamAssignment, TeamUpdateContext, UpdateDeployment,
 };
 use crate::jobs::ptu::attribution::PtuAttribution;
+use crate::model_effective_fields::ptu::{
+    check_ptu_fields_allowed, check_ptu_model_info, merged_ptu_model_info,
+};
+use crate::model_ptu_pricing::zeroed::check_ptu_unpriced;
 use crate::model_write_fields::access::ModelCall;
 use crate::team_models::store::TeamModelStore;
 

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -17,7 +18,9 @@ use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase, TeamFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_model_info::metadata::ModelMetadataSource;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, DecryptPolicy, FailureLog, FailureValue, OsNonces, StoredValue,
@@ -28,13 +31,13 @@ use betterlite_server_base::team_access::error::TeamAccessError;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::catalog::{LiveCostMap, LoadedCatalog};
 use super::super::error::ModelTeamAssignmentError;
 use super::super::types::{
     AutoRouterCatalog, ConfigChangePublisher, ModelTable, PatchSources, PreparedUpdate,
     StoredDeployment, TeamDeletion,
 };
 use crate::jobs::ptu::attribution::PtuAttribution;
+use crate::model_ptu_pricing::catalog::LoadedCatalog;
 use crate::model_reload::cache::{PublishedModel, ReconcileOutcome, ReloadFailure, ServingRouter};
 use crate::model_write_fields::teams::TeamRows;
 use crate::team_fields::rows::TeamObjectCache;
@@ -173,10 +176,15 @@ pub(crate) struct FakeLiveCostMap {
     pub(crate) entries: BTreeMap<String, JsonObject>,
 }
 
-#[async_trait]
-impl LiveCostMap for FakeLiveCostMap {
-    async fn model_info(&self, model: &str) -> Option<JsonObject> {
-        self.entries.get(model).cloned()
+impl ModelMetadataSource for FakeLiveCostMap {
+    type Error = Infallible;
+
+    fn get_model_info(
+        &self,
+        model: &str,
+        _keys: &mut ModelCostKeys,
+    ) -> impl Future<Output = Result<Option<JsonObject>, Infallible>> + Send {
+        ready(Ok(self.entries.get(model).cloned()))
     }
 }
 

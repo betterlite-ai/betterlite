@@ -10,9 +10,10 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use serde_with::{DefaultOnNull, serde_as};
 
-use super::catalog::{LiveCostMap, LoadedCatalog};
+use super::catalog::LiveCostMap;
 use super::error::ModelTeamAssignmentError;
 use crate::jobs::ptu::attribution::PtuAttribution;
+use crate::model_ptu_pricing::catalog::LoadedCatalog;
 use crate::model_reconcile_lock::ModelReconcileLock;
 use crate::model_reload::cache::ServingRouter;
 use crate::model_write_fields::access::ModelWriteAccess;
@@ -110,7 +111,7 @@ pub struct TeamUpdateContext<'writer, 'access> {
 pub struct PatchSources<'sources> {
     pub cipher: &'sources DbCipher,
     pub live: &'sources dyn LiveCostMap,
-    pub loaded: &'sources dyn LoadedCatalog,
+    pub loaded: &'sources (dyn LoadedCatalog + Send + Sync),
     pub attribution: &'sources dyn PtuAttribution,
 }
 

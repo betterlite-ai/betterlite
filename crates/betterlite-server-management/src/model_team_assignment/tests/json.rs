@@ -1,8 +1,9 @@
 #![cfg(test)]
 
 use betterlite_models::decisions::Json;
+use betterlite_models::request_pricing::fields::same_value;
 
-use super::super::json::{json_equal, object_field, text_field, without_nulls};
+use super::super::json::{object_field, text_field, without_nulls};
 use super::support::{number, object, text};
 
 #[test]
@@ -50,22 +51,22 @@ fn object_fields_need_objects() {
 
 #[test]
 fn numbers_compare_by_value() {
-    assert!(json_equal(
+    assert!(same_value(
         &number(1),
         &Json::Number(serde_json::Number::from_f64(1.0).expect("the float parses"))
     ));
-    assert!(!json_equal(&number(1), &number(2)));
-    assert!(json_equal(
+    assert!(!same_value(&number(1), &number(2)));
+    assert!(same_value(
         &Json::Number(serde_json::Number::from_f64(0.5).expect("the float parses")),
         &Json::Number(serde_json::from_str("5e-1").expect("the exponent literal parses"))
     ));
     let huge: serde_json::Number =
         serde_json::from_str("1e40").expect("the exponent literal parses");
-    assert!(json_equal(
+    assert!(same_value(
         &Json::Number(huge.clone()),
         &Json::Number(huge.clone())
     ));
-    assert!(!json_equal(&Json::Number(huge), &number(1)));
+    assert!(!same_value(&Json::Number(huge), &number(1)));
 }
 
 #[test]
@@ -74,24 +75,24 @@ fn collections_compare_recursively() {
     let one_float = Json::List(vec![Json::Number(
         serde_json::Number::from_f64(1.0).expect("the float parses"),
     )]);
-    assert!(json_equal(&one, &one_float));
-    assert!(!json_equal(&one, &Json::List(vec![number(2)])));
-    assert!(!json_equal(&one, &Json::List(vec![number(1), number(2)])));
+    assert!(same_value(&one, &one_float));
+    assert!(!same_value(&one, &Json::List(vec![number(2)])));
+    assert!(!same_value(&one, &Json::List(vec![number(1), number(2)])));
     let left = Json::Object(object(vec![("a", number(1))]));
     let right = Json::Object(object(vec![(
         "a",
         Json::Number(serde_json::Number::from_f64(1.0).expect("the float parses")),
     )]));
-    assert!(json_equal(&left, &right));
-    assert!(!json_equal(
+    assert!(same_value(&left, &right));
+    assert!(!same_value(
         &left,
         &Json::Object(object(vec![("a", number(2))]))
     ));
-    assert!(!json_equal(
+    assert!(!same_value(
         &left,
         &Json::Object(object(vec![("b", number(1))]))
     ));
-    assert!(!json_equal(
+    assert!(!same_value(
         &left,
         &Json::Object(object(vec![("a", number(1)), ("b", number(2))]))
     ));
@@ -99,10 +100,10 @@ fn collections_compare_recursively() {
 
 #[test]
 fn other_shapes_compare_exactly() {
-    assert!(json_equal(&text("same"), &text("same")));
-    assert!(!json_equal(&text("same"), &text("different")));
-    assert!(json_equal(&Json::Bool(true), &Json::Bool(true)));
-    assert!(!json_equal(&Json::Bool(true), &Json::Bool(false)));
-    assert!(json_equal(&Json::Null, &Json::Null));
-    assert!(!json_equal(&text("1"), &number(1)));
+    assert!(same_value(&text("same"), &text("same")));
+    assert!(!same_value(&text("same"), &text("different")));
+    assert!(same_value(&Json::Bool(true), &Json::Bool(true)));
+    assert!(!same_value(&Json::Bool(true), &Json::Bool(false)));
+    assert!(same_value(&Json::Null, &Json::Null));
+    assert!(!same_value(&text("1"), &number(1)));
 }

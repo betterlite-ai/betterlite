@@ -3,8 +3,8 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::effective::effective_complexity_config;
 use super::support::{object, text};
+use crate::model_effective_fields::effective::effective_complexity_config;
 
 fn jev_transport(entries: Vec<(&str, Json)>) -> Json {
     Json::Object(object(vec![

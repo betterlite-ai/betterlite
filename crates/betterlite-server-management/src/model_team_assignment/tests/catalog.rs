@@ -10,8 +10,9 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_model_info::metadata::ModelMetadataSource;
 
-use super::super::catalog::{LiveCostMap, cost_map_entry, loaded_catalog_entry};
+use super::super::catalog::LiveCostMap;
 use super::support::{FakeLiveCostMap, FakeLoadedCatalog, cipher, number, object, sealed, text};
+use crate::model_ptu_pricing::catalog::loaded_catalog_entry;
 
 struct Source {
     entries: BTreeMap<String, JsonObject>,
@@ -52,14 +53,22 @@ async fn a_live_source_lookup_returns_its_entry() {
     let mut entries = BTreeMap::new();
     entries.insert(String::from("gpt-4o"), catalog_entry());
     let source = Source { entries };
+    let stored = object(vec![("model", text("gpt-4o"))]);
+    let nothing = object(vec![]);
     assert_eq!(
-        LiveCostMap::model_info(&source, "gpt-4o").await,
-        Some(catalog_entry())
+        LiveCostMap::cost_entry(&source, &cipher(), &stored, &nothing).await,
+        catalog_entry()
     );
-    assert_eq!(LiveCostMap::model_info(&source, "missing").await, None);
-    assert_eq!(
-        LiveCostMap::model_info(&FailingSource, "gpt-4o").await,
-        None
+    let missing = object(vec![("model", text("missing"))]);
+    assert!(
+        LiveCostMap::cost_entry(&source, &cipher(), &missing, &nothing)
+            .await
+            .is_empty()
+    );
+    assert!(
+        LiveCostMap::cost_entry(&FailingSource, &cipher(), &stored, &nothing)
+            .await
+            .is_empty()
     );
 }
 
@@ -71,7 +80,7 @@ async fn cost_map_entry_prefers_a_base_model() {
     let stored_params = object(vec![("model", text("gpt-4o"))]);
     let incoming = object(vec![("base_model", text("gpt-4o-mini"))]);
     assert_eq!(
-        cost_map_entry(&live, &cipher(), &stored_params, &incoming).await,
+        LiveCostMap::cost_entry(&live, &cipher(), &stored_params, &incoming).await,
         catalog_entry()
     );
 }
@@ -84,7 +93,7 @@ async fn cost_map_entry_uses_the_decrypted_stored_model() {
     let stored_params = object(vec![("model", text(&sealed("gpt-4o")))]);
     let incoming = object(vec![]);
     assert_eq!(
-        cost_map_entry(&live, &cipher(), &stored_params, &incoming).await,
+        LiveCostMap::cost_entry(&live, &cipher(), &stored_params, &incoming).await,
         catalog_entry()
     );
 }
@@ -98,16 +107,16 @@ async fn cost_map_entry_falls_back_to_the_stored_model() {
     let non_text_base = object(vec![("base_model", number(1))]);
     let non_text_model = object(vec![("model", number(1))]);
     assert_eq!(
-        cost_map_entry(&live, &cipher(), &stored_params, &non_text_base).await,
+        LiveCostMap::cost_entry(&live, &cipher(), &stored_params, &non_text_base).await,
         catalog_entry()
     );
     assert!(
-        cost_map_entry(&live, &cipher(), &non_text_model, &object(vec![]))
+        LiveCostMap::cost_entry(&live, &cipher(), &non_text_model, &object(vec![]))
             .await
             .is_empty()
     );
     assert!(
-        cost_map_entry(&live, &cipher(), &object(vec![]), &object(vec![]))
+        LiveCostMap::cost_entry(&live, &cipher(), &object(vec![]), &object(vec![]))
             .await
             .is_empty()
     );

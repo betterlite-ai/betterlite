@@ -6,19 +6,18 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::nested::SearchContextPricing;
 use betterlite_models::ptu_pricing::zeroed::{PtuZero, PtuZeroedPricing};
-use betterlite_models::tiered_pricing::Scalar;
 use rust_decimal::Decimal;
 
-use super::super::error::ModelTeamAssignmentError;
-use super::super::ptu::delta::{PtuPatch, ptu_pricing_delta};
-use super::super::ptu::zeroed::{
-    check_ptu_unpriced, is_nonzero_price, is_zero_price, ptu_zeroed_pricing, write_ptu_pricing,
-};
-use super::super::ptu::{
-    DeploymentBlobs, check_ptu_fields_allowed, check_ptu_model_info, explicitly_cleared_ptu_fields,
-    merged_ptu_model_info, ptu_scalars,
-};
 use super::support::{Flag, number, object, text};
+use crate::model_effective_fields::error::ModelFieldError;
+use crate::model_effective_fields::ptu::{
+    check_ptu_fields_allowed, check_ptu_model_info, explicitly_cleared_ptu_fields,
+    merged_ptu_model_info,
+};
+use crate::model_ptu_pricing::DeploymentBlobs;
+use crate::model_ptu_pricing::delta::{PtuPatch, ptu_pricing_delta};
+use crate::model_ptu_pricing::prices::{is_nonzero_price, is_zero_price};
+use crate::model_ptu_pricing::zeroed::{check_ptu_unpriced, ptu_zeroed_pricing, write_ptu_pricing};
 
 fn zero() -> Json {
     Json::Number(serde_json::Number::from_f64(0.0).expect("the float parses"))
@@ -106,7 +105,7 @@ async fn ptu_fields_need_attribution() {
         .expect_err("the disabled flag refuses the terms");
     assert!(matches!(
         error,
-        ModelTeamAssignmentError::PtuDisabled { supplied: refused } if refused == vec!["ptu_count"]
+        ModelFieldError::PtuDisabled { supplied: refused } if refused == vec!["ptu_count"]
     ));
     let cleared = object(vec![("ptu_count", Json::Null)]);
     check_ptu_fields_allowed(&cleared, &Flag { enabled: false })
@@ -122,7 +121,7 @@ fn ptu_validation_reads_the_merged_terms() {
     let unpaired_error = check_ptu_model_info(&unpaired).expect_err("a lone count is refused");
     assert!(matches!(
         unpaired_error,
-        ModelTeamAssignmentError::PtuInvalid { message }
+        ModelFieldError::PtuInvalid { message }
             if message == "ptu_count and cost_per_ptu_per_hour must be set together"
     ));
     let inverted = object(vec![
@@ -136,31 +135,8 @@ fn ptu_validation_reads_the_merged_terms() {
         check_ptu_model_info(&inverted).expect_err("an inverted window is refused");
     assert!(matches!(
         inverted_error,
-        ModelTeamAssignmentError::PtuInvalid { message }
+        ModelFieldError::PtuInvalid { message }
             if message == "ptu_effective_to must be after ptu_effective_from"
-    ));
-}
-
-#[test]
-fn scalars_read_every_shape() {
-    let mut model_info = ptu_model_info();
-    model_info.insert(
-        "cost_per_ptu_per_hour".to_owned(),
-        Json::List(vec![number(1)]),
-    );
-    let scalars = ptu_scalars(&model_info);
-    assert_eq!(scalars.len(), 5);
-    assert!(matches!(
-        scalars.get("ptu_count"),
-        Some(Scalar::Number(count)) if *count == serde_json::Number::from(2_i32)
-    ));
-    assert!(matches!(
-        scalars.get("cost_per_ptu_per_hour"),
-        Some(Scalar::Array(_))
-    ));
-    assert!(matches!(
-        scalars.get("team_id"),
-        Some(Scalar::Text(team)) if team == "team-1"
     ));
 }
 
