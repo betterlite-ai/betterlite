@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
+use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
@@ -112,6 +113,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
