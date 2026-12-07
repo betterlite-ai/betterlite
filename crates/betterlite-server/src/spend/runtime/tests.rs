@@ -38,9 +38,14 @@ use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::watch;
+use tokio_postgres::NoTls;
 
 use super::parts::SpendUsageQueues;
 use super::pricing::{PricingView, SpendPricingSource};
@@ -67,6 +72,45 @@ const POLICY: &str = "general_settings:
 litellm_settings:
   max_budget: 25.5
 ";
+// The columns the spend log insert writes, with the claim's unique key.
+const SPEND_LOGS_SCHEMA: &str = r#"
+CREATE TABLE "LiteLLM_SpendLogs" (
+    request_id TEXT PRIMARY KEY,
+    call_type TEXT,
+    api_key TEXT,
+    spend DOUBLE PRECISION,
+    total_tokens INTEGER,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    "startTime" TIMESTAMP(3),
+    "endTime" TIMESTAMP(3),
+    "completionStartTime" TIMESTAMP(3),
+    model TEXT,
+    model_id TEXT,
+    model_group TEXT,
+    custom_llm_provider TEXT,
+    api_base TEXT,
+    "user" TEXT,
+    metadata JSONB,
+    cache_hit TEXT,
+    cache_key TEXT,
+    request_tags JSONB,
+    team_id TEXT,
+    organization_id TEXT,
+    end_user TEXT,
+    requester_ip_address TEXT,
+    messages JSONB,
+    response JSONB,
+    agent_id TEXT,
+    request_duration_ms INTEGER,
+    status TEXT,
+    mcp_namespaced_tool_name TEXT,
+    proxy_server_request JSONB,
+    session_id TEXT,
+    litellm_call_id TEXT,
+    billing_agent_id TEXT
+)
+"#;
 
 fn settings() -> SpendRuntimeSettings {
     SpendRuntimeSettings {
@@ -90,6 +134,28 @@ fn service() -> FakeSpendLogs {
         queued: AtomicI64::new(0),
         runs: AtomicUsize::new(0),
     }
+}
+
+#[derive(Parser)]
+struct DatabaseEnvironment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn spend_logs_store() -> (PostgresFixture, PostgresStore) {
+    let url = DatabaseEnvironment::parse_from(["spend-runtime-tests"])
+        .url
+        .map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(
+        url.as_ref(),
+        vec![SPEND_LOGS_SCHEMA.to_owned()],
+    )
+    .resolve()
+    .await
+    .unwrap();
+    let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
+    let pool = Pool::builder(manager).max_size(1).build().unwrap();
+    (fixture, PostgresStore { pool: Some(pool) })
 }
 
 async fn daily_len(queue: &DailySpendUpdateQueue) -> usize {
@@ -504,4 +570,32 @@ async fn the_callback_write_admits_the_success_row_and_answers_true() {
         charged.user_list_transactions.get("u1"),
         Some(&SpendAmount(Decimal::new(25, 2)))
     );
+}
+
+#[tokio::test]
+async fn a_second_batch_retrieve_does_not_charge_the_same_row_again() {
+    let (_fixture, store) = spend_logs_store().await;
+    let mut parts = support::parts_with(support::pricing());
+    parts.spend_logs = Some(Arc::new(PostgresSpendLogsWriter { store }));
+    let runtime = Arc::new(SpendRuntime::new(settings(), parts).expect("the runtime"));
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000002".to_owned(),
+        tracebacks,
+    };
+    let kwargs: JsonObject = serde_json::from_str(
+        r#"{"model":"gpt-4o","call_type":"aretrieve_batch","litellm_call_id":"batch-1"}"#,
+    )
+    .expect("the callback kwargs");
+    let spend = callback_spend(&kwargs);
+    assert!(write.write(&spend).await);
+    assert!(!write.write(&spend).await);
+    runtime
+        .shutdown(&service())
+        .await
+        .expect("the shutdown drains the accounting worker");
 }
