@@ -91,10 +91,10 @@ fn empty_available_teams() {
         "litellm_settings:\n  default_internal_user_params:\n    available_teams:\n      - team-alpha\n      - 7\n",
         BTreeMap::new(),
     );
-    let AvailableTeams::Invalid(message) = entry.available_teams else {
+    let AvailableTeams::Invalid(entry_message) = entry.available_teams else {
         panic!("a non-string entry carries the read error");
     };
-    assert!(message.contains(AVAILABLE_TEAMS_PATH));
+    assert!(entry_message.contains(AVAILABLE_TEAMS_PATH));
 }
 
 // this section's view must stay visible to the loader's unknown-key rule; a flattened view hid every ignored key
