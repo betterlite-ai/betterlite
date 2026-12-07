@@ -119,11 +119,6 @@ pub fn pinned_corpus() -> Result<Corpus, EvaluationError> {
     })
 }
 
-pub fn run_pinned() -> Result<Evaluation, EvaluationError> {
-    let corpus = pinned_corpus()?;
-    run(&corpus.cases)
-}
-
 pub fn run(cases: &[EvalCase]) -> Result<Evaluation, EvaluationError> {
     let scorer = pinned_scorer()?;
     let mut outcomes = Vec::with_capacity(cases.len());
