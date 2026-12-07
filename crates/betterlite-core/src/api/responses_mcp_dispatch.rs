@@ -41,8 +41,10 @@ pub trait GatewayCreate: Send + Sync {
 pub trait RefetchTools: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
 
-    async fn refetch(&self, input: &ResponsesMcpDispatchInput)
-    -> Result<Vec<McpTool>, Self::Error>;
+    async fn refetch(
+        &self,
+        dispatch: &ResponsesMcpDispatchInput,
+    ) -> Result<Vec<McpTool>, Self::Error>;
 }
 
 // the two dispatch arms in front of the base create call, with the ports their rounds read

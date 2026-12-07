@@ -100,18 +100,18 @@ pub(super) fn streaming_auth(kwargs: &ParameterMap) -> Result<StreamingAuth, Int
 pub(super) fn discovery_auth(
     kwargs: &ParameterMap,
 ) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
-    match direct_auth(kwargs)? {
-        Some(found) => Ok(Some(found)),
-        None => execution_auth(kwargs),
-    }
+    let Some(found) = direct_auth(kwargs)? else {
+        return execution_auth(kwargs);
+    };
+    Ok(Some(found))
 }
 
 // the same lookup at L327, which the tool round and the second listing read
 pub(super) fn execution_auth(
     kwargs: &ParameterMap,
 ) -> Result<Option<UserAPIKeyAuth>, InterceptionError> {
-    let found = metadata_lookup(kwargs)?;
-    let MetadataAuth::Mapping(found) = found else {
+    let lookup = metadata_lookup(kwargs)?;
+    let MetadataAuth::Mapping(found) = lookup else {
         return Ok(None);
     };
     Ok(found.map(|boxed| *boxed))

@@ -83,7 +83,7 @@ where
     }
 
     async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
-        let prepared = self.prepare(args).await?;
+        let prepared = Box::pin(self.prepare(args)).await?;
         let follow_up = NoFileSearch;
         let searches = NoFileSearch;
         let service = self.service((&follow_up, &searches));

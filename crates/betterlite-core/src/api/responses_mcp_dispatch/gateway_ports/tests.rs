@@ -300,8 +300,8 @@ async fn owned_executor_runs_tools() {
         calls: Mutex::new(0),
     });
     let log = Arc::new(FakeLog(Mutex::new(0)));
-    let tool_port: Arc<dyn McpToolExecution> = Arc::clone(&port);
-    let execution_log: Arc<dyn ExecutionLog> = Arc::clone(&log);
+    let tool_port = Arc::clone(&port);
+    let execution_log = Arc::clone(&log);
     let execute = OwnedMcpExecute {
         port: tool_port,
         logging: execution_log,

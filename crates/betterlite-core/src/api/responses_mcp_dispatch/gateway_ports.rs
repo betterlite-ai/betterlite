@@ -160,7 +160,7 @@ fn metadata_params(params: Params) -> BetterliteParams {
         .collect()
 }
 
-fn stream_failure(message: String) -> StreamError {
+const fn stream_failure(message: String) -> StreamError {
     StreamError {
         status_code: None,
         message,

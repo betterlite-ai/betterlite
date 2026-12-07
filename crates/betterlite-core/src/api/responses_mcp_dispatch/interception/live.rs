@@ -89,7 +89,7 @@ fn object_params(value: Option<&JsonValue>) -> Option<Params> {
     };
     let params: IndexMap<String, Json> = fields
         .iter()
-        .map(|(name, value)| (name.clone(), decision_json(value)))
+        .map(|(name, field)| (name.clone(), decision_json(field)))
         .collect();
     Some(params)
 }
