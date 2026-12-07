@@ -9,7 +9,7 @@ mod tier_pools;
 pub mod validation;
 mod values;
 
-pub use betterlite_router::strategy_router_kind::{
+pub(crate) use betterlite_router::strategy_router_kind::{
     AUTO_ROUTER_MODEL_PREFIX, StrategyRouterKind, classify_strategy_router_model,
 };
 
