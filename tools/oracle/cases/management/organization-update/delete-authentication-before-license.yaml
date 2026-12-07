@@ -1,0 +1,23 @@
+name: organization-update-delete-authentication-before-license
+config: |
+  general_settings:
+    master_key: oracle-master
+# Fixture-less case: the oracle boots it as its own group, and the MIT router must never see premium_user set.
+env: {ORACLE_CASE_GROUP: organization-update-delete-authentication-before-license}
+request:
+  method: DELETE
+  path: /organization/delete
+  headers:
+    Authorization: Bearer sk-not-a-real-key
+  body: {"organization_ids": ["org-1"]}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        Status, type and code match LiteLLM; the message wording belongs to B052's authentication
+        stage on both servers. The deletion handler shares the organization router, so an
+        unauthenticated call is refused before the enterprise license guard MIT turns on.

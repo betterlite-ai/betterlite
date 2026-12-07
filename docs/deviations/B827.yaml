@@ -1,0 +1,99 @@
+task: B827
+deviations:
+  - what: >-
+      An authenticated caller reaches the legacy organization update and delete routes without a
+      license. LiteLLM's organization router carries the _enterprise_license_required dependency,
+      which answers 403 detail.error beginning "Organizations are only available for LiteLLM
+      Enterprise users." before the handler runs; betterlite omits that guard and keeps the actor,
+      scope, role, cascade and budget checks.
+    why: >-
+      README Decisions removes the paid tier: there is no license state to consult, so every
+      deployment is entitled. The MIT equality corpus can therefore only carry an authentication
+      failure that runs before the guard, which is why both oracle cases send an invalid bearer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L113
+  - what: >-
+      The max_budget and soft_budget check reads the flattened request's own JSON text before the
+      typed model is built, so the 400 detail.error reports the literal the caller sent. A body with
+      1e400 answers "Received: 1e400"; LiteLLM builds its float model first and answers "Received:
+      inf". A negative value answers "Received: -1" where Python's float repr prints "-1.0".
+    why: >-
+      betterlite's LiteLLM_BudgetTable decodes money columns into Decimal, which cannot hold 1e400,
+      so the raw check is what keeps LiteLLM's 400 for a non-finite amount. docs/compatibility.md
+      stops parity at declared types and does not port Python repr or str text, so the JSON literal
+      stands in for the float repr.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L738
+  - what: >-
+      A body that carries a negative or non-finite max_budget or soft_budget together with a value
+      the update model rejects answers the 400 amount error. LiteLLM constructs
+      LiteLLM_OrganizationTableUpdate first and the model error wins, so the same body answers the
+      shared 500 there.
+    why: >-
+      The amount check runs on the flattened body before the typed model. Checking first is what lets
+      an amount Decimal cannot represent still answer LiteLLM's 400 message instead of a decode
+      failure; the cost is that the model error loses the race only when both are present.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L738
+  - what: >-
+      A body carrying the JSON literals NaN, Infinity or -Infinity is refused by the JSON reader with
+      the shared 500. Python's json.loads accepts those literals, pydantic accepts the float and
+      LiteLLM's range check answers 400 "must be a non-negative finite number. Received: nan".
+    why: >-
+      betterlite reads bodies with serde_json, which accepts no non-finite number literal, so the
+      value never becomes a request field. docs/compatibility.md makes non-standard JSON an error
+      rather than a value, and the 500 boundary is the legacy route's own unhandled error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L730-L738
+  - what: >-
+      A positive max_budget beyond Decimal's range (about 7.9e28) passes the amount check and is then
+      refused by the typed model with the shared 500. LiteLLM's float accepts 1e30, writes it to the
+      budget row and answers 200.
+    why: >-
+      betterlite's budget columns are Decimal, so a value Decimal cannot hold would be written and
+      would fail every later read of that row. The request type is B8412's
+      LiteLLM_OrganizationTableUpdate with Decimal budget fields, which this task consumes and does
+      not own.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L727
+  - what: >-
+      Metadata stored by jsonify_object as JSON text is parsed back into the object it names before
+      the merge, and JSON text in the update and delete responses is parsed back into the objects
+      LiteLLM_OrganizationTableWithMembers declares. LiteLLM writes those columns through
+      jsonify_object and returns them from the include as JSON text while its response model
+      declares dict.
+    why: >-
+      docs/compatibility.md ends parity at the declared types: a stored row that LiteLLM would fail
+      to serialize still answers the documented shape, and a working setup relies on updating
+      metadata it previously stored. B2342 records the same response repair for the v2 route and B2362
+      owns jsonify_object.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L769-L786
+kept_bugs:
+  - what: >-
+      The legacy update is not a transaction: the permission row is written, then the budget row,
+      then the organization row, and a later failure leaves the earlier writes committed.
+    why: >-
+      The task requires preserving LiteLLM's no-transaction legacy route and testing that earlier
+      changes survive later failures. A working setup observes the partial writes, so betterlite
+      copies the order instead of rolling back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L778-L807
+  - what: >-
+      A missing organization row answers the shared 500 from the ValueError, not a 4xx. A working
+      LiteLLM setup that asks for a missing row sees an internal server error.
+    why: >-
+      The task text requires the shared unhandled boundary for this ValueError and distinguishes it
+      from the v2 route's 404; the deletion path keeps its own 404 branch. Copying the 500 keeps the
+      legacy contract a caller may already depend on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L758-L765
+  - what: >-
+      Deleting an organization removes its teams, memberships and keys before the organization row is
+      read, so a missing organization still loses those rows and answers 404. Earlier ids in the list
+      stay deleted when a later id fails, and no catch continues past the error.
+    why: >-
+      The task requires the sequential cascade without a rollback and its fault tests. LiteLLM's
+      order is observable, so betterlite copies it rather than checking existence first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1029-L1057
+  - what: >-
+      A budget_id sent to the legacy update is ignored: it is excluded from the settable budget
+      fields and then popped from the organization update, so the organization keeps its existing
+      budget row and a supplied id cannot relink it.
+    why: >-
+      The task requires removing every LiteLLM_BudgetTable field, budget_id included, so legacy cannot
+      relink its budget. The silent ignore is LiteLLM's own behavior and a caller may rely on an
+      update leaving the link alone.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L788-L800
