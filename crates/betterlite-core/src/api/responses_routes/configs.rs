@@ -75,6 +75,38 @@ impl ResponsesProviderConfig<'_> {
             .lookup(name)
             .filter(|base| !base.is_empty())
     }
+
+    fn openai_base(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+        let base_url = self.environment_base("OPENAI_BASE_URL");
+        let api_base = self.environment_base("OPENAI_API_BASE");
+        Ok(get_complete_url(
+            params.api_base.as_deref(),
+            None,
+            base_url.as_deref(),
+            api_base.as_deref(),
+        ))
+    }
+
+    fn openai_environment(
+        &self,
+        headers: Headers,
+        params: &CreateParams,
+    ) -> Result<Headers, ConfigFailure> {
+        let environment = self.environment_key();
+        let sources = ApiKeySources {
+            litellm_params: params.api_key.as_ref(),
+            litellm: None,
+            openai: None,
+            environment: environment.as_ref(),
+        };
+        Ok(validate_environment(
+            headers,
+            sources,
+            params.api_base.as_deref(),
+            ResponsesProvider::OpenAi,
+            &mut NoWorkloadIdentity,
+        ))
+    }
 }
 
 impl CreateConfig for ResponsesProviderConfig<'_> {
@@ -85,22 +117,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
-            Kind::OpenAi => {
-                let environment = self.environment_key();
-                let sources = ApiKeySources {
-                    litellm_params: params.api_key.as_ref(),
-                    litellm: None,
-                    openai: None,
-                    environment: environment.as_ref(),
-                };
-                Ok(validate_environment(
-                    headers,
-                    sources,
-                    params.api_base.as_deref(),
-                    ResponsesProvider::OpenAi,
-                    &mut NoWorkloadIdentity,
-                ))
-            }
+            Kind::OpenAi => self.openai_environment(headers, params),
             Kind::HostedVllm => Ok(hosted_vllm_environment(
                 headers,
                 params.api_key.as_ref(),
@@ -113,21 +130,14 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         match self.kind {
-            Kind::OpenAi => {
-                let base_url = self.environment_base("OPENAI_BASE_URL");
-                let api_base = self.environment_base("OPENAI_API_BASE");
-                Ok(get_complete_url(
-                    params.api_base.as_deref(),
-                    None,
-                    base_url.as_deref(),
-                    api_base.as_deref(),
-                ))
-            }
+            Kind::OpenAi => self.openai_base(params),
             Kind::HostedVllm => {
                 hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)
                     .map_err(ConfigFailure::new)
             }
-            Kind::Chatgpt => sub::chatgpt_url(self.subscription, params),
+            // ChatGPTResponsesAPIConfig.get_complete_url: an explicit base wins over the authenticator's
+            Kind::Chatgpt => Ok(sub::chatgpt_config(self.subscription)?
+                .get_complete_url(params.api_base.as_deref())),
             Kind::GithubCopilot => sub::copilot_url(self.subscription, params).await,
         }
     }

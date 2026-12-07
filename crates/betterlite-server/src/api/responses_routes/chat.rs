@@ -145,8 +145,7 @@ impl PayloadSource for ChatChunks {
     }
 }
 
-// LiteLLM's acompletion consumes these itself and keeps them out of the provider body; ChatCalls
-// takes the base, key and timeout from the deployment the route built
+// LiteLLM's acompletion consumes these and keeps them out of the provider body; ChatCalls reads them from the deployment
 const CONNECTION_KEYS: [&str; 4] = ["api_base", "api_key", "ssl_verify", "timeout"];
 
 impl CompletionClient for Provider {

@@ -27,7 +27,10 @@ use crate::api::subscription_dispatch::{
 use crate::api::vector_store_http_write::error::BaseLlmException;
 
 // The leaves raise their own exceptions with a status; handle_error reads the status off this carrier
-fn failure(status: u16, source: &impl Display) -> ConfigFailure {
+fn failure<Source>(status: u16, source: &Source) -> ConfigFailure
+where
+    Source: Display,
+{
     ConfigFailure::new(BaseLlmException {
         status_code: status,
         message: source.to_string(),
@@ -36,14 +39,16 @@ fn failure(status: u16, source: &impl Display) -> ConfigFailure {
     })
 }
 
-fn chatgpt_config(
+pub(super) fn chatgpt_config(
     runtime: &SubscriptionRuntime,
 ) -> Result<ChatGptConfig<ChatGptLoginParts>, ConfigFailure> {
+    let authenticator = runtime
+        .chatgpt_login()
+        .map_err(|source| failure(500, &source))?;
+    let header_settings = runtime.chatgpt_headers.clone();
     Ok(ChatGptConfig {
-        authenticator: runtime
-            .chatgpt_login()
-            .map_err(|source| failure(500, &source))?,
-        header_settings: runtime.chatgpt_headers.clone(),
+        authenticator,
+        header_settings,
     })
 }
 
@@ -67,30 +72,19 @@ pub(super) async fn chatgpt_env(
     model: &str,
     params: &CreateParams,
 ) -> Result<Headers, ConfigFailure> {
-    let mut config = chatgpt_config(runtime)?;
     // LiteLLM hands the leaf GenericLiteLLMParams, whose model_dump is dict(litellm_params) here
     let record: ParamsRecord =
         transcode(&params.to_map()).map_err(|source| failure(500, &source))?;
-    let params = LitellmParamsInput::Mapping(record);
-    config
-        .validate_environment(EnvironmentRequest {
-            headers,
-            params: &params,
-            model,
-            platform: &SystemPlatformEnvironment,
-            session: &UuidSessionIdentity,
-        })
-        .await
-        .map_err(|source| failure(source.http_status().unwrap_or(500), &source))
-}
-
-// ChatGPTResponsesAPIConfig.get_complete_url: an explicit base wins over the authenticator's
-pub(super) fn chatgpt_url(
-    runtime: &SubscriptionRuntime,
-    params: &CreateParams,
-) -> Result<String, ConfigFailure> {
-    let config = chatgpt_config(runtime)?;
-    Ok(config.get_complete_url(params.api_base.as_deref()))
+    let litellm_params = LitellmParamsInput::Mapping(record);
+    let request = EnvironmentRequest {
+        headers,
+        params: &litellm_params,
+        model,
+        platform: &SystemPlatformEnvironment,
+        session: &UuidSessionIdentity,
+    };
+    let merged = chatgpt_config(runtime)?.validate_environment(request).await;
+    merged.map_err(|source| failure(source.http_status().unwrap_or(500), &source))
 }
 
 // transform_responses_api_request: the shared OpenAI preparation, then the Codex shape
@@ -126,16 +120,14 @@ pub(super) async fn copilot_env(
     headers: Headers,
     model: &str,
 ) -> Result<Headers, ConfigFailure> {
-    let mut config = copilot_config(runtime)?;
     // GenericLiteLLMParams has no input attribute, so the proxy request never sets X-Initiator here
-    config
+    copilot_config(runtime)?
         .validate_environment(headers, &LiteLlmParams::Map, model, Uuid::new_v4())
         .await
         .map_err(|source| failure(source.status(), &source))
 }
 
-// get_complete_url: an explicit base, then the cached endpoint, then the settings' base; a route's
-// unset deployment base arrives as an empty string, which LiteLLM's `api_base or ...` treats as absent
+// get_complete_url: an explicit base, then the cached endpoint, then the settings' base; an empty route base counts as absent
 pub(super) async fn copilot_url(
     runtime: &SubscriptionRuntime,
     params: &CreateParams,

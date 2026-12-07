@@ -173,7 +173,6 @@ fn deployment_overlays(config: &Config) -> BTreeMap<String, IndexMap<String, Jso
     overlays
 }
 
-// the normalizer table takes a fn item, and core cannot depend on betterlite-bedrock for its region split
 // ast-grep-ignore: no-one-line-functions
 fn region_split(model: &str) -> (Option<&str>, &str) {
     (None, model)
