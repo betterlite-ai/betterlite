@@ -129,7 +129,7 @@ async fn enrichment_fills_a_missing_user_id_from_the_key_owner() {
             "team_alias:t1".to_owned(),
         ]
     );
-    {
+    let checked = {
         let inputs = harness
             .updates
             .inputs
@@ -137,8 +137,9 @@ async fn enrichment_fills_a_missing_user_id_from_the_key_owner() {
             .unwrap_or_else(PoisonError::into_inner);
         let input = inputs.first().expect("one cache update");
         assert_eq!(input.user_id.as_deref(), Some("owner-1"));
-        drop(inputs)
+        inputs.len()
     };
+    assert_eq!(checked, 1);
     harness.tasks.close();
     harness.tasks.wait().await;
 }
