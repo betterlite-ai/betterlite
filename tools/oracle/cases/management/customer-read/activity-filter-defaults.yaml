@@ -1,0 +1,49 @@
+kind: helper
+name: customer-read-activity-filter-defaults
+call:
+  b059:
+    rows:
+      - user_id: cust-a
+        blocked: false
+        alias: A
+      - user_id: cust-b
+        blocked: false
+        alias: null
+    info: []
+    list: []
+    activity:
+      # the FastAPI defaults, and no ids meaning the whole end-user table
+      - database: true
+        role: proxy_admin
+        end_user_ids: null
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      # spaces, an empty segment and a duplicate survive the comma split; the row query dedups only
+      - database: true
+        role: proxy_admin
+        end_user_ids: " cust-a ,,cust-b,cust-b"
+        exclude_end_user_ids: cust-b,,cust-a
+        start_date: "2024-01-01"
+        end_date: "2024-02-29"
+        model: gpt-4o
+        api_key: sk-oracle
+        page: 0
+        page_size: 0
+      # an empty string parameter is absent, not an empty id
+      - database: true
+        role: proxy_admin
+        end_user_ids: ""
+        exclude_end_user_ids: ""
+        start_date: ""
+        end_date: ""
+        model: ""
+        api_key: ""
+        page: null
+        page_size: null
+env: {}
+compare: {ignore: []}

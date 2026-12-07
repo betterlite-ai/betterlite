@@ -1,0 +1,64 @@
+kind: helper
+name: customer-read-activity-admin-view-and-self-denial
+call:
+  b059:
+    rows:
+      - user_id: oracle-caller
+        blocked: false
+        alias: Self
+    info: []
+    list: []
+    activity:
+      - database: true
+        role: proxy_admin
+        end_user_ids: oracle-caller
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      - database: true
+        role: proxy_admin_viewer
+        end_user_ids: oracle-caller
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      # the caller's own id buys nothing: only the two admin roles pass the check
+      - database: true
+        role: internal_user
+        end_user_ids: oracle-caller
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      - database: true
+        role: customer
+        end_user_ids: oracle-caller
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      - database: true
+        role: null
+        end_user_ids: oracle-caller
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+env: {}
+compare: {ignore: []}

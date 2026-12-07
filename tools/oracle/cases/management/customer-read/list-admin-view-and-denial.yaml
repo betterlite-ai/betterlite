@@ -1,0 +1,53 @@
+name: customer-read-list-admin-view-and-denial
+config: |
+  general_settings:
+    master_key: oracle-master-customer-list
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: oracle-admin}
+      - {user_id: oracle-viewer}
+      - {user_id: oracle-plain}
+    keys:
+      - {token: sk-oracle-admin, user_id: oracle-admin, role: proxy_admin}
+      - {token: sk-oracle-viewer, user_id: oracle-viewer, role: proxy_admin_viewer}
+      - {token: sk-oracle-plain, user_id: oracle-plain, role: internal_user}
+steps:
+  # the master key lists the empty end-user table
+  - request:
+      method: GET
+      path: /customer/list
+      headers:
+        Authorization: Bearer oracle-master-customer-list
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a proxy_admin_viewer may read the list, unlike every write route
+  - request:
+      method: GET
+      path: /customer/list
+      headers:
+        Authorization: Bearer sk-oracle-viewer
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # an internal_user is refused with 401 by the role check, before the database is read
+  - request:
+      method: GET
+      path: /customer/list
+      headers:
+        Authorization: Bearer sk-oracle-plain
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the admin-only refusal; status, type, param and code are the contract

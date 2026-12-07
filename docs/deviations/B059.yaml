@@ -1,0 +1,38 @@
+task: B059
+deviations:
+  - what: >-
+      Four of the six read paths are mounted by this task but never reach a handler in betterlite:
+      /end_user/info, /end_user/list, /customer/daily/activity and /end_user/daily/activity answer the
+      router's 404 because the auth route table admits only /customer/info and /customer/list as GET
+      management reads. LiteLLM serves all six to an authenticated caller.
+    why: >-
+      The admission table belongs to the auth route policy work (B052) and its route table file is
+      outside this task's scope, so the oracle cases carry these four paths through the b059 helper
+      instead of HTTP; the two admitted paths are compared end to end.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L522-L536
+  - what: >-
+      A read of the customer daily activity table that fails ends in betterlite's standard 500 envelope
+      {"error": {"message": "Internal server error", "type": "internal_server_error", "param": null,
+      "code": "500"}}. LiteLLM wraps the exception and answers 500 with
+      {"detail": {"error": "Failed to fetch analytics: <exception text>"}}.
+    why: >-
+      The LiteLLM body would put the database driver's exception text into the client's response.
+      betterlite logs the failure and returns its shared 500 body instead; the 401 refusal, the 500 for
+      a missing database and the 400 for an unparseable date range keep LiteLLM's detail shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L966-L970
+  - what: >-
+      Info and list failures that LiteLLM raises as an HTTPException keep their status, type, param and
+      code, but betterlite's error message carries the diagnostic text alone. LiteLLM passes the detail
+      dict through handle_exception_on_proxy, whose message is Python's dict repr.
+    why: >-
+      Python dict repr is not part of the declared contract, as docs/compatibility.md says; the oracle
+      ignores /error/message on the non-admin list refusal for the same reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8205-L8245
+  - what: >-
+      A page or page_size value outside the signed 64-bit range answers 422 int_parsing, where LiteLLM
+      takes an arbitrary-precision integer for both and hands it to get_daily_activity.
+    why: >-
+      page and page_size are i64, the width this route's pagination contract uses, so a value past that
+      range cannot reach the daily activity query without changing type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L907-L908
+kept_bugs: []

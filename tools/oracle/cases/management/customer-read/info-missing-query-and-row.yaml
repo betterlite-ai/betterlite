@@ -1,0 +1,36 @@
+name: customer-read-info-missing-query-and-row
+config: |
+  general_settings:
+    master_key: oracle-master-customer-read
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # FastAPI validates the required query parameter before the handler runs
+  - request:
+      method: GET
+      path: /customer/info
+      headers:
+        Authorization: Bearer oracle-master-customer-read
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI keeps only type, loc and msg, while the smaller betterlite entry carries a null input
+        - pointer: /detail/0/ctx
+          why: FastAPI drops the pydantic exception context, which the smaller betterlite entry does not carry either
+  # a missing row is a 404 ProxyException with the customer id in param, not an empty 200
+  - request:
+      method: GET
+      path: /customer/info?end_user_id=ghost-customer
+      headers:
+        Authorization: Bearer oracle-master-customer-read
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

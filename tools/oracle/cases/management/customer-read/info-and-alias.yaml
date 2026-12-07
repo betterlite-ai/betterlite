@@ -1,0 +1,45 @@
+kind: helper
+name: customer-read-info-and-alias
+call:
+  b059:
+    rows:
+      - user_id: cust-alice
+        blocked: false
+        alias: Alice
+      - user_id: cust-bob
+        blocked: true
+        alias: null
+    info:
+      - database: true
+        end_user_id: cust-alice
+      - database: true
+        end_user_id: ghost
+    list:
+      - database: true
+        role: proxy_admin
+    activity:
+      # the requested ids reach get_daily_activity unchanged, while the metadata and the member
+      # query hold only the rows the end-user table has
+      - database: true
+        role: proxy_admin
+        end_user_ids: cust-alice,cust-bob,ghost
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      # no ids means every row feeds the metadata, and an exclude list rides along untouched
+      - database: true
+        role: proxy_admin_viewer
+        end_user_ids: null
+        exclude_end_user_ids: cust-bob
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+env: {}
+compare: {ignore: []}

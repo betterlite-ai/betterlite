@@ -1,0 +1,39 @@
+kind: helper
+name: customer-read-three-no-database-statuses
+call:
+  b059:
+    rows: []
+    info:
+      # info catches its own 500 and maps it through the proxy exception
+      - database: false
+        end_user_id: cust-a
+    list:
+      # list checks the role first, then answers 400 for the missing database
+      - database: false
+        role: proxy_admin
+      - database: false
+        role: internal_user
+    activity:
+      # activity checks the role first, then answers 500 for the missing database
+      - database: false
+        role: proxy_admin
+        end_user_ids: null
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+      - database: false
+        role: internal_user
+        end_user_ids: cust-a
+        exclude_end_user_ids: null
+        start_date: null
+        end_date: null
+        model: null
+        api_key: null
+        page: null
+        page_size: null
+env: {}
+compare: {ignore: []}
