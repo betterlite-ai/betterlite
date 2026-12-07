@@ -1,0 +1,26 @@
+kind: helper
+name: daily-activity-scopes-api-key-filter
+call:
+  b3094:
+    function: resolve_user
+    caller: {user_id: admin, user_role: proxy_admin}
+    query: {start_date: null, end_date: null, model: null, api_key: null, user_id: null, timezone: null, include_current_utc_day: false}
+calls:
+  - b3094:
+      function: resolve_user
+      caller: {user_id: admin, user_role: proxy_admin}
+      query: {start_date: null, end_date: null, model: null, api_key: "", user_id: null, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: admin, user_role: proxy_admin}
+      query: {start_date: null, end_date: null, model: null, api_key: "sk-abc", user_id: null, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: alice, user_role: internal_user}
+      query: {start_date: null, end_date: null, model: null, api_key: "sk-self", user_id: alice, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: admin, user_role: proxy_admin}
+      query: {start_date: "2026-03-01", end_date: "2026-03-31", model: "gpt-4o-mini", api_key: "", user_id: bob, timezone: 120, include_current_utc_day: true}
+env: {}
+compare: {ignore: []}
