@@ -71,10 +71,7 @@ pub(crate) fn deployment_model_info(
     model_id: &str,
     model_name: &str,
 ) -> Option<JsonObject> {
-    let ports = ProxyRouterModelInfo {
-        router: Arc::clone(router),
-    };
-    let installed = InstalledRouter::new(&ports.router);
+    let installed = InstalledRouter::new(router);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
@@ -94,19 +91,16 @@ pub(crate) fn model_group_info(
     router: &Arc<ProxyRouter>,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>> {
-    let ports = ProxyRouterModelInfo {
-        router: Arc::clone(router),
-    };
-    let installed = InstalledRouter::new(&ports.router);
+    let installed = InstalledRouter::new(router);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
-    let queries = ports.router.catalog_queries(&installed.snapshot);
+    let queries = router.catalog_queries(&installed.snapshot);
     cached_group_info(
         &queries,
         &installed.metadata(&catalog),
         &installed.resolution,
-        &ports.router,
+        router,
         model_group,
     )
 }
@@ -145,6 +139,13 @@ where
 }
 
 // B849's enrich_context ports over the installed router: litellm.get_model_info and get_discovered_model_info.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "B850 and B851 build the enrich context over these ports"
+    )
+)]
 pub(crate) struct ProxyRouterModelInfo {
     pub(crate) router: Arc<ProxyRouter>,
 }
