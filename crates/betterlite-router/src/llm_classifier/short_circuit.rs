@@ -102,10 +102,10 @@ pub(super) fn resolve_scored<Source>(
 where
     Source: FallbackSource,
 {
-    let scorer = service.local_scorer();
+    let local = service.local_scorer();
     match scored {
         Some(classification) => Ok(classification),
-        None => Ok(Classification::scored(&scorer.score_and_classify(
+        None => Ok(Classification::scored(&local.score_and_classify(
             &PromptInput {
                 prompt: request.prompt,
                 system_prompt: request.system_prompt,
