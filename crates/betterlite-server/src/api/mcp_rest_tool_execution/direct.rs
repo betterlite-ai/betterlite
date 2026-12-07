@@ -1,0 +1,241 @@
+use std::collections::BTreeMap;
+
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
+use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
+use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::request_headers::client_headers::oauth2_headers;
+use betterlite_mcp::rest_access::allowed::{
+    AllowedForCall, resolve_allowed_servers_with_ip_filter,
+};
+use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::rest_access::user_tokens::user_oauth_extra_headers;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::wire_compat::result_conversion::complete_call_tool_result;
+use betterlite_mcp::wire_compat::tool_outcome::{ToolOutcome, WireCompat};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
+use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::api::mcp_rest_tools::facts::RequestFacts;
+use crate::api::mcp_rest_tools::reply::ToolListReply;
+use crate::mcp::hook_payloads::ToolArguments;
+use crate::mcp::ops_execution::types::RequestData;
+use crate::mcp::upstream_auth::Headers as UpstreamHeaders;
+use crate::pre_call_step::PreCallOutput;
+
+use super::ToolCallState;
+use super::failure::ToolCallFailure;
+use super::fields;
+use super::flow::{CallBody, PreCallOptions, run_pre_call};
+use super::logging::{finish_call, logged};
+use super::ports::{CallLog, ExecuteToolCall, ToolCallDeps, ToolCallLogs};
+use super::stamp::stamp_mcp_tool_metadata;
+
+// Everything the execute phase reads after the pre-call, its stamp and the key's allowed servers
+struct Prepared<'call> {
+    started: DateTime<FixedOffset>,
+    tool_name: &'call str,
+    arguments: ToolArguments,
+    data: JsonMap,
+    request_data: RequestData,
+    log: Box<dyn CallLog>,
+    allowed: AllowedForCall,
+}
+
+pub(super) async fn call_direct<P, L>(
+    state: &ToolCallState<P, L>,
+    auth: &UserAPIKeyAuth,
+    facts: &RequestFacts,
+    call: CallBody<'_>,
+    server_id: &str,
+) -> Result<ToolListReply, ToolCallFailure>
+where
+    P: ToolCallDeps,
+    L: ToolCallLogs,
+{
+    let prepared = prepare(state, auth, facts, call, server_id).await?;
+    let oauth = resolve_oauth_headers(state, auth, facts, &prepared).await;
+    let (executed, tool_started) = execute(state, auth, facts, &prepared, oauth.as_ref()).await?;
+    let result = match executed {
+        ToolCallResult::Complete(result) => result,
+        ToolCallResult::InputRequired(result) => {
+            complete_call_tool_result(ToolOutcome::InputRequired(result), WireCompat::Legacy)
+        }
+    };
+    finish_call(
+        prepared.log.as_ref(),
+        result,
+        tool_started,
+        auth,
+        &prepared.request_data,
+    )
+    .await
+}
+
+async fn prepare<'call, P, L>(
+    state: &ToolCallState<P, L>,
+    auth: &UserAPIKeyAuth,
+    facts: &RequestFacts,
+    call: CallBody<'call>,
+    server_id: &str,
+) -> Result<Prepared<'call>, ToolCallFailure>
+where
+    P: ToolCallDeps,
+    L: ToolCallLogs,
+{
+    let started = Utc::now().fixed_offset();
+    let CallBody {
+        parts,
+        mut body,
+        tool_name,
+        arguments,
+    } = call;
+    body.insert(
+        "model".to_owned(),
+        JsonValue::String(format!("MCP: {tool_name}")),
+    );
+    fields::merge_model_group(&mut body, tool_name)?;
+    let options = PreCallOptions(true, started);
+    let output = run_pre_call(state, auth, parts, body, options).await?;
+    let PreCallOutput { mut data, logging } = output;
+    fields::insert_auth_headers(&mut data, &facts.mcp);
+    let request_data = fields::request_data(&data)?;
+    let log = state.logs.call_log(logging, &request_data);
+    stamp_mcp_tool_metadata(&state.registry, log.as_ref(), server_id, tool_name).await;
+    let access = resolve_access(state, auth, facts, server_id).await;
+    let allowed = logged(
+        log.as_ref(),
+        access.map_err(ToolCallFailure::from_access),
+        started,
+        Some(auth),
+        &request_data,
+    )
+    .await?;
+    Ok(Prepared {
+        started,
+        tool_name,
+        arguments,
+        data,
+        request_data,
+        log,
+        allowed,
+    })
+}
+
+async fn resolve_access<P, L>(
+    state: &ToolCallState<P, L>,
+    auth: &UserAPIKeyAuth,
+    facts: &RequestFacts,
+    server_id: &str,
+) -> Result<AllowedForCall, RestAccessError>
+where
+    P: ToolCallDeps,
+    L: ToolCallLogs,
+{
+    let registry = state.registry.read().await;
+    resolve_allowed_servers_with_ip_filter(
+        &registry,
+        state.ports.as_ref(),
+        auth,
+        server_id,
+        facts.client_ip.as_deref(),
+    )
+    .await
+}
+
+// LiteLLM prefers the per-user OAuth token for the resolved server and falls back to the caller's own header
+async fn resolve_oauth_headers<P, L>(
+    state: &ToolCallState<P, L>,
+    auth: &UserAPIKeyAuth,
+    facts: &RequestFacts,
+    prepared: &Prepared<'_>,
+) -> Option<UpstreamHeaders>
+where
+    P: ToolCallDeps,
+    L: ToolCallLogs,
+{
+    let target = prepared
+        .allowed
+        .servers
+        .iter()
+        .find(|server| server.fields.server_id == prepared.allowed.canonical_server_id);
+    let server = target?;
+    // LiteLLM reads user_id off the auth object; an unreadable record is the same as no user id
+    let user_id = McpAuth::from_auth(auth)
+        .ok()
+        .and_then(|record| record.user_id);
+    let user_oauth =
+        user_oauth_extra_headers(state.ports.as_ref(), server, user_id.as_deref(), None).await;
+    let headers: Option<UpstreamHeaders> = user_oauth.map(|headers| {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, SecretString::from(value)))
+            .collect()
+    });
+    headers.or_else(|| caller_oauth(facts, Some(server)))
+}
+
+fn caller_oauth(
+    facts: &RequestFacts,
+    server: Option<&MCPServer>,
+) -> Option<BTreeMap<String, SecretString>> {
+    let forwards = server.filter(|server| {
+        matches!(
+            server.fields.auth_type,
+            Some(MCPAuth::TruePassthrough | MCPAuth::OauthDelegate)
+        )
+    });
+    forwards.map(|_server| oauth2_headers(&facts.raw))
+}
+
+async fn execute<P, L>(
+    state: &ToolCallState<P, L>,
+    auth: &UserAPIKeyAuth,
+    facts: &RequestFacts,
+    prepared: &Prepared<'_>,
+    oauth_headers: Option<&UpstreamHeaders>,
+) -> Result<(ToolCallResult, DateTime<FixedOffset>), ToolCallFailure>
+where
+    P: ToolCallDeps,
+    L: ToolCallLogs,
+{
+    let raw_headers: Vec<(String, SecretString)> = facts
+        .mcp
+        .raw_headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let guardrail_context = state.ports.resolve_guardrail_context(&prepared.data);
+    let tool_started = Utc::now().fixed_offset();
+    let call = ExecuteToolCall {
+        name: prepared.tool_name,
+        arguments: &prepared.arguments,
+        allowed_servers: &prepared.allowed.servers,
+        requested_server_id: &prepared.allowed.canonical_server_id,
+        auth: Some(auth),
+        // LiteLLM reads the header back from the data dict, which an empty header never enters
+        mcp_auth_header: facts
+            .mcp
+            .mcp_auth_header
+            .as_ref()
+            .filter(|header| !header.expose_secret().is_empty()),
+        server_auth_headers: &facts.mcp.server_auth_headers,
+        oauth2_headers: oauth_headers,
+        raw_headers: &raw_headers,
+        client_ip: facts.client_ip.as_deref(),
+        guardrail_context: &guardrail_context,
+        request_data: &prepared.request_data,
+        start_time: tool_started,
+    };
+    let executed = logged(
+        prepared.log.as_ref(),
+        state.ports.execute_mcp_tool(call).await,
+        prepared.started,
+        Some(auth),
+        &prepared.request_data,
+    )
+    .await?;
+    Ok((executed, tool_started))
+}
