@@ -1,8 +1,7 @@
 use betterlite_logging::python_json;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
+use betterlite_openai::chat::ChatMessage;
 use indexmap::IndexMap;
-use serde::Serialize;
 
 use crate::classifier_context::error::ClassifierContextError;
 use crate::classifier_context::images::{ClassifierGate, ImagePart, VisionSettings, image_parts};
@@ -10,6 +9,7 @@ use crate::classifier_context::payload::{DELEGATED_TASK_TEXT, caller_constraints
 use crate::classifier_message_text::asks::human_asks_newest_first;
 use crate::classifier_message_text::markers::MarkerPair;
 use crate::classifier_verdict::call::RequestKwargs;
+use crate::llm_classifier::call::classifier_call_messages;
 
 use super::error::TwoSolverError;
 
@@ -81,41 +81,6 @@ pub fn messages(
     context: &TaskContext,
 ) -> Result<Vec<ChatMessage>, TwoSolverError> {
     let task = user_payload(context);
-    let user = if context.images.is_empty() {
-        MessageContent::Text(task)
-    } else {
-        let mut parts = Vec::with_capacity(context.images.len().saturating_add(1));
-        let encoded = serde_json::to_vec(&TextPart {
-            kind: "text",
-            text: &task,
-        })?;
-        parts.push(serde_json::from_slice(&encoded)?);
-        for image in &context.images {
-            let image_json = serde_json::to_vec(image)?;
-            parts.push(serde_json::from_slice(&image_json)?);
-        }
-        MessageContent::Parts(parts)
-    };
-    Ok(vec![
-        message(Role::System, MessageContent::Text(system_prompt.to_owned())),
-        message(Role::User, user),
-    ])
-}
-
-#[derive(Serialize)]
-struct TextPart<'text> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    text: &'text str,
-}
-
-fn message(role: Role, content: MessageContent) -> ChatMessage {
-    ChatMessage {
-        role,
-        content: Some(content),
-        name: None,
-        tool_calls: None,
-        tool_call_id: None,
-        passthrough: IndexMap::new(),
-    }
+    classifier_call_messages(system_prompt, task.as_str(), context.images.as_slice())
+        .map_err(TwoSolverError::from)
 }
