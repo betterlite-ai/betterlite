@@ -34,11 +34,15 @@ struct RawParams {
     vertex_credentials: Option<Json>,
     vertex_ai_credentials: Option<Json>,
     api_base: Option<Json>,
+    base_model: Option<Json>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
 struct RawSettings {
     api_base: Option<String>,
+    // the module global litellm_settings sets, which the Gemini 3 thinking map reads
+    #[serde(rename = "enable_gemini_default_thinking_level_low")]
+    default_thinking_level_low: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +51,7 @@ pub struct Settings {
     // boxed so this section adds little to every Config held across an await
     pub credentials: Option<Box<ConfiguredCredentials>>,
     pub api_base: Option<String>,
+    pub default_thinking_level_low: Option<bool>,
     // one entry per model_list entry, in file order
     pub deployments: Vec<PinParams>,
 }
@@ -79,6 +84,7 @@ impl Section for Raw {
                 Some(text) => Some(resolve_string(text, "litellm_settings.api_base", lookup)?),
                 None => read(lookup, &["VERTEXAI_API_BASE", "VERTEX_API_BASE"]),
             },
+            default_thinking_level_low: self.litellm_settings.default_thinking_level_low,
             deployments,
         })
     }
@@ -98,6 +104,7 @@ fn pin_params(
         ("vertex_credentials", params.vertex_credentials),
         ("vertex_ai_credentials", params.vertex_ai_credentials),
         ("api_base", params.api_base),
+        ("base_model", params.base_model),
     ];
     let mut pinned = Extra::new();
     for (name, option) in named {

@@ -91,10 +91,18 @@ fn finish(
 ) -> Result<VertexPartnerResult, VertexAiError> {
     match outcome {
         ChatOutcome::Reply(response) => {
-            let converted: ChatResponse = serde_json::from_value(
+            let mut converted: ChatResponse = serde_json::from_value(
                 serde_json::to_value(response.as_ref()).map_err(internal_error)?,
             )
             .map_err(internal_error)?;
+            if let Some(details) = converted.usage.completion_tokens_details.as_mut() {
+                details.retain(|name, _| name == "reasoning_tokens" || name == "text_tokens");
+            }
+            if let Some(details) = converted.usage.prompt_tokens_details.as_mut() {
+                details.retain(|name, _| {
+                    name != "audio_tokens" && name != "image_tokens" && name != "video_tokens"
+                });
+            }
             Ok(VertexPartnerResult::Chat(Box::new(converted)))
         }
         ChatOutcome::Stream(stream) => Ok(VertexPartnerResult::Stream(BridgeStream::Wire(
