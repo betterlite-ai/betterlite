@@ -56,7 +56,7 @@ TRUSTED_NAMES: Final[tuple[str, ...]] = (
     "use_chat_completions_api",
 )
 CONCURRENT_CALLS: Final = 2
-ASYNC_DELAY: Final = 0.5
+ASYNC_DELAY: Final = 1.0
 FREQUENCY_PENALTY: Final = 0.5
 INTERNAL_ERROR: Final = 500
 OPENAI_ENVIRONMENT: Final[tuple[str, ...]] = (
@@ -228,7 +228,7 @@ def test_plain_matches_litellm() -> None:
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
 
 
-def test_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_plain_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in OPENAI_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     snapshot = capture_module_globals()
@@ -487,12 +487,12 @@ def test_trusted_encrypted_refused() -> None:
     ours_error = ours_caught.value
     reference_error = reference_caught.value
     assert type(ours_error).__name__ == type(reference_error).__name__
-    match ours_error, reference_error:
-        case StatusError(), StatusError():
-            assert ours_error.status_code == INTERNAL_ERROR
-            assert reference_error.status_code == INTERNAL_ERROR
-        case object():
-            raise AssertionError("the refusal did not carry an HTTP status")
+    if not isinstance(ours_error, StatusError) or not isinstance(
+        reference_error, StatusError
+    ):
+        raise AssertionError("the refusal did not carry an HTTP status")
+    assert ours_error.status_code == INTERNAL_ERROR
+    assert reference_error.status_code == INTERNAL_ERROR
     assert ours_calls == []
     assert reference_calls == []
 
@@ -511,6 +511,24 @@ def test_trusted_chat_route() -> None:
         reference_path = server.calls[-1]["path"]
     assert ours_path == CHAT_PATH
     assert ours_path == reference_path
+
+
+def test_trusted_chat_globals(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in OPENAI_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    snapshot = capture_module_globals()
+    with ResponsesServer() as server:
+        pin_module_globals(server.url, GOOD_KEY, None)
+        try:
+            responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
+            ours_call = server.calls[-1]
+            LITELLM.responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
+            reference_call = server.calls[-1]
+        finally:
+            restore_module_globals(snapshot)
+    assert ours_call["path"] == reference_call["path"] == CHAT_PATH
+    assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+    assert header_of(reference_call, "Authorization") == f"Bearer {GOOD_KEY}"
 
 
 def test_client_is_refused() -> None:

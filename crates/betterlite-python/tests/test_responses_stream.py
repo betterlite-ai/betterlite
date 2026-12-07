@@ -90,11 +90,9 @@ def async_stream_of(result: ResultOrCoroutine) -> AsyncStreamOf:
 
 
 def closing_of(stream: StreamOf) -> Closing:
-    match stream:
-        case Closing():
-            return stream
-        case object():
-            raise AssertionError("the stream has no close methods")
+    if not isinstance(stream, Closing):
+        raise AssertionError("the stream has no close methods")
+    return stream
 
 
 def event_row(event: Dumpable) -> EventRow:
