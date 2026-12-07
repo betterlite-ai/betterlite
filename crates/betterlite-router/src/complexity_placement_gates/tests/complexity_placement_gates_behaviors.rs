@@ -42,6 +42,10 @@ enum Case {
     HealthSkipsUnfitPeer,
     HealthDoesNotReprobeRoutedModel,
     HealthUnfitPoolWidensWindow,
+    HealthModalityOffIgnoresImage,
+    EmptyDefaultModelNotUsed,
+    EmptyCauseReadsAsAbsent,
+    ModalityWithoutMessagesIsNoop,
 }
 
 #[rstest]
@@ -73,6 +77,10 @@ enum Case {
 #[case::health_skips_unfit_peer(Case::HealthSkipsUnfitPeer)]
 #[case::health_does_not_reprobe_routed_model(Case::HealthDoesNotReprobeRoutedModel)]
 #[case::health_unfit_pool_widens_window(Case::HealthUnfitPoolWidensWindow)]
+#[case::health_modality_off_ignores_image(Case::HealthModalityOffIgnoresImage)]
+#[case::empty_default_model_not_used(Case::EmptyDefaultModelNotUsed)]
+#[case::empty_cause_reads_as_absent(Case::EmptyCauseReadsAsAbsent)]
+#[case::modality_without_messages_is_noop(Case::ModalityWithoutMessagesIsNoop)]
 fn complexity_placement_gates_behaviors(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -107,6 +115,10 @@ async fn run(case: Case) {
         Case::HealthSkipsUnfitPeer => health_skips_unfit_peer().await,
         Case::HealthDoesNotReprobeRoutedModel => health_does_not_reprobe_routed_model().await,
         Case::HealthUnfitPoolWidensWindow => health_unfit_pool_widens_window().await,
+        Case::HealthModalityOffIgnoresImage => health_modality_off_ignores_image().await,
+        Case::EmptyDefaultModelNotUsed => empty_default_model_not_used().await,
+        Case::EmptyCauseReadsAsAbsent => empty_cause_reads_as_absent().await,
+        Case::ModalityWithoutMessagesIsNoop => modality_without_messages_is_noop().await,
     }
 }
 
@@ -496,6 +508,9 @@ async fn native_input_health_recovery() {
         Some(Json::Text("draw me a chart".to_owned()))
     );
     assert_eq!(calls[1].messages, Some(vec![]));
+    let picks = picker.calls();
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].resolved, None);
 }
 
 async fn modality_gates_off() {
@@ -961,4 +976,82 @@ async fn health_does_not_reprobe_routed_model() {
     let calls = answers.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].group, "down");
+}
+
+async fn health_modality_off_ignores_image() {
+    let world = world_with(
+        &[("SIMPLE", &["down", "text-peer"])],
+        &[("down", Some(false)), ("text-peer", Some(false))],
+    );
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("text-peer")]);
+    let answers = Answers::new(&[("down", Answer::NoHealthy), ("text-peer", Answer::Live)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .resolved(vec![user_image()]);
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "text-peer");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("health_failover")
+    );
+}
+
+async fn empty_default_model_not_used() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["down"])
+        .deployment("down", None)
+        .default_model("");
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let answers = Answers::new(&[("down", Answer::NoHealthy)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "down");
+}
+
+async fn empty_cause_reads_as_absent() {
+    let world = vision_world();
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
+    let answers = Answers::new(&[]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("text-medium")
+        .decision(decision("text-medium", Some("MEDIUM"), ""))
+        .resolved(vec![user_image()]);
+    let response = run.modality().await.unwrap();
+    assert_eq!(response.model, "vision-reasoning");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("modality_escalation")
+    );
+}
+
+async fn modality_without_messages_is_noop() {
+    let world = vision_world();
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let answers = Answers::new(&[]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("text-medium")
+        .decision(decision("text-medium", Some("MEDIUM"), "heuristic_scorer"))
+        .resolved(vec![]);
+    let response = run.modality().await.unwrap();
+    assert_eq!(response.model, "text-medium");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert!(picker.calls().is_empty());
 }
