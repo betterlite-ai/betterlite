@@ -4,8 +4,9 @@ use betterlite_models::decisions::Json;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use tokio::time::timeout;
 
-use super::success::invoke;
+use super::success::{execute_error, invoke};
 use super::{EXCHANGE_TIMEOUT, LOCATION, PROJECT, object, routed};
+use crate::vertex_partner_dispatch::error::VertexPartnerCompletionError;
 use crate::vertex_partner_dispatch::{VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute};
 use betterlite_openai::openai_base_config::Object;
 
@@ -164,7 +165,7 @@ fn verify_token_params(body: &Object, model: &str, stream: bool) {
 }
 
 async fn verify_reply(
-    result: Result<VertexPartnerResult, VertexAiError>,
+    result: Result<VertexPartnerResult, VertexPartnerCompletionError>,
     route: VertexPartnerRoute,
     model: &str,
     kind: ReplyKind,
@@ -178,7 +179,7 @@ async fn verify_reply(
             let encoded = serde_json::to_string(&reply).unwrap();
             assert!(encoded.contains("hello"));
         }
-        ReplyKind::Failure => verify_failure(&result.err().unwrap(), route),
+        ReplyKind::Failure => verify_failure(&execute_error(result.err().unwrap()), route),
     }
 }
 

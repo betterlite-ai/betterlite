@@ -19,6 +19,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::SecretString;
 
+use self::error::{VertexPartnerCompletionError, VertexPartnerPrepareError};
 use self::selection::{
     bearer_headers, select, stream_flag, strip_version, vertex_url, write_flags,
 };
@@ -28,6 +29,7 @@ mod claude;
 mod compatible;
 mod count;
 mod entry;
+pub mod error;
 mod fim;
 mod gemma;
 mod handlers;
@@ -41,26 +43,15 @@ pub async fn completion(
     input: VertexPartnerInput,
     catalog: &ModelCatalog,
     handlers: &ProductionHandlers,
-) -> Result<VertexPartnerResult, VertexAiError> {
-    let configured =
-        configured_credentials(input.vertex_credentials.as_ref()).map_err(|error| {
-            VertexAiError {
-                status_code: 500,
-                message: error.to_string(),
-                headers: None,
-            }
-        })?;
+    client: &ProxiedClient,
+) -> Result<VertexPartnerResult, VertexPartnerCompletionError> {
+    let configured = configured_credentials(input.vertex_credentials.as_ref())?;
     let access_token = handlers
         .credentials
         .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
-        .await
-        .map_err(|error| VertexAiError {
-            status_code: 500,
-            message: error.to_string(),
-            headers: None,
-        })?;
+        .await?;
     let prepared = prepare_with_token(input, access_token, catalog)?;
-    execute(&prepared, handlers).await
+    Ok(execute(&prepared, handlers, client).await?)
 }
 
 const PROVIDER: &str = "vertex_ai";
@@ -160,7 +151,6 @@ pub enum VertexPartnerResult {
 }
 
 pub struct ProductionHandlers {
-    pub client: ProxiedClient,
     pub credentials: CredentialCache,
 }
 
@@ -169,7 +159,7 @@ fn prepare_with_token(
     input: VertexPartnerInput,
     access_token: AccessToken,
     catalog: &ModelCatalog,
-) -> Result<VertexPartnerPrepared, VertexAiError> {
+) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
     match input.route {
         VertexPartnerRoute::Partner => partner(input, access_token, catalog),
         VertexPartnerRoute::Gemma => Ok(VertexPartnerPrepared::Gemma(Box::new(endpoint(
@@ -204,10 +194,12 @@ fn partner(
     mut input: VertexPartnerInput,
     access_token: AccessToken,
     catalog: &ModelCatalog,
-) -> Result<VertexPartnerPrepared, VertexAiError> {
-    let stream = stream_flag(&mut input.optional_params)?;
-    let partner = select(input.model.as_str())?;
-    let url = vertex_url(catalog, &input, &access_token, partner, stream)?;
+) -> Result<VertexPartnerPrepared, VertexPartnerPrepareError> {
+    let stream =
+        stream_flag(&mut input.optional_params).map_err(VertexPartnerPrepareError::Flag)?;
+    let partner = select(input.model.as_str()).map_err(VertexPartnerPrepareError::Model)?;
+    let url = vertex_url(catalog, &input, &access_token, partner, stream)
+        .map_err(VertexPartnerPrepareError::Target)?;
     // the URL keeps the versioned model; only the handler's body model loses the @ suffix
     let model = strip_version(input.model.as_str()).to_owned();
     // litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
@@ -260,36 +252,43 @@ fn endpoint(input: VertexPartnerInput, access_token: AccessToken) -> EndpointCal
 pub trait VertexPartnerHandlers {
     fn codestral_fim(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn claude(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn openai_like(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn compatible(
         &self,
+        client: &ProxiedClient,
         call: &HandlerCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn gemma(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn model_garden(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 
     fn count_tokens(
         &self,
+        client: &ProxiedClient,
         call: &EndpointCall,
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 }
