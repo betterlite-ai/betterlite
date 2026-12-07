@@ -79,10 +79,9 @@ async fn answer(call: &Call) -> HelperResult {
     } else {
         serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?
     };
-    let snapshot = match &fake {
-        Some(database) => database.snapshot(),
-        None => FakeSnapshot::default(),
-    };
+    let snapshot = fake
+        .as_ref()
+        .map_or_else(FakeSnapshot::default, FakeDatabase::snapshot);
     let tables = serde_json::to_value(snapshot).map_err(|error| failure(error.to_string()))?;
     Ok(json!({"status": status, "body": body, "tables": tables}))
 }
@@ -120,13 +119,13 @@ fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {
 }
 
 fn member_uri(call: &Call, plain: &str, unified: &str) -> Result<String, Box<HelperError>> {
-    let Some(access_group_id) = call.access_group_id.as_deref() else {
+    let Some(group_id) = call.access_group_id.as_deref() else {
         return Err(failure(String::from(
             "a write call on one group names its id",
         )));
     };
     let template = if call.alias { unified } else { plain };
-    Ok(template.replace("{access_group_id}", access_group_id))
+    Ok(template.replace("{access_group_id}", group_id))
 }
 
 fn fake_database(rows: &Database) -> Result<FakeDatabase, Box<HelperError>> {
