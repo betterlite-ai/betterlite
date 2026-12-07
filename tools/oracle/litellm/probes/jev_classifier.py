@@ -388,15 +388,15 @@ class JevClassifier(Operation):
         for step in self.steps or [Step()]:
             if step.advance_ms:
                 advance(step.advance_ms)
-            target: Final = len(transport.calls) + 1
-            task: Final[asyncio.Task[ClassificationOutcome]] = asyncio.create_task(
+            target: int = len(transport.calls) + 1
+            task: asyncio.Task[ClassificationOutcome] = asyncio.create_task(
                 router.aclassify(self.prompt, None, self.call_kwargs(), None)
             )
             if step.cancel:
                 await settle(transport, target)
                 task.cancel()
             try:
-                outcome: Final = await task
+                outcome: ClassificationOutcome = await task
             except asyncio.CancelledError:
                 outcomes.append(Outcome(cancelled=True))
             else:
