@@ -24,7 +24,6 @@ use crate::mcp::ops_execution::logging::{LogError, LogWindow};
 use crate::mcp::ops_execution::types::RequestData;
 use crate::pre_call::failure::PreCallFailure;
 
-use super::super::failure::serialization::SerializationFailure;
 use super::super::failure::{GuardrailBlock, PiiBlock, ToolCallFailure};
 use super::super::fields;
 use super::super::logging::{safe_failure_logging, safe_success_logging};
@@ -382,11 +381,11 @@ fn serialization_failure_keeps_the_serde_source() {
         format!("An unexpected error occurred: {text}")
     );
     assert_eq!(failure.call_failure().error_type, "SerializationError");
-    let source = std::error::Error::source(&failure).expect("the serialization failure");
-    let serialization = source
-        .downcast_ref::<SerializationFailure>()
-        .expect("the typed serialization failure");
-    assert_eq!(serialization.to_string(), text);
+    let source = std::error::Error::source(&failure).expect("the serde source");
+    let serde_error = source
+        .downcast_ref::<serde_json::Error>()
+        .expect("the typed serde error");
+    assert_eq!(serde_error.to_string(), text);
 }
 
 #[test]

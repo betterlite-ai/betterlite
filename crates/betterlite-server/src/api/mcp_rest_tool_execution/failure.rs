@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::rest_access::error::RestAccessError;
@@ -20,7 +21,6 @@ mod details;
 pub mod serialization;
 
 use self::details::{detail_message, header_map};
-use self::serialization::SerializationFailure;
 
 // LiteLLM's MCPMissingUserEnvVarsError 412 detail: the class, its message, the server and the missing variables
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -69,8 +69,8 @@ pub enum ToolCallFailure {
     },
     #[error("{message}")]
     Internal { error_type: String, message: String },
-    #[error("{0}")]
-    Serialization(#[from] SerializationFailure),
+    #[error("{}", .0.as_ref())]
+    Serialization(#[source] Arc<serde_json::Error>),
 }
 
 // The message the endpoint returns when the post-call hook is cancelled
