@@ -8,7 +8,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::{CopilotModelInfo, CopilotSource, deployment_overlays};
+use super::{CopilotModelInfo, CopilotSource, deployment_overlays, region_split};
 use crate::api::copilot_responses::model_gate::supports_responses_api;
 use crate::api::subscription_dispatch::SubscriptionRuntime;
 
@@ -126,4 +126,10 @@ fn a_later_deployment_overwrites_an_earlier_overlay() {
 fn a_deployment_without_a_litellm_model_adds_no_overlay() {
     let config = config("model_list:\n  - model_name: bare\n    model_info:\n      id: bare-id\n");
     assert!(deployment_overlays(&config).is_empty());
+}
+
+// core has no bedrock region split, so a mantle name reaches the normalizer table whole
+#[test]
+fn the_region_split_passes_the_model_through() {
+    assert_eq!(region_split("us-east-1/model"), (None, "us-east-1/model"));
 }
