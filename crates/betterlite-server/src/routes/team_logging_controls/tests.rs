@@ -121,6 +121,18 @@ async fn an_alias_path_without_the_callback_suffix_is_not_found() {
     assert_eq!(status_of("/team/team-a/other").await, StatusCode::NOT_FOUND);
 }
 
+// the alias accepts any method, so the handler's own GET/HEAD check answers non-GET requests
+#[tokio::test]
+async fn a_non_get_method_on_the_alias_is_method_not_allowed() {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/team/team-a/other/callback")
+        .body(Body::empty())
+        .unwrap();
+    let status = composed_router().oneshot(request).await.unwrap().status();
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
 #[test]
 fn a_delete_shaped_match_rebuilds_the_team_id_before_the_callback_suffix() {
     let segments = HashMap::from([
@@ -168,6 +180,21 @@ fn an_alias_path_without_the_callback_suffix_is_unknown() {
     let segments = HashMap::from([
         (String::from("team_id"), String::from("team-a")),
         (String::from("rest"), String::from("other")),
+    ]);
+    assert_eq!(callback_path(&segments), CallbackPath::Unknown);
+}
+
+#[test]
+fn a_match_without_a_team_id_is_unknown() {
+    assert_eq!(callback_path(&HashMap::new()), CallbackPath::Unknown);
+}
+
+// a trailing slash leaves an empty last segment, which Starlette's [^/]+ callback_name never matches
+#[test]
+fn an_alias_tail_with_an_empty_last_segment_is_unknown() {
+    let segments = HashMap::from([
+        (String::from("team_id"), String::from("team-a")),
+        (String::from("rest"), String::from("other/callback/")),
     ]);
     assert_eq!(callback_path(&segments), CallbackPath::Unknown);
 }
