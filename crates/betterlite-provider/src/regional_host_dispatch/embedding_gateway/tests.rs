@@ -72,6 +72,7 @@ fn entry(model: &str) -> Deployment {
         anthropic: None,
         regional: Some(runtime()),
         self_hosted: None,
+        subscription: None,
         model_id: Some(String::from("dep-embedding")),
     }
 }
