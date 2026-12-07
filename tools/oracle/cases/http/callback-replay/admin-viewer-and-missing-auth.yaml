@@ -1,29 +1,15 @@
+# The admin-viewer 403 lives in the native route test
+# an_admin_viewer_is_forbidden_with_the_admin_only_detail: the running betterlite has no
+# database-backed virtual key lookup, so a seeded viewer key answers 401 where LiteLLM with
+# a database answers 403. Only the missing-credential step is comparable over HTTP.
 kind: http_scenario
-name: callback-replay-admin-viewer-and-missing-auth
+name: callback-replay-missing-auth
 config: |-
   model_list: []
   general_settings:
     master_key: sk-test
 env: {}
-setup:
-  users:
-    - user_id: viewer-user
-  keys:
-    - token: sk-viewer
-      user_id: viewer-user
-      role: proxy_admin_viewer
 steps:
-  - name: admin-viewer-is-forbidden
-    request:
-      method: POST
-      path: /v1/rust_control_plane/logs
-      headers:
-        content-type: application/json
-        authorization: Bearer sk-viewer
-      body:
-        records: []
-    compare:
-      body: whole
   - name: missing-credentials-are-unauthenticated
     request:
       method: POST
