@@ -164,7 +164,11 @@ fn internal_jobs_caller() -> Result<DeleteCaller, IdentityError> {
 fn hook_response(response: &JsonData) -> JsonData {
     match response {
         JsonData::Null => JsonData::Object(BTreeMap::new()),
-        other => other.clone(),
+        JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::String(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_) => response.clone(),
     }
 }
 

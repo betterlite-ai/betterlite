@@ -288,8 +288,8 @@ pub(super) struct Harness {
     pub(super) batch_size: i64,
 }
 
-impl Default for Harness {
-    fn default() -> Self {
+impl Harness {
+    pub(super) fn new() -> Self {
         Self {
             record: shared(),
             rows: vec![row(Some("session-token"))],
@@ -302,9 +302,7 @@ impl Default for Harness {
             batch_size: 1000,
         }
     }
-}
 
-impl Harness {
     pub(super) async fn cleanup(&self) -> Result<i64, CleanupError> {
         let rows = FakeRows {
             record: Arc::clone(&self.record),
@@ -336,6 +334,18 @@ impl Harness {
 
     pub(super) fn journal(&self) -> Vec<String> {
         guard(&self.record).journal.clone()
+    }
+
+    pub(super) fn queries(&self) -> Vec<QueryCall> {
+        guard(&self.record).queries.clone()
+    }
+
+    pub(super) fn deletions(&self) -> Vec<DeleteCall> {
+        guard(&self.record).deletions.clone()
+    }
+
+    pub(super) fn hooks(&self) -> Vec<HookCall> {
+        guard(&self.record).hooks.clone()
     }
 }
 

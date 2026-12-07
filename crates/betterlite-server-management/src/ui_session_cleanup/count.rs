@@ -34,7 +34,9 @@ pub(super) fn deleted_token_count(
     let present = fields.get("failed_tokens").filter(|value| match value {
         JsonData::Null => false,
         JsonData::Bool(flag) => *flag,
-        JsonData::Number(number) => number.as_f64().is_none_or(|value| value.abs() > 0.0),
+        JsonData::Number(number) => number
+            .as_f64()
+            .is_none_or(|magnitude| magnitude.abs() > 0.0_f64),
         JsonData::String(text) => !text.is_empty(),
         JsonData::Array(items) => !items.is_empty(),
         JsonData::Object(object) => !object.is_empty(),
@@ -44,7 +46,7 @@ pub(super) fn deleted_token_count(
     };
     let total = i64::try_from(tokens.len()).map_err(CountError::Overflow)?;
     let distinct = distinct_failure_count(failures)?;
-    Ok((total - distinct).max(0))
+    Ok(total.saturating_sub(distinct).max(0))
 }
 
 fn deleted_keys_count(deleted_keys: Option<&JsonData>) -> Result<Option<i64>, CountError> {
@@ -115,19 +117,19 @@ fn number_key(number: &Number) -> NumberKey {
     let Some(value) = number.as_f64() else {
         return NumberKey::Integer(text);
     };
-    if value.is_finite() && value.trunc().to_bits() == value.to_bits() {
-        if let Some(integer) = integer_text(&format!("{value:.0}")) {
-            return NumberKey::Integer(integer);
-        }
+    if value.is_finite()
+        && value.trunc().to_bits() == value.to_bits()
+        && let Some(integer) = integer_text(&format!("{value:.0}"))
+    {
+        return NumberKey::Integer(integer);
     }
     NumberKey::Float(value.to_bits())
 }
 
 fn integer_text(text: &str) -> Option<String> {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, text),
-    };
+    let (negative, digits) = text
+        .strip_prefix('-')
+        .map_or((false, text), |digits| (true, digits));
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

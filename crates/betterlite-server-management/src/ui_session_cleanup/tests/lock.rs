@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::ui_session_cleanup::CLEANUP_JOB_NAME;
 use crate::ui_session_cleanup::lock::PodLockCleanupLock;
-use crate::ui_session_cleanup::ports::SessionCleanupLock;
+use crate::ui_session_cleanup::ports::SessionCleanupLock as _;
 
 #[derive(Default)]
 struct LeaseCache {

@@ -10,11 +10,11 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use self::support::{
-    DeletionFault, Harness, INTERNAL, JOB, LockSetup, capture_logs, data, guard, now, row,
+    DeletionFault, Harness, INTERNAL, JOB, LockSetup, capture_logs, data, now, row,
 };
 use crate::ui_session_cleanup::count::{CountError, deleted_token_count};
 use crate::ui_session_cleanup::error::CleanupError;
-use crate::ui_session_cleanup::ports::{CleanupClock, SystemCleanupClock};
+use crate::ui_session_cleanup::ports::{CleanupClock as _, SystemCleanupClock};
 
 fn count(tokens: &[&str], response: &str) -> Result<i64, CountError> {
     let owned: Vec<String> = tokens.iter().map(|token| (*token).to_owned()).collect();
@@ -26,8 +26,10 @@ fn count(tokens: &[&str], response: &str) -> Result<i64, CountError> {
 #[case::no_cache(LockSetup::NoCache)]
 #[tokio::test]
 async fn cleanup_without_distributed_lock(#[case] setup: LockSetup) {
-    let mut harness = Harness::default();
-    harness.lock = setup;
+    let harness = Harness {
+        lock: setup,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     assert_eq!(
         harness.journal(),
@@ -41,14 +43,14 @@ async fn cleanup_without_distributed_lock(#[case] setup: LockSetup) {
 #[tokio::test]
 async fn cleanup_lock_denied(#[case] setup: LockSetup) {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
-    harness.lock = setup;
+    let harness = Harness {
+        lock: setup,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(harness.journal(), vec![format!("acquire:{JOB}")]);
-    let record = guard(&harness.record);
-    assert!(record.queries.is_empty());
-    assert!(record.deletions.is_empty());
-    drop(record);
+    assert!(harness.queries().is_empty());
+    assert!(harness.deletions().is_empty());
     let contents = log.contents();
     assert!(contents.contains("DEBUG"), "{contents}");
     assert!(contents.contains("skipping this cycle"), "{contents}");
@@ -57,7 +59,7 @@ async fn cleanup_lock_denied(#[case] setup: LockSetup) {
 #[tokio::test]
 async fn cleanup_logs_start_and_deleted() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
+    let harness = Harness::new();
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     let contents = log.contents();
     assert!(
@@ -72,8 +74,10 @@ async fn cleanup_logs_start_and_deleted() {
 
 #[tokio::test]
 async fn cleanup_lock_key() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     assert_eq!(
         harness.journal(),
@@ -96,24 +100,30 @@ async fn cleanup_release_on_all_exits() {
 }
 
 async fn release_after_success() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
 }
 
 async fn release_after_empty_rows() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
-    harness.rows = Vec::new();
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        rows: Vec::new(),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
 }
 
 async fn release_after_raced_delete() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
-    harness.deletion_fault = Some(DeletionFault::Raced);
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        deletion_fault: Some(DeletionFault::Raced),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(
         harness.journal(),
@@ -127,9 +137,11 @@ async fn release_after_raced_delete() {
 }
 
 async fn release_after_hook_failure() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
-    harness.hook_fails = true;
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        hook_fails: true,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
 }
@@ -145,8 +157,10 @@ fn system_clock_reads_utc_now() {
 
 #[tokio::test]
 async fn cleanup_release_skipped_when_cache_is_gone() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::CacheVanishes;
+    let harness = Harness {
+        lock: LockSetup::CacheVanishes,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     let journal = harness.journal();
     assert!(journal.contains(&format!("acquire:{JOB}")));
@@ -155,17 +169,21 @@ async fn cleanup_release_skipped_when_cache_is_gone() {
 
 #[tokio::test]
 async fn cleanup_release_failure_propagates() {
-    let mut success = Harness::default();
-    success.lock = LockSetup::ReleaseFails;
+    let success = Harness {
+        lock: LockSetup::ReleaseFails,
+        ..Harness::new()
+    };
     let error = success.cleanup().await.unwrap_err();
     assert!(matches!(error, CleanupError::Release(_)));
     assert_eq!(success.journal().last(), Some(&format!("release:{JOB}")));
 
-    let mut body_failed = Harness::default();
-    body_failed.lock = LockSetup::ReleaseFails;
-    body_failed.hook_fails = true;
-    let error = body_failed.cleanup().await.unwrap_err();
-    assert!(matches!(error, CleanupError::Release(_)));
+    let body_failed = Harness {
+        lock: LockSetup::ReleaseFails,
+        hook_fails: true,
+        ..Harness::new()
+    };
+    let body_error = body_failed.cleanup().await.unwrap_err();
+    assert!(matches!(body_error, CleanupError::Release(_)));
 }
 
 #[rstest]
@@ -174,12 +192,14 @@ async fn cleanup_release_failure_propagates() {
 #[case::negative(-1)]
 #[tokio::test]
 async fn cleanup_batch_take(#[case] batch_size: i64) {
-    let mut harness = Harness::default();
-    harness.batch_size = batch_size;
-    harness.rows = Vec::new();
+    let harness = Harness {
+        batch_size,
+        rows: Vec::new(),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
-    let record = guard(&harness.record);
-    let query = &record.queries[0];
+    let queries = harness.queries();
+    let query = &queries[0];
     assert_eq!(query.take, batch_size);
     assert_eq!(query.team_id, "litellm-dashboard");
     assert_eq!(query.before, now());
@@ -187,38 +207,44 @@ async fn cleanup_batch_take(#[case] batch_size: i64) {
 
 #[tokio::test]
 async fn cleanup_empty_or_null_tokens() {
-    let mut empty = Harness::default();
-    empty.rows = Vec::new();
+    let empty = Harness {
+        rows: Vec::new(),
+        ..Harness::new()
+    };
     assert_eq!(empty.cleanup().await.unwrap(), 0);
     assert_eq!(empty.journal(), vec!["query".to_owned()]);
-    assert!(guard(&empty.record).deletions.is_empty());
+    assert!(empty.deletions().is_empty());
 
-    let mut null_tokens = Harness::default();
-    null_tokens.rows = vec![row(None), row(None)];
+    let null_tokens = Harness {
+        rows: vec![row(None), row(None)],
+        ..Harness::new()
+    };
     assert_eq!(null_tokens.cleanup().await.unwrap(), 0);
     assert_eq!(null_tokens.journal(), vec!["query".to_owned()]);
-    let record = guard(&null_tokens.record);
-    assert!(record.deletions.is_empty());
-    assert!(record.hooks.is_empty());
+    assert!(null_tokens.deletions().is_empty());
+    assert!(null_tokens.hooks().is_empty());
 }
 
 #[tokio::test]
 async fn cleanup_empty_token_retained() {
-    let mut harness = Harness::default();
-    harness.rows = vec![row(Some(""))];
+    let harness = Harness {
+        rows: vec![row(Some(""))],
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
-    let record = guard(&harness.record);
-    assert_eq!(record.deletions[0].tokens, vec![String::new()]);
+    assert_eq!(harness.deletions()[0].tokens, vec![String::new()]);
 }
 
 #[tokio::test]
 async fn cleanup_internal_identity() {
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
-    harness.response = data(r#"{"deleted_keys": ["session-token"]}"#);
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        response: data(r#"{"deleted_keys": ["session-token"]}"#),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
-    let record = guard(&harness.record);
-    let deletion = &record.deletions[0];
+    let deletions = harness.deletions();
+    let deletion = &deletions[0];
     assert_eq!(deletion.caller.user_id.as_deref(), Some("system"));
     assert!(
         deletion
@@ -236,7 +262,8 @@ async fn cleanup_internal_identity() {
     );
     assert_eq!(deletion.caller.user_role, Some(UserRole::ProxyAdmin));
     assert_eq!(deletion.changed_by.as_deref(), Some(INTERNAL));
-    let hook = &record.hooks[0];
+    let hooks = harness.hooks();
+    let hook = &hooks[0];
     assert_eq!(hook.caller.user_id.as_deref(), Some("system"));
     assert!(
         hook.caller
@@ -251,16 +278,18 @@ async fn cleanup_internal_identity() {
 
 #[tokio::test]
 async fn cleanup_delete_before_hook() {
-    let mut harness = Harness::default();
-    harness.deletion_rows = vec![row(Some("session-token"))];
-    harness.response = data(r#"{"deleted_keys": {"deleted_keys": 1}, "failed_tokens": []}"#);
+    let harness = Harness {
+        deletion_rows: vec![row(Some("session-token"))],
+        response: data(r#"{"deleted_keys": {"deleted_keys": 1}, "failed_tokens": []}"#),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 1);
     assert_eq!(
         harness.journal(),
         vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
     );
-    let record = guard(&harness.record);
-    let hook = &record.hooks[0];
+    let hooks = harness.hooks();
+    let hook = &hooks[0];
     assert_eq!(hook.request.keys, Some(vec!["session-token".to_owned()]));
     assert_eq!(hook.rows.len(), 1);
     assert!(
@@ -274,44 +303,49 @@ async fn cleanup_delete_before_hook() {
 
 #[tokio::test]
 async fn cleanup_hook_null_response_becomes_empty_object() {
-    let mut harness = Harness::default();
+    let harness = Harness::new();
     assert_eq!(harness.cleanup().await.unwrap(), 1);
-    let record = guard(&harness.record);
-    assert_eq!(record.hooks[0].response, data("{}"));
+    assert_eq!(harness.hooks()[0].response, data("{}"));
 }
 
 #[tokio::test]
 async fn cleanup_non_object_response_reaches_hook_unchanged() {
-    let mut harness = Harness::default();
-    harness.response = data("[]");
+    let harness = Harness {
+        response: data("[]"),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
-    let record = guard(&harness.record);
-    assert_eq!(record.hooks[0].response, data("[]"));
+    assert_eq!(harness.hooks()[0].response, data("[]"));
 }
 
 #[tokio::test]
 async fn cleanup_hook_failure_keeps_deleted_rows() {
-    let mut harness = Harness::default();
-    harness.rows = vec![row(Some("session-a")), row(Some("session-b"))];
-    harness.deletion_rows = harness.rows.clone();
-    harness.response = data(r#"{"deleted_keys": 2}"#);
-    harness.hook_fails = true;
+    let rows = vec![row(Some("session-a")), row(Some("session-b"))];
+    let deletion_rows = rows.clone();
+    let harness = Harness {
+        rows,
+        deletion_rows,
+        response: data(r#"{"deleted_keys": 2}"#),
+        hook_fails: true,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(
         harness.journal(),
         vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
     );
-    let record = guard(&harness.record);
-    assert_eq!(record.deletions[0].tokens.len(), 2);
-    assert_eq!(record.hooks.len(), 1);
+    assert_eq!(harness.deletions()[0].tokens.len(), 2);
+    assert_eq!(harness.hooks().len(), 1);
 }
 
 #[tokio::test]
 async fn cleanup_raced_delete_404() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
-    harness.lock = LockSetup::Acquired;
-    harness.deletion_fault = Some(DeletionFault::Raced);
+    let harness = Harness {
+        lock: LockSetup::Acquired,
+        deletion_fault: Some(DeletionFault::Raced),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(
         harness.journal(),
@@ -322,7 +356,7 @@ async fn cleanup_raced_delete_404() {
             format!("release:{JOB}"),
         ]
     );
-    assert!(guard(&harness.record).hooks.is_empty());
+    assert!(harness.hooks().is_empty());
     let contents = log.contents();
     assert!(contents.contains("DEBUG"), "{contents}");
     assert!(contents.contains("already deleted"), "{contents}");
@@ -332,8 +366,10 @@ async fn cleanup_raced_delete_404() {
 #[tokio::test]
 async fn cleanup_body_failure_error() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
-    harness.deletion_fault = Some(DeletionFault::Failed);
+    let harness = Harness {
+        deletion_fault: Some(DeletionFault::Failed),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     let contents = log.contents();
     assert!(contents.contains("ERROR"), "{contents}");
@@ -344,14 +380,14 @@ async fn cleanup_body_failure_error() {
 #[tokio::test]
 async fn cleanup_rows_failure_error() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
-    harness.rows_fail = true;
+    let harness = Harness {
+        rows_fail: true,
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     assert_eq!(harness.journal(), vec!["query".to_owned()]);
-    let record = guard(&harness.record);
-    assert!(record.deletions.is_empty());
-    assert!(record.hooks.is_empty());
-    drop(record);
+    assert!(harness.deletions().is_empty());
+    assert!(harness.hooks().is_empty());
     let contents = log.contents();
     assert!(contents.contains("ERROR"), "{contents}");
     assert!(contents.contains("query failed"), "{contents}");
@@ -432,8 +468,10 @@ async fn cleanup_count_bad_response_shape(#[case] response: &str) {
         "{response}"
     );
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
-    harness.response = data(response);
+    let harness = Harness {
+        response: data(response),
+        ..Harness::new()
+    };
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     let contents = log.contents();
     assert!(contents.contains("ERROR"), "{contents}");
