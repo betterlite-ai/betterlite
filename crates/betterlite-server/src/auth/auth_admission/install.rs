@@ -290,3 +290,6 @@ async fn path_models(request: &mut Request<Body>) -> PathModels {
     *request = Request::from_parts(parts, body);
     found
 }
+
+#[cfg(test)]
+mod tests;

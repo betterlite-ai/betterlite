@@ -60,3 +60,6 @@ impl ProductionNames {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
