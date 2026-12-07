@@ -409,6 +409,29 @@ async fn update_writes_only_the_supplied_fields() {
 }
 
 #[tokio::test]
+async fn update_writes_updated_by_for_an_empty_patch() {
+    let store = FakeStore::default().returning(row("b1"));
+    let admin = caller(PROXY_ADMIN_ROLE);
+    let context = BudgetContext {
+        store: Some(&store),
+        caller: &admin,
+    };
+    let clock = TestClock::new();
+    context
+        .write(
+            ValuesMode::Update,
+            request(r#"{"budget_id":"b1"}"#),
+            &clock.clock(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.updated(),
+        vec![(String::from("b1"), values(r#"{"updated_by":"admin-user"}"#))]
+    );
+}
+
+#[tokio::test]
 async fn update_writes_explicit_nulls_and_zeros() {
     let store = FakeStore::default().returning(row("b1"));
     let admin = caller(PROXY_ADMIN_ROLE);

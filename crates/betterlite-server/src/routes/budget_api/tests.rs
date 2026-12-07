@@ -13,6 +13,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_spend::budget_api::row::BudgetRow;
 use betterlite_server_spend::budget_api::store::{BudgetStore, BudgetStoreError};
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
@@ -174,18 +175,35 @@ async fn list_answers_the_rows() {
     assert_eq!(rows[0].budget_id.as_deref(), Some("b1"));
 }
 
+#[rstest]
+#[case::malformed("not-json")]
+#[case::wrong_type(r#"{"budget_id":5}"#)]
 #[tokio::test]
-async fn invalid_json_answers_422() {
+async fn unreadable_bodies_answer_422(#[case] payload: &str) {
     let (status, body) = send(
         mounted().layer(Extension(master_caller())),
         Method::POST,
         "/budget/new",
-        "not-json",
+        payload,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let detail: DetailBody = serde_json::from_str(&body).unwrap();
     assert!(!detail.detail.is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_budget_id_answers_422() {
+    let (status, body) = send(
+        mounted().layer(Extension(master_caller())),
+        Method::GET,
+        "/budget/settings",
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let detail: DetailBody = serde_json::from_str(&body).unwrap();
+    assert_eq!(detail.detail, "budget_id: field required");
 }
 
 #[tokio::test]
