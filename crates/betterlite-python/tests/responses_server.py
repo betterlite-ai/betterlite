@@ -17,7 +17,7 @@ GOOD_KEY = "sk-test"
 BAD_KEY = "bad-key"
 GOOD_MODEL = "gpt-4o"
 CONTENT = "hello"
-DELTAS: Final[tuple[str, ...]] = ("hel", "lo")
+DELTAS: Final[tuple[str, ...]] = ("hello", " world")
 RESPONSES_PATH = "/v1/responses"
 CHAT_PATH = "/v1/chat/completions"
 VECTOR_PREFIX = "/v1/vector_stores/"
@@ -121,9 +121,10 @@ def chat_reply(model: str, message: dict[str, JsonValue], finish: str) -> dict[s
 
 
 def tool_call_message() -> dict[str, JsonValue]:
+    arguments: dict[str, JsonValue] = {"queries": [SEARCH_QUERY]}
     function: dict[str, JsonValue] = {
         "name": TOOL_NAME,
-        "arguments": json.dumps({"queries": [SEARCH_QUERY]}),
+        "arguments": json.dumps(arguments),
     }
     call: dict[str, JsonValue] = {"id": TOOL_CALL_ID, "type": "function", "function": function}
     return {"role": "assistant", "content": None, "tool_calls": [call]}
@@ -211,7 +212,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path == RESPONSES_PATH:
-            self.responses(body)
+            self.answer(body)
             return
         if self.path == CHAT_PATH:
             self.chat(body)
@@ -240,7 +241,7 @@ class _Handler(BaseHTTPRequestHandler):
             or self.path.endswith(INPUT_ITEMS_SUFFIX)
         )
 
-    def responses(self, body: dict[str, JsonValue]) -> None:
+    def answer(self, body: dict[str, JsonValue]) -> None:
         request = RESPONSES_REQUEST.validate_python(body)
         model = request.get("model")
         if model is None:

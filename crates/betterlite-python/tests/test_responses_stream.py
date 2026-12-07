@@ -97,7 +97,7 @@ def closing_of(stream: StreamOf) -> Closing:
             raise AssertionError("the stream has no close methods")
 
 
-def reference_stream(result: JsonValue) -> StreamOf:
+def reference_stream(result: object) -> StreamOf:
     match result:
         case StreamOf():
             return result
@@ -105,7 +105,7 @@ def reference_stream(result: JsonValue) -> StreamOf:
             raise AssertionError("the reference call did not answer with a stream")
 
 
-def reference_async_stream(result: JsonValue) -> AsyncStreamOf:
+def reference_async_stream(result: object) -> AsyncStreamOf:
     match result:
         case AsyncStreamOf():
             return result

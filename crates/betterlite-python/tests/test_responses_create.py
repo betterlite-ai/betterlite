@@ -86,6 +86,11 @@ class ErrorClasses(Protocol):
     def __getattr__(self, name: str) -> type[Exception]: ...
 
 
+class DefaultView(Protocol):
+    @property
+    def default(self) -> JsonValue: ...
+
+
 LITELLM: LiteLLM = importlib.import_module("litellm")
 LITELLM_ASYNC: LiteLLMAsync = importlib.import_module("litellm")
 LITELLM_ERRORS: ErrorClasses = importlib.import_module("litellm")
@@ -100,7 +105,7 @@ def plain_dump(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
             raise AssertionError("the call answered with a coroutine or a stream")
 
 
-def reference_dump(result: JsonValue) -> dict[str, JsonValue]:
+def reference_dump(result: object) -> dict[str, JsonValue]:
     match result:
         case Dumpable():
             return result.model_dump(exclude_none=True)
@@ -124,10 +129,11 @@ async def litellm_async_dump(server_url: str) -> dict[str, JsonValue]:
 
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
-    return [
-        (parameter.name, parameter.kind.name, repr(parameter.default))
-        for parameter in signature.parameters.values()
-    ]
+    rows: list[tuple[str, str, str]] = []
+    for parameter in signature.parameters.values():
+        default: DefaultView = parameter
+        rows.append((parameter.name, parameter.kind.name, repr(default.default)))
+    return rows
 
 
 def test_signature_matches_litellm() -> None:
@@ -165,15 +171,12 @@ def test_plain_stamps_the_provider() -> None:
         answered = responses(
             input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY
         )
-    match answered:
-        case ResponsesAPIResponse() as response:
-            provider = response._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
-        case object():
-            raise AssertionError("the plain call did not answer with a response")
+    assert isinstance(answered, ResponsesAPIResponse)
+    provider = answered._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
     assert provider == "openai"
 
 
-def test_optional_logging_obj_is_dropped() -> None:
+def test_optional_logging_drop() -> None:
     with ResponsesServer() as server:
         answered = plain_dump(
             responses(
