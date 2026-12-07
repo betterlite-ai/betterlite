@@ -16,6 +16,7 @@ use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::router_settings::ROUTE_PATHS;
+use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 
 mod tests;
@@ -28,6 +29,12 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/files/{file_id:path}",
     "/v1/files/{file_id:path}",
     "/{provider}/v1/files/{file_id:path}",
+];
+
+// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
+const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
+    "/credentials/migrate-encryption",
+    "/credentials/migrate-encryption/check",
 ];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
@@ -88,11 +95,15 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
         || route == TEAM_FILTER_UI_PATH
+        || check_route_access(route, &management_routes::admin_viewer_routes())
+        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || route == ADD_PATH
+        || route == DELETE_PATH
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES

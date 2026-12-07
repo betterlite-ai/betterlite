@@ -1,0 +1,72 @@
+name: team-activity-spend-timestamp-edges
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-spend-timestamp-edges}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice, user_email: alice@example.com}]
+    keys: [{token: sk-alice-token, user_id: alice, team_id: team-red}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs:
+        - request_id: req-out-before
+          call_type: acompletion
+          start_time: "2024-01-09 23:59:59"
+          end_time: "2024-01-09 23:59:59"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 10.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-start
+          call_type: acompletion
+          start_time: "2024-01-10 00:00:00"
+          end_time: "2024-01-10 00:00:00"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 1.5
+          prompt_tokens: 10
+          completion_tokens: 20
+          total_tokens: 30
+        - request_id: req-end
+          call_type: acompletion
+          start_time: "2024-01-10 23:59:59"
+          end_time: "2024-01-10 23:59:59"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 2.5
+          prompt_tokens: 30
+          completion_tokens: 40
+          total_tokens: 70
+        - request_id: req-out-after
+          call_type: acompletion
+          start_time: "2024-01-11 00:00:00"
+          end_time: "2024-01-11 00:00:00"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 10.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

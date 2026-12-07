@@ -1,0 +1,24 @@
+kind: helper
+name: key-info-window-budget-usage
+call:
+  b778:
+    route: get
+    caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+    key: hash-window
+    keys: null
+    key_aliases: null
+    live:
+      token: hash-window
+      user_id: owner-1
+      budget_limits:
+        - {budget_duration: 1h, max_budget: 10.5}
+        - {budget_duration: 30d, max_budget: 20.5}
+    deleted: null
+    rows: []
+    alias_rows: []
+    windows:
+      "spend:key:hash-window:window:1h": 0.75
+      "spend:key:hash-window:window:30d": 1.25
+    model_spend: {}
+env: {}
+compare: {ignore: []}

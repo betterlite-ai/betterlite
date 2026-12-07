@@ -95,6 +95,14 @@ fn nested_file_paths_are_admitted(#[case] path: &str) {
     admit(path, "GET").unwrap();
 }
 
+// LiteLLM registers these in key_management_endpoints but omits them from the route tables betterlite ports
+#[rstest]
+#[case::migrate("/credentials/migrate-encryption", "POST")]
+#[case::check("/credentials/migrate-encryption/check", "GET")]
+fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: &str) {
+    admit(path, method).unwrap();
+}
+
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]
@@ -153,6 +161,33 @@ async fn team_filter_ui_passes_the_route_match_stage() {
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[rstest]
+#[case::get("/auto_router/classifier/default_prompt", "GET", true)]
+#[case::post("/auto_router/classifier/default_prompt", "POST", true)]
+#[case::head("/auto_router/classifier/default_prompt", "HEAD", true)]
+#[case::trailing_slash("/auto_router/classifier/default_prompt/", "GET", false)]
+#[case::extra_segment("/auto_router/classifier/default_prompt/extra", "POST", false)]
+#[case::near_miss("/auto_router/classifier/default_prompts", "GET", false)]
+fn model_prompt_preview_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[tokio::test]
+async fn model_prompt_preview_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(
+            "/auto_router/classifier/default_prompt?context_window_size=3",
+        ))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[rstest]

@@ -1,0 +1,59 @@
+name: team-activity-failure-status-counts
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-failure-status-counts}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-red&start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice, team_id: team-red}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs:
+        - request_id: req-failure
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: failure
+          spend: 1.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-success
+          call_type: acompletion
+          start_time: "2024-01-10 11:00:00"
+          end_time: "2024-01-10 11:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 2.0
+          prompt_tokens: 2
+          completion_tokens: 2
+          total_tokens: 4
+        - request_id: req-null-status
+          call_type: acompletion
+          start_time: "2024-01-10 12:00:00"
+          end_time: "2024-01-10 12:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          spend: 3.0
+          prompt_tokens: 3
+          completion_tokens: 3
+          total_tokens: 6
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

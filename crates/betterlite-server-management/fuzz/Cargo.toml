@@ -25,6 +25,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "access_group_budget"
+path = "fuzz_targets/access_group_budget.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bucket_config_yaml"
 path = "fuzz_targets/bucket_config_yaml.rs"
 test = false
@@ -41,6 +48,13 @@ bench = false
 [[bin]]
 name = "first_chunk_error"
 path = "fuzz_targets/first_chunk_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_mapping_api"
+path = "fuzz_targets/jwt_mapping_api.rs"
 test = false
 doc = false
 bench = false
@@ -95,6 +109,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "model_prompt_preview"
+path = "fuzz_targets/model_prompt_preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "oauth_callback_query"
 path = "fuzz_targets/oauth_callback_query.rs"
 test = false
@@ -137,6 +158,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stored_sso_settings"
+path = "fuzz_targets/stored_sso_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stored_ui_settings"
 path = "fuzz_targets/stored_ui_settings.rs"
 test = false
@@ -153,6 +181,20 @@ bench = false
 [[bin]]
 name = "team_request_contracts"
 path = "fuzz_targets/team_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_theme_input"
+path = "fuzz_targets/ui_theme_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_settings_patch"
+path = "fuzz_targets/ui_settings_patch.rs"
 test = false
 doc = false
 bench = false

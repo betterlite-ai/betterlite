@@ -44,7 +44,7 @@ pub(crate) fn compare_group(
 }
 
 // a fix round reads only this output, so a FAIL line also shows what each side answered at the pointer
-fn failure_lines(name: &str, pointer: &str, slices: CaseSlices<'_>) -> Vec<String> {
+pub(crate) fn failure_lines(name: &str, pointer: &str, slices: CaseSlices<'_>) -> Vec<String> {
     let (first, second, first_requests, second_requests) = slices;
     let mut lines = vec![format!("FAIL {name}: {pointer}")];
     for (label, responses, requests) in [
@@ -108,7 +108,7 @@ fn part_value(
     }
 }
 
-type CaseSlices<'slices> = (
+pub(crate) type CaseSlices<'slices> = (
     &'slices [Response],
     &'slices [Response],
     &'slices [ProviderRequest],
