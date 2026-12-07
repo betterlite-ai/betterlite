@@ -7,6 +7,7 @@ use super::resource::Resource;
 use super::template::template;
 use super::{PostgresFixture, configured_options, quote_identifier};
 use crate::error::FixtureError;
+use crate::pinned_schema;
 use crate::seed::FixtureSeed;
 use crate::seed_sql;
 
@@ -39,8 +40,14 @@ impl ProvisionTask {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SchemaChoice {
+    FromSeed,
+    Pinned,
+}
+
 pub(super) enum Contents {
-    Seed(Box<FixtureSeed>),
+    Seed(Box<FixtureSeed>, SchemaChoice),
     Statements(Vec<String>),
 }
 
@@ -49,12 +56,16 @@ pub(super) async fn provision_inner(
     contents: Contents,
     resource: Resource,
 ) -> Result<PostgresFixture, FixtureError> {
-    let statements = match &contents {
-        Contents::Seed(seed) => {
+    let (statements, seed) = match contents {
+        Contents::Seed(seed, choice) => {
             seed.validate()?;
-            seed_sql::schema_statements(seed).await?
+            let statements = match choice {
+                SchemaChoice::Pinned => pinned_schema::statements().await?,
+                SchemaChoice::FromSeed => seed_sql::schema_statements(&seed).await?,
+            };
+            (statements, Some(seed))
         }
-        Contents::Statements(statements) => statements.clone(),
+        Contents::Statements(statements) => (statements, None),
     };
     let admin = configured_options(configured_url.as_ref())?.with_database("postgres")?;
     let source = quote_identifier(&template(&admin, &statements).await?);
@@ -63,8 +74,8 @@ pub(super) async fn provision_inner(
         quote_identifier(&resource.0)
     );
     let fixture = create_resource(&admin, resource, &statement).await?;
-    match contents {
-        Contents::Seed(seed) => fill_resource(fixture, Work::Seed(&seed)).await,
-        Contents::Statements(_) => Ok(fixture),
+    match seed {
+        Some(seed) => fill_resource(fixture, Work::Seed(&seed)).await,
+        None => Ok(fixture),
     }
 }
