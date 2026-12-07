@@ -8,6 +8,7 @@ use axum::body::{Body, Bytes};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::{TextCompletionCallInput, TextCompletionFailure};
 use betterlite_core::operation::text_stream::{TextStreamAnswer, TextStreamResult};
@@ -59,6 +60,7 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
     pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
+    pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
 }
 
@@ -75,6 +77,7 @@ pub(crate) async fn provider_stream(
     inputs.anthropic = route.anthropic.cloned();
     inputs.regional = route.regional.cloned();
     inputs.self_hosted = route.self_hosted.cloned();
+    inputs.subscription = route.subscription.cloned();
     let mut chat = request.clone();
     // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
     if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
@@ -228,6 +231,7 @@ pub(super) async fn streamed(
             anthropic: None,
             regional: None,
             self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
+            subscription: Some(&calls.state.subscription_runtime),
             azure: &calls.state.azure_runtime.composition,
         },
     )

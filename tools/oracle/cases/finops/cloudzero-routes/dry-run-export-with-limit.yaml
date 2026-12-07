@@ -1,0 +1,12 @@
+kind: helper
+name: cloudzero-dry-run-export-with-limit
+call:
+  b3076:
+    scenarios:
+      - route: dry_run
+        role: proxy_admin
+        connected: true
+        body:
+          limit: 1
+env: {}
+compare: {ignore: []}
