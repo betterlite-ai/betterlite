@@ -213,3 +213,15 @@ async fn a_missing_caller_answers_the_internal_error_body() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, "Internal Server Error");
 }
+
+// LiteLLM's route table names only the two GET paths, so the route match stage admits all six budget paths.
+#[rstest]
+#[case::create("/budget/new", "POST")]
+#[case::update("/budget/update", "POST")]
+#[case::info("/budget/info", "POST")]
+#[case::delete("/budget/delete", "POST")]
+#[case::settings("/budget/settings", "GET")]
+#[case::list("/budget/list", "GET")]
+fn the_route_match_admits_the_budget_paths(#[case] path: &str, #[case] method: &str) {
+    crate::auth::route_match::admit(path, method).unwrap();
+}
