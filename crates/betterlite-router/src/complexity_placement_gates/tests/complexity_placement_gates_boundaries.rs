@@ -495,14 +495,9 @@ async fn image_peer_recovery(context_only: bool) {
     assert_eq!(response.model, peer);
     assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
     if !context_only {
-        assert_eq!(
-            answers
-                .calls()
-                .iter()
-                .map(|call| call.group.as_str())
-                .collect::<Vec<_>>(),
-            vec!["down", "vision"]
-        );
+        let calls = answers.calls();
+        let probed: Vec<&str> = calls.iter().map(|call| call.group.as_str()).collect();
+        assert_eq!(probed, ["down", "vision"]);
     }
 }
 

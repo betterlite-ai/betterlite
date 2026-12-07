@@ -2,7 +2,14 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::health_gate_cases::{self, FallbackCase};
+use super::health_gate_cases::{
+    FallbackCase, context_upward_known_fit_only, empty_default_model_not_used, fallback,
+    health_default_fallback, health_does_not_reprobe_routed_model,
+    health_modality_off_ignores_image, health_peer_needs_vision,
+    health_probe_keeps_retry_bookkeeping, health_skips_unfit_peer, health_stays_in_decided_tier,
+    health_unfit_pool_widens_window, native_input_health_recovery, same_tier_health_recovery,
+    unknown_fault_reads_live,
+};
 use super::support::{
     Answers, MapVision, Run, Scripted, ScriptedPicker, World, decision, decision_cause,
     decision_field, decision_signals, decision_tier, metadata_chosen, runtime, system_text,
@@ -92,50 +99,32 @@ async fn run(case: Case) {
         Case::ImageSameTierRepick => image_same_tier_repick().await,
         Case::ImagePinRetained => image_pin(false).await,
         Case::ImagePinOverride => image_pin(true).await,
-        Case::SameTierHealthRecovery => health_gate_cases::same_tier_health_recovery().await,
-        Case::HealthDefaultFallback => health_gate_cases::health_default_fallback().await,
-        Case::ContextUpwardKnownFitOnly => health_gate_cases::context_upward_known_fit_only().await,
+        Case::SameTierHealthRecovery => same_tier_health_recovery().await,
+        Case::HealthDefaultFallback => health_default_fallback().await,
+        Case::ContextUpwardKnownFitOnly => context_upward_known_fit_only().await,
         Case::PluginRejectsDefault => plugin_rejects_default().await,
         Case::PlanFloorRejectsDefault => plan_floor_rejects_default().await,
-        Case::HealthProbeKeepsRetryBookkeeping => {
-            health_gate_cases::health_probe_keeps_retry_bookkeeping().await
-        }
-        Case::UnknownProbeFailureStillFinalChecks => {
-            health_gate_cases::unknown_fault_reads_live().await
-        }
-        Case::NativeInputHealthRecovery => health_gate_cases::native_input_health_recovery().await,
+        Case::HealthProbeKeepsRetryBookkeeping => health_probe_keeps_retry_bookkeeping().await,
+        Case::UnknownProbeFailureStillFinalChecks => unknown_fault_reads_live().await,
+        Case::NativeInputHealthRecovery => native_input_health_recovery().await,
         Case::ModalityGatesOff => modality_gates_off().await,
-        Case::DefaultFallbackPluginPolicy => {
-            health_gate_cases::fallback(FallbackCase::PluginPolicy).await
-        }
-        Case::DefaultFallbackSameModel => {
-            health_gate_cases::fallback(FallbackCase::SameModel).await
-        }
-        Case::DefaultFallbackFitRejected => {
-            health_gate_cases::fallback(FallbackCase::FitRejected).await
-        }
-        Case::DefaultFallbackIneligibleModel => {
-            health_gate_cases::fallback(FallbackCase::Ineligible).await
-        }
-        Case::DefaultFallbackUnliveModel => health_gate_cases::fallback(FallbackCase::Unlive).await,
+        Case::DefaultFallbackPluginPolicy => fallback(FallbackCase::PluginPolicy).await,
+        Case::DefaultFallbackSameModel => fallback(FallbackCase::SameModel).await,
+        Case::DefaultFallbackFitRejected => fallback(FallbackCase::FitRejected).await,
+        Case::DefaultFallbackIneligibleModel => fallback(FallbackCase::Ineligible).await,
+        Case::DefaultFallbackUnliveModel => fallback(FallbackCase::Unlive).await,
         Case::ImageModelAcceptedNoop => noop(Noop::Image).await,
         Case::NoImageNoop => noop(Noop::Text).await,
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
-        Case::HealthPeerNeedsVision => health_gate_cases::health_peer_needs_vision().await,
+        Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
         Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
-        Case::HealthStaysInDecidedTier => health_gate_cases::health_stays_in_decided_tier().await,
-        Case::HealthSkipsUnfitPeer => health_gate_cases::health_skips_unfit_peer().await,
-        Case::HealthDoesNotReprobeRoutedModel => {
-            health_gate_cases::health_does_not_reprobe_routed_model().await
-        }
-        Case::HealthUnfitPoolWidensWindow => {
-            health_gate_cases::health_unfit_pool_widens_window().await
-        }
-        Case::HealthModalityOffIgnoresImage => {
-            health_gate_cases::health_modality_off_ignores_image().await
-        }
-        Case::EmptyDefaultModelNotUsed => health_gate_cases::empty_default_model_not_used().await,
+        Case::HealthStaysInDecidedTier => health_stays_in_decided_tier().await,
+        Case::HealthSkipsUnfitPeer => health_skips_unfit_peer().await,
+        Case::HealthDoesNotReprobeRoutedModel => health_does_not_reprobe_routed_model().await,
+        Case::HealthUnfitPoolWidensWindow => health_unfit_pool_widens_window().await,
+        Case::HealthModalityOffIgnoresImage => health_modality_off_ignores_image().await,
+        Case::EmptyDefaultModelNotUsed => empty_default_model_not_used().await,
         Case::EmptyCauseReadsAsAbsent => empty_cause_reads_as_absent().await,
         Case::ModalityWithoutMessagesIsNoop => modality_without_messages_is_noop().await,
     }
@@ -211,11 +200,16 @@ async fn image_same_tier_repick() {
     assert_eq!(decision_signals(&response), vec!["modality:image"]);
 }
 
-async fn image_pin(overridden: bool) {
+fn pin_world(overridden: bool) -> World {
     let mut world = vision_world();
     if overridden {
         world.pin_override();
     }
+    world
+}
+
+async fn image_pin(overridden: bool) {
+    let world = pin_world(overridden);
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(if overridden {
         vec![Scripted::Model("vision-reasoning")]
