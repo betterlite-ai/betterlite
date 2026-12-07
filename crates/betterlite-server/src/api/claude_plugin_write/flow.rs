@@ -20,7 +20,7 @@ use super::error::{BackendSource, ClaudePluginWriteError};
 use super::store::{ClaudePluginStore, NewPlugin, PluginChanges, PluginCreateError};
 use super::wire::{CreatePluginBody, PluginPath};
 use crate::auth::auth_identity::AuthContext;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 fn create_failure(error: PluginCreateError, plugin_name: &str) -> ClaudePluginWriteError {
     match error {

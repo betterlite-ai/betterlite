@@ -11,7 +11,7 @@ testing = []
 [dependencies]
 async-stream = "0.3.6"
 async-trait = "0.1.92"
-axum = { workspace = true, features = ["query"] }
+axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
 betterlite-analytics = { path = "../betterlite-analytics" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
@@ -68,7 +68,7 @@ percent-encoding.workspace = true
 pyo3 = { version = "0.30.1", default-features = false }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 redis.workspace = true
-rust_decimal = { workspace = true, features = ["db-tokio-postgres"] }
+rust_decimal.workspace = true
 scrypt = { version = "0.11.0", default-features = false }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
@@ -92,11 +92,14 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
+clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.5"
 regex.workspace = true
 rquickjs = "0.14.0"
@@ -106,7 +109,3 @@ tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true
-
-# typos reads the nearest config carrier, and this route logs LiteLLM's own "occured" text
-[package.metadata.typos.default.extend-words]
-occured = "occured"

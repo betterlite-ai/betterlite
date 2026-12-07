@@ -17,10 +17,10 @@ use betterlite_router::model_group_lookups::error::AccessGroupError;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::caller_identity::caller_identity;
 use crate::health_probe_settings::targeting::deployments_targeted_by_name;
 use crate::model_listing::ModelListingError;
 use crate::model_listing::access::{KeyModelFields, model_names};
-use crate::plugin_routes::routes::caller_identity;
 use crate::team_access::caller::TeamCaller;
 
 // _PROXY_ADMIN_ROLES: the full and the view-only admin both see provider routing fields

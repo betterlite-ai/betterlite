@@ -1,7 +1,7 @@
 [graph]
 all-features = true
 # the two fuzz tools build only test targets; clippy, shear and the crates check still cover them
-exclude = ["betterlite-router-fuzz", "betterlite-server-base-fuzz", "betterlite-server-fuzz", "betterlite-server-guardrails-fuzz", "betterlite-server-inference-fuzz", "betterlite-server-management-fuzz", "betterlite-server-ops-fuzz", "betterlite-server-passthrough-fuzz", "betterlite-server-spend-fuzz"]
+exclude = ["betterlite-router-fuzz", "betterlite-server-base-fuzz", "betterlite-server-fuzz", "betterlite-server-guardrails-fuzz", "betterlite-server-inference-fuzz", "betterlite-server-management-fuzz", "betterlite-server-mcp-fuzz", "betterlite-server-ops-fuzz", "betterlite-server-passthrough-fuzz", "betterlite-server-spend-fuzz"]
 # reqwest with rustls pulls in webpki-root-certs (CDLA-Permissive-2.0) for wasm32 only, so checks cover the targets betterlite ships; add a target here before shipping a build for it
 targets = [
   "x86_64-unknown-linux-gnu",
@@ -118,10 +118,10 @@ deny = [
   { crate = "betterlite-server", wrappers = ["betterlite", "betterlite-backend", "betterlite-gateway", "betterlite-oracle", "betterlite-oracle-a2a", "betterlite-oracle-auth", "betterlite-oracle-guardrails", "betterlite-oracle-logging", "betterlite-oracle-mcp", "betterlite-oracle-models", "betterlite-oracle-openapi", "betterlite-oracle-roi", "betterlite-oracle-server", "betterlite-server-fuzz"] },
   { crate = "betterlite-server-passthrough", wrappers = ["betterlite-oracle-server", "betterlite-server", "betterlite-server-passthrough-fuzz"] },
   { crate = "betterlite-server-base", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-openapi", "betterlite-oracle-server", "betterlite-server", "betterlite-server-base-fuzz", "betterlite-server-guardrails", "betterlite-server-inference", "betterlite-server-management", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
-  { crate = "betterlite-server-guardrails", wrappers = ["betterlite-oracle", "betterlite-oracle-guardrails", "betterlite-oracle-server", "betterlite-server", "betterlite-server-guardrails-fuzz", "betterlite-server-management", "betterlite-server-ops", "betterlite-server-spend"] },
-  { crate = "betterlite-server-management", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-server", "betterlite-server", "betterlite-server-inference", "betterlite-server-management-fuzz", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
+  { crate = "betterlite-server-guardrails", wrappers = ["betterlite-oracle", "betterlite-oracle-guardrails", "betterlite-oracle-server", "betterlite-server", "betterlite-server-guardrails-fuzz", "betterlite-server-management", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
+  { crate = "betterlite-server-management", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-server", "betterlite-server", "betterlite-server-fuzz", "betterlite-server-inference", "betterlite-server-management-fuzz", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
   { crate = "betterlite-server-spend", wrappers = ["betterlite-oracle-roi", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops", "betterlite-server-spend-fuzz"] },
-  { crate = "betterlite-server-mcp", wrappers = ["betterlite", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops"] },
+  { crate = "betterlite-server-mcp", wrappers = ["betterlite", "betterlite-oracle-server", "betterlite-server", "betterlite-server-mcp-fuzz", "betterlite-server-ops"] },
   { crate = "betterlite-server-inference", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-models", "betterlite-oracle-server", "betterlite-server", "betterlite-server-inference-fuzz"] },
   { crate = "betterlite-server-ops", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-mcp", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops-fuzz"] },
 ]

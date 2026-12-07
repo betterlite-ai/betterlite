@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::effective_user_role;
 
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::team_access::caller::TeamCaller;

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::str::from_utf8;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use super::completion_failure;
 use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
-use crate::routes::completions::streaming::pump::{Pump, next_frame};
+use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -331,6 +331,22 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
         next_frame::<RelaySource, io::Error>(remaining)
             .await
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_ended_upstream_writes_the_done_frame() {
+    let mut source = RelaySource {
+        upstream: stream::empty().boxed(),
+        parser: SseParser::default(),
+        model: String::from("group"),
+        include_usage: false,
+    };
+    let mut pending = VecDeque::new();
+    assert!(source.fill(&mut pending).await.unwrap());
+    assert_eq!(
+        pending.into_iter().collect::<Vec<Bytes>>(),
+        vec![Bytes::from_static(b"data: [DONE]\n\n")]
     );
 }
 

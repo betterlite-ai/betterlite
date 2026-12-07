@@ -15,7 +15,6 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::chunk::Chunk;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
@@ -26,12 +25,14 @@ use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
+use betterlite_provider::vertex_dispatch::VertexAiResult;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::pump::{FrameSource, Pump, next_frame};
+use crate::server::chat_setup::provider_call::frame;
 use crate::stream_chunks::serialize::serialize_chunk;
 use crate::stream_chunks::{ChunkKind, StreamChunk};
 
@@ -63,7 +64,7 @@ impl FrameSource<io::Error> for RelaySource {
                 break;
             }
             if let Some(chunk) =
-                Chunk::parse(&event, &self.model, self.include_usage).map_err(io::Error::other)?
+                frame(&event, &self.model, self.include_usage).map_err(io::Error::other)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
@@ -229,6 +230,17 @@ pub(super) fn relayed_stream(
     | OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result
     {
         return Ok(frames);
+    }
+    // A vertex frame ends the stream with its typed failure, logged here before the relay's abort.
+    if let OperationResult::VertexAi(VertexAiResult::Stream(frames)) = result {
+        return Ok(frames
+            .map(|frame| {
+                frame.map_err(|failure| {
+                    tracing::warn!(error = ?failure, "the vertex stream failed");
+                    HttpError::Timeout
+                })
+            })
+            .boxed());
     }
     let OperationResult::Stream(stream) = result else {
         return Err(ChatFailure::Mismatched);
