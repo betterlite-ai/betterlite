@@ -7,7 +7,7 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_server::server::component::{Startup, startup};
 use betterlite_server::server::run;
 use betterlite_server_ops::collector::server::SpendEventHandler;
-use clap::Parser;
+use clap::Parser as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
