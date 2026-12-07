@@ -1,7 +1,7 @@
 id: B1709
 title: Receive collector lines and replay trusted callback payloads
 description: >-
-  Implement the two external spend ingestion surfaces in betterlite-server::collector and
+  Implement the two external spend ingestion surfaces in betterlite-server-ops::collector and
   ::callback_replay. The collector runs the ordinary B051 and proxy startup/shutdown lifecycle
   without an HTTP listener, with an injected owned event handler installed by B069. It reaches proxy startup and shutdown only through a CollectorLifecycle trait (startup, shutdown) that this task defines in crates/betterlite/src/collector.rs. B8613 backs that port with B8374's startup and shutdown steps and hands it to the collector subcommand in main.rs. Tests use a recording fake. Expose
   a collector binary subcommand accepting only an optional --address value; retain
@@ -17,7 +17,7 @@ description: >-
   accepting, half-close writable producer sockets, read until producers close or the drain
   timeout, report remaining connections, then run proxy shutdown. All connection tasks
   and sockets are owned and joined/closed when their listener exits. Fuzz the incremental
-  decode_collector_line framing function in server, including exact limit and split newline.
+  decode_collector_line framing function in betterlite-server-ops, including exact limit and split newline.
   Separately register POST /v1/rust_control_plane/logs, the only callback-ingest path at
   this pin. B052 authenticates; only PROXY_ADMIN may replay, while admin viewer gets 403.
   decode_callback_logs accepts records length 0..1000, success/failure status, an arbitrary
@@ -41,14 +41,18 @@ description: >-
   B1100 registers routes/callback_replay.rs as a stub, so fill only crates/betterlite-server/src/routes/callback_replay.rs and leave routes.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/lib.rs"
+    - "crates/betterlite-server/src/collector.rs"
     - crates/betterlite/src/main.rs
     - crates/betterlite/src/collector.rs
     - crates/betterlite/src/collector/**
-    - crates/betterlite-server/src/{collector,callback_replay}.rs
-    - crates/betterlite-server/src/{collector,callback_replay}/**
+    - crates/betterlite-server-ops/src/{collector,callback_replay}.rs
+    - crates/betterlite-server-ops/src/{collector,callback_replay}/**
     - crates/betterlite-server/src/routes/callback_replay.rs
     - crates/betterlite-server/src/routes/callback_replay/**
-    - crates/betterlite-server/fuzz/{Cargo.toml,fuzz_targets/spend_ingress.rs,corpus/spend_ingress/**}
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server-ops/fuzz/{Cargo.toml,fuzz_targets/spend_ingress.rs,corpus/spend_ingress/**}
+    - crates/betterlite-server-ops/Cargo.toml
     - tools/oracle/cases/http/callback-replay/**
     - tools/oracle/helpers/b1709.py
     - tools/oracle/helpers/b1709/**
@@ -95,6 +99,7 @@ out_of_scope:
 pitfalls:
   - Replayed realtime payloads must set stream=false or the success callback waits for a completion that never arrives.
   - The registered callback path is /v1/rust_control_plane/logs, despite the stale types-module docstring.
+  - The auth stage answers 404 Not Found before any route runs for a path that route_match::admit (crates/betterlite-server/src/auth/route_match.rs) doesn't recognize, and /v1/rust_control_plane/logs isn't in it yet (all four callback-replay cases got 404 in CI run 47725768152). Admit exactly that path, from one constant the route and admit both use.
 budget:
   max_changed_lines: 1500
   max_new_expects: 0

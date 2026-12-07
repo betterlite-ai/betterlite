@@ -67,22 +67,21 @@ where
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     sync_litellm(&root)?;
     generate_prisma_client(&root)?;
-    let first = PostgresFixture::provision_with_generator_sync(configured_url, database, generator)
+    let first = PostgresFixture::provision_pinned_sync(configured_url, database, generator)
         .map_err(OracleError::DatabaseFixture)?;
-    let second =
-        match PostgresFixture::provision_with_generator_sync(configured_url, database, generator) {
-            Ok(second_database) => second_database,
-            Err(error) => {
-                let cleanup_result = first.close();
-                if let Err(cleanup_error) = cleanup_result {
-                    return Err(OracleError::DatabaseCleanup(FixtureError::SetupCleanup {
-                        setup: Box::new(error),
-                        cleanup: Box::new(cleanup_error),
-                    }));
-                }
-                return Err(OracleError::DatabaseFixture(error));
+    let second = match PostgresFixture::provision_pinned_sync(configured_url, database, generator) {
+        Ok(second_database) => second_database,
+        Err(error) => {
+            let cleanup_result = first.close();
+            if let Err(cleanup_error) = cleanup_result {
+                return Err(OracleError::DatabaseCleanup(FixtureError::SetupCleanup {
+                    setup: Box::new(error),
+                    cleanup: Box::new(cleanup_error),
+                }));
             }
-        };
+            return Err(OracleError::DatabaseFixture(error));
+        }
+    };
     fill_seeded_key_models(&root, database, first, second)
 }
 
