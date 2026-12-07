@@ -5,14 +5,13 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_server_base::caller_identity::{audit_identity, caller_identity};
 use secrecy::SecretString;
-use serde::Deserialize;
 
 use crate::audit_events::identity::CallerIdentity;
 use crate::audit_events::sink::AuditEventSink;
 use crate::config_overlay_port::ConfigOverlayPort;
 use crate::plugin_routes::config::PluginRegistry;
-use crate::plugin_routes::routes::caller_identity;
 use crate::proxy_config_state::database::ConfigStateDatabase;
 use crate::proxy_config_state::state::ProxyConfigState;
 
@@ -60,23 +59,13 @@ pub struct ConfigFieldCaller {
     pub api_key: Option<SecretString>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct KeyView {
-    api_key: Option<SecretString>,
-}
-
 impl ConfigFieldCaller {
     pub fn from_principal(principal: &Principal) -> Result<Self, serde_json::Error> {
         let identity = caller_identity(principal)?;
-        let key = match principal.source_key.0.as_ref() {
-            Some(key) => serde_json::from_value(serde_json::to_value(key)?)?,
-            None => KeyView::default(),
-        };
         Ok(Self {
             user_id: identity.user_id,
             user_role: identity.user_role,
-            api_key: key.api_key,
+            api_key: audit_identity(principal)?.api_key,
         })
     }
 

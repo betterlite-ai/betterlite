@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::iter::from_fn;
-use std::ptr::{eq, from_ref};
+use std::ptr::{addr_eq, from_ref};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -652,7 +652,7 @@ fn hidden_stream_metadata_caches_an_existing_payload() {
             .standard_object(time("2026-01-01T00:00:09+00:00"))
             .unwrap(),
     );
-    assert!(eq(first, second));
+    assert!(addr_eq(first, second));
     assert_eq!(logger.build_count(), 1);
 }
 

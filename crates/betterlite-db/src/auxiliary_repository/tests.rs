@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -97,8 +97,8 @@ async fn default_read_and_explicit_writer() {
         AutoRouterSessionTable,
     );
     let routed_access = routed.access().unwrap();
-    assert!(eq(routed_access.read, &raw const case.reader));
-    assert!(eq(routed_access.write, &raw const case.writer));
+    assert!(addr_eq(routed_access.read, &raw const case.reader));
+    assert!(addr_eq(routed_access.write, &raw const case.writer));
 
     let pinned = PrismaTableRepository::<AutoRouterSessionTable>::new(
         Some(case.client()),
@@ -107,15 +107,15 @@ async fn default_read_and_explicit_writer() {
     )
     .with_writer();
     let pinned_access = pinned.access().unwrap();
-    assert!(eq(pinned_access.read, &raw const case.writer));
-    assert!(eq(pinned_access.write, &raw const case.writer));
+    assert!(addr_eq(pinned_access.read, &raw const case.writer));
+    assert!(addr_eq(pinned_access.write, &raw const case.writer));
 
     case.availability
         .reader_unavailable
         .store(true, Ordering::SeqCst);
     let fallback_access = routed.access().unwrap();
-    assert!(eq(fallback_access.read, &raw const case.writer));
-    assert!(eq(fallback_access.write, &raw const case.writer));
+    assert!(addr_eq(fallback_access.read, &raw const case.writer));
+    assert!(addr_eq(fallback_access.write, &raw const case.writer));
     case.close().await;
 }
 
