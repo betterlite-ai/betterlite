@@ -1,0 +1,39 @@
+kind: helper
+name: postwrite-failure-keeps-metadata
+call:
+  b057:
+    calls:
+      # the row update stands even though the cache refresh after it fails
+      - operation: add
+        database: true
+        team_id: team-1
+        team: &team
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+          metadata: {owner: ops}
+        caller: &team_admin {user_id: team-admin, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+        refresh_fails: true
+      # a failed delete refresh leaves the callback already removed from the stored metadata
+      - operation: delete
+        database: true
+        team_id: team-1
+        team:
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+          metadata:
+            owner: ops
+            logging:
+              - {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+              - {callback_name: langsmith, callback_type: success, callback_vars: {langsmith_project: proj, langsmith_api_key: sk-ls}}
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: {callback_name: langfuse, callback_type: success, callback_vars: {}}
+        refresh_fails: true
+env: {}
+compare: {ignore: []}

@@ -14,7 +14,7 @@ async fn billed_typed_response_with_usage_is_returned_by_identity() {
     );
     let estimate = FixedEstimate::returning(9, 9);
     match billed_terminal_response(&transformed, Some(&estimate)).await {
-        BilledTerminal::Same(response) => assert!(ptr::eq(response, &raw const transformed)),
+        BilledTerminal::Same(response) => assert!(ptr::addr_eq(response, &raw const transformed)),
         BilledTerminal::Estimated(_) => panic!("usage present, so the response is returned as is"),
     }
     assert_eq!(estimate.calls(), 0);
@@ -54,7 +54,7 @@ async fn billed_typed_response_without_usage_copies_and_estimates() {
 async fn billed_typed_response_without_estimator_is_unchanged() {
     let transformed = response("[]");
     match billed_terminal_response(&transformed, None::<&FixedEstimate>).await {
-        BilledTerminal::Same(response) => assert!(ptr::eq(response, &raw const transformed)),
+        BilledTerminal::Same(response) => assert!(ptr::addr_eq(response, &raw const transformed)),
         BilledTerminal::Estimated(_) => panic!("no estimator means no copy"),
     }
 }
