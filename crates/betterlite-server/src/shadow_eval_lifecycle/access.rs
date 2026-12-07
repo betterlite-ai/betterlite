@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 
-use crate::plugin_routes::routes::Identity;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
 use crate::shadow_eval_lifecycle::store::ShadowLifecycleStore;
 use crate::shadow_eval_validation::access::{AdminRole, require_admin as require_admin_key};
 use crate::shadow_eval_validation::error::AccessError;
+use betterlite_server_base::caller_identity::Identity;
 
 // _require_admin_viewer and _require_admin_writer over the UserAPIKeyAuth B345 reads, built from the identity the auth layer published
 pub fn require_admin(

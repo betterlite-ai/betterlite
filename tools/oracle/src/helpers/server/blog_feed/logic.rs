@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::public_discovery::Settings;
-use betterlite_server::public_endpoints::blog_feed::BlogFeed;
-use betterlite_server::public_endpoints::blog_feed::cache::CacheSnapshot;
-use betterlite_server::public_endpoints::blog_feed::local::BundledBlogPosts;
-use betterlite_server::public_endpoints::blog_feed::testing::{
+use betterlite_server_ops::public_endpoints::blog_feed::BlogFeed;
+use betterlite_server_ops::public_endpoints::blog_feed::cache::CacheSnapshot;
+use betterlite_server_ops::public_endpoints::blog_feed::local::BundledBlogPosts;
+use betterlite_server_ops::public_endpoints::blog_feed::testing::{
     Answer, FixedClock, RecordingWarnings, Script, reply,
 };
-use betterlite_server::public_endpoints::blog_feed::warnings::FeedWarning;
-use betterlite_server::public_endpoints::blog_feed_parser::BlogPost;
+use betterlite_server_ops::public_endpoints::blog_feed::warnings::FeedWarning;
+use betterlite_server_ops::public_endpoints::blog_feed_parser::BlogPost;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 

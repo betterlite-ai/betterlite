@@ -6,7 +6,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 
 use super::error::ManagementReadError;
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 
 // the authenticated caller as LiteLLM's user_api_key_auth dependency hands it to the handler
 #[derive(Debug, Clone)]

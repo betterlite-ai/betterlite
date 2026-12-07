@@ -9,7 +9,7 @@ use betterlite_mcp::server_payload::request::MCPApprovalStatus;
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_visibility::user_is_full_admin;
 use crate::mcp::server_admin::shared::touched_by;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::super::shared::{manage, redacted_row, require_database};
 use super::super::{DATABASE_MESSAGE, RejectMcpServerRequest, ReviewError, SubmissionReview};

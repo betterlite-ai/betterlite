@@ -18,7 +18,7 @@ use betterlite_prompts::arguments::json::Json as RequestJson;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::server_writes::UpdatedServer;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::shared::{
     auth_repr, is_admin, redacted_row, registry_flow, require_database, touched_by,

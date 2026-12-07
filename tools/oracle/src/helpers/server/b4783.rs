@@ -7,12 +7,14 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
-use betterlite_server::agent_endpoints::search::index::{AgentSearchEmbedding, AgentSearchIndex};
-use betterlite_server::agent_endpoints::search::{
+use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_mcp::agent_endpoints::search::index::{
+    AgentSearchEmbedding, AgentSearchIndex,
+};
+use betterlite_server_mcp::agent_endpoints::search::{
     AgentSearchError, AgentSearchHit, AgentSearchOutcome, AgentSearchRuntime, agent_search_result,
     agent_search_text, search_agents,
 };
-use betterlite_server_base::auth_context::AuthContext;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 
