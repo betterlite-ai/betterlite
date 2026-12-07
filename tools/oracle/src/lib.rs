@@ -15,6 +15,9 @@ pub mod dashboard_fixture;
 pub mod dashboard_governance_fixture;
 pub mod discovery_http;
 pub mod finops_fixture;
+// Scoped to fixtures/redis.rs; mod.rs and inline modules are denied by the lint table.
+#[path = "fixtures/redis.rs"]
+pub mod fixtures;
 mod gateway;
 #[expect(
     clippy::disallowed_methods,

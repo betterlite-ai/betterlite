@@ -1,0 +1,24 @@
+# The first page of /key/list under an explicit column sort, so the selected rows are stable
+# on both peers.
+name: key-list-first-page
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-first-page
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys:
+      - {token: sk-one, user_id: alice}
+      - {token: sk-two, user_id: alice}
+      - {token: sk-three, user_id: alice}
+      - {token: sk-four, user_id: alice}
+request:
+  method: GET
+  path: /key/list?page=1&size=2&sort_by=token&sort_order=asc
+  headers:
+    authorization: Bearer oracle-master-key-list-first-page
+  body: null
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

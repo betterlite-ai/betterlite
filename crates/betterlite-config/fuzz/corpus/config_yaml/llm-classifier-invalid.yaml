@@ -1,0 +1,16 @@
+model_list:
+  - model_name: auto-router
+    litellm_params:
+      model: openai/gpt-4o-mini
+      complexity_router_config:
+        classifier_type: heuristic_first
+        classifier_fallback: cheapest
+        classifier_llm_config:
+          vision:
+            max_images: 0
+          reasoning_effort: extreme
+          timeout_ms: 1.5
+          circuit_breaker_enabled: "true"
+          circuit_breaker_cooldown_seconds: 0
+          classification_rubric: fancy
+          system_prompt: "   "

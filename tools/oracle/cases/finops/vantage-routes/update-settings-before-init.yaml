@@ -1,0 +1,14 @@
+kind: helper
+name: vantage-routes-update-settings-before-init
+call:
+  b3077:
+    calls:
+      - route: update
+        caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+        database: true
+        settings: null
+        body: '{"base_url":"https://eu.vantage.sh"}'
+        registered: false
+env:
+  LITELLM_SALT_KEY: b3077-oracle-salt-key
+compare: {ignore: []}
