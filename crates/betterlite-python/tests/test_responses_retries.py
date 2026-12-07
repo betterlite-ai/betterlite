@@ -5,11 +5,13 @@ from typing import Final, Protocol, TypeAlias, runtime_checkable
 
 import pytest
 from pydantic import JsonValue
+from responses_server import BAD_KEY, ResponsesServer
 
 from betterlite._completion.arguments import SessionLike
 from betterlite._endpoints.payload import CallValue
 from betterlite._responses.results import ResponsesAnswer
 from betterlite._responses.retries import backoff_seconds
+from betterlite.exceptions import AuthenticationError
 from betterlite.responses.main import (
     aresponses_with_retries,
     mock_responses_api_response,
@@ -53,8 +55,13 @@ class LiteLLMAsync(Protocol):
     def __getattr__(self, name: str) -> AsyncCall: ...
 
 
+class ErrorClasses(Protocol):
+    def __getattr__(self, name: str) -> type[Exception]: ...
+
+
 LITELLM: LiteLLM = importlib.import_module("litellm")
 LITELLM_ASYNC: LiteLLMAsync = importlib.import_module("litellm")
+LITELLM_ERRORS: ErrorClasses = importlib.import_module("litellm")
 
 
 class FailingCall:
@@ -62,9 +69,11 @@ class FailingCall:
         self.failures = failures
         self.error = error
         self.calls = 0
+        self.kwargs: list[dict[str, CallValue]] = []
 
-    def __call__(self, *_args: CallValue, **_kwargs: CallValue) -> ResponsesAnswer:
+    def __call__(self, *_args: CallValue, **kwargs: CallValue) -> ResponsesAnswer:
         self.calls += 1
+        self.kwargs.append(dict(kwargs))
         if self.calls <= self.failures:
             raise self.error
         return mock_responses_api_response()
@@ -75,13 +84,32 @@ class AsyncFailingCall:
         self.failures = failures
         self.error = error
         self.calls = 0
+        self.kwargs: list[dict[str, CallValue]] = []
 
-    async def __call__(self, *_args: CallValue, **_kwargs: CallValue) -> ResponsesAnswer:
+    async def __call__(self, *_args: CallValue, **kwargs: CallValue) -> ResponsesAnswer:
         await asyncio.sleep(0)
         self.calls += 1
+        self.kwargs.append(dict(kwargs))
         if self.calls <= self.failures:
             raise self.error
         return mock_responses_api_response()
+
+
+class RecordingSleep:
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+class AsyncRecordingSleep:
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(0)
+        self.waits.append(seconds)
 
 
 def dump_of(
@@ -106,6 +134,9 @@ def test_retries_match_litellm() -> None:
     )
     assert ours_fake.calls == reference_fake.calls
     assert dump_of(ours) == dump_of(reference)
+    assert ours_fake.kwargs == reference_fake.kwargs
+    assert ours_fake.kwargs[0]["num_retries"] == NO_RETRIES
+    assert ours_fake.kwargs[0]["max_retries"] == NO_RETRIES
 
 
 def test_zero_retries_calls_once() -> None:
@@ -122,6 +153,23 @@ def test_zero_retries_calls_once() -> None:
         )
     assert ours_fake.calls == reference_fake.calls
     assert ours_fake.calls == ONE_CALL
+
+
+def test_default_retries_reach_the_server() -> None:
+    with ResponsesServer() as server:
+        with pytest.raises(AuthenticationError) as ours_caught:
+            responses_with_retries(
+                input=INPUT, model=MODEL, api_base=server.url, api_key=BAD_KEY,
+            )
+        ours_calls = len(server.calls)
+        del server.calls[:]
+        with pytest.raises(LITELLM_ERRORS.AuthenticationError) as reference_caught:
+            LITELLM.responses_with_retries(
+                input=INPUT, model=MODEL, api_base=server.url, api_key=BAD_KEY,
+            )
+        reference_calls = len(server.calls)
+    assert ours_calls == reference_calls == ATTEMPTS
+    assert type(ours_caught.value).__name__ == type(reference_caught.value).__name__
 
 
 def test_retries_raise_last_error() -> None:
@@ -162,8 +210,69 @@ def test_async_retry_matches_ref() -> None:
     assert ours_calls == FAILURES + 1
 
 
+async def async_last_errors(
+    ours_fake: AsyncFailingCall, reference_fake: AsyncFailingCall
+) -> tuple[BaseException, BaseException]:
+    with pytest.raises(RuntimeError) as ours_caught:
+        await aresponses_with_retries(
+            original_function=ours_fake, num_retries=ATTEMPTS, model=MODEL, input=INPUT,
+        )
+    with pytest.raises(RuntimeError) as reference_caught:
+        await LITELLM_ASYNC.aresponses_with_retries(
+            original_function=reference_fake, num_retries=ATTEMPTS, model=MODEL, input=INPUT,
+        )
+    return ours_caught.value, reference_caught.value
+
+
+def test_async_retries_raise_last_error() -> None:
+    ours_error = RuntimeError(ERROR_TEXT)
+    reference_error = RuntimeError(ERROR_TEXT)
+    ours_fake = AsyncFailingCall(ATTEMPTS * FAILURES, ours_error)
+    reference_fake = AsyncFailingCall(ATTEMPTS * FAILURES, reference_error)
+    ours, reference = asyncio.run(async_last_errors(ours_fake, reference_fake))
+    assert ours is ours_error
+    assert reference is reference_error
+    assert ours_fake.calls == reference_fake.calls == ATTEMPTS
+
+
 def test_backoff_schedule() -> None:
     assert backoff_seconds(1) == WAIT_FIRST
     assert backoff_seconds(2) == WAIT_SECOND
     assert backoff_seconds(4) == WAIT_FOURTH
     assert backoff_seconds(5) == WAIT_LIMIT
+
+
+def test_exponential_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = RuntimeError(ERROR_TEXT)
+    fake = FailingCall(ATTEMPTS * FAILURES, error)
+    clock = RecordingSleep()
+    monkeypatch.setattr("betterlite._responses.retries.time", clock)
+    with pytest.raises(RuntimeError):
+        responses_with_retries(
+            original_function=fake,
+            num_retries=ATTEMPTS,
+            retry_strategy="exponential_backoff_retry",
+            model=MODEL,
+            input=INPUT,
+        )
+    assert clock.waits == [WAIT_FIRST, WAIT_SECOND]
+
+
+async def async_failing_retry(fake: AsyncFailingCall) -> None:
+    with pytest.raises(RuntimeError):
+        await aresponses_with_retries(
+            original_function=fake,
+            num_retries=ATTEMPTS,
+            retry_strategy="exponential_backoff_retry",
+            model=MODEL,
+            input=INPUT,
+        )
+
+
+def test_async_exponential_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = RuntimeError(ERROR_TEXT)
+    fake = AsyncFailingCall(ATTEMPTS * FAILURES, error)
+    clock = AsyncRecordingSleep()
+    monkeypatch.setattr("betterlite._responses.retries.asyncio", clock)
+    asyncio.run(async_failing_retry(fake))
+    assert clock.waits == [WAIT_FIRST, WAIT_SECOND]

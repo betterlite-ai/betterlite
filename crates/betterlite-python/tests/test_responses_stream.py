@@ -97,8 +97,12 @@ def closing_of(stream: StreamOf) -> Closing:
             raise AssertionError("the stream has no close methods")
 
 
+def event_dump(event: Dumpable) -> dict[str, JsonValue]:
+    return event.model_dump(exclude_none=True)
+
+
 def event_row(event: Dumpable) -> EventRow:
-    view = EVENT_VIEW.validate_python(event.model_dump(exclude_none=True))
+    view = EVENT_VIEW.validate_python(event_dump(event))
     event_type = view["type"]
     if event_type == TEXT_DELTA:
         return (event_type, view.get("delta"), None)
@@ -107,6 +111,10 @@ def event_row(event: Dumpable) -> EventRow:
     if response is not None:
         output = response.get("output")
     return (event_type, None, output)
+
+
+def event_dumps(events: list[Dumpable]) -> list[dict[str, JsonValue]]:
+    return [event_dump(event) for event in events]
 
 
 def our_stream(server_url: str) -> StreamOf:
@@ -123,9 +131,12 @@ def reference_stream_of(server_url: str) -> StreamOf:
 
 def test_stream_matches_litellm() -> None:
     with ResponsesServer() as server:
-        ours = [event_row(event) for event in our_stream(server.url)]
-        reference = [event_row(event) for event in reference_stream_of(server.url)]
+        ours_events = list(our_stream(server.url))
+        reference_events = list(reference_stream_of(server.url))
+    ours = [event_row(event) for event in ours_events]
+    reference = [event_row(event) for event in reference_events]
     assert len(ours) == EVENT_COUNT
+    assert event_dumps(ours_events) == event_dumps(reference_events)
     assert ours == reference
     assert ours[0][0] == "response.created"
     assert ours[0][2] == []
@@ -156,14 +167,17 @@ async def async_answers(server_url: str) -> list[EventRow]:
     answered = await LITELLM_ASYNC.aresponses(
         input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True
     )
-    reference = [event_row(event) async for event in answered]
+    reference_events = [event async for event in answered]
     stream = async_stream_of(
         await aresponses(
             input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True
         )
     )
-    ours = [event_row(event) async for event in stream]
+    ours_events = [event async for event in stream]
     with pytest.raises(StopAsyncIteration):
         await stream.__anext__()
+    assert event_dumps(ours_events) == event_dumps(reference_events)
+    reference = [event_row(event) for event in reference_events]
+    ours = [event_row(event) for event in ours_events]
     assert reference == ours
     return ours

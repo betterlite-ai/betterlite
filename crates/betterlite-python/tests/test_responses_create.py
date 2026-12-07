@@ -1,6 +1,8 @@
 import asyncio
 import importlib
 import inspect
+import json
+import time
 from collections.abc import Coroutine
 from typing import Final, Protocol, TypeAlias, runtime_checkable
 
@@ -15,14 +17,17 @@ from responses_server import (
     RESPONSES_PATH,
     ResponsesServer,
     header_of,
+    message_item,
+    response_body,
 )
 from typing_extensions import TypedDict
 
+import betterlite
 from betterlite._completion.arguments import SessionLike
 from betterlite._endpoints import CallValue
 from betterlite._native import NativeResponsesError
 from betterlite._responses.results import ResponsesAnswer
-from betterlite.exceptions import AuthenticationError
+from betterlite.exceptions import APIConnectionError, AuthenticationError
 from betterlite.main import UnsupportedCallArgument
 from betterlite.responses.main import aresponses, aresponses_api_with_mcp, responses
 from betterlite.types.responses.api_response import ResponsesAPIResponse
@@ -51,6 +56,21 @@ TRUSTED_NAMES: Final[tuple[str, ...]] = (
     "_require_encrypted_task_support",
     "use_chat_completions_api",
 )
+CONCURRENT_CALLS: Final = 2
+ASYNC_DELAY: Final = 0.5
+FREQUENCY_PENALTY: Final = 0.5
+INTERNAL_ERROR: Final = 500
+
+
+class CallRequest(TypedDict, total=False):
+    timeout: float
+
+
+class CallEnvelope(TypedDict):
+    request: CallRequest
+
+
+PAYLOAD: Final[TypeAdapter[CallEnvelope]] = TypeAdapter(CallEnvelope)
 
 
 class Answer(BaseModel):
@@ -92,6 +112,11 @@ class DefaultView(Protocol):
     def default(self) -> JsonValue: ...
 
 
+@runtime_checkable
+class StatusError(Protocol):
+    status_code: int
+
+
 LITELLM: LiteLLM = importlib.import_module("litellm")
 LITELLM_ASYNC: LiteLLMAsync = importlib.import_module("litellm")
 LITELLM_ERRORS: ErrorClasses = importlib.import_module("litellm")
@@ -128,6 +153,37 @@ async def litellm_async_dump(server_url: str) -> dict[str, JsonValue]:
     return answered.model_dump(exclude_none=True)
 
 
+RECORDED_PAYLOADS: Final[list[str]] = []
+
+
+class RecordingSession:
+    def __init__(self, _settings: str) -> None:
+        pass
+
+    def responses(self, payload: str, _blobs: list[bytes]) -> tuple[str, str]:
+        RECORDED_PAYLOADS.append(payload)
+        envelope: dict[str, JsonValue] = {
+            "response": response_body(GOOD_MODEL, [message_item()]),
+        }
+        return ("response", json.dumps(envelope))
+
+
+# the module globals both packages read at call time, with the environment's copies unset
+def pin_module_globals(
+    monkeypatch: pytest.MonkeyPatch,
+    server_url: str,
+    api_key: str | None,
+    openai_key: str | None,
+) -> None:
+    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    for module in (betterlite, LITELLM):
+        monkeypatch.setattr(module, "api_key", api_key)
+        monkeypatch.setattr(module, "api_base", server_url)
+        monkeypatch.setattr(module, "openai_key", openai_key)
+        monkeypatch.setattr(module, "drop_params", True)
+
+
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
     for parameter in signature.parameters.values():
@@ -162,6 +218,43 @@ def test_plain_matches_litellm() -> None:
     assert ours_call["path"] == RESPONSES_PATH
     assert ours_call["body"].get("model") == GOOD_MODEL
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+
+
+def test_module_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    with ResponsesServer() as server:
+        pin_module_globals(monkeypatch, server.url, GOOD_KEY, None)
+        ours = plain_dump(
+            responses(input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY)
+        )
+        ours_call = server.calls[-1]
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY
+        ).model_dump(exclude_none=True)
+        reference_call = server.calls[-1]
+    assert ours == reference
+    assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
+    assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+    assert header_of(reference_call, "Authorization") == f"Bearer {GOOD_KEY}"
+    assert "frequency_penalty" not in ours_call["body"]
+    assert "frequency_penalty" not in reference_call["body"]
+    assert "drop_params" not in ours_call["body"]
+
+
+async def globals_answers() -> list[dict[str, JsonValue]]:
+    ours = await aresponses(input=INPUT, model=GOOD_MODEL)
+    reference = await LITELLM_ASYNC.aresponses(input=INPUT, model=GOOD_MODEL)
+    return [plain_dump(ours), reference.model_dump(exclude_none=True)]
+
+
+def test_async_module_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    with ResponsesServer() as server:
+        pin_module_globals(monkeypatch, server.url, None, GOOD_KEY)
+        answers = asyncio.run(globals_answers())
+        ours_call, reference_call = server.calls[-2], server.calls[-1]
+    assert answers[0] == answers[1]
+    assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
+    assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+    assert header_of(reference_call, "Authorization") == f"Bearer {GOOD_KEY}"
 
 
 def test_plain_stamps_the_provider() -> None:
@@ -225,6 +318,30 @@ def test_async_matches_litellm() -> None:
         assert answer == reference
 
 
+async def concurrent_answers(server_url: str) -> list[dict[str, JsonValue]]:
+    answers = await asyncio.gather(
+        *[
+            aresponses(
+                input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY
+            )
+            for _ in range(CONCURRENT_CALLS)
+        ]
+    )
+    return [plain_dump(answer) for answer in answers]
+
+
+def test_async_calls_overlap() -> None:
+    with ResponsesServer() as server:
+        server.delay = ASYNC_DELAY
+        started = time.monotonic()
+        answers = asyncio.run(concurrent_answers(server.url))
+        elapsed = time.monotonic() - started
+    assert server.max_active == CONCURRENT_CALLS
+    assert elapsed < ASYNC_DELAY * CONCURRENT_CALLS
+    assert len(answers) == CONCURRENT_CALLS
+    assert answers[0] == answers[1]
+
+
 def test_text_format_matches_ref() -> None:
     with ResponsesServer() as server:
         ours = plain_dump(
@@ -254,6 +371,18 @@ def test_timeout_is_accepted() -> None:
     assert ours == reference
 
 
+def test_timeout_crosses_the_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    RECORDED_PAYLOADS.clear()
+    monkeypatch.setattr("betterlite._responses.calls.NativeResponsesSession", RecordingSession)
+    timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
+    answered = plain_dump(
+        responses(input=INPUT, model=GOOD_MODEL, api_key=GOOD_KEY, timeout=timeout)
+    )
+    payload = PAYLOAD.validate_json(RECORDED_PAYLOADS[0])
+    assert answered["model"] == GOOD_MODEL
+    assert payload["request"]["timeout"] == READ_SECONDS
+
+
 def test_trusted_flags_match_ref() -> None:
     with ResponsesServer() as server:
         ours = plain_dump(
@@ -273,6 +402,34 @@ def test_trusted_flags_match_ref() -> None:
     assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
     for name in TRUSTED_NAMES:
         assert name not in ours_call["body"]
+
+
+def test_trusted_encrypted_chat_is_refused() -> None:
+    with ResponsesServer() as server:
+        with pytest.raises(APIConnectionError) as ours_caught:
+            responses(
+                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+                _require_encrypted_task_support=True, use_chat_completions_api=True,
+            )
+        ours_calls = list(server.calls)
+        del server.calls[:]
+        with pytest.raises(LITELLM_ERRORS.APIConnectionError) as reference_caught:
+            LITELLM.responses(
+                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+                _require_encrypted_task_support=True, use_chat_completions_api=True,
+            )
+        reference_calls = list(server.calls)
+    ours_error = ours_caught.value
+    reference_error = reference_caught.value
+    assert type(ours_error).__name__ == type(reference_error).__name__
+    match ours_error, reference_error:
+        case StatusError(), StatusError():
+            assert ours_error.status_code == INTERNAL_ERROR
+            assert reference_error.status_code == INTERNAL_ERROR
+        case object():
+            raise AssertionError("the refusal did not carry an HTTP status")
+    assert ours_calls == []
+    assert reference_calls == []
 
 
 def test_trusted_chat_route() -> None:

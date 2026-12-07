@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import ClassVar, Final, Self
@@ -154,9 +155,25 @@ class ResponsesServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__((HOST, 0), _Handler)
         self.calls = []
+        self.delay = 0.0
+        self.active = 0
+        self.max_active = 0
+        self.lock = threading.Lock()
         _Handler.owner = self
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
+
+    # one in-flight POST per handler thread, counted so a test can see two calls overlap
+    def begin(self) -> None:
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        if self.delay:
+            time.sleep(self.delay)
+
+    def end(self) -> None:
+        with self.lock:
+            self.active -= 1
 
     @property
     def url(self) -> str:
@@ -209,6 +226,13 @@ class _Handler(BaseHTTPRequestHandler):
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
         body = BODY.validate_json(raw)
         self.owner.record(self.path, dict(self.headers.items()), body)
+        self.owner.begin()
+        try:
+            self.answer_post(body)
+        finally:
+            self.owner.end()
+
+    def answer_post(self, body: dict[str, JsonValue]) -> None:
         if not self.authorized():
             return
         if self.path == RESPONSES_PATH:
