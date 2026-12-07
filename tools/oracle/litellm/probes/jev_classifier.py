@@ -282,7 +282,7 @@ class LoggingRecorder:
     def handle(self, **kwargs: object) -> dict[str, object]:
         response: Final = kwargs.get("httpx_response")
         if not isinstance(response, httpx.Response):
-            raise ValueError("the passthrough handler needs an httpx response")
+            raise TypeError("the passthrough handler needs an httpx response")
         attrs: Final = _LOGGING_ATTRS.validate_python(kwargs.get("logging_obj"))
         params: Final = _PARAMS.validate_python(kwargs.get("litellm_params"))
         request_body: Final = _PARAMS.validate_python(kwargs.get("request_body"))
