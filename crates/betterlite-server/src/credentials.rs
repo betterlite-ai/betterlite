@@ -6,7 +6,7 @@ pub mod merge;
 pub mod registry;
 pub mod request;
 pub mod state;
-pub use betterlite_server_management::credential_store as store;
+pub mod store;
 
 mod context;
 mod create;
