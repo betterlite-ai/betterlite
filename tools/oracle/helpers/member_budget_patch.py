@@ -60,8 +60,9 @@ def actual_value(value: PrismaValue) -> ActualValue:
         case "scalar":
             return value["value"]
         case "list":
-            converted: list[ActualValue] = []
-            converted.extend(actual_value(item) for item in value["items"])
+            converted = list[ActualValue]()
+            for item in value["items"]:
+                converted.append(actual_value(item))
             return converted
         case "tuple":
             return tuple(actual_value(item) for item in value["items"])
