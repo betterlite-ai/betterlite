@@ -10,6 +10,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
+use betterlite_auth::auth_admission::input::{CentralChecksGate as _, CommonChecksRun};
 use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
@@ -25,6 +26,7 @@ use betterlite_auth::central_auth_checks::input::{
 };
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
@@ -38,6 +40,7 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
+use super::gate::ProductionGate;
 use super::rule::CentralAuthChecksRule;
 use super::stage_input;
 use crate::auth::auth_identity::{
@@ -380,6 +383,44 @@ async fn failure_stops_downstream() {
     assert!(text.contains("\"type\":\"auth_error\""), "{text}");
     assert!(text.contains("\"code\":\"401\""), "{text}");
     assert!(!reached.load(Ordering::Acquire));
+}
+
+// the production gate forwards the policy's answer over the facts it builds, never a placeholder success
+#[tokio::test]
+async fn production_gate_runs_the_checks() {
+    let policy = Arc::new(Policy::failing(proxy_exception(
+        "the centralized checks rejected this key",
+    )));
+    let gate = ProductionGate {
+        rule: rule(Arc::clone(&policy)),
+        settings: Arc::new(Settings::default()),
+        database: false,
+    };
+    let mut auth = key();
+    let mut body: JsonObject =
+        serde_json::from_str(r#"{"model":"gpt-4"}"#).expect("a request body");
+    let headers = HeaderMap::new();
+    let query = JsonObject::new();
+    let checks_run = CommonChecksRun {
+        token: &mut auth,
+        route: MODEL_ROUTE,
+        method: Some("POST"),
+        headers: &headers,
+        query: &query,
+        body: &mut body,
+        force_virtual_key_checks: false,
+    };
+    let Err(error) = gate.run(checks_run).await else {
+        panic!("the gate forwards the policy failure");
+    };
+    assert_eq!(policy.runs.load(Ordering::Acquire), 1_usize);
+    let CentralChecksError::Proxy(exception) = error else {
+        panic!("the failing policy keeps its exception");
+    };
+    assert_eq!(
+        exception.message,
+        "the centralized checks rejected this key"
+    );
 }
 
 #[test]

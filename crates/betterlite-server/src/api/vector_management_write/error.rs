@@ -10,7 +10,7 @@ use super::cache::CacheError;
 use super::params::ParamsError;
 use crate::api::vector_management_boundaries::error::VectorManagementError;
 use crate::api::vector_management_read::error::ManagementReadError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 #[derive(Debug, Error)]
 pub enum ManagementWriteError {

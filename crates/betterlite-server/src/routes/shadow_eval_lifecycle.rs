@@ -26,11 +26,11 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::caller_identity::caller_identity;
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::judge_targets::call::JudgeCall;
 use crate::judge_targets::error::JudgeDispatchError;
 use crate::judge_targets::sdk::JudgeSdk;
-use crate::plugin_routes::routes::{Identity, caller_identity};
 use crate::shadow_eval_lifecycle::access::require_writer;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -43,6 +43,7 @@ use crate::shadow_eval_validation::request::StartShadowEvalRequest;
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
+use betterlite_server_base::caller_identity::Identity;
 
 // the database and the configured-deployment view start-time validation reads, resolved once when the router is built
 struct LifecycleDeps {

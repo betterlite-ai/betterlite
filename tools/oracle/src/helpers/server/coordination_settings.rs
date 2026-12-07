@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::coordination_redis_settings::projection::{
+use betterlite_server_ops::coordination_redis_settings::projection::{
     Redaction, merge_over_saved, redact, scrub_credentials,
 };
 use serde::Deserialize;

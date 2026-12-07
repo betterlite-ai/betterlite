@@ -7,7 +7,7 @@ use betterlite_config::sections::mcp_toolset_storage::{MCPToolset, UpdateMCPTool
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp_toolsets_and_sessions::error::RouteError;
 use crate::mcp_toolsets_and_sessions::{RequestParentSpan, ToolsetState, manage};
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::changed_by_header;
 use super::operations::update_toolset;

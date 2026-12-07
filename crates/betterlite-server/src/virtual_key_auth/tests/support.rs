@@ -326,7 +326,8 @@ impl RecoveringAdmission {
 impl ports::InternalAdmission for RecoveringAdmission {
     async fn admit(
         &self,
-        _auth: &UserAPIKeyAuth,
+        _auth: &mut UserAPIKeyAuth,
+        _state: &Arc<ServerState>,
         _route: &str,
         _request_data: &JsonObject,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
@@ -460,7 +461,7 @@ pub(super) fn admission_rule(state: Arc<ServerState>, gate: Arc<Gate>) -> Arc<Au
         }),
         names,
         resolve_model: Arc::new(resolve_model),
-        managed: Arc::new(Managed),
+        managed: Some(Arc::new(Managed)),
         checks: gate,
         end_users,
         state,

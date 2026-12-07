@@ -1,17 +1,10 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::non_default_params::Params;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::hosted_vllm_media::responses::{
-    get_complete_url as hosted_vllm_complete_url, validate_environment as hosted_vllm_environment,
-};
 use betterlite_openai::response_events::{
-    ApiKeySources, RawResponse, ResponsesProvider, ResponsesReply, WorkloadIdentity,
-    get_complete_url, transform_response, validate_environment,
+    ApiKeySources, ResponsesProvider, get_complete_url, validate_environment,
 };
-use betterlite_openai::response_input::transform_responses_request;
 use betterlite_openai::response_params::{
     // ast-grep-ignore: no-long-names - alias the shared OpenAI token minimum
     OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS as MIN_OUTPUT_TOKENS,
@@ -22,23 +15,27 @@ use secrecy::SecretString;
 
 use crate::api::responses_compact_http::error::ConfigFailure;
 use crate::api::responses_create::deps::{ConfigRequest, CreateCapabilities, CreateConfigFactory};
-use crate::api::responses_create_http::config::{
-    CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, Headers, Signed,
-};
+use crate::api::responses_create_http::config::{CreateParams, Headers};
 use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::responses_provider_selection::provider_config::{ConfigLookup, NativeConfig};
-use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
+use crate::api::responses_read_http::config::NoWorkloadIdentity;
+use crate::api::subscription_dispatch::SubscriptionRuntime;
+
+mod subscription;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     OpenAi,
     HostedVllm,
+    Chatgpt,
+    GithubCopilot,
 }
 
-// OpenAIResponsesAPIConfig and HostedVLLMResponsesAPIConfig over B507, B508 and B8151
+// The Responses bindings this route composes: the two OpenAI leaves, the two subscription leaves and B8151's port
 pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
+    subscription: &'env SubscriptionRuntime,
     kind: Kind,
     normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
@@ -48,6 +45,8 @@ impl ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::OpenAi => ProviderId::Openai,
             Kind::HostedVllm => ProviderId::HostedVllm,
+            Kind::Chatgpt => ProviderId::Chatgpt,
+            Kind::GithubCopilot => ProviderId::GithubCopilot,
         }
     }
 
@@ -63,114 +62,33 @@ impl ResponsesProviderConfig<'_> {
             .lookup(name)
             .filter(|base| !base.is_empty())
     }
-}
 
-struct NoWorkloadIdentity;
-
-impl WorkloadIdentity for NoWorkloadIdentity {
-    fn bearer_token(
-        &mut self,
-        _api_key: Option<&SecretString>,
-        _api_base: Option<&str>,
-    ) -> Option<SecretString> {
-        None
-    }
-}
-
-impl CreateConfig for ResponsesProviderConfig<'_> {
-    fn validate_environment(
-        &self,
-        headers: Headers,
-        _model: &str,
-        params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
-        match self.kind {
-            Kind::OpenAi => {
-                let environment = self.environment_key();
-                let sources = ApiKeySources {
-                    litellm_params: params.api_key.as_ref(),
-                    litellm: None,
-                    openai: None,
-                    environment: environment.as_ref(),
-                };
-                Ok(validate_environment(
-                    headers,
-                    sources,
-                    params.api_base.as_deref(),
-                    ResponsesProvider::OpenAi,
-                    &mut NoWorkloadIdentity,
-                ))
-            }
-            Kind::HostedVllm => Ok(hosted_vllm_environment(
-                headers,
-                params.api_key.as_ref(),
-                self.environment,
-            )),
-        }
-    }
-
-    fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
-        match self.kind {
-            Kind::OpenAi => {
-                let base_url = self.environment_base("OPENAI_BASE_URL");
-                let api_base = self.environment_base("OPENAI_API_BASE");
-                Ok(get_complete_url(
-                    params.api_base.as_deref(),
-                    None,
-                    base_url.as_deref(),
-                    api_base.as_deref(),
-                ))
-            }
-            Kind::HostedVllm => {
-                hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)
-                    .map_err(ConfigFailure::new)
-            }
-        }
-    }
-
-    fn transform_request(
-        &self,
-        request: &CreateTransformRequest<'_>,
-    ) -> Result<Object, ConfigFailure> {
-        transform_responses_request(
-            request.model,
-            request.input,
-            request.optional_params,
-            self.provider(),
+    fn openai_base(&self, params: &CreateParams) -> String {
+        let base_url = self.environment_base("OPENAI_BASE_URL");
+        let api_base = self.environment_base("OPENAI_API_BASE");
+        get_complete_url(
+            params.api_base.as_deref(),
             None,
+            base_url.as_deref(),
+            api_base.as_deref(),
         )
-        .map_err(ConfigFailure::new)
     }
 
-    // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
-    fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
-        (self.normalize)(data)
-    }
-
-    // BaseResponsesAPIConfig.sign_request is a no-op that returns the headers and no signed body
-    fn sign_request(&self, request: &CreateSignRequest<'_>) -> Result<Signed, ConfigFailure> {
-        Ok(Signed {
-            headers: request.headers.clone(),
-            body: None,
-        })
-    }
-
-    fn transform_response(
-        &self,
-        reply: &RawResponse<'_>,
-        state: &mut LoggingState,
-        env: &PrePostEnv<'_>,
-    ) -> Result<ResponsesReply, ConfigFailure> {
-        transform_response(reply, env.now.timestamp(), state, env).map_err(ConfigFailure::new)
-    }
-
-    fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
-        BaseLlmException {
-            status_code,
-            message: message.to_owned(),
+    fn openai_environment(&self, headers: Headers, params: &CreateParams) -> Headers {
+        let environment = self.environment_key();
+        let sources = ApiKeySources {
+            litellm_params: params.api_key.as_ref(),
+            litellm: None,
+            openai: None,
+            environment: environment.as_ref(),
+        };
+        validate_environment(
             headers,
-            status_code_is_synthesized: false,
-        }
+            sources,
+            params.api_base.as_deref(),
+            ResponsesProvider::OpenAi,
+            &mut NoWorkloadIdentity,
+        )
     }
 }
 
@@ -181,6 +99,8 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::OpenAi => "openai",
             Kind::HostedVllm => "hosted_vllm",
+            Kind::Chatgpt => "chatgpt",
+            Kind::GithubCopilot => "github_copilot",
         }
     }
 
@@ -201,7 +121,8 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         _drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
-        if let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
+        if self.kind != Kind::GithubCopilot
+            && let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
             && let Some(count) = tokens.as_i64()
         {
             *tokens = serde_json::Number::from(count.max(i64::from(MIN_OUTPUT_TOKENS)));
@@ -225,9 +146,12 @@ impl CreateCapabilities for ResponsesProviderConfig<'_> {
     }
 }
 
-// The factory the route hands B1078: OpenAI and hosted_vllm are the two bindings this task owns
+// The factory the route hands B1078: the two OpenAI bindings and the two subscription ones
 pub struct ResponsesConfigs<'env> {
     pub environment: &'env dyn EnvironmentLookup,
+    pub subscription: &'env SubscriptionRuntime,
+    // LiteLLM consults B1515's gate per request; the route computes this once before building the configs
+    pub copilot_native: bool,
     pub normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
@@ -238,10 +162,13 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
         let kind = match request.provider {
             "openai" => Kind::OpenAi,
             "hosted_vllm" => Kind::HostedVllm,
+            "chatgpt" => Kind::Chatgpt,
+            "github_copilot" => Kind::GithubCopilot,
             _ => return None,
         };
         Some(ResponsesProviderConfig {
             environment: self.environment,
+            subscription: self.subscription,
             kind,
             normalize: self.normalize,
         })
@@ -258,6 +185,12 @@ impl ConfigLookup for ResponsesConfigs<'_> {
         match provider {
             "openai" | "hosted_vllm" => Some(NativeConfig {
                 encrypted_agent_messages: provider == "openai",
+            }),
+            "chatgpt" => Some(NativeConfig {
+                encrypted_agent_messages: false,
+            }),
+            "github_copilot" => self.copilot_native.then_some(NativeConfig {
+                encrypted_agent_messages: false,
             }),
             _ => None,
         }

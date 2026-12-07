@@ -1,8 +1,7 @@
 use betterlite_config::sections::model_effective_fields::Settings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-
-use super::error::ModelFieldError;
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
 
 // a zero or negative limit would keep the deployment out of routing, so it counts as missing
 pub fn check_rate_limits(params: &JsonObject, settings: &Settings) -> Result<(), ModelFieldError> {

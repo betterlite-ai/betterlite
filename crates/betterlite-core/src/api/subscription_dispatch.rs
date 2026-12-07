@@ -26,7 +26,10 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::sleep;
 
+pub mod model_info;
 mod tests;
+
+use self::model_info::{CopilotModelInfo, CopilotModelInfoError};
 
 // LiteLLM's default HTTP client waits 600 seconds for an answer, as the ChatGPT transport does
 const TOKEN_REQUEST_DEADLINE: Duration = Duration::from_mins(10);
@@ -42,9 +45,12 @@ pub struct SubscriptionRuntime {
     pub chatgpt_headers: ChatGptHeaderSettings,
     pub copilot_device: CopilotDeviceSettings,
     pub copilot_chat: CopilotChatSettings,
+    // the Copilot Responses transforms walk nested input this deep, from LiteLLM's DEFAULT_MAX_RECURSE_DEPTH
+    pub max_recurse_depth: i64,
     // EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, read by main.py's Copilot stanza and its dispatch
     pub experimental_handler: bool,
     pub client: ProxiedClient,
+    pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -67,8 +73,10 @@ impl SubscriptionRuntime {
             chatgpt_headers: config.sections.chatgpt_headers.clone(),
             copilot_device: config.sections.copilot_device.clone(),
             copilot_chat: config.sections.copilot_chat.clone(),
+            max_recurse_depth: config.sections.vertex_schema_shaping.max_recurse_depth,
             experimental_handler: config.sections.openai_provider.experimental_handler,
             client: client.clone(),
+            copilot_model_info: CopilotModelInfo::new(config),
         }
     }
 
@@ -102,6 +110,14 @@ impl SubscriptionRuntime {
                 writer: io::stdout(),
             },
         )
+    }
+
+    // a runtime whose catalog failed to load answers false, as LiteLLM does when get_model_info raises
+    pub async fn copilot_responses_supported(&self, model: &str) -> bool {
+        let Ok(info) = &self.copilot_model_info else {
+            return false;
+        };
+        info.takes_responses(model).await
     }
 }
 

@@ -1,13 +1,13 @@
 id: B10254
 milestone: M3 providers
 title: Native Responses for ChatGPT and GitHub Copilot, with the Copilot capability gate
-status: todo
+status: done
 depends_on: [B045, B080, B1511, B1515, B10253]
 file: tasks/B10254-subscription-responses.yaml
 covers: []
 parent: B045
 split_from: B045
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3836
