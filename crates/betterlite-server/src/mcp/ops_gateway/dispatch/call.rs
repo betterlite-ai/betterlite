@@ -11,28 +11,12 @@ use crate::mcp::ops_gateway::backend::{
     EnrichCall, ExecuteCall, GatewayBackend, RequestCredentials, ScopedCall, ToolCall,
 };
 use crate::mcp::ops_gateway::context::OperationContext;
-use crate::mcp::ops_gateway::error::{GatewayError, tool_call_failure};
+use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{AuthorizedCall, CallToolParams};
-use crate::mcp::ops_gateway::results::GatewayResult;
 
 const TOOL_NOT_ALLOWED: &str = "User not allowed to call this tool.";
 
-// _execute_mcp_server_tool_call: every failure below turns into an isError result, never an error
-pub(super) async fn call_tool_operation<Backend>(
-    operations: &GatewayOperations<Backend>,
-    params: &CallToolParams,
-    context: &OperationContext,
-) -> GatewayResult
-where
-    Backend: GatewayBackend,
-{
-    match execute_call(operations, params, context).await {
-        Ok(result) => GatewayResult::ToolCall(result),
-        Err(error) => GatewayResult::ToolCall(tool_call_failure(&error)),
-    }
-}
-
-async fn execute_call<Backend>(
+pub(super) async fn execute_call<Backend>(
     operations: &GatewayOperations<Backend>,
     params: &CallToolParams,
     context: &OperationContext,

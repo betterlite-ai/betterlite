@@ -8,13 +8,13 @@ use std::sync::Arc;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 
-use self::call::{authorized_operation, call_tool_operation};
+use self::call::{authorized_operation, execute_call};
 use self::details::{ListingKind, get_prompt_operation, listing, read_resource_operation};
 use self::discover::{discovery_capabilities, discovery_result};
 use self::listings::list_tools_result;
 use crate::mcp::ops_gateway::backend::GatewayBackend;
 use crate::mcp::ops_gateway::context::OperationContext;
-use crate::mcp::ops_gateway::error::GatewayError;
+use crate::mcp::ops_gateway::error::{GatewayError, tool_call_failure};
 use crate::mcp::ops_gateway::operation::{GatewayOperation, ProgressSink};
 use crate::mcp::ops_gateway::results::GatewayResult;
 
@@ -63,8 +63,12 @@ impl<Backend> GatewayOperations<Backend> {
             GatewayOperation::ListTools => Ok(GatewayResult::ListTools(
                 list_tools_result(self, context, true).await?,
             )),
+            // _execute_mcp_server_tool_call: every failure becomes an isError result, never an error
             GatewayOperation::CallTool(params) => {
-                Ok(call_tool_operation(self, &params, context).await)
+                match execute_call(self, &params, context).await {
+                    Ok(result) => Ok(GatewayResult::ToolCall(result)),
+                    Err(error) => Ok(GatewayResult::ToolCall(tool_call_failure(&error))),
+                }
             }
             GatewayOperation::ListPrompts => listing(self, ListingKind::Prompts, context).await,
             GatewayOperation::GetPrompt(params) => {
