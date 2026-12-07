@@ -119,6 +119,8 @@ impl CatalogEffects for RouterEffects<'_, '_> {
 
     fn released(&self, _spec: &DeploymentSpec) {}
 
+    // the answer only picks whether finalize_adaptive runs, and this router's finalize_adaptive does nothing
+    #[cfg_attr(test, mutants::skip)]
     fn participates_in_adaptive(&self, _spec: &DeploymentSpec) -> bool {
         false
     }

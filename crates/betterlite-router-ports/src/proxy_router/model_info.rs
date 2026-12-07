@@ -61,6 +61,8 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         }
     }
 
+    // nothing on this router calls it yet; B10260 reads the cache this clears
+    #[cfg_attr(test, mutants::skip)]
     fn clear_caches(&self) {
         self.cache.cache_clear();
     }

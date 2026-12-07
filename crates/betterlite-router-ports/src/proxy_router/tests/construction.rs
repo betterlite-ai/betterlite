@@ -199,6 +199,44 @@ fn invalid_tag_regex_is_skipped() {
 }
 
 #[test]
+fn invalid_access_windows_are_skipped() {
+    let model_info = JsonObject::from_iter([(
+        "access_windows".to_owned(),
+        Json::Text("not-a-list".to_owned()),
+    )]);
+    let (logs, _guard) = capture_logs();
+    let router = build(vec![entry(
+        "reserved-chat",
+        params("openai/gpt-4o"),
+        model_info,
+    )]);
+    assert!(router.catalog_snapshot().models.is_empty());
+    assert!(
+        logs.contents()
+            .contains("invalid model_info.access_windows")
+    );
+}
+
+#[test]
+fn a_credential_for_another_provider_warns() {
+    let mut litellm_params = params("openai/gpt-4o");
+    litellm_params.insert(
+        "aws_region_name".to_owned(),
+        Json::Text("us-east-1".to_owned()),
+    );
+    let (logs, _guard) = capture_logs();
+    let router = build(vec![entry(
+        "mismatch-chat",
+        litellm_params,
+        JsonObject::new(),
+    )]);
+    assert_eq!(router.catalog_snapshot().models.len(), 1);
+    assert!(logs.contents().contains(
+        "Deployment 'mismatch-chat' sets [\"aws_region_name\"] but 'model=openai/gpt-4o' resolves to provider 'openai', which ignores them."
+    ));
+}
+
+#[test]
 fn the_skip_log_line() {
     let (logs, _guard) = capture_logs();
     let mut unsupported = params("mystery");
