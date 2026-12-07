@@ -248,6 +248,15 @@ async fn cleanup_hook_null_response_becomes_empty_object() {
 }
 
 #[tokio::test]
+async fn cleanup_non_object_response_reaches_hook_unchanged() {
+    let mut harness = Harness::default();
+    harness.response = data("[]");
+    assert_eq!(harness.cleanup().await.unwrap(), 0);
+    let record = guard(&harness.record);
+    assert_eq!(record.hooks[0].response, data("[]"));
+}
+
+#[tokio::test]
 async fn cleanup_hook_failure_keeps_deleted_rows() {
     let mut harness = Harness::default();
     harness.rows = vec![row(Some("session-a")), row(Some("session-b"))];
@@ -307,6 +316,7 @@ async fn cleanup_body_failure_error() {
 #[case::nested_list(r#"{"deleted_keys": {"deleted_keys": ["a"]}}"#, 1)]
 #[case::float_deleted_keys_falls_through(r#"{"deleted_keys": 2.5}"#, 3)]
 #[case::string_deleted_keys_falls_through(r#"{"deleted_keys": "2"}"#, 3)]
+#[case::huge_deleted_keys_falls_through(r#"{"deleted_keys": 10000000000000000000}"#, 3)]
 #[case::missing_deleted_keys(r#"{"failed_tokens": []}"#, 3)]
 #[case::failed_list(r#"{"failed_tokens": ["a", "b"]}"#, 1)]
 fn cleanup_count_shapes(#[case] response: &str, #[case] expected: i64) {
