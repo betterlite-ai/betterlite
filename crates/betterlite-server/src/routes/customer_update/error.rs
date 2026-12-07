@@ -101,28 +101,28 @@ pub(crate) fn failure_response(
         CustomerOperation::Update => "update_end_user",
         CustomerOperation::Delete => "delete_end_user",
     };
-    let detail = failure.message().to_owned();
+    let detail = failure.message();
     tracing::error!(
         "litellm.proxy.management_endpoints.customer_endpoints.{function}(): Exception occured - {detail}"
     );
-    let exception = match failure {
-        RouteFailure::NotFound { message, param } => handle_exception_on_proxy(
-            CaughtException::Proxy(not_found_exception(message, param)),
+    let exception = match &failure {
+        RouteFailure::NotFound { param, .. } => handle_exception_on_proxy(
+            CaughtException::Proxy(not_found_exception(detail.to_owned(), param)),
             None,
             state.diagnostics.as_ref(),
             None,
         ),
-        RouteFailure::BadRequest { message } => handle_exception_on_proxy(
+        RouteFailure::BadRequest { .. } => handle_exception_on_proxy(
             CaughtException::Http(HttpFailure {
                 status_code: BAD_REQUEST_STATUS,
-                detail: message,
+                detail: detail.to_owned(),
             }),
             None,
             state.diagnostics.as_ref(),
             None,
         ),
-        RouteFailure::Internal { message } => handle_exception_on_proxy(
-            CaughtException::Failure(internal_facts(&message)),
+        RouteFailure::Internal { .. } => handle_exception_on_proxy(
+            CaughtException::Failure(internal_facts(detail)),
             None,
             state.diagnostics.as_ref(),
             None,
