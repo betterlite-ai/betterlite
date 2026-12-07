@@ -12,6 +12,7 @@ use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEm
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_core::vertex_embedding_dispatch::{Pinned, pin};
 use betterlite_logging::logging_state::correlation::{
@@ -56,6 +57,7 @@ pub(super) struct GatewayHost {
     pub(super) vertex_pinned: BTreeMap<String, Pinned>,
     pub(super) vertex_models: BTreeMap<String, String>,
     pub(super) aws: Arc<AwsCredentialChain>,
+    pub(super) subscription: Arc<SubscriptionRuntime>,
 }
 
 pub(super) fn build(
@@ -89,6 +91,7 @@ pub(super) fn build(
         vertex_pinned: bindings.pinned,
         vertex_models: bindings.models,
         aws: Arc::new(state.shared.aws_credentials.clone()),
+        subscription: Arc::clone(&state.subscription_runtime),
     })
 }
 fn anthropic_settings(config: &Config) -> AnthropicSettings {

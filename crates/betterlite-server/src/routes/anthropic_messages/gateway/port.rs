@@ -23,6 +23,7 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
+use betterlite_provider::api::messages_native_prepare::anthropic_send::copilot::CopilotTarget;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
@@ -73,6 +74,16 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
                 host.anthropic
                     .send(call)
+                    .await
+                    .map_err(MessagesFailure::into_native)
+            }
+            GatewayMessagesConfig::GithubCopilot => {
+                let host = self
+                    .host
+                    .as_ref()
+                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                host.anthropic
+                    .send_to(call, &CopilotTarget::new(Arc::clone(&host.subscription)))
                     .await
                     .map_err(MessagesFailure::into_native)
             }
