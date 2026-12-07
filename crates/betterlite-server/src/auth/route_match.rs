@@ -26,14 +26,18 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
-// The customer writes and their hidden end_user aliases, served by routes/customer_create.
-const CUSTOMER_WRITE_ROUTES: [&str; 6] = [
+// Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
+const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
     "/customer/new",
     "/end_user/new",
     "/customer/block",
     "/end_user/block",
     "/customer/unblock",
     "/end_user/unblock",
+    "/customer/update",
+    "/end_user/update",
+    "/customer/delete",
+    "/end_user/delete",
 ];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";

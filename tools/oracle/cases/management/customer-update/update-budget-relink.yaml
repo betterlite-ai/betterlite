@@ -1,0 +1,44 @@
+name: customer-update-budget-relink
+config: |
+  general_settings:
+    master_key: oracle-master-update-relink
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    budgets: [{budget_id: relink-target-budget, user_id: alice, max_budget: 25}]
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-relink
+      body:
+        user_id: relink-customer
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # budget_id links the seeded budget; no budget field is written.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-relink
+      body:
+        user_id: relink-customer
+        budget_id: relink-target-budget
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /litellm_budget_table/created_at
+          why: the seeded row is inserted at a different instant in each run
