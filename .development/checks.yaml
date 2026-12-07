@@ -82,6 +82,7 @@ settings:
     - tools/oracle/cases/**
     - tools/oracle/litellm/uv.lock
     - packaging/terraform-provider/litellm/**
+    - packaging/terraform-provider/docs/**
     - packaging/terraform-provider/go.sum
     - ui/vscode-extension/package-lock.json
   scope_roots: [crates, docs, packaging, tools, ui]
