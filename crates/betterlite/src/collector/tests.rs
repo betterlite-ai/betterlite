@@ -74,31 +74,22 @@ fn shutdown_failure() -> LifecycleError {
     }
 }
 
-impl RecordingLifecycle {
-    fn step(
-        &self,
-        call: &'static str,
-        failure: Option<LifecycleError>,
-    ) -> Result<(), LifecycleError> {
-        self.recorder.calls.lock().unwrap().push(call);
-        failure.map_or(Ok(()), Err)
-    }
-}
-
 #[async_trait]
 impl CollectorLifecycle for RecordingLifecycle {
     async fn startup(&mut self) -> Result<(), LifecycleError> {
-        self.step(
-            "startup",
-            self.recorder.fail_startup.then_some(startup_failure()),
-        )
+        self.recorder.calls.lock().unwrap().push("startup");
+        self.recorder
+            .fail_startup
+            .then_some(startup_failure())
+            .map_or(Ok(()), Err)
     }
 
     async fn shutdown(&mut self) -> Result<(), LifecycleError> {
-        self.step(
-            "shutdown",
-            self.recorder.fail_shutdown.then_some(shutdown_failure()),
-        )
+        self.recorder.calls.lock().unwrap().push("shutdown");
+        self.recorder
+            .fail_shutdown
+            .then_some(shutdown_failure())
+            .map_or(Ok(()), Err)
     }
 }
 
