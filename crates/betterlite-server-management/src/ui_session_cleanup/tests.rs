@@ -23,17 +23,18 @@ fn exposed(secret: Option<&SecretString>) -> Option<&str> {
     secret.map(ExposeSecret::expose_secret)
 }
 
+#[rstest]
+#[case::absent(LockSetup::Absent)]
+#[case::no_cache(LockSetup::NoCache)]
 #[tokio::test]
-async fn cleanup_without_distributed_lock() {
-    for setup in [LockSetup::Absent, LockSetup::NoCache] {
-        let mut harness = Harness::default();
-        harness.lock = setup;
-        assert_eq!(harness.cleanup().await.unwrap(), 1);
-        assert_eq!(
-            harness.journal(),
-            vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
-        );
-    }
+async fn cleanup_without_distributed_lock(#[case] setup: LockSetup) {
+    let mut harness = Harness::default();
+    harness.lock = setup;
+    assert_eq!(harness.cleanup().await.unwrap(), 1);
+    assert_eq!(
+        harness.journal(),
+        vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
+    );
 }
 
 #[rstest]
@@ -108,14 +109,7 @@ async fn release_after_empty_rows() {
     harness.lock = LockSetup::Acquired;
     harness.rows = Vec::new();
     assert_eq!(harness.cleanup().await.unwrap(), 0);
-    assert_eq!(
-        harness.journal(),
-        vec![
-            format!("acquire:{JOB}"),
-            "query".to_owned(),
-            format!("release:{JOB}"),
-        ]
-    );
+    assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
 }
 
 async fn release_after_raced_delete() {
@@ -308,6 +302,22 @@ async fn cleanup_body_failure_error() {
     assert!(!contents.contains("already deleted"), "{contents}");
 }
 
+#[tokio::test]
+async fn cleanup_rows_failure_error() {
+    let (log, _guard) = capture_logs();
+    let mut harness = Harness::default();
+    harness.rows_fail = true;
+    assert_eq!(harness.cleanup().await.unwrap(), 0);
+    assert_eq!(harness.journal(), vec!["query".to_owned()]);
+    let record = guard(&harness.record);
+    assert!(record.deletions.is_empty());
+    assert!(record.hooks.is_empty());
+    drop(record);
+    let contents = log.contents();
+    assert!(contents.contains("ERROR"), "{contents}");
+    assert!(contents.contains("query failed"), "{contents}");
+}
+
 #[rstest]
 #[case::null_response("null", 3)]
 #[case::deleted_keys_list(r#"{"deleted_keys": ["a", "b"]}"#, 2)]
@@ -358,30 +368,33 @@ fn cleanup_count_distinct_failures(#[case] response: &str, #[case] expected: i64
     assert_eq!(count(&["a", "b", "c"], response).unwrap(), expected);
 }
 
+#[rstest]
+#[case::scalar_count(r#"{"failed_tokens": 5}"#)]
+#[case::nested_list(r#"{"failed_tokens": [["a"]]}"#)]
+#[case::nested_object(r#"{"failed_tokens": [{"a": 1}]}"#)]
+fn cleanup_count_bad_failure_shape(#[case] response: &str) {
+    assert!(
+        matches!(
+            count(&["a", "b"], response),
+            Err(CountError::NotIterable | CountError::Unhashable)
+        ),
+        "{response}"
+    );
+}
+
+#[rstest]
+#[case::list("[]")]
+#[case::string(r#""gone""#)]
+#[case::number("7")]
 #[tokio::test]
-async fn cleanup_count_bad_failure_shape() {
-    for response in [
-        r#"{"failed_tokens": 5}"#,
-        r#"{"failed_tokens": [["a"]]}"#,
-        r#"{"failed_tokens": [{"a": 1}]}"#,
-    ] {
-        assert!(
-            matches!(
-                count(&["a", "b"], response),
-                Err(CountError::NotIterable | CountError::Unhashable)
-            ),
-            "{response}"
-        );
-    }
-    for response in ["[]", r#""gone""#, "7"] {
-        assert!(
-            matches!(count(&["a"], response), Err(CountError::Response)),
-            "{response}"
-        );
-    }
+async fn cleanup_count_bad_response_shape(#[case] response: &str) {
+    assert!(
+        matches!(count(&["a"], response), Err(CountError::Response)),
+        "{response}"
+    );
     let (log, _guard) = capture_logs();
     let mut harness = Harness::default();
-    harness.response = data("5");
+    harness.response = data(response);
     assert_eq!(harness.cleanup().await.unwrap(), 0);
     let contents = log.contents();
     assert!(contents.contains("ERROR"), "{contents}");

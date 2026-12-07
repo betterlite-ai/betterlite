@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use secrecy::ExposeSecret as _;
 
 use super::CLEANUP_JOB_NAME;
-use super::UI_SESSION_TEAM_ID;
 use super::count::{CountError, deleted_token_count};
 use super::error::{
     CleanupError, CleanupLockError, ExpiredRowsError, HookError, SessionDeletionError,
@@ -96,7 +96,7 @@ impl ExpiredUiSessionCleanupManager<'_> {
         let before = self.clock.now();
         let rows = self
             .rows
-            .find_expired(UI_SESSION_TEAM_ID, before, self.batch_size)
+            .find_expired(UI_TEAM_ID, before, self.batch_size)
             .await
             .map_err(BodyError::Rows)?;
         if rows.is_empty() {

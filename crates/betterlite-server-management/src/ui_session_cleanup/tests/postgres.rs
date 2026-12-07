@@ -306,8 +306,7 @@ async fn insert_boundary_rows(pool: &Pool) {
 
 pub(super) async fn postgres_cleanup_effects() {
     effects_after_success().await;
-    effects_after_hook_failure().await;
-    effects_after_delete_failure().await;
+    effects_after_failures().await;
 }
 
 async fn effects_after_success() {
@@ -330,7 +329,7 @@ async fn effects_after_success() {
     fixture.close_async().await.unwrap();
 }
 
-async fn effects_after_hook_failure() {
+async fn effects_after_failures() {
     let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
     insert_expired_sessions(&pool).await;
     let record = shared();
@@ -343,19 +342,22 @@ async fn effects_after_hook_failure() {
     );
     pool.close();
     fixture.close_async().await.unwrap();
-}
 
-async fn effects_after_delete_failure() {
-    let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
-    insert_expired_sessions(&pool).await;
-    set_failure(&pool, "archive").await;
-    let record = shared();
-    assert_eq!(run_cleanup(&store, false, &record).await.unwrap(), 0);
-    assert_eq!(live_count(&pool).await, 2);
-    assert_eq!(archived_count(&pool).await, 0);
-    assert!(guard(&record).hooks.is_empty());
-    pool.close();
-    fixture.close_async().await.unwrap();
+    let (failed_fixture, failed_pool, failed_store) = postgres_store(Some(FAILURES)).await;
+    insert_expired_sessions(&failed_pool).await;
+    set_failure(&failed_pool, "archive").await;
+    let failed_record = shared();
+    assert_eq!(
+        run_cleanup(&failed_store, false, &failed_record)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(live_count(&failed_pool).await, 2);
+    assert_eq!(archived_count(&failed_pool).await, 0);
+    assert!(guard(&failed_record).hooks.is_empty());
+    failed_pool.close();
+    failed_fixture.close_async().await.unwrap();
 }
 
 async fn insert_expired_sessions(pool: &Pool) {

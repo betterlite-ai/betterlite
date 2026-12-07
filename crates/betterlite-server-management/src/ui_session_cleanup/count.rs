@@ -21,36 +21,51 @@ pub(super) fn deleted_token_count(
     tokens: &[String],
     response: &JsonData,
 ) -> Result<i64, CountError> {
-    let JsonData::Object(fields) = response else {
-        return match response {
-            JsonData::Null => token_length(tokens),
-            JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
-                Err(CountError::Response)
-            }
-        };
+    let fields = match response {
+        JsonData::Null => return i64::try_from(tokens.len()).map_err(CountError::Overflow),
+        JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
+            return Err(CountError::Response);
+        }
+        JsonData::Object(fields) => fields,
     };
     if let Some(count) = deleted_keys_count(fields.get("deleted_keys"))? {
         return Ok(count);
     }
-    match fields.get("failed_tokens").filter(|value| truthy(value)) {
-        Some(failures) => failed_token_count(tokens, failures),
-        None => token_length(tokens),
-    }
+    let present = fields.get("failed_tokens").filter(|value| match value {
+        JsonData::Null => false,
+        JsonData::Bool(flag) => *flag,
+        JsonData::Number(number) => number.as_f64().is_none_or(|value| value.abs() > 0.0),
+        JsonData::String(text) => !text.is_empty(),
+        JsonData::Array(items) => !items.is_empty(),
+        JsonData::Object(object) => !object.is_empty(),
+    });
+    let Some(failures) = present else {
+        return i64::try_from(tokens.len()).map_err(CountError::Overflow);
+    };
+    let total = i64::try_from(tokens.len()).map_err(CountError::Overflow)?;
+    let distinct = distinct_failure_count(failures)?;
+    Ok((total - distinct).max(0))
 }
 
 fn deleted_keys_count(deleted_keys: Option<&JsonData>) -> Result<Option<i64>, CountError> {
-    let Some(deleted_keys) = deleted_keys else {
+    let Some(value) = deleted_keys else {
         return Ok(None);
     };
-    match deleted_keys {
-        JsonData::Array(items) => Ok(Some(
-            i64::try_from(items.len()).map_err(CountError::Overflow)?,
-        )),
-        JsonData::Bool(value) => Ok(Some(i64::from(*value))),
-        JsonData::Number(number) => Ok(number.as_i64()),
-        JsonData::Object(fields) => nested_deleted_keys_count(fields.get("deleted_keys")),
-        JsonData::Null | JsonData::String(_) => Ok(None),
+    if let JsonData::Array(items) = value {
+        return i64::try_from(items.len())
+            .map(Some)
+            .map_err(CountError::Overflow);
     }
+    if let JsonData::Bool(flag) = value {
+        return Ok(Some(i64::from(*flag)));
+    }
+    if let JsonData::Number(number) = value {
+        return Ok(number.as_i64());
+    }
+    if let JsonData::Object(fields) = value {
+        return nested_deleted_keys_count(fields.get("deleted_keys"));
+    }
+    Ok(None)
 }
 
 fn nested_deleted_keys_count(nested: Option<&JsonData>) -> Result<Option<i64>, CountError> {
@@ -58,15 +73,10 @@ fn nested_deleted_keys_count(nested: Option<&JsonData>) -> Result<Option<i64>, C
         Some(JsonData::Array(items)) => Ok(Some(
             i64::try_from(items.len()).map_err(CountError::Overflow)?,
         )),
-        Some(JsonData::Bool(value)) => Ok(Some(i64::from(*value))),
+        Some(JsonData::Bool(flag)) => Ok(Some(i64::from(*flag))),
         Some(JsonData::Number(number)) => Ok(number.as_i64()),
         Some(JsonData::Null | JsonData::String(_) | JsonData::Object(_)) | None => Ok(None),
     }
-}
-
-fn failed_token_count(tokens: &[String], failures: &JsonData) -> Result<i64, CountError> {
-    let total = token_length(tokens)?;
-    Ok(total.saturating_sub(distinct_failure_count(failures)?))
 }
 
 fn distinct_failure_count(failures: &JsonData) -> Result<i64, CountError> {
@@ -78,25 +88,21 @@ fn distinct_failure_count(failures: &JsonData) -> Result<i64, CountError> {
         JsonData::Array(items) => {
             let mut keys = BTreeSet::new();
             for item in items {
-                keys.insert(failure_key(item)?);
+                let key = match item {
+                    JsonData::Null => FailureKey::Null,
+                    JsonData::Bool(flag) => {
+                        FailureKey::Number(NumberKey::Integer(i64::from(*flag).to_string()))
+                    }
+                    JsonData::Number(number) => FailureKey::Number(number_key(number)),
+                    JsonData::String(text) => FailureKey::Text(text.clone()),
+                    JsonData::Array(_) | JsonData::Object(_) => return Err(CountError::Unhashable),
+                };
+                keys.insert(key);
             }
             i64::try_from(keys.len()).map_err(CountError::Overflow)
         }
         JsonData::Object(fields) => i64::try_from(fields.len()).map_err(CountError::Overflow),
         JsonData::Bool(_) | JsonData::Number(_) | JsonData::Null => Err(CountError::NotIterable),
-    }
-}
-
-// set(failed_tokens): hashable JSON values, with Python's numeric equality so true, 1 and 1.0 are one element
-fn failure_key(value: &JsonData) -> Result<FailureKey, CountError> {
-    match value {
-        JsonData::Null => Ok(FailureKey::Null),
-        JsonData::Bool(value) => Ok(FailureKey::Number(NumberKey::Integer(
-            i64::from(*value).to_string(),
-        ))),
-        JsonData::Number(number) => Ok(FailureKey::Number(number_key(number))),
-        JsonData::String(text) => Ok(FailureKey::Text(text.clone())),
-        JsonData::Array(_) | JsonData::Object(_) => Err(CountError::Unhashable),
     }
 }
 
@@ -134,21 +140,6 @@ fn integer_text(text: &str) -> Option<String> {
     }
     let sign = if negative { "-" } else { "" };
     Some(format!("{sign}{trimmed}"))
-}
-
-fn truthy(value: &JsonData) -> bool {
-    match value {
-        JsonData::Null => false,
-        JsonData::Bool(value) => *value,
-        JsonData::Number(number) => number.as_f64().is_none_or(|value| value.abs() > 0.0),
-        JsonData::String(text) => !text.is_empty(),
-        JsonData::Array(items) => !items.is_empty(),
-        JsonData::Object(fields) => !fields.is_empty(),
-    }
-}
-
-fn token_length(tokens: &[String]) -> Result<i64, CountError> {
-    i64::try_from(tokens.len()).map_err(CountError::Overflow)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
