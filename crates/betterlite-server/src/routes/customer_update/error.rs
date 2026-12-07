@@ -145,7 +145,7 @@ fn not_found_exception(message: String, param: &str) -> ProxyException {
 }
 
 // A plain exception becomes the 500 internal_server_error record, with no param.
-fn internal_facts(message: &str) -> FailureFacts<'_> {
+const fn internal_facts(message: &str) -> FailureFacts<'_> {
     FailureFacts {
         message,
         exception_type: EXCEPTION,

@@ -12,6 +12,7 @@ use betterlite_server_management::customer_update::records::{
 };
 use betterlite_server_management::customer_update::service::{delete_customers, update_customer};
 use betterlite_server_management::proxy_request_contracts::ContractError;
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
@@ -93,9 +94,10 @@ async fn handle(
 
 // Only the update path reads the caller id: the principal already decoded, so a failed reserialize just leaves it null.
 fn caller_user_id(context: &AuthContext) -> Option<String> {
-    OrgCaller::from_principal(&context.principal)
-        .ok()
-        .and_then(|org_caller| org_caller.user_id)
+    let Ok(org_caller) = OrgCaller::from_principal(&context.principal) else {
+        return None;
+    };
+    org_caller.user_id
 }
 
 fn decode_contract<T>(
@@ -128,12 +130,31 @@ fn decode_json(body: &[u8]) -> Result<JsonValue, Box<Response>> {
         .map_err(|_error| Box::new(validation_error(JSON_INVALID, INVALID_BODY)))
 }
 
+#[derive(Serialize)]
+struct ValidationBody<'message> {
+    detail: [ValidationIssue<'message>; 1],
+}
+
+#[derive(Serialize)]
+struct ValidationIssue<'message> {
+    #[serde(rename = "type")]
+    issue_type: &'static str,
+    loc: [&'static str; 1],
+    msg: &'message str,
+}
+
 // FastAPI's RequestValidationError body: one issue under the body location.
 fn validation_error(kind: &'static str, message: &str) -> Response {
-    let body = serde_json::json!({
-        "detail": [{"type": kind, "loc": ["body"], "msg": message}],
-    });
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    let issue = ValidationIssue {
+        issue_type: kind,
+        loc: ["body"],
+        msg: message,
+    };
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(ValidationBody { detail: [issue] }),
+    )
+        .into_response()
 }
 
 fn contract_message(error: ContractError) -> String {

@@ -282,7 +282,7 @@ async fn delete_answers_on_both_aliases(#[case] path: &str) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{path}");
-    assert_eq!(body["deleted_customers"], 1, "{path}");
+    assert_eq!(body["deleted_customers"], 1_i32, "{path}");
     assert_eq!(
         body["message"], "Successfully deleted customers with ids: ['alias-customer']",
         "{path}"
