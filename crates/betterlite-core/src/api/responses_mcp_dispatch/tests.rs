@@ -26,7 +26,7 @@ use super::records::{
     FileSearchProvider, ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult,
     ResponsesMcpHandled, ResponsesMcpStreaming,
 };
-use super::{GatewayCreate, ResponsesMcpDispatch};
+use super::{GatewayCreate, RefetchTools, ResponsesMcpDispatch};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::execute::mock_responses_api_response;
@@ -170,7 +170,6 @@ fn input(
         tools: parsed,
         served_names: Vec::new(),
         discovery: discovery_input,
-        refetched_tools: Vec::new(),
         auth: StreamingAuth {
             direct: None,
             metadata: MetadataAuth::Absent,
@@ -367,6 +366,39 @@ impl VectorStoreSearches for FakeSearches {
     }
 }
 
+struct FakeRefetch {
+    tools: Vec<McpTool>,
+    calls: Mutex<usize>,
+}
+
+impl FakeRefetch {
+    fn returning(tools: Vec<McpTool>) -> Self {
+        Self {
+            tools,
+            calls: Mutex::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl RefetchTools for FakeRefetch {
+    type Error = ScriptedFailure;
+
+    async fn refetch(
+        &self,
+        _input: &ResponsesMcpDispatchInput,
+    ) -> Result<Vec<McpTool>, ScriptedFailure> {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
+        drop(calls);
+        Ok(self.tools.clone())
+    }
+}
+
 struct FakeProvider {
     answer: Mutex<Option<InitialAnswer>>,
     params: Mutex<Vec<ParameterMap>>,
@@ -431,6 +463,7 @@ struct Fakes {
     executor: FakeExecutor,
     follow_up: FakeFollowUp,
     searches: FakeSearches,
+    refetch: FakeRefetch,
     provider: Arc<FakeProvider>,
     log: Arc<FakeLog>,
     ids: IdSource,
@@ -438,7 +471,7 @@ struct Fakes {
 
 fn dispatch(
     ports: &Fakes,
-) -> ResponsesMcpDispatch<'_, FakeCreate, FakeExecutor, FakeFollowUp, FakeSearches> {
+) -> ResponsesMcpDispatch<'_, FakeCreate, FakeFollowUp, FakeSearches, FakeRefetch> {
     let provider = Arc::clone(&ports.provider);
     let round_log = Arc::clone(&ports.log);
     ResponsesMcpDispatch {
@@ -446,6 +479,7 @@ fn dispatch(
         executor: &ports.executor,
         follow_up: &ports.follow_up,
         searches: &ports.searches,
+        refetch: &ports.refetch,
         provider,
         round_log,
         ids: Arc::clone(&ports.ids),
@@ -489,6 +523,7 @@ fn ports(
         executor,
         follow_up,
         searches,
+        refetch: FakeRefetch::returning(Vec::new()),
         provider: Arc::new(FakeProvider::complete(
             mock_responses_api_response(Some("hi")).unwrap(),
         )),
@@ -534,6 +569,7 @@ fn check_native_forward(ports: &Fakes) {
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
     let only = calls.remove(0);
+    assert_eq!(ports.refetch.calls(), 0);
     assert_eq!(only.model, MODEL);
     assert_eq!(
         only.previous_response_id,
@@ -578,7 +614,6 @@ fn auto_round_input(store: Option<bool>) -> ResponsesMcpDispatchInput {
     );
     call.call.store = store.map(CallFlag);
     call.call.tool_choice = Some(Json::Text(String::from("auto")));
-    call.refetched_tools = vec![tool("get_weather")];
     call
 }
 
@@ -589,7 +624,7 @@ fn auto_round_ports() -> Fakes {
         r#"{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}","status":"completed"}"#,
     );
     let final_answer = response("resp_final", &message_output("sunny"));
-    ports(
+    let mut fakes = ports(
         FakeCreate::answering(vec![stamped(initial), stamped(final_answer)]),
         FakeExecutor::returning(vec![McpToolResult {
             tool_call_id: Some(String::from("call_1")),
@@ -599,12 +634,15 @@ fn auto_round_ports() -> Fakes {
         FakeFollowUp::answering(Vec::new()),
         FakeSearches::returning(Vec::new()),
         ids(&[SHORT_ID, OTHER_ID]),
-    )
+    );
+    fakes.refetch = FakeRefetch::returning(vec![tool("get_weather")]);
+    fakes
 }
 
 fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[DispatchDiagnostic]) {
     let calls = ports.create.calls();
     assert_eq!(calls.len(), 2);
+    assert_eq!(ports.refetch.calls(), 1);
     assert_eq!(calls[0].params.get("stream"), Some(&JsonValue::Bool(false)));
     assert_eq!(
         calls[0].params.get("_skip_mcp_handler"),
@@ -758,6 +796,7 @@ async fn no_tools_direct_call(#[case] gateway: bool) {
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
     assert!(ports.provider.params().is_empty());
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 // a request with no tools at all keeps the create call's tools absent instead of sending an empty array
@@ -803,6 +842,7 @@ async fn gateway_mcp_round_keeps_a_non_response_answer() {
     assert_eq!(ports.create.calls().len(), 1);
     assert!(ports.executor.seen().is_empty());
     assert!(ports.follow_up.calls().is_empty());
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 // the same guard on the follow-up answer skips the output items the refetched tools add (main.py:413)
@@ -831,6 +871,7 @@ async fn gateway_mcp_follow_up_keeps_a_non_response_answer() {
         panic!("a non-Responses follow-up answer is returned unchanged");
     };
     assert_eq!(ports.create.calls().len(), 2);
+    assert_eq!(ports.refetch.calls(), 0);
 }
 
 #[tokio::test]

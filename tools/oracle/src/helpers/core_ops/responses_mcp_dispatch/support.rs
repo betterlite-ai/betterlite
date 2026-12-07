@@ -14,7 +14,9 @@ use betterlite_core::api::responses_mcp_dispatch::records::{
     DispatchCall, DispatchDiscovery, DispatchExecution, DispatchRequest, DispatchSettings,
     FileSearchCallParams, FileSearchDispatch, ResponsesMcpDispatchInput,
 };
-use betterlite_core::api::responses_mcp_dispatch::{GatewayCreate, ResponsesMcpDispatch};
+use betterlite_core::api::responses_mcp_dispatch::{
+    GatewayCreate, RefetchTools, ResponsesMcpDispatch,
+};
 use betterlite_core::api::responses_mcp_execute::ResponsesMcpExecuteInput;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::api::responses_mcp_followup::records::{
@@ -27,6 +29,7 @@ use betterlite_core::api::responses_mcp_stream_round::log::NoLog;
 use betterlite_core::api::responses_mcp_stream_round::provider::{InitialAnswer, InitialProvider};
 use betterlite_core::api::responses_parameters::mcp_headers::McpHeaders;
 use betterlite_core::api::responses_provider_selection::ParameterMap;
+use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::vector_store_records::records::vector::{
@@ -44,6 +47,7 @@ use super::view;
 pub(super) struct Fakes {
     responses: Mutex<VecDeque<ResponsesApiResponse>>,
     search_results: Vec<VectorStoreSearchResult>,
+    refetched_tools: Vec<McpTool>,
     create_calls: Mutex<Vec<DispatchCall>>,
     provider_params: Mutex<Vec<ParameterMap>>,
 }
@@ -53,7 +57,7 @@ pub(super) struct Fakes {
 pub(super) struct ScriptedFailure;
 
 impl Fakes {
-    fn new(script: &Script) -> Result<Self, Box<HelperError>> {
+    fn new(script: &Script, refetched_tools: Vec<McpTool>) -> Result<Self, Box<HelperError>> {
         let mut responses: VecDeque<ResponsesApiResponse> = VecDeque::new();
         for value in &script.responses {
             let response = serde_json::from_value(value.clone())
@@ -63,6 +67,7 @@ impl Fakes {
         Ok(Self {
             responses: Mutex::new(responses),
             search_results: script.search_results.clone(),
+            refetched_tools,
             create_calls: Mutex::new(Vec::new()),
             provider_params: Mutex::new(Vec::new()),
         })
@@ -144,6 +149,18 @@ impl VectorStoreSearches for Fakes {
 }
 
 #[async_trait]
+impl RefetchTools for Fakes {
+    type Error = ScriptedFailure;
+
+    async fn refetch(
+        &self,
+        _input: &ResponsesMcpDispatchInput,
+    ) -> Result<Vec<McpTool>, ScriptedFailure> {
+        Ok(self.refetched_tools.clone())
+    }
+}
+
+#[async_trait]
 impl ToolExecutor for Fakes {
     async fn execute_tools(
         &self,
@@ -171,7 +188,7 @@ impl InitialProvider for Fakes {
 }
 
 pub(super) fn run(input: &Input) -> Result<serde_json::Value, Box<HelperError>> {
-    let fakes = Arc::new(Fakes::new(&input.script)?);
+    let fakes = Arc::new(Fakes::new(&input.script, input.refetched_tools.clone())?);
     let provider = Arc::clone(&fakes);
     let ids: IdSource = Arc::new(|| String::from("0123456789abcdef0123456789abcdef"));
     let clock: ClockSource = Arc::new(|| Decimal::from(1_700_000_000_i64));
@@ -180,6 +197,7 @@ pub(super) fn run(input: &Input) -> Result<serde_json::Value, Box<HelperError>> 
         executor: fakes.as_ref(),
         follow_up: fakes.as_ref(),
         searches: fakes.as_ref(),
+        refetch: fakes.as_ref(),
         provider,
         round_log: Arc::new(NoLog),
         ids,
@@ -215,7 +233,6 @@ fn service_input(input: &Input) -> ResponsesMcpDispatchInput {
             tools: input.discovery_tools.clone(),
             tool_server_map: input.tool_server_map.clone(),
         },
-        refetched_tools: input.refetched_tools.clone(),
         auth: StreamingAuth {
             direct: None,
             metadata: MetadataAuth::Absent,
