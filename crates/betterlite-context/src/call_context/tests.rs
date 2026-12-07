@@ -3,7 +3,7 @@
 use super::{BillingPolicy, CallContext, CallInputs, Phase};
 use rstest::rstest;
 use std::collections::BTreeMap;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -54,8 +54,8 @@ fn dispatch_views_preserve_absence_and_identity() {
     assert!(context.view().client.is_none());
     let attached = context.with_dispatch(Some(&metadata), Some(&client));
     let view = attached.view();
-    assert!(eq(view.metadata.unwrap(), &raw const metadata));
-    assert!(eq(view.client.unwrap(), &raw const client));
+    assert!(addr_eq(view.metadata.unwrap(), &raw const metadata));
+    assert!(addr_eq(view.client.unwrap(), &raw const client));
     assert_eq!(view.state.billing, BillingPolicy::Include);
     assert_eq!(view.state.deadline, None);
 }
@@ -71,7 +71,7 @@ fn provider_items_preserve_explicit_none() {
     })
     .with_dispatch(Some(&values), None::<&()>);
     let stored = context.view().metadata.unwrap();
-    assert!(eq(stored, &raw const values));
+    assert!(addr_eq(stored, &raw const values));
     assert_eq!(stored.first_key_value(), Some((&"a", &Some(7_i32))));
     assert_eq!(stored.last_key_value(), Some((&"z", &None)));
 }

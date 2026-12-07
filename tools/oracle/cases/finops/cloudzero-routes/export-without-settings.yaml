@@ -1,0 +1,10 @@
+kind: helper
+name: cloudzero-export-without-settings
+call:
+  b3076:
+    scenarios:
+      - route: export
+        role: proxy_admin
+        connected: true
+env: {}
+compare: {ignore: []}
