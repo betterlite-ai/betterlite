@@ -100,15 +100,14 @@ impl ExpiredSessionKeyRows for FakeRows {
         before: DateTime<Utc>,
         take: i64,
     ) -> Result<Vec<LiteLLMVerificationToken>, ExpiredRowsError> {
-        {
-            let mut record = guard(&self.record);
-            record.journal.push("query".to_owned());
-            record.queries.push(QueryCall {
-                team_id: team_id.to_owned(),
-                before,
-                take,
-            });
-        }
+        let mut record = guard(&self.record);
+        record.journal.push("query".to_owned());
+        record.queries.push(QueryCall {
+            team_id: team_id.to_owned(),
+            before,
+            take,
+        });
+        drop(record);
         if self.fail {
             return Err(ExpiredRowsError::Database(DbError::NoDbConnected));
         }
@@ -207,15 +206,14 @@ impl VerificationTokenDeleter for FakeDeleter {
         caller: &DeleteCaller,
         litellm_changed_by: Option<&str>,
     ) -> Result<SessionDeletion, SessionDeletionError> {
-        {
-            let mut record = guard(&self.record);
-            record.journal.push("delete".to_owned());
-            record.deletions.push(DeleteCall {
-                tokens: tokens.to_vec(),
-                caller: caller.clone(),
-                changed_by: litellm_changed_by.map(str::to_owned),
-            });
-        }
+        let mut record = guard(&self.record);
+        record.journal.push("delete".to_owned());
+        record.deletions.push(DeleteCall {
+            tokens: tokens.to_vec(),
+            caller: caller.clone(),
+            changed_by: litellm_changed_by.map(str::to_owned),
+        });
+        drop(record);
         match &self.fault {
             Some(DeletionFault::Raced) => {
                 Err(SessionDeletionError::Delete(KeyDeleteError::NoKeysFound))
@@ -239,17 +237,16 @@ pub(super) struct FakeHook {
 #[async_trait]
 impl DeletedKeyHook for FakeHook {
     async fn deleted(&self, call: DeletedKeyHookCall<'_>) -> Result<(), HookError> {
-        {
-            let mut record = guard(&self.record);
-            record.journal.push("hook".to_owned());
-            record.hooks.push(HookCall {
-                request: call.request.clone(),
-                rows: call.rows.to_vec(),
-                response: call.response.clone(),
-                caller: call.caller.clone(),
-                changed_by: call.litellm_changed_by.map(str::to_owned),
-            });
-        }
+        let mut record = guard(&self.record);
+        record.journal.push("hook".to_owned());
+        record.hooks.push(HookCall {
+            request: call.request.clone(),
+            rows: call.rows.to_vec(),
+            response: call.response.clone(),
+            caller: call.caller.clone(),
+            changed_by: call.litellm_changed_by.map(str::to_owned),
+        });
+        drop(record);
         if self.fails {
             return Err(HookError {
                 message: "hook failed".to_owned(),

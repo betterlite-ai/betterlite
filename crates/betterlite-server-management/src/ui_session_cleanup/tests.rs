@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod lock;
 mod postgres;
 mod support;
 
