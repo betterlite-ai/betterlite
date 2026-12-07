@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use betterlite_config::sections::two_solver_classifier as section;
-use betterlite_router::fuse_presets::error::FusePresetsError;
+use betterlite_router::fuse_presets::{error::FusePresetsError, get_fuse_presets};
 use betterlite_router::two_solver_classifier::config::{
     Calibration, ProbabilityCalibration, PromptVersion, ResponseFormat,
 };
@@ -14,15 +14,19 @@ fn number(text: &str) -> f64 {
 }
 
 fn configured() -> section::Config {
+    let catalog = get_fuse_presets().unwrap();
+    let efficient_profile_preset = catalog.models.first().unwrap().id.clone();
+    let capable_profile_preset = catalog.models.last().unwrap().id.clone();
+    let harness_preset = catalog.harnesses.first().unwrap().id.clone();
     section::Config {
         efficient_tier: "SIMPLE".to_owned(),
         capable_tier: "REASONING".to_owned(),
         efficient_profile: Some("efficient profile".to_owned()),
         capable_profile: Some("capable profile".to_owned()),
         harness: Some("harness profile".to_owned()),
-        efficient_profile_preset: Some("fast".to_owned()),
-        capable_profile_preset: Some("deep".to_owned()),
-        harness_preset: Some("agent".to_owned()),
+        efficient_profile_preset: Some(efficient_profile_preset),
+        capable_profile_preset: Some(capable_profile_preset),
+        harness_preset: Some(harness_preset),
         max_quality_gap: 0.25_f64,
         max_output_tokens: 512,
         response_format: section::ResponseFormat::JsonObject,
@@ -43,7 +47,8 @@ fn configured() -> section::Config {
 
 #[test]
 fn every_section_field_reaches_the_router_config() {
-    let converted = router_config(&configured()).unwrap();
+    let settings = configured();
+    let converted = router_config(&settings).unwrap();
     assert_eq!(converted.efficient_tier, "SIMPLE");
     assert_eq!(converted.capable_tier, "REASONING");
     assert_eq!(
@@ -61,9 +66,15 @@ fn every_section_field_reaches_the_router_config() {
         converted.harness.as_ref().map(AsRef::as_ref),
         Some("harness profile")
     );
-    assert_eq!(converted.efficient_profile_preset.as_deref(), Some("fast"));
-    assert_eq!(converted.capable_profile_preset.as_deref(), Some("deep"));
-    assert_eq!(converted.harness_preset.as_deref(), Some("agent"));
+    assert_eq!(
+        converted.efficient_profile_preset,
+        settings.efficient_profile_preset
+    );
+    assert_eq!(
+        converted.capable_profile_preset,
+        settings.capable_profile_preset
+    );
+    assert_eq!(converted.harness_preset, settings.harness_preset);
     assert_eq!(converted.max_quality_gap.to_bits(), 0.25_f64.to_bits());
     assert_eq!(converted.max_output_tokens, 512);
     assert_eq!(converted.response_format, ResponseFormat::JsonObject);
