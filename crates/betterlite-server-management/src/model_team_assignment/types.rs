@@ -83,21 +83,21 @@ pub trait ModelTable: Send + Sync {
 }
 
 // _add_model_to_db's slot: the capability-init transaction wins over the plain table when a create carries one.
-pub struct ModelWriter<'a> {
-    pub table: &'a dyn ModelTable,
-    pub slot: Option<&'a dyn ModelTable>,
-    pub cipher: &'a DbCipher,
-    pub new_master_key: Option<&'a SecretString>,
-    pub actor: Option<&'a str>,
+pub struct ModelWriter<'model> {
+    pub table: &'model dyn ModelTable,
+    pub slot: Option<&'model dyn ModelTable>,
+    pub cipher: &'model DbCipher,
+    pub new_master_key: Option<&'model SecretString>,
+    pub actor: Option<&'model str>,
 }
 
 // Everything the team assignment helpers reach: the append store, the deployment scan, team access and the cache.
-pub struct TeamAssignment<'a, S: TeamModelStore + ?Sized> {
-    pub store: Option<&'a S>,
-    pub deployments: Option<&'a dyn DeploymentRows>,
-    pub access: Option<&'a TeamAccess>,
-    pub cache: &'a dyn TeamObjectCache,
-    pub caller: &'a TeamCaller,
+pub struct TeamAssignment<'team, S: TeamModelStore + ?Sized> {
+    pub store: Option<&'team S>,
+    pub deployments: Option<&'team dyn DeploymentRows>,
+    pub access: Option<&'team TeamAccess>,
+    pub cache: &'team dyn TeamObjectCache,
+    pub caller: &'team TeamCaller,
 }
 
 // The row writer plus the authorization port update_team_model_in_db runs before touching anything.
@@ -107,20 +107,20 @@ pub struct TeamUpdateContext<'writer, 'access> {
 }
 
 // The live cost map, the loaded catalog and the PTU flag update_db_model reads.
-pub struct PatchSources<'a> {
-    pub cipher: &'a DbCipher,
-    pub live: &'a dyn LiveCostMap,
-    pub loaded: &'a dyn LoadedCatalog,
-    pub attribution: &'a dyn PtuAttribution,
+pub struct PatchSources<'sources> {
+    pub cipher: &'sources DbCipher,
+    pub live: &'sources dyn LiveCostMap,
+    pub loaded: &'sources dyn LoadedCatalog,
+    pub attribution: &'sources dyn PtuAttribution,
 }
 
 // Prisma's transaction handle, the config sync publication and the router eviction delete_team_models orders.
-pub struct DeleteEffects<'a> {
-    pub deletion: &'a dyn TeamDeletion,
-    pub publisher: &'a dyn ConfigChangePublisher,
-    pub lock: &'a ModelReconcileLock,
-    pub catalog: &'a mut dyn AutoRouterCatalog,
-    pub router: Option<&'a mut dyn ServingRouter>,
+pub struct DeleteEffects<'effects> {
+    pub deletion: &'effects dyn TeamDeletion,
+    pub publisher: &'effects dyn ConfigChangePublisher,
+    pub lock: &'effects ModelReconcileLock,
+    pub catalog: &'effects mut dyn AutoRouterCatalog,
+    pub router: Option<&'effects mut dyn ServingRouter>,
 }
 
 #[async_trait]

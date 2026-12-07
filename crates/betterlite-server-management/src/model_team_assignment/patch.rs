@@ -184,7 +184,7 @@ async fn merge_model_info(
     for field in echoed {
         let differs = match (merged.model_info.get(&field), supplied.get(&field)) {
             (Some(stored), Some(supplied)) => !json_equal(stored, supplied),
-            (Some(_stored), None) | (None, _) => false,
+            (Some(_), None) | (None, _) => false,
         };
         if differs {
             merged.model_info.shift_remove(&field);
@@ -201,13 +201,13 @@ fn clear_param_nulls(merged: &mut MergedBlobs, patch: &UpdateDeployment) {
         if !matches!(params.get(field), Some(Json::Null)) {
             continue;
         }
-        if MIRRORED_PRICING_FIELDS.contains(&field.as_str())
-            || CLEARABLE_PARAMS.contains(&field.as_str())
-        {
+        let clears_both = MIRRORED_PRICING_FIELDS.contains(&field.as_str())
+            || CLEARABLE_PARAMS.contains(&field.as_str());
+        if clears_both || COMPRESSION_PARAMS.contains(&field.as_str()) {
             merged.litellm_params.shift_remove(field);
+        }
+        if clears_both {
             merged.model_info.shift_remove(field);
-        } else if COMPRESSION_PARAMS.contains(&field.as_str()) {
-            merged.litellm_params.shift_remove(field);
         }
     }
 }

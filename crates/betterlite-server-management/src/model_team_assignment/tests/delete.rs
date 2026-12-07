@@ -43,7 +43,7 @@ async fn deletions_publish_then_evict() {
         .expect("the delete runs");
     assert_eq!(deleted, ids(&["model-1", "model-2"]));
     assert_eq!(
-        deletion.team_ids.lock().expect("the calls open"),
+        *deletion.team_ids.lock().expect("the calls open"),
         vec![ids(&["team-1"])]
     );
     assert_eq!(publisher.published(), vec![CONFIG_OBJECT_TYPE.to_owned()]);
@@ -155,7 +155,8 @@ async fn the_reconcile_lock_precedes_removal() {
         catalog: &mut catalog,
         router: Some(&mut router),
     };
-    let mut future = Box::pin(delete_team_models(&ids(&["team-1"]), &mut effects));
+    let team_ids = ids(&["team-1"]);
+    let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut future)
             .await

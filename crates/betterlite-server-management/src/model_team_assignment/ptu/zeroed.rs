@@ -5,9 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::nested::SearchContextPricing;
 use betterlite_models::ptu_pricing::PtuModelInfo;
-use betterlite_models::ptu_pricing::pricing_fields::{
-    CUSTOM_PRICING_FIELDS, TIERED_PRICING_FIELD, ZEROED_RATE_FIELDS,
-};
+use betterlite_models::ptu_pricing::pricing_fields::{CUSTOM_PRICING_FIELDS, TIERED_PRICING_FIELD};
 use betterlite_models::ptu_pricing::zeroed::{PtuZero, PtuZeroedPricing, zeroed_ptu_pricing};
 use rust_decimal::Decimal;
 use serde_json::Number;

@@ -217,8 +217,8 @@ fn deployment(id: &str, model_name: &str, team: Option<&str>) -> JsonObject {
 }
 
 // A database, its table, a team store and the cipher, writer and assignment the add path consumes.
-struct AssignmentWorld<'a> {
-    table: PostgresModelTable<'a>,
+struct AssignmentWorld<'db> {
+    table: PostgresModelTable<'db>,
     store: FakeStore,
     cache: FakeCache,
     access: TeamAccess,
@@ -226,8 +226,8 @@ struct AssignmentWorld<'a> {
     cipher: DbCipher,
 }
 
-impl<'a> AssignmentWorld<'a> {
-    fn new(db: &'a Database, store: FakeStore) -> Self {
+impl<'db> AssignmentWorld<'db> {
+    fn new(db: &'db Database, store: FakeStore) -> Self {
         Self {
             table: db.table(),
             store,
@@ -248,7 +248,10 @@ impl<'a> AssignmentWorld<'a> {
         }
     }
 
-    fn teams(&self, deployments: Option<&dyn DeploymentRows>) -> TeamAssignment<'_, FakeStore> {
+    fn teams<'world>(
+        &'world self,
+        deployments: Option<&'world dyn DeploymentRows>,
+    ) -> TeamAssignment<'world, FakeStore> {
         TeamAssignment {
             store: Some(&self.store),
             deployments,
@@ -260,14 +263,14 @@ impl<'a> AssignmentWorld<'a> {
 }
 
 // The same world plus the team rows and merge sources the update path authorizes and merges through.
-struct UpdateWorld<'a> {
-    assignment: AssignmentWorld<'a>,
+struct UpdateWorld<'db> {
+    assignment: AssignmentWorld<'db>,
     rows: FakeTeamRows,
     sources: MergeSources,
 }
 
-impl<'a> UpdateWorld<'a> {
-    fn new(db: &'a Database, store: FakeStore, team_id: &str) -> Self {
+impl<'db> UpdateWorld<'db> {
+    fn new(db: &'db Database, store: FakeStore, team_id: &str) -> Self {
         Self {
             assignment: AssignmentWorld::new(db, store),
             rows: FakeTeamRows::with_team(team_id),
@@ -330,8 +333,14 @@ pub(crate) async fn encrypted_create(db: &Database) {
         "the stored secret opens with the cipher key"
     );
     assert_eq!(opened(model).as_deref(), Some("openai/gpt-4o"));
-    assert_eq!(db.field("created_by", "enc-1").as_deref(), Some("creator"));
-    assert_eq!(db.field("updated_by", "enc-1").as_deref(), Some("creator"));
+    assert_eq!(
+        db.field("created_by", "enc-1").await.as_deref(),
+        Some("creator")
+    );
+    assert_eq!(
+        db.field("updated_by", "enc-1").await.as_deref(),
+        Some("creator")
+    );
 }
 
 pub(crate) async fn actor_fallback(db: &Database) {
@@ -348,11 +357,11 @@ pub(crate) async fn actor_fallback(db: &Database) {
         .await
         .expect("the row is created");
     assert_eq!(
-        db.field("created_by", "actor-1").as_deref(),
+        db.field("created_by", "actor-1").await.as_deref(),
         Some(LITELLM_PROXY_ADMIN_NAME)
     );
     assert_eq!(
-        db.field("updated_by", "actor-1").as_deref(),
+        db.field("updated_by", "actor-1").await.as_deref(),
         Some(LITELLM_PROXY_ADMIN_NAME)
     );
 }
@@ -450,7 +459,7 @@ pub(crate) async fn internal_name_follows_the_team(db: &Database) {
         moved_row.model_name
     );
     assert_eq!(
-        world.store.appended(),
+        world.assignment.store.appended(),
         vec![vec![String::from("public-move")]]
     );
     assert_eq!(
@@ -478,10 +487,10 @@ pub(crate) async fn internal_name_follows_the_team(db: &Database) {
         .expect("the patch updates the row");
     assert_eq!(kept_row.model_name, "model_name_team-same_same-1");
     assert_eq!(
-        db.field("model_name", "same-1").as_deref(),
+        db.field("model_name", "same-1").await.as_deref(),
         Some("model_name_team-same_same-1")
     );
-    assert!(same_world.store.appended().is_empty());
+    assert!(same_world.assignment.store.appended().is_empty());
 }
 
 pub(crate) async fn sibling_db_grant_retained(db: &Database) {
@@ -715,7 +724,7 @@ pub(crate) async fn add_before_delete_failure(db: &Database) {
         .expect_err("the delete fails after the add");
     assert_eq!(db.count("order-1").await, 1);
     assert_eq!(
-        world.store.models(),
+        world.assignment.store.models(),
         Some(vec![String::from("public-order"), String::from("claimed")])
     );
 }
@@ -832,10 +841,8 @@ pub(crate) async fn reconcile_lock_before_router_removal(db: &Database) {
         catalog: &mut catalog,
         router: Some(&mut router),
     };
-    let mut future = Box::pin(delete_team_models(
-        &[String::from("team-locked")],
-        &mut effects,
-    ));
+    let team_ids = [String::from("team-locked")];
+    let mut future = Box::pin(delete_team_models(&team_ids, &mut effects));
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut future)
             .await

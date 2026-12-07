@@ -10,9 +10,9 @@ use betterlite_models::ptu_pricing::{PtuModelInfo, ptu_config_error};
 use betterlite_models::tiered_pricing::Scalar;
 use serde::de::IgnoredAny;
 
-pub use self::delta::{PtuPatch, PtuPricingDelta, ptu_pricing_delta};
-pub use self::error::PtuPricingError;
-pub use self::zeroed::{check_ptu_unpriced, ptu_zeroed_pricing, write_ptu_pricing};
+pub(crate) use self::delta::{PtuPatch, ptu_pricing_delta};
+pub(crate) use self::error::PtuPricingError;
+pub(crate) use self::zeroed::{check_ptu_unpriced, write_ptu_pricing};
 use super::error::ModelTeamAssignmentError;
 use crate::jobs::ptu::attribution::PtuAttribution;
 
