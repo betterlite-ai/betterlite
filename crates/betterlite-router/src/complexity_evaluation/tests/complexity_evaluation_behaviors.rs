@@ -101,7 +101,7 @@ fn the_pinned_report_passes_28_of_the_29_cases() {
     let evaluation = pinned();
     assert_eq!(evaluation.passed, 28);
     assert_eq!(evaluation.total, 29);
-    let outcome = evaluation.outcome().unwrap();
+    let outcome = RunOutcome::for_report(evaluation.passed, evaluation.total).unwrap();
     assert_eq!(outcome, RunOutcome::Passed);
     assert_eq!(outcome.exit_code(), 0);
 }

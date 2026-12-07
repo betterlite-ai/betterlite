@@ -3,7 +3,6 @@ use serde::Deserialize;
 
 use crate::complexity_evaluation::Attribution;
 use crate::complexity_evaluation::error::EvaluationError;
-use crate::complexity_evaluation::outcome::RunOutcome;
 use crate::complexity_scoring::classify::{ClassificationOutcome, PromptInput, Scorer};
 use crate::complexity_scoring::config::Config;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
@@ -84,10 +83,6 @@ pub struct Accuracy {
 }
 
 impl Evaluation {
-    pub fn outcome(&self) -> Result<RunOutcome, EvaluationError> {
-        RunOutcome::for_report(self.passed, self.total)
-    }
-
     #[must_use]
     pub fn accuracy(&self) -> Accuracy {
         let exact_matches = self.cases.iter().filter(|outcome| outcome.exact).count();

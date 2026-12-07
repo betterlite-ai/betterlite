@@ -1,4 +1,5 @@
 use betterlite_router::complexity_evaluation::presets::{AutoRouterPreset, PresetCatalog};
+use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::fuse_presets::FusePresetCatalog;
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +48,7 @@ pub(super) struct CaseRecord {
     pub(super) actual: String,
     pub(super) score: String,
     pub(super) signals: Vec<String>,
-    pub(super) acceptable: Option<Vec<String>>,
+    pub(super) acceptable: Option<Vec<ComplexityTier>>,
     pub(super) exact: bool,
     pub(super) acceptable_pass: bool,
 }
@@ -76,7 +77,7 @@ pub(super) struct FailureOutput {
     pub(super) actual: String,
     pub(super) score: String,
     pub(super) signals: Vec<String>,
-    pub(super) acceptable: Option<Vec<String>>,
+    pub(super) acceptable: Option<Vec<ComplexityTier>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

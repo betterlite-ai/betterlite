@@ -1,10 +1,6 @@
-use std::fmt::Display;
-
 use betterlite_router::complexity_evaluation::dataset::{
-    CaseOutcome, Evaluation, FailureRecord, classify, pinned_corpus, run as run_cases,
+    CaseOutcome, FailureRecord, classify, pinned_corpus, run as run_cases,
 };
-use betterlite_router::complexity_evaluation::presets::{AutoRouterPreset, PresetCatalog};
-use betterlite_router::complexity_scoring::tier::ComplexityTier;
 use betterlite_router::fuse_presets::{FusePresetCatalog, get_fuse_presets};
 use betterlite_server::routing::complexity_evaluation::validated_presets;
 use serde::{Deserialize, Serialize};
@@ -35,21 +31,68 @@ pub(crate) fn run(
     let payload = &input.0;
     let mut fields = Fields::default();
     match payload.function {
-        Function::Classifications => fields.cases = Some(classifications()?),
-        Function::Accuracy => fields.accuracy = Some(accuracy()?),
-        Function::Report => fields.report = Some(report()?),
+        Function::Classifications | Function::Accuracy | Function::Report => {
+            evaluation_fields(payload.function, &mut fields)?;
+        }
         Function::Classify => {
             let prompt = required(payload.prompt.as_deref(), "prompt")?;
             fields.classification = Some(classification(prompt, payload.system_prompt.as_deref())?);
         }
-        Function::Presets => fields.catalogs = Some(preset_catalog()?),
+        Function::Presets => {
+            fields.catalogs =
+                Some(
+                    validated_presets().map_err(|error| OperationError::InvalidRequest {
+                        message: error.to_string(),
+                    })?,
+                );
+        }
         Function::Preset => {
             let preset_id = required(payload.preset_id.as_deref(), "preset_id")?;
-            fields.preset = single_preset(preset_id)?;
+            let presets = validated_presets().map_err(|error| OperationError::InvalidRequest {
+                message: error.to_string(),
+            })?;
+            fields.preset = presets.get(preset_id).cloned();
         }
-        Function::FuseCatalog => fields.fuse_catalog = Some(fuse_catalog()?),
+        Function::FuseCatalog => {
+            let catalog = get_fuse_presets().map_err(|error| OperationError::InvalidRequest {
+                message: error.to_string(),
+            })?;
+            fields.fuse_catalog = Some(FusePresetCatalog::clone(catalog.as_ref()));
+        }
     }
     Ok(ProbeOutput::ComplexityEvaluation(Output(Box::new(fields))))
+}
+
+fn evaluation_fields(function: Function, fields: &mut Fields) -> Result<(), OperationError> {
+    let corpus = pinned_corpus().map_err(|error| OperationError::InvalidRequest {
+        message: error.to_string(),
+    })?;
+    let scored = run_cases(&corpus.cases).map_err(|error| OperationError::InvalidRequest {
+        message: error.to_string(),
+    })?;
+    match function {
+        Function::Classifications => {
+            fields.cases = Some(scored.cases.iter().map(case_record).collect());
+        }
+        Function::Accuracy => {
+            let measured = scored.accuracy();
+            fields.accuracy = Some(AccuracyRecord {
+                exact_matches: measured.exact_matches,
+                passed: measured.passed,
+                total: measured.total,
+                acceptable_only: measured.acceptable_only,
+            });
+        }
+        Function::Report => {
+            fields.report = Some(ReportOutput {
+                passed: scored.passed,
+                total: scored.total,
+                failures: scored.failures.iter().map(failure_output).collect(),
+            });
+        }
+        Function::Classify | Function::Presets | Function::Preset | Function::FuseCatalog => {}
+    }
+    Ok(())
 }
 
 fn required<'value>(value: Option<&'value str>, name: &str) -> Result<&'value str, OperationError> {
@@ -61,65 +104,20 @@ fn required<'value>(value: Option<&'value str>, name: &str) -> Result<&'value st
     Ok(found)
 }
 
-fn invalid(error: &dyn Display) -> OperationError {
-    let message = error.to_string();
-    OperationError::InvalidRequest { message }
-}
-
-fn evaluation() -> Result<Evaluation, OperationError> {
-    let corpus = pinned_corpus().map_err(|error| invalid(&error))?;
-    run_cases(&corpus.cases).map_err(|error| invalid(&error))
-}
-
-fn classifications() -> Result<Vec<CaseRecord>, OperationError> {
-    let scored = evaluation()?;
-    Ok(scored.cases.iter().map(case_record).collect())
-}
-
-fn accuracy() -> Result<AccuracyRecord, OperationError> {
-    let measured = evaluation()?.accuracy();
-    Ok(AccuracyRecord {
-        exact_matches: measured.exact_matches,
-        passed: measured.passed,
-        total: measured.total,
-        acceptable_only: measured.acceptable_only,
-    })
-}
-
-fn report() -> Result<ReportOutput, OperationError> {
-    let scored = evaluation()?;
-    Ok(ReportOutput {
-        passed: scored.passed,
-        total: scored.total,
-        failures: scored.failures.iter().map(failure_output).collect(),
-    })
-}
-
 fn classification(
     prompt: &str,
     system_prompt: Option<&str>,
 ) -> Result<ClassificationOutput, OperationError> {
-    let outcome = classify(prompt, system_prompt).map_err(|error| invalid(&error))?;
+    let outcome =
+        classify(prompt, system_prompt).map_err(|error| OperationError::InvalidRequest {
+            message: error.to_string(),
+        })?;
     let score = outcome.score;
     Ok(ClassificationOutput {
         tier: outcome.tier.name().to_owned(),
         score: format!("{score:.6}"),
         signals: outcome.signals,
     })
-}
-
-fn preset_catalog() -> Result<PresetCatalog, OperationError> {
-    validated_presets().map_err(|error| invalid(&error))
-}
-
-fn single_preset(preset_id: &str) -> Result<Option<AutoRouterPreset>, OperationError> {
-    let presets = preset_catalog()?;
-    Ok(presets.get(preset_id).cloned())
-}
-
-fn fuse_catalog() -> Result<FusePresetCatalog, OperationError> {
-    let catalog = get_fuse_presets().map_err(|error| invalid(&error))?;
-    Ok(FusePresetCatalog::clone(catalog.as_ref()))
 }
 
 fn case_record(outcome: &CaseOutcome) -> CaseRecord {
@@ -132,7 +130,7 @@ fn case_record(outcome: &CaseOutcome) -> CaseRecord {
         actual: outcome.actual.name().to_owned(),
         score: format!("{score:.6}"),
         signals: outcome.signals.clone(),
-        acceptable: acceptable_text(outcome.acceptable.as_deref()),
+        acceptable: outcome.acceptable.clone(),
         exact: outcome.exact,
         acceptable_pass: outcome.acceptable_pass,
     }
@@ -148,10 +146,6 @@ fn failure_output(failure: &FailureRecord) -> FailureOutput {
         actual: failure.actual.name().to_owned(),
         score: format!("{score:.3}"),
         signals: failure.signals.clone(),
-        acceptable: acceptable_text(failure.acceptable.as_deref()),
+        acceptable: failure.acceptable.clone(),
     }
-}
-
-fn acceptable_text(tiers: Option<&[ComplexityTier]>) -> Option<Vec<String>> {
-    tiers.map(|listed| listed.iter().map(|tier| tier.name().to_owned()).collect())
 }

@@ -44,7 +44,10 @@ fn an_empty_corpus_has_no_pass_rate() {
     assert_eq!(empty.passed, 0);
     assert!(empty.cases.is_empty());
     assert!(empty.failures.is_empty());
-    assert!(matches!(empty.outcome(), Err(EvaluationError::EmptyCorpus)));
+    assert!(matches!(
+        RunOutcome::for_report(empty.passed, empty.total),
+        Err(EvaluationError::EmptyCorpus)
+    ));
 }
 
 #[rstest]

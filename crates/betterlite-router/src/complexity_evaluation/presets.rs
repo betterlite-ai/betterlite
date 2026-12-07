@@ -29,17 +29,24 @@ pub struct PresetTiers {
 impl PresetTiers {
     #[must_use]
     pub fn to_json(&self) -> Json {
-        let mut tiers = IndexMap::new();
-        tiers.insert("SIMPLE".to_owned(), models(&self.simple));
-        tiers.insert("MEDIUM".to_owned(), models(&self.medium));
-        tiers.insert("COMPLEX".to_owned(), models(&self.complex));
-        tiers.insert("REASONING".to_owned(), models(&self.reasoning));
-        Json::Object(tiers)
+        Json::Object(
+            [
+                ("SIMPLE", &self.simple),
+                ("MEDIUM", &self.medium),
+                ("COMPLEX", &self.complex),
+                ("REASONING", &self.reasoning),
+            ]
+            .into_iter()
+            .map(|(name, listed)| {
+                let values = listed
+                    .iter()
+                    .map(|model| Json::Text(model.clone()))
+                    .collect();
+                (name.to_owned(), Json::List(values))
+            })
+            .collect(),
+        )
     }
-}
-
-fn models(names: &[String]) -> Json {
-    Json::List(names.iter().map(|name| Json::Text(name.clone())).collect())
 }
 
 // LiteLLM's AutoRouterPresetConfig: tiers is typed and every other key passes through untouched
@@ -53,11 +60,8 @@ pub struct PresetConfig {
 impl PresetConfig {
     #[must_use]
     pub fn to_json(&self) -> Json {
-        let mut fields = IndexMap::new();
-        fields.insert("tiers".to_owned(), self.tiers.to_json());
-        for (key, value) in &self.extra {
-            fields.insert(key.clone(), value.clone());
-        }
+        let mut fields = self.extra.clone();
+        fields.shift_insert(0, "tiers".to_owned(), self.tiers.to_json());
         Json::Object(fields)
     }
 }
