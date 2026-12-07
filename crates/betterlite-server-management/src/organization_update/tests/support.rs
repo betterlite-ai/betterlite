@@ -127,10 +127,10 @@ const SEED_TEAM_SQL: &str =
     r#"INSERT INTO "LiteLLM_TeamTable" (team_id, organization_id) VALUES ($1, $2)"#;
 const SEED_TOKEN_SQL: &str =
     r#"INSERT INTO "LiteLLM_VerificationToken" (token, organization_id) VALUES ($1, $2)"#;
-const INSERT_FAILURE_SQL: &str = r#"INSERT INTO test_failures (stage, target) VALUES ($1, $2)"#;
+const INSERT_FAILURE_SQL: &str = "INSERT INTO test_failures (stage, target) VALUES ($1, $2)";
 
 // budget_id and the optional object_permission_id a seeded organization points at
-type OrganizationLinks<'a> = (&'a str, Option<&'a str>);
+type OrganizationLinks<'link> = (&'link str, Option<&'link str>);
 
 const ORGANIZATION_ROW_SQL: &str = r#"SELECT row_to_json(t)::text FROM "LiteLLM_OrganizationTable" AS t WHERE t."organization_id" = $1"#;
 const METADATA_TEXT_SQL: &str =
@@ -526,7 +526,7 @@ impl BudgetWrite for RecordingBudget {
                     .session()
                     .await
                     .map_err(|error| LegacyError::Internal(Box::new(error)))?;
-                let params: [&(dyn ToSql + Sync); 1] = [budget_id.as_str()];
+                let params: [&(dyn ToSql + Sync); 1] = [budget_id];
                 session
                     .execute(BUDGET_PORT_SQL, &params)
                     .await
@@ -729,13 +729,13 @@ impl TestApp {
             .map(|mode| FakeJwt::new(Arc::clone(&query_store), mode));
         let cache = Arc::new(RecordingCache::default());
         let nested = Arc::new(NestedCalls::default());
-        let access: Arc<dyn OrganizationAccess> = Arc::clone(&config.access);
-        let spend_writes: Arc<dyn BudgetWrite> = Arc::clone(&budget);
-        let key_objects: Arc<dyn KeyCache> = Arc::clone(&cache);
-        let flatten_calls: Arc<dyn NestedBudget> = Arc::clone(&nested);
+        let access: Arc<dyn OrganizationAccess> = Arc::<Calls>::clone(&config.access);
+        let spend_writes: Arc<dyn BudgetWrite> = Arc::<RecordingBudget>::clone(&budget);
+        let key_objects: Arc<dyn KeyCache> = Arc::<RecordingCache>::clone(&cache);
+        let flatten_calls: Arc<dyn NestedBudget> = Arc::<NestedCalls>::clone(&nested);
         let tables: Arc<dyn OrganizationTables> = Arc::new(PostgresOrganizationTables);
         let mapping_source: Option<Arc<dyn JwtMappingSource>> = jwt.as_ref().map(|fake| {
-            let source: Arc<dyn JwtMappingSource> = Arc::clone(fake);
+            let source: Arc<dyn JwtMappingSource> = Arc::<FakeJwt>::clone(fake);
             source
         });
         let state = Arc::new(OrganizationUpdateState {

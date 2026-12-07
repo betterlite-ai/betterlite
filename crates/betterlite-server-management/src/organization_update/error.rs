@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::error::Error;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -64,7 +65,7 @@ pub enum LegacyError {
     #[error("the budget update was refused")]
     Budget(Box<Response>),
     #[error("the organization request failed")]
-    Internal(#[from] Box<dyn std::error::Error + Send + Sync>),
+    Internal(#[from] Box<dyn Error + Send + Sync>),
 }
 
 #[derive(Serialize)]
@@ -94,6 +95,7 @@ struct InternalBody {
     error: InternalMessage,
 }
 
+#[must_use]
 pub fn internal_error() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,

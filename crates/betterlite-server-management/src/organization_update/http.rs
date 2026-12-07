@@ -25,7 +25,10 @@ pub fn mount(state: Arc<OrganizationUpdateState>) -> Router {
 }
 
 // the two legacy routes share this response mapping; each handler stays under the similarity check's 8-line floor
-fn respond<T: Serialize>(result: Result<T, LegacyError>) -> Response {
+fn respond<T>(result: Result<T, LegacyError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),

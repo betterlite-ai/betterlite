@@ -102,7 +102,7 @@ async fn raw_update(
     let members = load_rows(client, MEMBERS_BY_ORGANIZATION_SQL, organization_id).await?;
     let teams = load_rows(client, TEAMS_BY_ORGANIZATION_SQL, organization_id).await?;
     let budget = match budget_id {
-        Some(budget_id) => load_budget(client, budget_id).await?,
+        Some(linked_id) => load_budget(client, linked_id).await?,
         None => None,
     };
     Ok(RawUpdate {

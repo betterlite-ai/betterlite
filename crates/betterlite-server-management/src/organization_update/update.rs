@@ -70,15 +70,7 @@ pub async fn update_organization(
     let Some(user_id) = caller.user_id.clone() else {
         return Err(LegacyError::ActorMissing);
     };
-    let parsed: Json = serde_json::from_slice(body)?;
-    let Json::Object(fields) = parsed else {
-        return Err(LegacyError::BodyShape);
-    };
-    let flattened = state.nested_budget.flatten(json_fields(fields)?)?;
-    check_budget_amounts(&flattened)?;
-    let document: Json =
-        serde_json::from_value(serde_json::to_value(JsonData::Object(flattened.clone()))?)?;
-    let data = OrganizationTableUpdate::from_value(&document)?;
+    let (flattened, data) = parse_update(state, body)?;
     let updated_by = data.updated_by.clone().unwrap_or(user_id);
     let Some(organization_id) = data.organization_id.clone() else {
         return Err(LegacyError::OrganizationIdRequired);
@@ -107,6 +99,22 @@ pub async fn update_organization(
     assemble(raw).map_err(|error| LegacyError::Internal(Box::new(error)))
 }
 
+fn parse_update(
+    state: &OrganizationUpdateState,
+    body: &[u8],
+) -> Result<(BTreeMap<String, JsonData>, OrganizationTableUpdate), LegacyError> {
+    let parsed: Json = serde_json::from_slice(body)?;
+    let Json::Object(fields) = parsed else {
+        return Err(LegacyError::BodyShape);
+    };
+    let flattened = state.nested_budget.flatten(json_fields(fields)?)?;
+    check_budget_amounts(&flattened)?;
+    let document: Json =
+        serde_json::from_value(serde_json::to_value(JsonData::Object(flattened.clone()))?)?;
+    let data = OrganizationTableUpdate::from_value(&document)?;
+    Ok((flattened, data))
+}
+
 // check_budget_amounts reads the flattened body before the typed model, so a 1e400 amount still reaches the 400
 fn check_budget_amounts(fields: &BTreeMap<String, JsonData>) -> Result<(), LegacyError> {
     for field in AMOUNT_FIELDS {
@@ -123,7 +131,7 @@ fn check_budget_amounts(fields: &BTreeMap<String, JsonData>) -> Result<(), Legac
         let Ok(amount) = shown.parse::<f64>() else {
             continue;
         };
-        if !amount.is_finite() || amount < 0.0 {
+        if !amount.is_finite() || amount < 0.0_f64 {
             return Err(LegacyError::BudgetAmount {
                 field,
                 received: shown,

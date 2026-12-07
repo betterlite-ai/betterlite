@@ -505,10 +505,8 @@ async fn legacy_management_field_hoisted_to_metadata() {
         hoisted.field("metadata"),
         json(r#"{"a":1,"temp_budget_increase":5}"#)
     );
-    let hoisted_keys: Vec<&str> = app.budget.requests()[0]
-        .keys()
-        .map(String::as_str)
-        .collect();
+    let hoisted_requests = app.budget.requests();
+    let hoisted_keys: Vec<&str> = hoisted_requests[0].keys().map(String::as_str).collect();
     assert_eq!(hoisted_keys, ["budget_id", "max_budget"]);
 
     // a null management value is not hoisted, so it stays an explicit budget field
@@ -516,10 +514,8 @@ async fn legacy_management_field_hoisted_to_metadata() {
         .patch(r#"{"organization_id":"org-1","temp_budget_increase":null}"#)
         .await;
     assert_eq!(nulled.status, StatusCode::OK, "{}", nulled.body);
-    let nulled_keys: Vec<&str> = app.budget.requests()[1]
-        .keys()
-        .map(String::as_str)
-        .collect();
+    let nulled_requests = app.budget.requests();
+    let nulled_keys: Vec<&str> = nulled_requests[1].keys().map(String::as_str).collect();
     assert_eq!(nulled_keys, ["budget_id", "temp_budget_increase"]);
     app.close().await;
 }
