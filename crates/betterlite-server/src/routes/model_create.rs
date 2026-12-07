@@ -10,37 +10,24 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_config::sections::model_effective_fields::Settings as RateLimitSettings;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{CipherSettings, OsNonces};
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
-use betterlite_server_management::model_block::reload::PodReload;
-use betterlite_server_management::model_create::checks::{ModelWriteChecks, NoMemberRouter};
+use betterlite_server_management::model_create::checks::ModelWriteChecks;
 use betterlite_server_management::model_create::error::{
     CheckRefusal, CreateFailure, DB_NOT_CONNECTED, field_refusal,
 };
 use betterlite_server_management::model_create::request::{CreateModelRequest, decode};
 use betterlite_server_management::model_create::response::{created_row, failure};
-use betterlite_server_management::model_create::service::{Dependencies, create_stored_model};
-use betterlite_server_management::model_create::slack::NoSlackAlerts;
-use betterlite_server_management::model_team_assignment::store::PostgresModelTable;
-use betterlite_server_management::model_team_assignment::types::{
-    ModelWriter, StoredDeployment, TeamAssignment,
-};
-use betterlite_server_management::model_write_fields::access::ModelWriteAccess;
-use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
-use betterlite_server_management::team_models::store::PostgresTeamModels;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -49,6 +36,10 @@ use crate::model_effective_fields::rate_limits::check_rate_limits;
 use crate::model_effective_fields::strategy::check_strategy_router_write;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
+
+mod ports;
+
+use self::ports::Ports;
 
 const NEW_MODEL_PATH: &str = "/model/new";
 
@@ -152,97 +143,6 @@ async fn add_model(
         Err(issue) => return issue.into_response(),
     };
     run(&state, &context, &request).await
-}
-
-// The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
-struct Ports<'a> {
-    table: PostgresModelTable<'a>,
-    repository: ModelRepository<'a>,
-    team_store: PostgresTeamModels<'a>,
-    team_rows: WriterTeamRows,
-    cache: UnwiredModelCache,
-    checks: RouteChecks,
-    alerts: NoSlackAlerts,
-    writer_cipher: DbCipher,
-}
-
-impl<'a> Ports<'a> {
-    #[cfg_attr(test, mutants::skip)]
-    fn new(state: &'a ModelCreateState, database: &'a Arc<PostgresStore>) -> Self {
-        let client = PrismaClient {
-            writer: database.as_ref(),
-            reader: database.as_ref(),
-            availability: &state.availability,
-        };
-        Self {
-            table: PostgresModelTable::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-                codec(&state.cipher),
-            ),
-            repository: ModelRepository::new(
-                Some(client),
-                redis_config_change_publisher::<TableError>(None),
-                None,
-                codec(&state.cipher),
-            ),
-            team_store: PostgresTeamModels {
-                store: database.as_ref(),
-            },
-            team_rows: WriterTeamRows {
-                writer: Arc::clone(database),
-            },
-            cache: UnwiredModelCache,
-            checks: RouteChecks {
-                cipher: codec(&state.cipher),
-                limits: state.limits.clone(),
-            },
-            alerts: NoSlackAlerts,
-            writer_cipher: codec(&state.cipher),
-        }
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    async fn create(
-        &self,
-        state: &ModelCreateState,
-        caller: &TeamCaller,
-        request: &CreateModelRequest,
-    ) -> Result<StoredDeployment, CreateFailure> {
-        let mut reload = PodReload::new(&self.repository);
-        let writer = ModelWriter {
-            table: &self.table,
-            slot: None,
-            cipher: &self.writer_cipher,
-            new_master_key: None,
-            actor: caller.user_id.as_deref(),
-        };
-        let write_access = ModelWriteAccess {
-            teams: &self.team_rows,
-            team_access: state.access.as_ref(),
-        };
-        let teams = TeamAssignment {
-            store: Some(&self.team_store),
-            deployments: None,
-            access: Some(state.access.as_ref()),
-            cache: &self.cache,
-            caller,
-        };
-        let dependencies: Dependencies<'_, NoMemberRouter, PostgresTeamModels<'_>> = Dependencies {
-            writer: Some(writer),
-            store_model_in_db: state.store_model_in_db,
-            access: &write_access,
-            member_router: None::<&NoMemberRouter>,
-            teams,
-            checks: &self.checks,
-            attribution: state.attribution.as_ref(),
-            catalog: None,
-            environment: state.environment.as_deref(),
-            alerting: &state.alerting,
-            alerts: &self.alerts,
-        };
-        create_stored_model(request, caller, &dependencies, &mut reload).await
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]
