@@ -7,7 +7,7 @@ use betterlite_server_spend::member_budget_patch::patch::{
     BudgetLimitValue, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
     member_budget_patch, prisma_value,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Debug, Deserialize)]
@@ -40,10 +40,6 @@ fn invalid(message: String) -> Box<HelperError> {
     })
 }
 
-fn output(value: &impl Serialize) -> HelperResult {
-    serde_json::to_value(value).map_err(|error| invalid(error.to_string()))
-}
-
 impl Helper for Op {
     type Input = Input;
 
@@ -52,9 +48,11 @@ impl Helper for Op {
             Input::MemberBudgetPatch { fields } => {
                 let source = MemberBudgetPatchSource::from_provided(fields)
                     .map_err(|error| invalid(error.to_string()))?;
-                output(&member_budget_patch(&source))
+                serde_json::to_value(member_budget_patch(&source))
+                    .map_err(|error| invalid(error.to_string()))
             }
-            Input::PrismaValue { value } => output(&prisma_value(value.clone())),
+            Input::PrismaValue { value } => serde_json::to_value(prisma_value(value.clone()))
+                .map_err(|error| invalid(error.to_string())),
             Input::IsSetBudgetValue { value } => Ok(Value::Bool(value.is_set_budget_value())),
             Input::HasMeaningfulBudgetLimit { values } => {
                 Ok(json!(has_meaningful_budget_limit(values)))
