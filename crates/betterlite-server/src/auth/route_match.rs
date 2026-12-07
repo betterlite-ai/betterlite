@@ -17,6 +17,7 @@ use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
+use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
@@ -127,6 +128,8 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == DEBUG_REPORT_PATH
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || route == MAKE_PUBLIC_PATH
+        || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH

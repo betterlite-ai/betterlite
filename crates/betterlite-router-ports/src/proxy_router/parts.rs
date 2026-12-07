@@ -1,6 +1,7 @@
 use std::fmt;
 
 use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
@@ -19,6 +20,7 @@ pub struct RouterParts {
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
     pub search_tools: Vec<SearchToolEntry>,
     pub cache_responses: bool,
+    pub construction: ConstructionSettings,
 }
 
 impl RouterParts {
@@ -32,6 +34,7 @@ impl RouterParts {
             routing_groups: config.sections.routing_groups.clone(),
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
+            construction: config.sections.deployment_construction.clone(),
         }
     }
 }
