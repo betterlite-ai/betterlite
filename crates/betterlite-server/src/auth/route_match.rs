@@ -16,6 +16,7 @@ use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::router_settings::ROUTE_PATHS;
+use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 
@@ -59,6 +60,9 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/drain",
 ];
 
+// B813's UI team search is registered by its own router and absent from the shared route tables
+const TEAM_FILTER_UI_PATH: &str = "/team/filter/ui";
+
 // The diagnostics keep the master-key check and only need admitting past the route table
 const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
     "/health/readiness/details",
@@ -94,6 +98,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
@@ -101,6 +106,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
         || route == ADD_PATH
         || route == DELETE_PATH
