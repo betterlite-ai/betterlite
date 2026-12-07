@@ -199,9 +199,10 @@ fn a_required_number_cannot_borrow_an_empty_environment_value() {
 )]
 fn an_unparsable_number_is_a_typed_load_error(#[case] body: &str, #[case] field: &str) {
     let error = load(&[], body).unwrap_err();
-    let path = match &error {
-        ConfigError::InvalidFloat { path, .. } | ConfigError::InvalidInteger { path, .. } => path,
-        other => panic!("expected a number error, got {other:?}"),
+    let (ConfigError::InvalidFloat { path, .. } | ConfigError::InvalidInteger { path, .. }) =
+        &error
+    else {
+        panic!("expected a number error, got {error:?}");
     };
     assert!(path.ends_with(field));
 }

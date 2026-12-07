@@ -123,22 +123,22 @@ fn an_unresolved_profile_is_refused_rather_than_defaulted() {
 fn an_unknown_prompt_version_is_refused_with_its_value() {
     let mut settings = configured();
     settings.calibration.as_mut().unwrap().prompt_version = "llm-v2-2".to_owned();
-    match router_config(&settings) {
-        Err(TwoSolverError::PromptVersion { value }) => assert_eq!(value, "llm-v2-2"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let error = router_config(&settings).unwrap_err();
+    let TwoSolverError::PromptVersion { value } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert_eq!(value, "llm-v2-2");
 }
 
 #[test]
 fn an_out_of_range_quality_gap_is_refused_with_its_value() {
     let mut settings = configured();
     settings.max_quality_gap = 1.5_f64;
-    match router_config(&settings) {
-        Err(TwoSolverError::QualityGap { value }) => {
-            assert_eq!(value.to_bits(), 1.5_f64.to_bits());
-        }
-        other => panic!("wrong result: {other:?}"),
-    }
+    let error = router_config(&settings).unwrap_err();
+    let TwoSolverError::QualityGap { value } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert_eq!(value.to_bits(), 1.5_f64.to_bits());
 }
 
 #[test]

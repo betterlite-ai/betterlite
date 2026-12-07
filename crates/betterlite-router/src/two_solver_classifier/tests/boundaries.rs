@@ -98,10 +98,11 @@ fn assert_quality_gap_bounds() {
         f64::INFINITY,
         f64::NEG_INFINITY,
     ] {
-        match gap_error(gap) {
-            TwoSolverError::QualityGap { value } => assert_eq!(value.to_bits(), gap.to_bits()),
-            other => panic!("wrong error: {other:?}"),
-        }
+        let error = gap_error(gap);
+        let TwoSolverError::QualityGap { value } = &error else {
+            panic!("wrong error: {error:?}");
+        };
+        assert_eq!(value.to_bits(), gap.to_bits());
     }
 }
 
@@ -127,10 +128,11 @@ fn calibration_version_error(version: &str) -> TwoSolverError {
 
 fn assert_calibration_version_bounds() {
     for version in ["", "   ", "\t\n"] {
-        match calibration_version_error(version) {
-            TwoSolverError::CalibrationVersion { characters } => assert_eq!(characters, 0),
-            other => panic!("wrong error: {other:?}"),
-        }
+        let error = calibration_version_error(version);
+        let TwoSolverError::CalibrationVersion { characters } = &error else {
+            panic!("wrong error: {error:?}");
+        };
+        assert_eq!(*characters, 0);
     }
     let longest = "v".repeat(512);
     let mut drafted = drafting();
@@ -141,10 +143,11 @@ fn assert_calibration_version_bounds() {
     ));
     let calibration = drafted.validate().unwrap().calibration.unwrap();
     assert_eq!(calibration.version, longest);
-    match calibration_version_error(&"v".repeat(513)) {
-        TwoSolverError::CalibrationVersion { characters } => assert_eq!(characters, 513),
-        other => panic!("wrong error: {other:?}"),
-    }
+    let error = calibration_version_error(&"v".repeat(513));
+    let TwoSolverError::CalibrationVersion { characters } = &error else {
+        panic!("wrong error: {error:?}");
+    };
+    assert_eq!(*characters, 513);
     let mut drafted = drafting();
     drafted.calibration = Some(calibration(
         "  v1  ",
@@ -171,29 +174,29 @@ fn assert_calibration_coefficients() {
         f64::INFINITY,
         f64::NEG_INFINITY,
     ] {
-        match coefficient_error((slope, 0.0_f64), (1.0_f64, 0.0_f64)) {
-            TwoSolverError::CalibrationSlope { value } => {
-                assert_eq!(value.to_bits(), slope.to_bits())
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
+        let error = coefficient_error((slope, 0.0_f64), (1.0_f64, 0.0_f64));
+        let TwoSolverError::CalibrationSlope { value } = &error else {
+            panic!("wrong error: {error:?}");
+        };
+        assert_eq!(value.to_bits(), slope.to_bits());
     }
     let mut drafted = drafting();
     drafted.calibration = Some(calibration("v1", (0.25_f64, -1.5_f64), (2.0_f64, 3.0_f64)));
     drafted.validate().unwrap();
     for intercept in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        match coefficient_error((1.0_f64, intercept), (1.0_f64, 0.0_f64)) {
-            TwoSolverError::CalibrationIntercept { value } => {
-                assert_eq!(value.to_bits(), intercept.to_bits());
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
-        match coefficient_error((1.0_f64, 0.0_f64), (1.0_f64, intercept)) {
-            TwoSolverError::CalibrationIntercept { value } => {
-                assert_eq!(value.to_bits(), intercept.to_bits());
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
+        let error = coefficient_error((1.0_f64, intercept), (1.0_f64, 0.0_f64));
+        let TwoSolverError::CalibrationIntercept { value } = &error else {
+            panic!("wrong error: {error:?}");
+        };
+        assert_eq!(value.to_bits(), intercept.to_bits());
+        let capable_error = coefficient_error((1.0_f64, 0.0_f64), (1.0_f64, intercept));
+        let TwoSolverError::CalibrationIntercept {
+            value: capable_value,
+        } = &capable_error
+        else {
+            panic!("wrong error: {capable_error:?}");
+        };
+        assert_eq!(capable_value.to_bits(), intercept.to_bits());
     }
 }
 
@@ -203,10 +206,11 @@ fn assert_prompt_version_bound() {
         PromptVersion::LlmV2One
     );
     for version in ["", "LLM-V2-1", "llm-v2-2", "llm-v2-1 "] {
-        match PromptVersion::parse(version) {
-            Err(TwoSolverError::PromptVersion { value }) => assert_eq!(value, version),
-            other => panic!("wrong result: {other:?}"),
-        }
+        let error = PromptVersion::parse(version).unwrap_err();
+        let TwoSolverError::PromptVersion { value } = &error else {
+            panic!("wrong result: {error:?}");
+        };
+        assert_eq!(value, version);
     }
 }
 
@@ -292,21 +296,19 @@ fn assert_probability_edges() {
 
 fn assert_probability_rejections() {
     for efficient in ["-0.000001", "1.000001", "-1", "2"] {
-        match verdict_error(efficient, "0.5") {
-            TwoSolverError::SolveProbability { forecast, value } => {
-                assert_eq!(forecast, "efficient");
-                assert_eq!(value.to_bits(), number(efficient).to_bits());
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
+        let error = verdict_error(efficient, "0.5");
+        let TwoSolverError::SolveProbability { forecast, value } = &error else {
+            panic!("wrong error: {error:?}");
+        };
+        assert_eq!(*forecast, "efficient");
+        assert_eq!(value.to_bits(), number(efficient).to_bits());
     }
-    match verdict_error("0.5", "1.5") {
-        TwoSolverError::SolveProbability { forecast, value } => {
-            assert_eq!(forecast, "capable");
-            assert_eq!(value.to_bits(), number("1.5").to_bits());
-        }
-        other => panic!("wrong error: {other:?}"),
-    }
+    let error = verdict_error("0.5", "1.5");
+    let TwoSolverError::SolveProbability { forecast, value } = &error else {
+        panic!("wrong error: {error:?}");
+    };
+    assert_eq!(*forecast, "capable");
+    assert_eq!(value.to_bits(), number("1.5").to_bits());
     for token in ["NaN", "Infinity", "-Infinity"] {
         let nonfinite =
             verdict_json("0.5", "0.5").replace("\"p_solve\":0.5", &format!("\"p_solve\":{token}"));
@@ -334,15 +336,20 @@ fn assert_blank_text() {
     );
     assert_eq!(verdict.forecasts.capable.likely_failure, "capable failure");
     let efficient = verdict_json("0.5", "0.5").replace("\"efficient fails\"", "\"  \"");
-    match parse_error(&efficient) {
-        TwoSolverError::BlankFailure { forecast } => assert_eq!(forecast, "efficient"),
-        other => panic!("wrong error: {other:?}"),
-    }
+    let error = parse_error(&efficient);
+    let TwoSolverError::BlankFailure { forecast } = &error else {
+        panic!("wrong error: {error:?}");
+    };
+    assert_eq!(*forecast, "efficient");
     let capable = verdict_json("0.5", "0.5").replace("\"capable fails\"", "\"\"");
-    match parse_error(&capable) {
-        TwoSolverError::BlankFailure { forecast } => assert_eq!(forecast, "capable"),
-        other => panic!("wrong error: {other:?}"),
-    }
+    let capable_error = parse_error(&capable);
+    let TwoSolverError::BlankFailure {
+        forecast: capable_forecast,
+    } = &capable_error
+    else {
+        panic!("wrong error: {capable_error:?}");
+    };
+    assert_eq!(*capable_forecast, "capable");
 }
 
 fn assert_profile_text_bounds() {
@@ -386,13 +393,12 @@ fn assert_reply_byte_bound() {
     assert_eq!(padded.len(), MAX_SOLVER_REPLY_BYTES);
     parse_solver_reply(padded.as_bytes()).unwrap();
     padded.push(' ');
-    match parse_solver_reply(padded.as_bytes()) {
-        Err(TwoSolverError::ReplyTooLarge { bytes, limit }) => {
-            assert_eq!(bytes, MAX_SOLVER_REPLY_BYTES + 1);
-            assert_eq!(limit, MAX_SOLVER_REPLY_BYTES);
-        }
-        other => panic!("wrong result: {other:?}"),
-    }
+    let error = parse_solver_reply(padded.as_bytes()).unwrap_err();
+    let TwoSolverError::ReplyTooLarge { bytes, limit } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert_eq!(*bytes, MAX_SOLVER_REPLY_BYTES + 1);
+    assert_eq!(*limit, MAX_SOLVER_REPLY_BYTES);
     let mut late_object = " ".repeat(MAX_SOLVER_REPLY_BYTES);
     late_object.push('{');
     assert!(matches!(
@@ -415,12 +421,11 @@ fn assert_scan_budget() {
 }
 
 fn assert_reply_encoding() {
-    match parse_solver_reply(&[b'{', 0xff, b'}']) {
-        Err(TwoSolverError::ReplyNotText { source }) => {
-            assert!(!source.to_string().is_empty());
-        }
-        other => panic!("wrong result: {other:?}"),
-    }
+    let error = parse_solver_reply(&[b'{', 0xff, b'}']).unwrap_err();
+    let TwoSolverError::ReplyNotText { source } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert!(!source.to_string().is_empty());
     let with_bom = format!("\u{feff}{}", verdict_json("0.5", "0.5"));
     parse_solver_reply(with_bom.as_bytes()).unwrap();
     let braces_in_text = verdict_json("0.5", "0.5").replace("the crux", "uses { and } freely");
@@ -516,22 +521,28 @@ fn assert_router_flags(config: &Config, tiers: &TierSet) {
 fn assert_router_tier_names(config: &Config, tiers: &TierSet) {
     let mut unknown_efficient = config.clone();
     unknown_efficient.efficient_tier = "NOPE".to_owned();
-    match validate_router(Some(&unknown_efficient), &inputs(tiers)) {
-        Err(TwoSolverError::UnknownTier { field, tier }) => {
-            assert_eq!(field, "efficient_tier");
-            assert_eq!(tier, "NOPE");
-        }
-        other => panic!("wrong result: {other:?}"),
-    }
+    let efficient_error = validate_router(Some(&unknown_efficient), &inputs(tiers)).unwrap_err();
+    let TwoSolverError::UnknownTier {
+        field: efficient_field,
+        tier: efficient_tier,
+    } = &efficient_error
+    else {
+        panic!("wrong result: {efficient_error:?}");
+    };
+    assert_eq!(*efficient_field, "efficient_tier");
+    assert_eq!(efficient_tier, "NOPE");
     let mut unknown_capable = config.clone();
     unknown_capable.capable_tier = "NOPE".to_owned();
-    match validate_router(Some(&unknown_capable), &inputs(tiers)) {
-        Err(TwoSolverError::UnknownTier { field, tier }) => {
-            assert_eq!(field, "capable_tier");
-            assert_eq!(tier, "NOPE");
-        }
-        other => panic!("wrong result: {other:?}"),
-    }
+    let capable_error = validate_router(Some(&unknown_capable), &inputs(tiers)).unwrap_err();
+    let TwoSolverError::UnknownTier {
+        field: capable_field,
+        tier: capable_tier,
+    } = &capable_error
+    else {
+        panic!("wrong result: {capable_error:?}");
+    };
+    assert_eq!(*capable_field, "capable_tier");
+    assert_eq!(capable_tier, "NOPE");
     let mut reversed = config.clone();
     reversed.efficient_tier = "REASONING".to_owned();
     reversed.capable_tier = "SIMPLE".to_owned();
@@ -599,32 +610,45 @@ fn assert_tier_model_groups() {
     two_efficient
         .pools
         .insert("SIMPLE".to_owned(), pool(&["a", "b"]));
-    match validate_router(Some(&config), &inputs(&two_efficient)) {
-        Err(TwoSolverError::TierModelGroup { tier }) => assert_eq!(tier, "SIMPLE"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let two_efficient_error = validate_router(Some(&config), &inputs(&two_efficient)).unwrap_err();
+    let TwoSolverError::TierModelGroup {
+        tier: efficient_tier,
+    } = &two_efficient_error
+    else {
+        panic!("wrong result: {two_efficient_error:?}");
+    };
+    assert_eq!(efficient_tier, "SIMPLE");
     let mut two_capable = base_tiers();
     two_capable
         .pools
         .insert("REASONING".to_owned(), pool(&["c1", "c2"]));
-    match validate_router(Some(&config), &inputs(&two_capable)) {
-        Err(TwoSolverError::TierModelGroup { tier }) => assert_eq!(tier, "REASONING"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let two_capable_error = validate_router(Some(&config), &inputs(&two_capable)).unwrap_err();
+    let TwoSolverError::TierModelGroup { tier: capable_tier } = &two_capable_error else {
+        panic!("wrong result: {two_capable_error:?}");
+    };
+    assert_eq!(capable_tier, "REASONING");
     let mut blank_pool = base_tiers();
     blank_pool.pools.insert("SIMPLE".to_owned(), pool(&[""]));
-    match validate_router(Some(&config), &inputs(&blank_pool)) {
-        Err(TwoSolverError::TierModelGroup { tier }) => assert_eq!(tier, "SIMPLE"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let blank_pool_error = validate_router(Some(&config), &inputs(&blank_pool)).unwrap_err();
+    let TwoSolverError::TierModelGroup {
+        tier: blank_pool_tier,
+    } = &blank_pool_error
+    else {
+        panic!("wrong result: {blank_pool_error:?}");
+    };
+    assert_eq!(blank_pool_tier, "SIMPLE");
     let mut blank_single = base_tiers();
     blank_single
         .pools
         .insert("SIMPLE".to_owned(), TierPool::Single(model(" ")));
-    match validate_router(Some(&config), &inputs(&blank_single)) {
-        Err(TwoSolverError::TierModelGroup { tier }) => assert_eq!(tier, "SIMPLE"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let blank_single_error = validate_router(Some(&config), &inputs(&blank_single)).unwrap_err();
+    let TwoSolverError::TierModelGroup {
+        tier: blank_single_tier,
+    } = &blank_single_error
+    else {
+        panic!("wrong result: {blank_single_error:?}");
+    };
+    assert_eq!(blank_single_tier, "SIMPLE");
 }
 
 fn assert_tier_models_distinct() {
@@ -640,10 +664,11 @@ fn assert_tier_models_distinct() {
     let mut same = base_tiers();
     same.pools.insert("SIMPLE".to_owned(), pool(&["same"]));
     same.pools.insert("REASONING".to_owned(), pool(&["same"]));
-    match validate_router(Some(&config), &inputs(&same)) {
-        Err(TwoSolverError::SameTierModel { model: named }) => assert_eq!(named, "same"),
-        other => panic!("wrong result: {other:?}"),
-    }
+    let error = validate_router(Some(&config), &inputs(&same)).unwrap_err();
+    let TwoSolverError::SameTierModel { model: named } = &error else {
+        panic!("wrong result: {error:?}");
+    };
+    assert_eq!(named, "same");
     let mut mixed = base_tiers();
     mixed.pools.insert(
         "SIMPLE".to_owned(),
