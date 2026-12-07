@@ -1,0 +1,17 @@
+task: B7841
+deviations:
+  - what: "`client` and `shared_session` raise `UnsupportedCallArgument` instead of being ignored."
+    why: "A Python HTTP client cannot drive the Rust call, and silently dropping it could send the request past a caller's proxy or TLS setup."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1127-L1180
+  - what: "One `BaseResponsesAPIStreamingIterator` serves the sync and async streams, and each event is a `ResponseObject`, not the per-event pydantic class."
+    why: "The event classes belong to B167. The dumped dict of each event is the same."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1040-L1156
+  - what: "The retry wrappers are plain loops without tenacity, so the missing-package message never appears."
+    why: "A plain loop needs no optional package."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
+  - what: "`litellm.responses.dispatch` and its rust_bridge selector do not exist."
+    why: "Every call already goes through the native session."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/dispatch.py#L1-L118
+  - what: "A transport error after output started raises `APIConnectionError` instead of the original transport exception."
+    why: "The native stream carries a mapped error class across the boundary, and a transport exception has no JSON form. The class status and message stay as LiteLLM reports them."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L988-L992
