@@ -14,6 +14,7 @@ use betterlite_mcp::faults::list_outcomes::{
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
+use betterlite_prompts::arguments::json::Object;
 use betterlite_server::mcp::catalog_guard::types::MCPTool;
 use betterlite_server::mcp::ops_execution::types::RequestData;
 use betterlite_server::mcp::ops_execution::virtual_dispatch::VirtualCall;
@@ -28,7 +29,7 @@ use serde_json::json;
 use url::Url;
 
 #[derive(Deserialize)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) operation: String,
     pub(super) context: ContextInput,
     pub(super) servers: Vec<Fixture>,
@@ -234,7 +235,7 @@ impl Replay<'_> {
             Outcome::Text => Ok(ToolCallResult::Complete(CallToolResult {
                 content: vec![ContentBlock::Text(TextContent {
                     text: "called".to_owned(),
-                    extra: betterlite_prompts::arguments::json::Object::new(),
+                    extra: Object::new(),
                 })],
                 is_error: false,
                 structured_content: None,
@@ -257,9 +258,8 @@ fn selected<'input>(input: &'input Input, names: Option<&[String]>) -> Vec<&'inp
     input
         .servers
         .iter()
-        .filter(|fixture| match names {
-            None => true,
-            Some(wanted) => wanted.iter().any(|name| answers(&fixture.server, name)),
+        .filter(|fixture| {
+            names.is_none_or(|wanted| wanted.iter().any(|name| answers(&fixture.server, name)))
         })
         .collect()
 }

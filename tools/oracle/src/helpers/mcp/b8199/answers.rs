@@ -81,7 +81,7 @@ pub(super) fn project_prompts(result: GatewayResult) -> Option<Value> {
     let GatewayResult::ListPrompts(listing) = result else {
         return None;
     };
-    let names = sorted_names(listing.prompts.iter().map(|p| p.name.clone()));
+    let names = sorted_names(listing.prompts.iter().map(|prompt| prompt.name.clone()));
     Some(json!({"operation": "list_prompts", "names": names}))
 }
 
@@ -89,7 +89,12 @@ pub(super) fn project_resources(result: GatewayResult) -> Option<Value> {
     let GatewayResult::ListResources(listing) = result else {
         return None;
     };
-    let names = sorted_names(listing.resources.iter().map(|r| r.name.clone()));
+    let names = sorted_names(
+        listing
+            .resources
+            .iter()
+            .map(|resource| resource.name.clone()),
+    );
     Some(json!({"operation": "list_resources", "names": names}))
 }
 
@@ -97,7 +102,12 @@ pub(super) fn project_templates(result: GatewayResult) -> Option<Value> {
     let GatewayResult::ListResourceTemplates(listing) = result else {
         return None;
     };
-    let names = sorted_names(listing.resource_templates.iter().map(|t| t.name.clone()));
+    let names = sorted_names(
+        listing
+            .resource_templates
+            .iter()
+            .map(|template| template.name.clone()),
+    );
     Some(json!({"operation": "list_resource_templates", "names": names}))
 }
 
@@ -146,9 +156,9 @@ fn sorted_names<I>(names: I) -> Vec<String>
 where
     I: Iterator<Item = String>,
 {
-    let mut names: Vec<String> = names.collect();
-    names.sort();
-    names
+    let mut sorted: Vec<String> = names.collect();
+    sorted.sort();
+    sorted
 }
 
 fn prompt_answer(prompt: &GetPromptResult) -> Value {
