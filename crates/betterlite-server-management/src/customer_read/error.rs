@@ -107,9 +107,10 @@ impl CustomerActivityError {
     pub const fn status_code(&self) -> u16 {
         match self {
             Self::AdminOnly { .. } => 401,
-            Self::DatabaseNotConnected | Self::Store(_) => 500,
             Self::Activity(DailyActivityFailure::InvalidDate { .. }) => 400,
-            Self::Activity(DailyActivityFailure::Failed { .. }) => 500,
+            Self::DatabaseNotConnected
+            | Self::Store(_)
+            | Self::Activity(DailyActivityFailure::Failed { .. }) => 500,
         }
     }
 

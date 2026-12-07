@@ -53,11 +53,11 @@ where
 // LiteLLM compares the caller's role with PROXY_ADMIN and PROXY_ADMIN_VIEW_ONLY only.
 #[must_use]
 pub fn customer_activity_is_admin(role: Option<&str>) -> bool {
-    let Some(role) = role else {
+    let Some(role_name) = role else {
         return false;
     };
     matches!(
-        UserRole::from_str(role),
+        UserRole::from_str(role_name),
         Ok(UserRole::ProxyAdmin | UserRole::ProxyAdminViewer)
     )
 }
@@ -72,6 +72,7 @@ pub fn require_activity_admin(role: Option<&str>) -> Result<(), CustomerActivity
 }
 
 // a truthy parameter splits on commas without trimming or deduplication; an empty one is absent
+#[must_use]
 pub fn comma_ids(value: Option<&str>) -> Option<Vec<String>> {
     value
         .filter(|text| !text.is_empty())

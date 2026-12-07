@@ -41,14 +41,12 @@ pub struct PostgresCustomerReadStore<'db> {
 }
 
 impl CustomerReadStore for PostgresCustomerReadStore<'_> {
-    fn find_customer(
+    async fn find_customer(
         &self,
         end_user_id: &str,
-    ) -> impl Future<Output = Result<Option<CustomerResponse>, StoreError>> + Send {
-        async move {
-            let rows = query_customers(self.store, END_USER_ONE_SQL, &[&end_user_id]).await?;
-            Ok(rows.into_iter().next())
-        }
+    ) -> Result<Option<CustomerResponse>, StoreError> {
+        let rows = query_customers(self.store, END_USER_ONE_SQL, &[&end_user_id]).await?;
+        Ok(rows.into_iter().next())
     }
 
     fn list_customers(

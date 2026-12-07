@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::future::{Future, ready};
-use std::mem::replace;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
@@ -83,7 +83,7 @@ impl ScriptStore {
     }
 
     fn next_failure(&self) -> Option<StoreError> {
-        replace(&mut *self.failure.lock().unwrap(), None)
+        self.failure.lock().unwrap().take()
     }
 
     fn find(&self, end_user_id: &str) -> Result<Option<CustomerResponse>, StoreError> {
@@ -91,7 +91,11 @@ impl ScriptStore {
         if let Some(error) = self.next_failure() {
             return Err(error);
         }
-        Ok(replace(&mut *self.customer.lock().unwrap(), None))
+        Ok(self
+            .customer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take())
     }
 
     fn list(&self) -> Result<Vec<CustomerResponse>, StoreError> {
@@ -99,7 +103,9 @@ impl ScriptStore {
         if let Some(error) = self.next_failure() {
             return Err(error);
         }
-        Ok(replace(&mut *self.listed.lock().unwrap(), Vec::new()))
+        Ok(std::mem::take(
+            &mut *self.listed.lock().unwrap_or_else(PoisonError::into_inner),
+        ))
     }
 
     fn read_aliases(&self, ids: Option<&[String]>) -> Result<Vec<EndUserAliasRow>, StoreError> {
@@ -107,14 +113,15 @@ impl ScriptStore {
         if let Some(error) = self.next_failure() {
             return Err(error);
         }
-        let rows = replace(&mut *self.aliases.lock().unwrap(), Vec::new());
-        let Some(ids) = ids else {
+        let rows =
+            std::mem::take(&mut *self.aliases.lock().unwrap_or_else(PoisonError::into_inner));
+        let Some(requested) = ids else {
             return Ok(rows);
         };
-        if ids.is_empty() {
+        if requested.is_empty() {
             return Ok(Vec::new());
         }
-        let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        let wanted: BTreeSet<&str> = requested.iter().map(String::as_str).collect();
         Ok(rows
             .into_iter()
             .filter(|row| wanted.contains(row.user_id.as_str()))
@@ -149,7 +156,6 @@ impl CustomerAliasStore for ScriptStore {
 #[derive(Clone, Copy)]
 enum ActivityOutcome {
     Page,
-    InvalidDate,
     Failed,
 }
 
@@ -185,9 +191,6 @@ impl CustomerDailyActivityService for FakeActivity {
             ActivityOutcome::Page => Ok(DailySpendPage {
                 results: Vec::new(),
                 metadata: DailySpendMetadata::default(),
-            }),
-            ActivityOutcome::InvalidDate => Err(DailyActivityFailure::InvalidDate {
-                reason: "Invalid date range: end_date must be on or after start_date".to_owned(),
             }),
             ActivityOutcome::Failed => Err(DailyActivityFailure::Failed {
                 message: "the daily activity read failed".to_owned(),
@@ -451,13 +454,13 @@ fn info_list_exception_log_and_mapper() {
     let decode = StoreError::Decode(serde_json::from_str::<CustomerResponse>("{").unwrap_err());
     let CustomerCaught::Failure {
         message,
-        status_code,
+        status_code: failure_status,
     } = CustomerReadError::Store(decode).caught()
     else {
         panic!("a store fault is handled by handle_exception_on_proxy");
     };
     assert_eq!(message, "the stored customer row is not a readable record");
-    assert_eq!(status_code, None);
+    assert_eq!(failure_status, None);
 }
 
 #[rstest]
