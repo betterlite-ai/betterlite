@@ -12,10 +12,11 @@ use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_test_ports::refused_port::RefusedPort;
 
-use super::super::tests::{base, body, call, header, host, json};
+use super::super::tests::{assert_header, base, body, call, header, host, json};
 use super::CopilotTarget;
 
 const CLOSED: &str = "http://127.0.0.1:1";
@@ -53,16 +54,10 @@ fn runtime(token_dir: &Path, device_url: &str) -> Arc<SubscriptionRuntime> {
 
 fn copilot_key(token_dir: &Path, token: &str, api_base: &str) {
     fs::create_dir_all(token_dir).expect("the token directory is created");
-    fs::write(
-        token_dir.join("api-key.json"),
-        serde_json::json!({
-            "token": token,
-            "expires_at": EXPIRES_AT,
-            "endpoints": {"api": api_base},
-        })
-        .to_string(),
-    )
-    .expect("the stored key is written");
+    let key = format!(
+        "{{\"token\":\"{token}\",\"expires_at\":{EXPIRES_AT},\"endpoints\":{{\"api\":\"{api_base}\"}}}}"
+    );
+    fs::write(token_dir.join("api-key.json"), key).expect("the stored key is written");
 }
 
 fn copilot_call(stream: bool) -> NativeMessagesCall<()> {
@@ -71,17 +66,33 @@ fn copilot_call(stream: bool) -> NativeMessagesCall<()> {
     call
 }
 
+fn assert_copilot_headers(request: &Request) {
+    assert_header(request, "authorization", "Bearer copilot-key");
+    assert_header(request, "copilot-integration-id", "vscode-chat");
+    assert_header(request, "editor-version", "vscode/1.95.0");
+    assert_header(request, "editor-plugin-version", "copilot-chat/0.26.7");
+    assert_header(request, "user-agent", "GitHubCopilotChat/0.26.7");
+    assert_header(
+        request,
+        "x-vscode-user-agent-library-version",
+        "electron-fetch",
+    );
+    assert_header(request, "openai-intent", "messages-proxy");
+    assert_header(request, "x-interaction-type", "messages-proxy");
+    assert_header(request, "x-github-api-version", "2026-06-01");
+    assert_header(request, "anthropic-version", "2023-06-01");
+    assert_header(request, "content-type", "application/json");
+    assert_eq!(header(request, "x-api-key"), None);
+}
+
 #[tokio::test]
 async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     let root = tempfile::tempdir().expect("a temp directory");
     let tokens = root.path().join("copilot");
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
     // a trailing slash on the stored endpoint must not double the one the path adds
-    copilot_key(
-        &tokens,
-        "copilot-key",
-        &format!("{}/", base(serving.address)),
-    );
+    let stored = format!("{}/", base(serving.address));
+    copilot_key(&tokens, "copilot-key", &stored);
     let target = CopilotTarget::new(runtime(&tokens, CLOSED));
     let host = host(CLOSED);
     let Ok(MessagesEntryResult::Response(answer)) =
@@ -91,51 +102,7 @@ async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     };
     let request = serving.finish().expect("the fixture reads the request");
     assert_eq!(request.line, "POST /v1/messages HTTP/1.1");
-    assert_eq!(
-        header(&request, "authorization").as_deref(),
-        Some("Bearer copilot-key")
-    );
-    assert_eq!(
-        header(&request, "copilot-integration-id").as_deref(),
-        Some("vscode-chat")
-    );
-    assert_eq!(
-        header(&request, "editor-version").as_deref(),
-        Some("vscode/1.95.0")
-    );
-    assert_eq!(
-        header(&request, "editor-plugin-version").as_deref(),
-        Some("copilot-chat/0.26.7")
-    );
-    assert_eq!(
-        header(&request, "user-agent").as_deref(),
-        Some("GitHubCopilotChat/0.26.7")
-    );
-    assert_eq!(
-        header(&request, "x-vscode-user-agent-library-version").as_deref(),
-        Some("electron-fetch")
-    );
-    assert_eq!(
-        header(&request, "openai-intent").as_deref(),
-        Some("messages-proxy")
-    );
-    assert_eq!(
-        header(&request, "x-interaction-type").as_deref(),
-        Some("messages-proxy")
-    );
-    assert_eq!(
-        header(&request, "x-github-api-version").as_deref(),
-        Some("2026-06-01")
-    );
-    assert_eq!(
-        header(&request, "anthropic-version").as_deref(),
-        Some("2023-06-01")
-    );
-    assert_eq!(
-        header(&request, "content-type").as_deref(),
-        Some("application/json")
-    );
-    assert_eq!(header(&request, "x-api-key"), None);
+    assert_copilot_headers(&request);
     assert_eq!(
         body(&request),
         json(

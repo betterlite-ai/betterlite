@@ -147,6 +147,11 @@ pub(super) fn body(request: &Request) -> Json {
     serde_json::from_str(&request.body).expect("the request body is JSON")
 }
 
+pub(super) fn assert_header(request: &Request, name: &str, value: &str) {
+    let actual = header(request, name);
+    assert_eq!(actual.as_deref(), Some(value));
+}
+
 fn streamed(parts: &[&[u8]]) -> Vec<u8> {
     let mut answer = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n".to_vec();
     for part in parts {

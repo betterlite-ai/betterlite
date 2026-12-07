@@ -43,6 +43,15 @@ type PortResult<T> = Result<T, Box<NativeMessagesFailure>>;
 pub(crate) struct GatewayNativePort {
     pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
 }
+
+impl GatewayNativePort {
+    fn gateway(&self) -> Result<&Arc<GatewayHost>, NativeMessagesFailure> {
+        self.host
+            .as_ref()
+            .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())
+    }
+}
+
 #[async_trait]
 impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
     #[cfg_attr(test, mutants::skip)]
@@ -59,39 +68,27 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
         match config {
             GatewayMessagesConfig::Unbuilt(entry) => Err(not_built(entry)),
             GatewayMessagesConfig::VertexAi => {
-                let host = self
-                    .host
-                    .as_ref()
-                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                let host = self.gateway()?;
                 vertex::execute(host, call)
                     .await
                     .map_err(|failure| *failure)
             }
             GatewayMessagesConfig::Anthropic => {
-                let host = self
-                    .host
-                    .as_ref()
-                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                let host = self.gateway()?;
                 host.anthropic
                     .send(call)
                     .await
                     .map_err(MessagesFailure::into_native)
             }
             GatewayMessagesConfig::GithubCopilot => {
-                let host = self
-                    .host
-                    .as_ref()
-                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                let host = self.gateway()?;
                 host.anthropic
                     .send_to(call, &CopilotTarget::new(Arc::clone(&host.subscription)))
                     .await
                     .map_err(MessagesFailure::into_native)
             }
             GatewayMessagesConfig::Host(host_config) => {
-                let host = self
-                    .host
-                    .as_ref()
-                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+                let host = self.gateway()?;
                 host_execute(host, &host_config, call)
                     .await
                     .map_err(|failure| *failure)
