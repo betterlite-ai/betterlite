@@ -87,21 +87,53 @@ fn distinct_failure_count(failures: &JsonData) -> Result<i64, CountError> {
     }
 }
 
+// set(failed_tokens): hashable JSON values, with Python's numeric equality so true, 1 and 1.0 are one element
 fn failure_key(value: &JsonData) -> Result<FailureKey, CountError> {
     match value {
         JsonData::Null => Ok(FailureKey::Null),
-        JsonData::Bool(value) => Ok(FailureKey::Bool(*value)),
-        JsonData::Number(number) => Ok(number_key(number)),
+        JsonData::Bool(value) => Ok(FailureKey::Number(NumberKey::Integer(
+            i64::from(*value).to_string(),
+        ))),
+        JsonData::Number(number) => Ok(FailureKey::Number(number_key(number))),
         JsonData::String(text) => Ok(FailureKey::Text(text.clone())),
         JsonData::Array(_) | JsonData::Object(_) => Err(CountError::Unhashable),
     }
 }
 
-fn number_key(number: &Number) -> FailureKey {
+// an integer text and an integral float that print the same exact digits are the same Python number
+fn number_key(number: &Number) -> NumberKey {
     if let Some(value) = number.as_i64() {
-        return FailureKey::Integer(value);
+        return NumberKey::Integer(value.to_string());
     }
-    FailureKey::Float(number.as_f64().unwrap_or(f64::INFINITY).to_bits())
+    let text = number.to_string();
+    if let Some(integer) = integer_text(&text) {
+        return NumberKey::Integer(integer);
+    }
+    let Some(value) = number.as_f64() else {
+        return NumberKey::Integer(text);
+    };
+    if value.is_finite() && value.trunc().to_bits() == value.to_bits() {
+        if let Some(integer) = integer_text(&format!("{value:.0}")) {
+            return NumberKey::Integer(integer);
+        }
+    }
+    NumberKey::Float(value.to_bits())
+}
+
+fn integer_text(text: &str) -> Option<String> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some("0".to_owned());
+    }
+    let sign = if negative { "-" } else { "" };
+    Some(format!("{sign}{trimmed}"))
 }
 
 fn truthy(value: &JsonData) -> bool {
@@ -122,8 +154,12 @@ fn token_length(tokens: &[String]) -> Result<i64, CountError> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum FailureKey {
     Null,
-    Bool(bool),
-    Integer(i64),
-    Float(u64),
     Text(String),
+    Number(NumberKey),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum NumberKey {
+    Integer(String),
+    Float(u64),
 }

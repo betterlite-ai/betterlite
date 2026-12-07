@@ -309,6 +309,16 @@ fn cleanup_count_bool_and_negative(#[case] response: &str, #[case] expected: i64
 #[case::zero_falls_back(r#"{"failed_tokens": 0}"#, 3)]
 #[case::empty_string_falls_back(r#"{"failed_tokens": ""}"#, 3)]
 #[case::null_falls_back(r#"{"failed_tokens": null}"#, 3)]
+#[case::bool_and_int_collapse(r#"{"failed_tokens": [true, 1]}"#, 2)]
+#[case::int_and_float_collapse(r#"{"failed_tokens": [1, 1.0]}"#, 2)]
+#[case::exponent_collapse(r#"{"failed_tokens": [100, 1e2]}"#, 2)]
+#[case::negative_zero_collapse(r#"{"failed_tokens": [0, -0.0, false]}"#, 2)]
+#[case::fractional_stays_distinct(r#"{"failed_tokens": [1.5, 1]}"#, 1)]
+#[case::huge_int_and_float_collapse(r#"{"failed_tokens": [10000000000000000000, 1e19]}"#, 2)]
+#[case::huge_ints_stay_distinct(
+    r#"{"failed_tokens": [10000000000000000000, 10000000000000000001]}"#,
+    1
+)]
 fn cleanup_count_distinct_failures(#[case] response: &str, #[case] expected: i64) {
     assert_eq!(count(&["a", "b", "c"], response).unwrap(), expected);
 }
