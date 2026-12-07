@@ -300,9 +300,9 @@ async fn missing_caller_falls_back_to_the_shared_internal_error(
     #[case] body: &str,
 ) {
     // the auth stage rejects a missing bearer before the handler runs, so this is only the wiring fallback
-    let (status, body) = post(app(None), path, body, None).await;
+    let (status, payload) = post(app(None), path, body, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-    assert_eq!(body, JsonValue::Null, "{path}");
+    assert_eq!(payload, JsonValue::Null, "{path}");
 }
 
 #[tokio::test]
