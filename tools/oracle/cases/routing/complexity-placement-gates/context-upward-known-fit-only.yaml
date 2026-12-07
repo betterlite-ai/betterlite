@@ -1,0 +1,49 @@
+kind: probe
+name: context-upward-known-fit-only
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      complexity_placement_gates:
+        gate: health
+        modality_routing: false
+        modality_pin_override: false
+        plugins: false
+        plan_mode_min_tier: null
+        tiers:
+          SIMPLE: simple-a
+          MEDIUM: [medium-fits, medium-unknown, medium-narrow]
+        default_model: null
+        deployments:
+          - {group: simple-a, model: null, supports_vision: null}
+          - {group: medium-fits, model: null, supports_vision: null}
+          - {group: medium-unknown, model: null, supports_vision: null}
+          - {group: medium-narrow, model: null, supports_vision: null}
+        vision: {}
+        resolved:
+          - {role: user, content: hello}
+        native_input: null
+        request_kwargs: {}
+        fit:
+          facts:
+            medium-fits: {window: 106, has_unknown: false}
+            medium-unknown: {window: 106, has_unknown: true}
+            medium-narrow: {window: 105, has_unknown: false}
+          needed: 100
+        response:
+          model: simple-a
+          routing_decision:
+            router_model_name: probe
+            router_type: complexity
+            routed_model: simple-a
+            cause: heuristic_scorer
+            conversation_continuing: true
+            tier: SIMPLE
+            context_escalated: true
+            context_escalation_original_tier: SIMPLE
+          session_affinity_ttl_seconds: null
+        answers:
+          simple-a: no_healthy
+          medium-fits: live
+compare:
+  ignore: []
