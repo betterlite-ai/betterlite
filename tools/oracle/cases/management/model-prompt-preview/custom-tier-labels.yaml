@@ -1,0 +1,10 @@
+kind: helper
+name: model-prompt-preview-custom-tier-labels
+call:
+  b840:
+    transport: get
+    context_window_size: 2
+    tier_labels: '{"SIMPLE": "Cheap", "MEDIUM": "Everyday", "REASONING": "Deep"}'
+    classification_rubric: agentic
+env: {}
+compare: {ignore: []}

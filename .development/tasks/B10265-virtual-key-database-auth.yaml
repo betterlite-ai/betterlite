@@ -112,6 +112,9 @@ description: >-
   Estimate about 480 changed lines outside tests: 210 for the slot, its lazy build and the two adapters, 40 for the
   async resolver_for and its four callers, 25 for the consent route and authenticator_for, 20 for the lifted builders in
   central_auth_checks/build.rs, 35 for the fixture fields and insert, and 150 for the six cases and the corpus seed.
+
+
+  Twelve more oracle cases send a seeded key or a key minted earlier in the case, so their tasks moved them here: four team list cases from B813, two organization activity cases from B058, four model public settings cases from B839 and two key management cases from B055. They reach main with those tasks, unchanged, and pass once this task installs key authentication. If one still fails for another reason, report it as a blocker with the case and the difference instead of editing the case or the route behind it.
 scope:
   paths:
     - crates/betterlite-server/src/state/auth_key_lookup.rs
@@ -198,6 +201,19 @@ oracle_cases:
   - tools/oracle/cases/auth/seeded-virtual-key/unknown-key.yaml
   - tools/oracle/cases/auth/seeded-virtual-key/expired-key.yaml
   - tools/oracle/cases/auth/seeded-virtual-key/blocked-key.yaml
+  - tools/oracle/cases/management/team-lists/scope-before-status.yaml
+  - tools/oracle/cases/management/team-lists/no-results-short-circuit.yaml
+  - tools/oracle/cases/management/team-lists/legacy-explicit-self-scope.yaml
+  - tools/oracle/cases/management/team-lists/ui-middleware-policy.yaml
+  - tools/oracle/cases/management/organization-activity/empty-membership-scope.yaml
+  - tools/oracle/cases/management/organization-activity/first-foreign-id-denied.yaml
+  - tools/oracle/cases/management/model-public-settings/post--model-group-make-public-success.yaml
+  - tools/oracle/cases/management/model-public-settings/post--model-group-make-public-invalid-target.yaml
+  - tools/oracle/cases/management/model-public-settings/post--model-hub-update-useful-links-success.yaml
+  - tools/oracle/cases/management/model-public-settings/post--model-hub-update-useful-links-invalid-target.yaml
+  - tools/oracle/cases/management/key-management/owner-assignment-and-team-failure.yaml
+  - tools/oracle/cases/management/key-management/route-error-mapping-difference.yaml
+  - tools/oracle/cases/http/callback-replay/admin-viewer-forbidden.yaml
 deviations: []
 out_of_scope:
   - The database key source, the shared table client and the read ports are B10266's.

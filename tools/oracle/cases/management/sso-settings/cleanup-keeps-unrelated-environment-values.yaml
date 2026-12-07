@@ -1,0 +1,29 @@
+kind: helper
+name: cleanup-keeps-unrelated-environment-values
+call:
+  b1661:
+    calls:
+      # only the sixteen mapped names leave the config row; everything else stays
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables:
+          GOOGLE_CLIENT_ID: old
+          CUSTOM_FLAG: keep
+          DATABASE_URL: postgres://db
+        environment:
+          GOOGLE_CLIENT_ID: old
+        body:
+          google_client_id: new
+      # a legacy JSON-text config row is parsed before the same filter
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: '{"GENERIC_CLIENT_SECRET": "old-secret", "KEEP_ME": "yes"}'
+        environment: {}
+        body:
+          generic_client_secret: new-secret
+env: {}
+compare: {ignore: []}

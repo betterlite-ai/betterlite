@@ -99,6 +99,9 @@ description: >-
   seam and the renamed calls, 20 for the budget field and statement, and 160 for tests and the corpus seed.
 scope:
   paths:
+    - "tools/postgres-fixture/src/finops/tests/support.rs"
+    - "tools/postgres-fixture/src/finops/tests.rs"
+    - "tools/postgres-fixture/src/finops.rs"
     - tools/postgres-fixture/README.md
     - tools/postgres-fixture/src/lib.rs
     - tools/postgres-fixture/src/error.rs

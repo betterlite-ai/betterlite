@@ -1,0 +1,14 @@
+task: B1653
+deviations:
+  - what: A coordination Redis settings audit that B065's bounded queue rejects is dropped with an error log while the already-saved settings still answer success.
+    why: B065 replaces the source's unbounded detached audit task with an owned bounded queue, so a full queue drops the record instead of growing without limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L254-L270
+  - what: The audit row carries the before and after values as json.dumps-shaped JSON text inside a JSON string, and changed_by_api_key is the stored hash of the caller's key rather than the presented token.
+    why: The route composes the source's json.dumps text and hands it to the audit sink's JsonValue field, and the authenticated principal carries only the hashed source key, never the presented API key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L258-L271
+  - what: A failed persisted-settings read, row write or config invalidation answers HTTP 500 with a JSON detail that names the failed step, where LiteLLM lets the exception escape and FastAPI answers its plain Internal Server Error.
+    why: betterlite maps each failure to its typed route error, keeping the source's 500 status while naming what failed; the status and the absence of an audit row are unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L386-L412
+  - what: A persisted general_settings row that is not a dictionary answers HTTP 500 with a JSON detail naming the row type, where LiteLLM's TypeAdapter validation error escapes and FastAPI answers its plain Internal Server Error.
+    why: B1652 reports the non-object row as a typed read failure, and the route keeps the source's unhandled 500 status while naming the bad row instead of dropping the detail.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L163-L173

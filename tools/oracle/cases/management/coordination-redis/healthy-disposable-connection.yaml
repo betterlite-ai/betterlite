@@ -1,0 +1,11 @@
+kind: helper
+name: healthy-disposable-connection
+call:
+  b1653:
+    calls:
+      - method: test
+        db: false
+        body:
+          settings: {host: redis-coord, port: 6379, password: probe-secret}
+env: {}
+compare: {ignore: []}

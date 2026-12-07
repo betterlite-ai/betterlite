@@ -526,12 +526,12 @@ fn default_db_and_explicit_writer() {
         database,
         use_writer: false,
     };
-    assert!(ptr::eq(default.table().store, &raw const reader));
+    assert!(ptr::addr_eq(default.table().store, &raw const reader));
     let pinned = TeamRepository {
         database,
         use_writer: true,
     };
-    assert!(ptr::eq(pinned.table().store, &raw const writer));
+    assert!(ptr::addr_eq(pinned.table().store, &raw const writer));
 }
 
 #[tokio::test]

@@ -98,7 +98,7 @@ fn client() -> ProxiedClient {
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::compatible(Provider::Compatible(Compatible), "compatible")]
-#[case::subscription(Provider::Subscription(Subscription), "subscription")]
+#[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]

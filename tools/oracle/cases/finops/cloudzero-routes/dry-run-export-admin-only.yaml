@@ -1,0 +1,10 @@
+kind: helper
+name: cloudzero-dry-run-export-admin-only
+call:
+  b3076:
+    scenarios:
+      - route: dry_run
+        role: admin_view
+        connected: true
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,14 @@
+kind: helper
+name: replacement-preserves-other-general-settings
+call:
+  b1653:
+    calls:
+      - method: save
+        persisted_row:
+          coordination_redis: {host: old, password: old-secret, port: 6379}
+          master_key: sk-master
+          num_retries: 3
+        body:
+          settings: {host: new, port: 6380}
+env: {}
+compare: {ignore: []}
