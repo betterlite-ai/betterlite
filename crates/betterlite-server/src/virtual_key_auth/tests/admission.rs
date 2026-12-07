@@ -104,6 +104,25 @@ async fn key_model_grant_denies_an_unlisted_model() {
     assert_eq!(body_text(allowed).await, "user-1");
 }
 
+// the metrics exemption skips the admission only for /metrics itself, never for another route
+#[tokio::test]
+async fn metrics_exemption_does_not_skip_other_routes() {
+    let state = keyed_state_with(
+        "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  require_auth_for_metrics_endpoint: false\n",
+        &[
+            ("token", JsonData::String("sk-test-hash".to_owned())),
+            ("models", listed_models(&["gpt-allowed"])),
+        ],
+    );
+    let response = application(state)
+        .oneshot(completion("gpt-denied"))
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let text = body_text(response).await;
+    assert!(text.contains("key_model_access_denied"), "{text}");
+}
+
 #[tokio::test]
 async fn provider_wildcard_grant_admits_a_listed_provider_model() {
     let state = keyed_state(&[
