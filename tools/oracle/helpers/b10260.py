@@ -16,7 +16,7 @@ class Input(TypedDict):
     model_list: NotRequired[list[dict[str, JsonValue]]]
 
 
-# litellm types the record as ModelInfo, which carries Any, and the helper reads no field, so no field is named.
+# litellm's ModelInfo carries Any; the helper reads no field, so this TypedDict names none.
 class ModelInfoRecord(TypedDict):
     pass
 
