@@ -38,6 +38,8 @@ enum Case {
     HealthPeerNeedsVision,
     DefaultDisplacedByModality,
     HealthStaysInDecidedTier,
+    HealthSkipsUnfitPeer,
+    HealthDoesNotReprobeRoutedModel,
 }
 
 #[rstest]
@@ -66,6 +68,8 @@ enum Case {
 #[case::health_peer_needs_vision(Case::HealthPeerNeedsVision)]
 #[case::default_displaced_by_modality(Case::DefaultDisplacedByModality)]
 #[case::health_stays_in_decided_tier(Case::HealthStaysInDecidedTier)]
+#[case::health_skips_unfit_peer(Case::HealthSkipsUnfitPeer)]
+#[case::health_does_not_reprobe_routed_model(Case::HealthDoesNotReprobeRoutedModel)]
 fn complexity_placement_gates_behaviors(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -99,6 +103,8 @@ async fn run(case: Case) {
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
         Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
         Case::HealthStaysInDecidedTier => health_stays_in_decided_tier().await,
+        Case::HealthSkipsUnfitPeer => health_skips_unfit_peer().await,
+        Case::HealthDoesNotReprobeRoutedModel => health_does_not_reprobe_routed_model().await,
     }
 }
 
@@ -859,6 +865,48 @@ async fn health_stays_in_decided_tier() {
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(vec![Scripted::Model("mid")]);
     let answers = Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert!(picker.calls().is_empty());
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "down");
+}
+
+async fn health_skips_unfit_peer() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["down", "narrow"])
+        .deployment("down", None)
+        .deployment("narrow", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("narrow")]);
+    let answers = Answers::new(&[("down", Answer::NoHealthy), ("narrow", Answer::Live)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .fit(fit(&[("narrow", Some(105), false)], 100));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert!(picker.calls().is_empty());
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "down");
+}
+
+async fn health_does_not_reprobe_routed_model() {
+    let mut world = World::new();
+    world.tier("SIMPLE", &["down"]).deployment("down", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("down")]);
+    let answers = Answers::new(&[("down", Answer::NoHealthyOnce)]);
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("down")
         .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
