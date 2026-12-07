@@ -165,8 +165,9 @@ async fn model_info_ports_answer() {
             catalog: Arc::clone(&snapshot),
             index,
             limits: TokenLimits {
+                max_tokens: None,
                 max_input_tokens: Some(1234),
-                ..TokenLimits::default()
+                max_output_tokens: None,
             },
         },
     );

@@ -16,6 +16,11 @@ class Input(TypedDict):
     model_list: NotRequired[list[dict[str, JsonValue]]]
 
 
+# litellm types the record as ModelInfo, which carries Any, and the helper reads no field, so no field is named.
+class ModelInfoRecord(TypedDict):
+    pass
+
+
 def run(input_value: Input) -> JsonValue:
     litellm.suppress_debug_info = True
     model_list = input_value.get("model_list")
@@ -23,7 +28,9 @@ def run(input_value: Input) -> JsonValue:
         with redirect_stdout(io.StringIO()):
             Router(model_list=model_list, ignore_invalid_deployments=True)
     try:
-        info = litellm.get_model_info(input_value["model"], input_value.get("custom_llm_provider"))
+        record: ModelInfoRecord = litellm.get_model_info(
+            input_value["model"], input_value.get("custom_llm_provider")
+        )
     except ModelNotMappedError:
         return None
-    return JSON.validate_python(info)
+    return JSON.validate_python(record)
