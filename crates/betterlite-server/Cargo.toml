@@ -169,7 +169,3 @@ path = "src/public_endpoints/resource_hubs/routes.rs"
 
 [lints]
 workspace = true
-
-# typos reads the nearest config carrier, and the content route logs LiteLLM's own "occured" text
-[package.metadata.typos.default.extend-words]
-occured = "occured"
