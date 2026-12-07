@@ -113,7 +113,7 @@ impl CustomerActivityError {
         }
     }
 
-    // the detail.error text, or None for the generic 500 envelope of LiteLLM's unhandled handler
+    // the detail.error text the route sends, or None for its generic 500 envelope
     #[must_use]
     pub fn detail_message(&self) -> Option<String> {
         match self {
@@ -121,11 +121,8 @@ impl CustomerActivityError {
             Self::DatabaseNotConnected => {
                 Some(CommonProxyErrors::DbNotConnectedError.as_str().to_owned())
             }
-            Self::Store(_) => None,
             Self::Activity(DailyActivityFailure::InvalidDate { reason }) => Some(reason.clone()),
-            Self::Activity(DailyActivityFailure::Failed { message }) => {
-                Some(format!("Failed to fetch analytics: {message}"))
-            }
+            Self::Store(_) | Self::Activity(DailyActivityFailure::Failed { .. }) => None,
         }
     }
 }

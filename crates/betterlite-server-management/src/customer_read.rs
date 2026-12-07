@@ -6,8 +6,8 @@ use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 
 use self::error::CustomerActivityError;
 use self::scope::{
-    CUSTOMER_ID_FIELD, CustomerAliasStore, comma_ids, require_customer_activity_admin,
-    resolve_customer_daily_activity_scope,
+    CUSTOMER_ID_FIELD, CustomerAliasStore, comma_ids, customer_daily_activity_scope,
+    require_activity_admin,
 };
 use crate::organization_activity::DailyActivityFailure;
 
@@ -18,8 +18,7 @@ pub mod service;
 pub mod store;
 mod tests;
 
-// The three GET reads the customer management router serves twice: the documented /customer
-// path and LiteLLM's include_in_schema=False /end_user alias.
+// The three GET reads, each served documented as /customer and hidden as LiteLLM's /end_user alias.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CustomerReadEndpoint {
     Info,
@@ -71,7 +70,7 @@ const DEFAULT_PAGE: i64 = 1;
 const DEFAULT_PAGE_SIZE: i64 = 10;
 
 // The activity query after FastAPI's defaults; the route fills it from the request's last values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CustomerDailyActivityQuery {
     pub end_user_ids: Option<String>,
     pub exclude_end_user_ids: Option<String>,
@@ -99,7 +98,7 @@ impl Default for CustomerDailyActivityQuery {
 }
 
 // The filters get_daily_activity receives unchanged from the query.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CustomerActivityFilters {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
@@ -110,7 +109,7 @@ pub struct CustomerActivityFilters {
 }
 
 // Everything B3091's get_daily_activity receives for the end-user table.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CustomerDailyActivityRequest {
     pub table: DailyActivityTable,
     pub entity_id_field: &'static str,
@@ -139,13 +138,13 @@ where
     S: CustomerAliasStore + ?Sized + Sync,
     A: CustomerDailyActivityService + ?Sized + Sync,
 {
-    require_customer_activity_admin(role)?;
+    require_activity_admin(role)?;
     let Some(store) = database else {
         return Err(CustomerActivityError::DatabaseNotConnected);
     };
     let end_user_ids = comma_ids(query.end_user_ids.as_deref());
     let exclude_end_user_ids = comma_ids(query.exclude_end_user_ids.as_deref()).unwrap_or_default();
-    let scope = resolve_customer_daily_activity_scope(store, end_user_ids.as_deref()).await?;
+    let scope = customer_daily_activity_scope(store, end_user_ids.as_deref()).await?;
     let request = CustomerDailyActivityRequest {
         table: DailyActivityTable::Customer,
         entity_id_field: CUSTOMER_ID_FIELD,

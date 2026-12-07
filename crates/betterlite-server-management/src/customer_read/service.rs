@@ -1,5 +1,5 @@
 use super::error::CustomerReadError;
-use super::scope::customer_daily_activity_is_admin;
+use super::scope::customer_activity_is_admin;
 use super::store::CustomerReadStore;
 use crate::customer_create::rows::CustomerResponse;
 
@@ -11,9 +11,7 @@ pub async fn end_user_info<S>(
 where
     S: CustomerReadStore + ?Sized + Sync,
 {
-    let Some(store) = database else {
-        return Err(CustomerReadError::DatabaseNotConnected { status: 500 });
-    };
+    let store = database.ok_or(CustomerReadError::DatabaseNotConnected { status: 500 })?;
     let found = store.find_customer(end_user_id).await?;
     found.ok_or_else(|| CustomerReadError::MissingEndUser {
         end_user_id: end_user_id.to_owned(),
@@ -28,7 +26,7 @@ pub async fn list_end_users<S>(
 where
     S: CustomerReadStore + ?Sized + Sync,
 {
-    if !customer_daily_activity_is_admin(role) {
+    if !customer_activity_is_admin(role) {
         return Err(CustomerReadError::AdminOnly {
             role: role.unwrap_or("None").to_owned(),
         });

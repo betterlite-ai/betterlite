@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -12,9 +12,11 @@ use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDat
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_server_management::customer_read::error::CustomerActivityError;
+use betterlite_server_management::customer_read::error::{
+    CustomerActivityError, CustomerReadError,
+};
 use betterlite_server_management::customer_read::query::decode_info;
-use betterlite_server_management::customer_read::scope::require_customer_activity_admin;
+use betterlite_server_management::customer_read::scope::require_activity_admin;
 use betterlite_server_management::customer_read::service::{end_user_info, list_end_users};
 use betterlite_server_management::customer_read::store::PostgresCustomerReadStore;
 use betterlite_server_management::customer_read::{
@@ -33,6 +35,7 @@ use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Client;
 use indexmap::IndexMap;
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
@@ -50,85 +53,95 @@ type SpendRepository<'db> = DailyActivityRepository<
     fn() -> DateTime<Utc>,
 >;
 
-// The legacy /end_user paths answer the same handlers; the table marks which the schema may list.
+// The legacy /end_user paths answer the same handler; the table marks which the schema may list.
 pub(crate) fn mount(state: Arc<CustomerReadState>) -> Router {
     let mut router = Router::<Arc<CustomerReadState>>::new();
     for route in CUSTOMER_READ_ROUTES {
-        router = match route.endpoint {
-            CustomerReadEndpoint::Info => router.route(route.path, get(info)),
-            CustomerReadEndpoint::List => router.route(route.path, get(list)),
-            CustomerReadEndpoint::DailyActivity => router.route(route.path, get(daily_activity)),
-        };
+        router = router.route(route.path, get(read));
     }
     router.with_state(state)
 }
 
-async fn info(
+async fn read(
     State(state): State<Arc<CustomerReadState>>,
     caller: Option<Extension<AuthContext>>,
+    matched: MatchedPath,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let Some(Extension(_context)) = caller else {
+    let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
-    let end_user_id = match decode_info(raw_query.as_deref()) {
+    let Some(route) = CUSTOMER_READ_ROUTES
+        .into_iter()
+        .find(|route| route.path == matched.as_str())
+    else {
+        return internal_error();
+    };
+    match route.endpoint {
+        CustomerReadEndpoint::Info => info_response(&state, raw_query.as_deref()).await,
+        CustomerReadEndpoint::List => list_response(&state, &context).await,
+        CustomerReadEndpoint::DailyActivity => {
+            daily_activity_response(&state, &context, raw_query.as_deref()).await
+        }
+    }
+}
+
+async fn info_response(state: &CustomerReadState, raw_query: Option<&str>) -> Response {
+    let end_user_id = match decode_info(raw_query) {
         Ok(end_user_id) => end_user_id,
         Err(error) => return error.into_response(),
     };
-    let store = state
-        .database
-        .as_deref()
-        .map(PostgresCustomerReadStore::new);
-    match end_user_info(store.as_ref(), &end_user_id).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => info_list_error(&state, &error),
+    let database = state.database.as_deref();
+    let store = database.map(|store| PostgresCustomerReadStore { store });
+    let outcome = end_user_info(store.as_ref(), &end_user_id).await;
+    read_json(state, outcome)
+}
+
+async fn list_response(state: &CustomerReadState, context: &AuthContext) -> Response {
+    let role = match caller_role(context, "the customer read caller could not be read") {
+        Ok(role) => role,
+        Err(response) => return response,
+    };
+    let database = state.database.as_deref();
+    let store = database.map(|store| PostgresCustomerReadStore { store });
+    let outcome = list_end_users(store.as_ref(), role.as_deref()).await;
+    read_json(state, outcome)
+}
+
+fn read_json<T: Serialize>(
+    state: &CustomerReadState,
+    outcome: Result<T, CustomerReadError>,
+) -> Response {
+    match outcome {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => info_list_error(state, &error),
     }
 }
 
-async fn list(
-    State(state): State<Arc<CustomerReadState>>,
-    caller: Option<Extension<AuthContext>>,
-) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
-    };
-    let role = match caller_identity(&context.principal) {
-        Ok(identity) => identity.user_role,
+fn caller_role(context: &AuthContext, message: &'static str) -> Result<Option<String>, Response> {
+    match caller_identity(&context.principal) {
+        Ok(identity) => Ok(identity.user_role),
         Err(error) => {
-            tracing::warn!(error = %error, "the customer read caller could not be read");
-            return internal_error();
+            tracing::warn!(error = %error, "{message}");
+            Err(internal_error())
         }
-    };
-    let store = state
-        .database
-        .as_deref()
-        .map(PostgresCustomerReadStore::new);
-    match list_end_users(store.as_ref(), role.as_deref()).await {
-        Ok(rows) => Json(rows).into_response(),
-        Err(error) => info_list_error(&state, &error),
     }
 }
 
-async fn daily_activity(
-    State(state): State<Arc<CustomerReadState>>,
-    caller: Option<Extension<AuthContext>>,
-    RawQuery(raw_query): RawQuery,
+async fn daily_activity_response(
+    state: &CustomerReadState,
+    context: &AuthContext,
+    raw_query: Option<&str>,
 ) -> Response {
-    let Some(Extension(context)) = caller else {
-        return unauthenticated();
+    let role = match caller_role(context, "the customer activity caller could not be read") {
+        Ok(role) => role,
+        Err(response) => return response,
     };
-    let role = match caller_identity(&context.principal) {
-        Ok(identity) => identity.user_role,
-        Err(error) => {
-            tracing::warn!(error = %error, "the customer activity caller could not be read");
-            return internal_error();
-        }
-    };
-    let requested = match decode_activity(raw_query.as_deref()) {
+    let requested = match decode_activity(raw_query) {
         Ok(query) => query,
         Err(error) => return error.into_response(),
     };
-    if let Err(error) = require_customer_activity_admin(role.as_deref()) {
+    if let Err(error) = require_activity_admin(role.as_deref()) {
         return activity_error(&error);
     }
     let Some(store) = state.database.as_deref() else {
@@ -145,7 +158,7 @@ async fn daily_activity(
     let activity = SpendCustomerActivity {
         repository: &repository,
     };
-    let read_store = PostgresCustomerReadStore::new(store);
+    let read_store = PostgresCustomerReadStore { store };
     match customer_daily_activity(Some(&read_store), role.as_deref(), requested, &activity).await {
         Ok(page) => Json(page).into_response(),
         Err(error) => activity_error(&error),

@@ -51,9 +51,8 @@ pub struct CustomerQueryError {
     issues: Vec<QueryIssue>,
 }
 
-impl CustomerQueryError {
-    #[must_use]
-    pub fn from_issues(issues: Vec<QueryIssue>) -> Self {
+impl From<Vec<QueryIssue>> for CustomerQueryError {
+    fn from(issues: Vec<QueryIssue>) -> Self {
         Self { issues }
     }
 }

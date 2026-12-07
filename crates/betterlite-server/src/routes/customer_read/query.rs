@@ -19,7 +19,7 @@ pub(super) fn decode_activity(
     let page = pagination(&values, PAGE_PARAM, defaults.page, &mut issues);
     let page_size = pagination(&values, PAGE_SIZE_PARAM, defaults.page_size, &mut issues);
     if !issues.is_empty() {
-        return Err(CustomerQueryError::from_issues(issues));
+        return Err(CustomerQueryError::from(issues));
     }
     Ok(CustomerDailyActivityQuery {
         end_user_ids: values.get("end_user_ids").cloned(),

@@ -32,7 +32,7 @@ pub trait CustomerAliasStore: Send + Sync {
     ) -> impl Future<Output = Result<Vec<EndUserAliasRow>, StoreError>> + Send;
 }
 
-pub async fn resolve_customer_daily_activity_scope<S>(
+pub async fn customer_daily_activity_scope<S>(
     store: &S,
     end_user_ids: Option<&[String]>,
 ) -> Result<CustomerDailyActivityScope, StoreError>
@@ -52,7 +52,7 @@ where
 
 // LiteLLM compares the caller's role with PROXY_ADMIN and PROXY_ADMIN_VIEW_ONLY only.
 #[must_use]
-pub fn customer_daily_activity_is_admin(role: Option<&str>) -> bool {
+pub fn customer_activity_is_admin(role: Option<&str>) -> bool {
     let Some(role) = role else {
         return false;
     };
@@ -62,8 +62,8 @@ pub fn customer_daily_activity_is_admin(role: Option<&str>) -> bool {
     )
 }
 
-pub fn require_customer_activity_admin(role: Option<&str>) -> Result<(), CustomerActivityError> {
-    if customer_daily_activity_is_admin(role) {
+pub fn require_activity_admin(role: Option<&str>) -> Result<(), CustomerActivityError> {
+    if customer_activity_is_admin(role) {
         return Ok(());
     }
     Err(CustomerActivityError::AdminOnly {

@@ -19,7 +19,6 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::CUSTOMER_READ_ROUTES;
-use super::CustomerActivityFilters;
 use super::CustomerDailyActivityQuery;
 use super::CustomerDailyActivityRequest;
 use super::CustomerDailyActivityService;
@@ -27,11 +26,9 @@ use super::CustomerReadEndpoint;
 use super::customer_daily_activity;
 use super::error::{CustomerActivityError, CustomerCaught, CustomerReadError, StoreError};
 use super::query::{END_USER_ID_PARAM, decode_info};
-use super::scope::{
-    CustomerAliasStore, EndUserAliasRow, comma_ids, resolve_customer_daily_activity_scope,
-};
+use super::scope::{CustomerAliasStore, EndUserAliasRow, comma_ids, customer_daily_activity_scope};
 use super::service::{end_user_info, list_end_users};
-use super::store::{CustomerReadStore, decode_customer_text};
+use super::store::CustomerReadStore;
 use crate::customer_create::rows::CustomerResponse;
 use crate::organization_activity::DailyActivityFailure;
 use crate::organization_read::request::RequestValidationError;
@@ -327,7 +324,7 @@ async fn info_relations_and_response_field_projection() {
             "budget_reset_at":"2030-01-01T00:00:00","created_at":"2026-01-01T00:00:00"},
         "object_permission_id":"p-1","object_permission":{"object_permission_id":"p-1","mcp_servers":["srv"]},
         "unknown_extra":true}"#;
-    let row = decode_customer_text(stored).unwrap();
+    let row: CustomerResponse = serde_json::from_str(stored).unwrap();
     assert_eq!(row.alias.as_deref(), Some("ali"));
     assert_eq!(row.spend, Decimal::new(15, 1));
     assert!(row.litellm_budget_table.is_some());
@@ -556,17 +553,13 @@ async fn activity_defaults_and_filter_passthrough() {
     customer_daily_activity(Some(&store), Some("proxy_admin"), query, &activity)
         .await
         .unwrap();
-    assert_eq!(
-        activity.request().filters,
-        CustomerActivityFilters {
-            start_date: Some("2025-01-02".to_owned()),
-            end_date: Some("2025-01-03".to_owned()),
-            model: Some("gpt-4o".to_owned()),
-            api_key: Some("sk-test".to_owned()),
-            page: 7,
-            page_size: 3,
-        }
-    );
+    let filters = activity.request().filters;
+    assert_eq!(filters.start_date.as_deref(), Some("2025-01-02"));
+    assert_eq!(filters.end_date.as_deref(), Some("2025-01-03"));
+    assert_eq!(filters.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(filters.api_key.as_deref(), Some("sk-test"));
+    assert_eq!(filters.page, 7);
+    assert_eq!(filters.page_size, 3);
 }
 
 #[tokio::test]
@@ -629,7 +622,7 @@ async fn alias_metadata_null_missing_rows() {
 #[tokio::test]
 async fn empty_scope_never_all() {
     let store = ScriptStore::new().with_aliases(vec![alias("u-1", Some("Alice"))]);
-    let scope = resolve_customer_daily_activity_scope(&store, Some(&[]))
+    let scope = customer_daily_activity_scope(&store, Some(&[]))
         .await
         .unwrap();
     assert_eq!(scope.end_user_ids, Some(Vec::new()));
@@ -695,10 +688,7 @@ async fn activity_errors_not_locally_wrapped() {
         message: "boom".to_owned(),
     });
     assert_eq!(failed.status_code(), 500);
-    assert_eq!(
-        failed.detail_message(),
-        Some("Failed to fetch analytics: boom".to_owned())
-    );
+    assert_eq!(failed.detail_message(), None);
     let store = CustomerActivityError::from(StoreError::Read(DbError::NoDbConnected));
     assert_eq!(store.status_code(), 500);
     assert_eq!(store.detail_message(), None);

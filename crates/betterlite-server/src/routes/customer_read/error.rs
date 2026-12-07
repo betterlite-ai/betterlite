@@ -2,11 +2,9 @@ use std::panic::Location;
 
 use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_management::customer_read::error::{
     CustomerActivityError, CustomerCaught, CustomerReadError,
 };
-use betterlite_server_management::organization_activity::DailyActivityFailure;
 
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
@@ -63,26 +61,18 @@ pub(crate) fn info_list_error(state: &CustomerReadState, error: &CustomerReadErr
     denial_response(&exception)
 }
 
-// Activity has no local mapping in LiteLLM: raised HTTP errors keep their status and detail.error,
-// and a failed read answers the shared 500 without the driver's text.
-pub(crate) fn activity_error(error: &CustomerActivityError) -> Response {
-    match error {
-        CustomerActivityError::AdminOnly { .. } => {
-            detail_error(StatusCode::UNAUTHORIZED, &error.to_string())
-        }
-        CustomerActivityError::DatabaseNotConnected => detail_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            CommonProxyErrors::DbNotConnectedError.as_str(),
-        ),
-        CustomerActivityError::Activity(DailyActivityFailure::InvalidDate { reason }) => {
-            detail_error(StatusCode::BAD_REQUEST, reason)
-        }
-        CustomerActivityError::Store(_)
-        | CustomerActivityError::Activity(DailyActivityFailure::Failed { .. }) => {
-            tracing::warn!(error = %error, "the customer daily activity read failed");
-            internal_error()
-        }
+// Activity has no local except in LiteLLM: raised HTTP errors keep their status and detail.error.
+pub(super) fn activity_error(error: &CustomerActivityError) -> Response {
+    if let Some(detail) = error.detail_message() {
+        let status = match error.status_code() {
+            401 => StatusCode::UNAUTHORIZED,
+            400 => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return detail_error(status, &detail);
     }
+    tracing::warn!(error = %error, "the customer daily activity read failed");
+    internal_error()
 }
 
 pub(crate) fn internal_error() -> Response {

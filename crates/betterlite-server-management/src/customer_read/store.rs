@@ -10,6 +10,7 @@ use betterlite_db::postgres_store::rows::{
 };
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
 
 use super::error::{AliasRowError, StoreError};
 use super::scope::{CustomerAliasStore, EndUserAliasRow};
@@ -39,25 +40,21 @@ pub struct PostgresCustomerReadStore<'db> {
     pub store: &'db PostgresStore,
 }
 
-impl<'db> PostgresCustomerReadStore<'db> {
-    #[must_use]
-    pub const fn new(store: &'db PostgresStore) -> Self {
-        Self { store }
-    }
-}
-
 impl CustomerReadStore for PostgresCustomerReadStore<'_> {
     fn find_customer(
         &self,
         end_user_id: &str,
     ) -> impl Future<Output = Result<Option<CustomerResponse>, StoreError>> + Send {
-        customer_row(self.store, end_user_id)
+        async move {
+            let rows = query_customers(self.store, END_USER_ONE_SQL, &[&end_user_id]).await?;
+            Ok(rows.into_iter().next())
+        }
     }
 
     fn list_customers(
         &self,
     ) -> impl Future<Output = Result<Vec<CustomerResponse>, StoreError>> + Send {
-        customer_rows(self.store)
+        query_customers(self.store, END_USER_LIST_SQL, &[])
     }
 }
 
@@ -70,22 +67,14 @@ impl CustomerAliasStore for PostgresCustomerReadStore<'_> {
     }
 }
 
-async fn customer_row(
+async fn query_customers(
     store: &PostgresStore,
-    end_user_id: &str,
-) -> Result<Option<CustomerResponse>, StoreError> {
-    let client = store.session().await.map_err(StoreError::Read)?;
-    let row = client
-        .query_opt(END_USER_ONE_SQL, &[&end_user_id])
-        .await
-        .map_err(|source| StoreError::Read(backend(source)))?;
-    row.as_ref().map(customer_response).transpose()
-}
-
-async fn customer_rows(store: &PostgresStore) -> Result<Vec<CustomerResponse>, StoreError> {
+    sql: &str,
+    parameters: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<CustomerResponse>, StoreError> {
     let client = store.session().await.map_err(StoreError::Read)?;
     let rows = client
-        .query(END_USER_LIST_SQL, &[])
+        .query(sql, parameters)
         .await
         .map_err(|source| StoreError::Read(backend(source)))?;
     rows.iter().map(customer_response).collect()
@@ -95,11 +84,7 @@ fn customer_response(row: &Row) -> Result<CustomerResponse, StoreError> {
     let stored: String = row
         .try_get(0)
         .map_err(|source| StoreError::Read(backend(source)))?;
-    decode_customer_text(&stored)
-}
-
-pub(crate) fn decode_customer_text(text: &str) -> Result<CustomerResponse, StoreError> {
-    serde_json::from_str(text).map_err(StoreError::Decode)
+    serde_json::from_str(&stored).map_err(StoreError::Decode)
 }
 
 async fn alias_rows(
