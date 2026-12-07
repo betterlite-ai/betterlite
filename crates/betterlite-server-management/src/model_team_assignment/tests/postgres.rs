@@ -439,12 +439,7 @@ pub(crate) async fn empty_public_name_no_grant(db: &Database) {
     assert_eq!(db.count("empty-1").await, 1);
 }
 
-pub(crate) async fn internal_name_follows_the_team(db: &Database) {
-    a_team_move_rewrites_the_internal_name(db).await;
-    a_same_team_update_keeps_the_internal_name(db).await;
-}
-
-async fn a_team_move_rewrites_the_internal_name(db: &Database) {
+pub(crate) async fn team_move_new_internal_name(db: &Database) {
     // a move to another team rewrites the internal name and registers the public one there
     seed(db, "move-1", "team-from", Some("public-move")).await;
     let moved = stored_row(db, "move-1").await;
@@ -475,7 +470,7 @@ async fn a_team_move_rewrites_the_internal_name(db: &Database) {
     );
 }
 
-async fn a_same_team_update_keeps_the_internal_name(db: &Database) {
+pub(crate) async fn same_team_keeps_internal_name(db: &Database) {
     // an update within the same team keeps the row's internal name and adds no grant
     seed(db, "same-1", "team-same", Some("public-same")).await;
     let kept = stored_row(db, "same-1").await;
@@ -535,7 +530,7 @@ pub(crate) async fn sibling_db_grant_retained(db: &Database) {
     );
 }
 
-pub(crate) async fn public_name_add_or_no_op(db: &Database) {
+pub(crate) async fn first_public_name_add(db: &Database) {
     // a row without a stored public name gains the update's name as a grant
     seed(db, "first-1", "team-first", None).await;
     let first = stored_row(db, "first-1").await;
@@ -551,6 +546,9 @@ pub(crate) async fn public_name_add_or_no_op(db: &Database) {
         stored_row(db, "first-1").await.model_info.get("team_id"),
         Some(&text("team-first"))
     );
+}
+
+pub(crate) async fn unchanged_name_no_op(db: &Database) {
     // an update that repeats the stored public name keeps the row and adds no grant
     seed(
         db,
@@ -684,12 +682,7 @@ pub(crate) async fn cipher_failure_no_write(db: &Database) {
     assert_eq!(db.count("cipher-fail").await, 0);
 }
 
-pub(crate) async fn failed_writes_keep_the_row(db: &Database) {
-    a_duplicate_row_writes_no_grant(db).await;
-    a_failed_grant_append_keeps_the_row(db).await;
-}
-
-async fn a_duplicate_row_writes_no_grant(db: &Database) {
+pub(crate) async fn write_failure_no_grant(db: &Database) {
     // a duplicate row write fails and writes no grant
     db.insert(
         "dup-1",
@@ -712,7 +705,7 @@ async fn a_duplicate_row_writes_no_grant(db: &Database) {
     assert_eq!(db.count("dup-1").await, 1);
 }
 
-async fn a_failed_grant_append_keeps_the_row(db: &Database) {
+pub(crate) async fn grant_failure_keeps_row(db: &Database) {
     // a failed grant append leaves the row it already wrote
     let missing = AssignmentWorld::new(db, FakeStore::absent("team-grant"));
     let grant_error = add_team_model_to_db(
