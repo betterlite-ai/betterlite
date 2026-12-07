@@ -116,10 +116,16 @@ impl ExpiredSessionKeyRows for FakeRows {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CacheState {
+    Present,
+    Absent,
+    VanishesAfterFirstLook,
+}
+
 pub(super) struct FakeLock {
     pub(super) record: Shared,
-    pub(super) cache: bool,
-    pub(super) cache_flips: bool,
+    pub(super) cache: CacheState,
     pub(super) acquire: Option<bool>,
     pub(super) release_fails: bool,
     cache_calls: AtomicUsize,
@@ -128,10 +134,13 @@ pub(super) struct FakeLock {
 #[async_trait]
 impl SessionCleanupLock for FakeLock {
     fn has_cache(&self) -> bool {
-        if !self.cache_flips {
-            return self.cache;
+        match self.cache {
+            CacheState::Present => true,
+            CacheState::Absent => false,
+            CacheState::VanishesAfterFirstLook => {
+                self.cache_calls.fetch_add(1, Ordering::Relaxed) == 0
+            }
         }
-        self.cache_calls.fetch_add(1, Ordering::Relaxed) == 0
     }
 
     async fn acquire(&self, cronjob_id: &str) -> Result<Option<bool>, CleanupLockError> {
@@ -167,19 +176,18 @@ pub(super) enum LockSetup {
 
 impl LockSetup {
     pub(super) fn fake(self, record: &Shared) -> Option<Box<dyn SessionCleanupLock>> {
-        let (cache, acquire, release_fails, cache_flips) = match self {
+        let (cache, acquire, release_fails) = match self {
             Self::Absent => return None,
-            Self::NoCache => (false, Some(true), false, false),
-            Self::DeniedFalse => (true, Some(false), false, false),
-            Self::DeniedNull => (true, None, false, false),
-            Self::Acquired => (true, Some(true), false, false),
-            Self::ReleaseFails => (true, Some(true), true, false),
-            Self::CacheVanishes => (true, Some(true), false, true),
+            Self::NoCache => (CacheState::Absent, Some(true), false),
+            Self::DeniedFalse => (CacheState::Present, Some(false), false),
+            Self::DeniedNull => (CacheState::Present, None, false),
+            Self::Acquired => (CacheState::Present, Some(true), false),
+            Self::ReleaseFails => (CacheState::Present, Some(true), true),
+            Self::CacheVanishes => (CacheState::VanishesAfterFirstLook, Some(true), false),
         };
         Some(Box::new(FakeLock {
             record: Arc::clone(record),
             cache,
-            cache_flips,
             acquire,
             release_fails,
             cache_calls: AtomicUsize::new(0),

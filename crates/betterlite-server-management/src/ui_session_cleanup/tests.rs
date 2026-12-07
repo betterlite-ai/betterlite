@@ -7,7 +7,7 @@ mod support;
 use betterlite_auth::user_roles::UserRole;
 use chrono::Utc;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 use self::support::{
     DeletionFault, Harness, INTERNAL, JOB, LockSetup, capture_logs, data, guard, now, row,
@@ -19,10 +19,6 @@ use crate::ui_session_cleanup::ports::{CleanupClock, SystemCleanupClock};
 fn count(tokens: &[&str], response: &str) -> Result<i64, CountError> {
     let owned: Vec<String> = tokens.iter().map(|token| (*token).to_owned()).collect();
     deleted_token_count(&owned, &data(response))
-}
-
-fn exposed(secret: Option<&SecretString>) -> Option<&str> {
-    secret.map(ExposeSecret::expose_secret)
 }
 
 #[rstest]
@@ -224,13 +220,30 @@ async fn cleanup_internal_identity() {
     let record = guard(&harness.record);
     let deletion = &record.deletions[0];
     assert_eq!(deletion.caller.user_id.as_deref(), Some("system"));
-    assert_eq!(exposed(deletion.caller.api_key.as_ref()), Some(INTERNAL));
-    assert_eq!(exposed(deletion.caller.token.as_ref()), Some(INTERNAL));
+    assert!(
+        deletion
+            .caller
+            .api_key
+            .as_ref()
+            .is_some_and(|value| value.expose_secret() == INTERNAL)
+    );
+    assert!(
+        deletion
+            .caller
+            .token
+            .as_ref()
+            .is_some_and(|value| value.expose_secret() == INTERNAL)
+    );
     assert_eq!(deletion.caller.user_role, Some(UserRole::ProxyAdmin));
     assert_eq!(deletion.changed_by.as_deref(), Some(INTERNAL));
     let hook = &record.hooks[0];
     assert_eq!(hook.caller.user_id.as_deref(), Some("system"));
-    assert_eq!(exposed(hook.caller.api_key.as_ref()), Some(INTERNAL));
+    assert!(
+        hook.caller
+            .api_key
+            .as_ref()
+            .is_some_and(|value| value.expose_secret() == INTERNAL)
+    );
     assert_eq!(hook.caller.user_role, Some(UserRole::ProxyAdmin));
     assert_eq!(hook.request.keys, Some(vec!["session-token".to_owned()]));
     assert_eq!(hook.changed_by.as_deref(), Some(INTERNAL));
@@ -250,7 +263,12 @@ async fn cleanup_delete_before_hook() {
     let hook = &record.hooks[0];
     assert_eq!(hook.request.keys, Some(vec!["session-token".to_owned()]));
     assert_eq!(hook.rows.len(), 1);
-    assert_eq!(exposed(hook.rows[0].token.as_ref()), Some("session-token"));
+    assert!(
+        hook.rows[0]
+            .token
+            .as_ref()
+            .is_some_and(|value| value.expose_secret() == "session-token")
+    );
     assert_eq!(hook.response, harness.response);
 }
 

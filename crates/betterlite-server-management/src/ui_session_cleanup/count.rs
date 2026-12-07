@@ -51,6 +51,17 @@ fn deleted_keys_count(deleted_keys: Option<&JsonData>) -> Result<Option<i64>, Co
     let Some(value) = deleted_keys else {
         return Ok(None);
     };
+    if let JsonData::Object(fields) = value {
+        let Some(nested) = fields.get("deleted_keys") else {
+            return Ok(None);
+        };
+        return count_value(nested);
+    }
+    count_value(value)
+}
+
+// the shapes LiteLLM reads as a count, at the top level and once under a deleted_keys dict
+fn count_value(value: &JsonData) -> Result<Option<i64>, CountError> {
     if let JsonData::Array(items) = value {
         return i64::try_from(items.len())
             .map(Some)
@@ -62,21 +73,7 @@ fn deleted_keys_count(deleted_keys: Option<&JsonData>) -> Result<Option<i64>, Co
     if let JsonData::Number(number) = value {
         return Ok(number.as_i64());
     }
-    if let JsonData::Object(fields) = value {
-        return nested_deleted_keys_count(fields.get("deleted_keys"));
-    }
     Ok(None)
-}
-
-fn nested_deleted_keys_count(nested: Option<&JsonData>) -> Result<Option<i64>, CountError> {
-    match nested {
-        Some(JsonData::Array(items)) => Ok(Some(
-            i64::try_from(items.len()).map_err(CountError::Overflow)?,
-        )),
-        Some(JsonData::Bool(flag)) => Ok(Some(i64::from(*flag))),
-        Some(JsonData::Number(number)) => Ok(number.as_i64()),
-        Some(JsonData::Null | JsonData::String(_) | JsonData::Object(_)) | None => Ok(None),
-    }
 }
 
 fn distinct_failure_count(failures: &JsonData) -> Result<i64, CountError> {
