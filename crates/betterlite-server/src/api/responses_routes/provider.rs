@@ -34,12 +34,15 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use indexmap::IndexMap;
 
+use crate::routes::chat::streaming::ChatCalls;
+use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
 #[derive(Clone)]
 pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
+    pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
 impl ClientSource for Provider {
@@ -101,8 +104,17 @@ impl Provider {
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
     ) -> Result<Created<()>, AsyncCreateError> {
+        // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
+        let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
+            && self
+                .server
+                .subscription_runtime
+                .copilot_responses_supported(&self.deployment.litellm_model)
+                .await;
         let configs = ResponsesConfigs {
             environment: &self.server.shared.environment,
+            subscription: &self.server.subscription_runtime,
+            copilot_native,
             normalize: |data| {
                 let params = transcode(&data).map_err(ConfigFailure::new)?;
                 transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)

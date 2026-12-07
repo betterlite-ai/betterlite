@@ -29,7 +29,9 @@ use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_tokenizer::count::Counter;
@@ -48,6 +50,8 @@ pub(crate) struct CreateState {
     >,
     pub(crate) guardrail: Option<Arc<dyn blocked::CreateGuardrail>>,
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
+    // built once per mount, like the Messages gateway keeps its chat; a setup error answers at request time
+    pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
 }
 
 pub(super) async fn execute(
@@ -78,6 +82,7 @@ pub(super) async fn execute(
     let provider = Provider {
         server: Arc::clone(&state.server),
         deployment,
+        chat: state.chat.clone(),
     };
     let request = AnswerRequest {
         context: context.as_ref(),
