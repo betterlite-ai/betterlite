@@ -85,30 +85,34 @@ pub(super) fn project_prompts(result: GatewayResult) -> Option<Value> {
     Some(json!({"operation": "list_prompts", "names": names}))
 }
 
-pub(super) fn project_resources(result: GatewayResult) -> Option<Value> {
-    let GatewayResult::ListResources(listing) = result else {
-        return None;
+pub(super) fn project_listing(result: GatewayResult) -> Option<Value> {
+    let (operation, names): (&str, Vec<String>) = match result {
+        GatewayResult::ListResources(listing) => (
+            "list_resources",
+            sorted_names(
+                listing
+                    .resources
+                    .iter()
+                    .map(|resource| resource.name.clone()),
+            ),
+        ),
+        GatewayResult::ListResourceTemplates(listing) => (
+            "list_resource_templates",
+            sorted_names(
+                listing
+                    .resource_templates
+                    .iter()
+                    .map(|template| template.name.clone()),
+            ),
+        ),
+        GatewayResult::Discover(_)
+        | GatewayResult::ListTools(_)
+        | GatewayResult::ListPrompts(_)
+        | GatewayResult::GetPrompt(_)
+        | GatewayResult::ReadResource(_)
+        | GatewayResult::ToolCall(_) => return None,
     };
-    let names = sorted_names(
-        listing
-            .resources
-            .iter()
-            .map(|resource| resource.name.clone()),
-    );
-    Some(json!({"operation": "list_resources", "names": names}))
-}
-
-pub(super) fn project_templates(result: GatewayResult) -> Option<Value> {
-    let GatewayResult::ListResourceTemplates(listing) = result else {
-        return None;
-    };
-    let names = sorted_names(
-        listing
-            .resource_templates
-            .iter()
-            .map(|template| template.name.clone()),
-    );
-    Some(json!({"operation": "list_resource_templates", "names": names}))
+    Some(json!({"operation": operation, "names": names}))
 }
 
 pub(super) fn project_prompt(result: GatewayResult) -> Option<Value> {

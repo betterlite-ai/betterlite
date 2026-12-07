@@ -4,8 +4,8 @@ mod replay;
 use std::collections::BTreeMap;
 
 use self::answers::{
-    Projection, context_answer, project_discover, project_prompt, project_prompts,
-    project_resource, project_resources, project_templates, project_tool_call, project_tools, run,
+    Projection, context_answer, project_discover, project_listing, project_prompt, project_prompts,
+    project_resource, project_tool_call, project_tools, run,
 };
 use self::replay::{Compat, Input, Replay};
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
@@ -60,8 +60,8 @@ fn operation_for(input: &Input) -> Result<(GatewayOperation, Projection), Box<He
         "discover" => (GatewayOperation::Discover, project_discover),
         "list_tools" => (GatewayOperation::ListTools, project_tools),
         "list_prompts" => (GatewayOperation::ListPrompts, project_prompts),
-        "list_resources" => (GatewayOperation::ListResources, project_resources),
-        "list_resource_templates" => (GatewayOperation::ListResourceTemplates, project_templates),
+        "list_resources" => (GatewayOperation::ListResources, project_listing),
+        "list_resource_templates" => (GatewayOperation::ListResourceTemplates, project_listing),
         "get_prompt" => {
             let params = GetPromptRequestParams {
                 name: input.prompt.clone(),
