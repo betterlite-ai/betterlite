@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::VecDeque;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -773,7 +775,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .tier_set
                 .pools
                 .insert("REASONING".to_owned(), pool());
-            let (routed, mut transport, _clock) = harness(
+            let (routed, mut second_transport, _clock) = harness(
                 with_model,
                 None,
                 vec![Reply::Http {
@@ -781,12 +783,12 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                     body: verdict_body("REASONING", 0.9_f64, &[("REASONING", 0.9_f64)], None, None),
                 }],
             );
-            let outcome = routed
-                .classify(&request(PROMPT, None, None), &mut transport)
+            let routed_outcome = routed
+                .classify(&request(PROMPT, None, None), &mut second_transport)
                 .await
                 .unwrap();
             assert_eq!(
-                classified(&outcome.outcome).tier,
+                classified(&routed_outcome.outcome).tier,
                 Tier::BuiltIn(ComplexityTier::Reasoning)
             );
         }
@@ -838,16 +840,16 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
-            let (deployed, mut transport, _clock) = harness(
+            let (deployed, mut deployed_transport, _clock) = harness(
                 deciding_deployment("typesafe/jev-latest"),
                 None,
                 vec![Reply::Crossed],
             );
-            let outcome = deployed
-                .classify(&request(PROMPT, None, None), &mut transport)
+            let deployed_outcome = deployed
+                .classify(&request(PROMPT, None, None), &mut deployed_transport)
                 .await
                 .unwrap();
-            assert_eq!(outcome.verdict, None);
+            assert_eq!(deployed_outcome.verdict, None);
         }
         Behavior::CustomTierCriteriaAndSelection => {
             let tier_set = custom_tiers(&[

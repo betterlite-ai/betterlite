@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -98,7 +100,8 @@ fn the_verdict_byte_bound_counts_bytes_and_includes_the_limit() {
     let mut padded = String::from_utf8(body).unwrap();
     padded.push_str(&" ".repeat(MAX_VERDICT_BYTES - padded.len()));
     assert_eq!(padded.len(), MAX_VERDICT_BYTES);
-    assert!(parse_verdict(padded.as_bytes()).is_ok());
+    let accepted = parsed_verdict(padded.as_bytes());
+    assert_eq!(accepted.answers.len(), 1);
     padded.push(' ');
     match parse_verdict(padded.as_bytes()).unwrap_err() {
         VerdictError::TooLarge { size, limit } => {
@@ -651,10 +654,10 @@ fn a_dispatch_carries_the_parent_attribution_and_the_masked_body() {
         dispatched.session.get("litellm_session_id"),
         Some(&Json::Text("session-7".to_owned()))
     );
-    let Json::Object(proxy) = &dispatched.proxy_server_request else {
+    let Json::Object(proxy_fields) = &dispatched.proxy_server_request else {
         panic!("the proxy request is an object");
     };
-    let Json::Object(masked) = proxy.get("originating_request_masked").unwrap() else {
+    let Json::Object(masked) = proxy_fields.get("originating_request_masked").unwrap() else {
         panic!("the masked request is an object");
     };
     assert_eq!(

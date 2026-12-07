@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use crate::loader::ConfigLoader;
 use crate::sections::jev_classifier::{
@@ -132,7 +132,7 @@ fn declared_values_replace_the_defaults() {
     let found = configured(&jev_fields(extra), &[("JEV_KEY", KEY)]).unwrap();
     assert_eq!(found.model, "jev-large");
     assert_eq!(
-        found.api_key.as_ref().map(|key| key.expose_secret()),
+        found.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some(KEY)
     );
     assert_eq!(found.api_base.as_deref(), Some("https://typesafe.internal"));
@@ -194,7 +194,7 @@ fn the_environment_key_stands_in_for_the_config_key() {
     )
     .unwrap();
     assert_eq!(
-        found.api_key.as_ref().map(|key| key.expose_secret()),
+        found.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some(KEY)
     );
 }
@@ -213,7 +213,7 @@ fn the_typesafe_environment_values_are_read_once() {
         resolved
             .typesafe_api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some(KEY)
     );
     assert_eq!(
@@ -349,29 +349,29 @@ fn a_blank_string_is_rejected(#[case] extra: &str, #[case] path: &str) {
 
 #[test]
 fn every_string_key_resolves_an_environment_reference() {
-    let extra = concat!("          deployment_name: os.environ/JEV_DEPLOYMENT\n");
+    let extra = "          deployment_name: os.environ/JEV_DEPLOYMENT\n";
     let found = configured(&jev_fields(extra), &[("JEV_DEPLOYMENT", "routed")]).unwrap();
     assert_eq!(found.deployment_name.as_deref(), Some("routed"));
-    let found = configured(
+    let based = configured(
         &jev_fields(
             "          api_key: os.environ/JEV_KEY\n          api_base: os.environ/JEV_BASE\n",
         ),
         &[("JEV_KEY", KEY), ("JEV_BASE", "https://env.typesafe")],
     )
     .unwrap();
-    assert_eq!(found.api_base.as_deref(), Some("https://env.typesafe"));
-    let found = configured(
+    assert_eq!(based.api_base.as_deref(), Some("https://env.typesafe"));
+    let modeled = configured(
         &jev_fields("          model: os.environ/JEV_MODEL\n"),
         &[("JEV_MODEL", "jev-large")],
     )
     .unwrap();
-    assert_eq!(found.model, "jev-large");
-    let found = configured(
+    assert_eq!(modeled.model, "jev-large");
+    let instructed = configured(
         &jev_fields("          instructions: os.environ/JEV_INSTRUCTIONS\n"),
         &[("JEV_INSTRUCTIONS", "Tier it.")],
     )
     .unwrap();
-    assert_eq!(found.instructions.as_deref(), Some("Tier it."));
+    assert_eq!(instructed.instructions.as_deref(), Some("Tier it."));
 }
 
 #[rstest]
@@ -395,7 +395,7 @@ fn replays_the_config_yaml_corpus(
         .expect("the valid seed keeps its jev_classifier_config");
     assert_eq!(config.model, DEFAULT_MODEL);
     assert_eq!(
-        config.api_key.as_ref().map(|key| key.expose_secret()),
+        config.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some(KEY)
     );
 }

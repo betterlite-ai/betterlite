@@ -96,13 +96,13 @@ impl JevLogRecord {
 
 // JevUsage | None: absent and null are both valid, anything else must satisfy the strict integer fields
 fn usage_is_valid(value: Option<&Json>) -> bool {
-    let Some(value) = value else {
+    let Some(found) = value else {
         return true;
     };
-    if matches!(value, Json::Null) {
+    if matches!(found, Json::Null) {
         return true;
     }
-    serde_json::to_string(value).is_ok_and(|text| serde_json::from_str::<JevUsage>(&text).is_ok())
+    serde_json::to_string(found).is_ok_and(|text| serde_json::from_str::<JevUsage>(&text).is_ok())
 }
 
 // metadata and litellm_metadata merge in that order, then forwarded_internal_call_metadata stamps the origin
