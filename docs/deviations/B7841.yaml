@@ -18,3 +18,4 @@ deviations:
   - what: "`litellm_logging_obj` is dropped instead of being updated and handed to LiteLLM's logging callbacks."
     why: "The Python package has no LiteLLM logging object to update and the handle cannot cross to Rust; the native side builds its own silent logging state."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1395-L1426
+kept_bugs: []
