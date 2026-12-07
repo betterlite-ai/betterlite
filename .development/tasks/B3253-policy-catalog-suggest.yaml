@@ -95,7 +95,7 @@ description: >-
 
   Tests. Native tests named for the filters in the checks: `policy_suggester::tests::` in betterlite-policy (`tool_` for the exact tool JSON, `system_` and `user_` for the prompt
   texts with and without examples, with an empty example, with a whitespace-only description, `filter_` for dropped unknown ids, a missing `selected_templates`, extra keys kept, a non-object
-  result), `published_fixture::tests::` (under the `fixtures` feature: 16 ids in order, each file's `id` equals its name) and `policy_catalog_routes::tests::` in betterlite-server (`settings_` for
+  result), `published_fixture::tests::` (under the `fixtures` feature: 16 ids in order, each file's `id` equals its name) and `policy_catalog_routes::tests::` in betterlite-server-ops (`settings_` for
   the env values true, 1, yes, TRUE with spaces, false, empty; `fetch_` for the cases above; `suggest_` with the fake client for a valid selection, unknown ids dropped, no tool calls, the 400 for a
   model whose list lacks `tools`, an unknown model going on, the `openai/` provider split, an empty `model` string falling back to the default, model error, bad arguments JSON; `decode_` for the body decoder).
   Add a cargo-fuzz target `suggest_request` in crates/betterlite-server/fuzz that feeds `decode_suggest_request`, and commit corpus files for it (empty input, truncated JSON, `attack_examples` that is a

@@ -1,0 +1,23 @@
+name: model-unblock-invalid-target
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true"}
+request:
+  method: POST
+  path: /model/unblock
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model_id: ghost-model
+upstream: []
+# Same pinned-schema seed as model-block-invalid-target: LiteLLM's Prisma client selects ProxyModelTable.blocked.
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -25,6 +25,15 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+// The customer writes and their hidden end_user aliases, served by routes/customer_create.
+const CUSTOMER_WRITE_ROUTES: [&str; 6] = [
+    "/customer/new",
+    "/end_user/new",
+    "/customer/block",
+    "/end_user/block",
+    "/customer/unblock",
+    "/end_user/unblock",
+];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 
@@ -36,6 +45,8 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
+const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
 const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption",
@@ -73,6 +84,9 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
     "/active/callbacks",
 ];
 
+// /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
+const DEBUG_REPORT_PATH: &str = "/debug/report";
+
 #[derive(Debug, thiserror::Error)]
 pub enum RouteMatchError {
     #[error("route not recognized")]
@@ -99,16 +113,19 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
+        || route == DEBUG_REPORT_PATH
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || route == MAKE_PUBLIC_PATH
         || route == USEFUL_LINKS_PATH
+        || MODEL_BLOCK_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
         || route == ADD_PATH

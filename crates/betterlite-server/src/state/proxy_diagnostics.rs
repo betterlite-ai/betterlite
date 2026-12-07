@@ -19,8 +19,11 @@ impl Slot {
         Self {
             notices: Arc::new(BugReportNotices {
                 enabled: !config.sections.bug_report_link.disabled,
-                // empty until a running config map reaches the server; docs/deviations/B10218.yaml says why
-                snapshot: ProxyConfigSnapshot::default(),
+                // the loaded document's own values, so safe_config_lines renders what a running proxy carries
+                snapshot: ProxyConfigSnapshot {
+                    config: config.document.values.clone(),
+                    general_settings: config.document.general_settings.clone(),
+                },
                 dockerenv: PathBuf::from(DOCKERENV_PATH),
             }),
         }
