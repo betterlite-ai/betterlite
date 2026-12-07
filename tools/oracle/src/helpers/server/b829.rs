@@ -156,7 +156,7 @@ async fn error_answer(error: BudgetApiError) -> Result<Value, Box<HelperError>> 
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
-        .map_err(|error| failure(error.to_string()))?;
+        .map_err(|source| failure(source.to_string()))?;
     let body: Value = serde_json::from_slice(&bytes)?;
     Ok(json!({"status": status, "body": body}))
 }
