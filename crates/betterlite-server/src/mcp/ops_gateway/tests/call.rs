@@ -92,6 +92,45 @@ async fn call_tool_returns_the_backend_tool_result() {
 }
 
 #[tokio::test]
+async fn call_tool_passes_the_resolved_servers_to_the_backend() {
+    let script = Script {
+        call_scope: Ok(vec![fake::server("srv-1")]),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.mcp_servers = Some(vec!["srv-1".to_owned()]);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("srv-1-echo", Some(tool_arguments(r#"{"x":1}"#)))),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("called".to_owned(), false));
+    let calls = fake.calls();
+    assert_eq!(
+        calls[1],
+        Call::CallScope {
+            names: Some(vec!["srv-1".to_owned()]),
+        }
+    );
+    assert_eq!(
+        calls[2],
+        Call::CallTool {
+            name: "srv-1-echo".to_owned(),
+            arguments: Some(tool_arguments(r#"{"x":1}"#)),
+            servers: vec!["srv-1".to_owned()],
+            request_data: RequestData::new(),
+            wire_compat: WireCompat::Legacy,
+            progress: false,
+        }
+    );
+    assert_eq!(calls.len(), 3);
+}
+
+#[tokio::test]
 async fn call_tool_returns_a_virtual_reply_before_resolving_servers() {
     let reply = CallToolResult {
         content: vec![ContentBlock::Text(TextContent {

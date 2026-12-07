@@ -9,7 +9,7 @@ use url::Url;
 
 use super::fake::{self, Call, Fake, Script};
 use crate::mcp::ops_gateway::dispatch::GatewayOperations;
-use crate::mcp::ops_gateway::error::{GatewayError, METHOD_NOT_FOUND, PROXY_UNAVAILABLE};
+use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
 use crate::mcp::ops_gateway::results::GatewayResult;
 
@@ -32,8 +32,9 @@ async fn prompt_and_resource_operations_reject_proxy_mode_with_method_not_found(
         let GatewayError::Mcp { code, message } = error else {
             panic!("expected a proxy rejection")
         };
-        assert_eq!(code, METHOD_NOT_FOUND);
-        assert_eq!(message, PROXY_UNAVAILABLE);
+        // literals, so a mutated constant cannot satisfy both sides of the assertion
+        assert_eq!(code, -32601);
+        assert_eq!(message, "Operation unavailable on /mcp/proxy");
     }
     assert!(fake.calls().is_empty());
 }

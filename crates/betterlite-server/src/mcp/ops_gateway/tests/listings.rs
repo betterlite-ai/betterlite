@@ -5,7 +5,7 @@ use betterlite_mcp::faults::list_outcomes::{
 use betterlite_prompts::arguments::json::Object;
 
 use super::fake::{self, Call, Fake, Script};
-use crate::mcp::ops_gateway::error::{GatewayError, INVALID_REQUEST};
+use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
 use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::tool_search::virtual_tools::{
@@ -96,7 +96,7 @@ async fn list_tools_turns_an_http_error_detail_into_an_invalid_request() {
     let GatewayError::Mcp { code, message } = error else {
         panic!("expected an MCP protocol error")
     };
-    assert_eq!(code, INVALID_REQUEST);
+    assert_eq!(code, -32600);
     assert_eq!(message, "not allowed");
 }
 
