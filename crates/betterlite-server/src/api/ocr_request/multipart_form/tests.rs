@@ -4,6 +4,7 @@ use betterlite_ocr::json::Json;
 
 use super::{build, parse_body};
 use crate::api::ocr_request::{FormField, FormValue, OcrDocument};
+use crate::multipart_parts::raw_split::split_items;
 
 fn multipart_body(boundary: &str, file_bytes: &[u8], extra_field: Option<(&str, &str)>) -> Vec<u8> {
     let mut body = Vec::new();
@@ -398,7 +399,7 @@ fn split_items_yields_the_first_part_before_the_second_parts_bad_header_fails() 
     body.extend_from_slice(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n");
     body.extend_from_slice(b"--B\r\nBad-Header-With-No-Colon-Space\r\n\r\nv\r\n");
     body.extend_from_slice(b"--B--\r\n");
-    let mut items = crate::multipart_parts::raw_split::split_items(&body, "B").unwrap();
+    let mut items = split_items(&body, "B").unwrap();
     assert!(matches!(items.next(), Some(Ok(_))));
     assert!(matches!(items.next(), Some(Err(_))));
 }
