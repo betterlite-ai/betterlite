@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
 use rstest::rstest;
 
-use crate::model_effective_fields::error::ModelFieldError;
 use crate::model_effective_fields::rate_limits::check_rate_limits;
 
 use super::support::object;

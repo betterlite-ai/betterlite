@@ -4,8 +4,8 @@ use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_models::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use thiserror::Error;
 
-use crate::credentials::store::CredentialStoreError;
-use crate::router_dependencies::error::{
+use crate::credential_store::CredentialStoreError;
+use betterlite_server_base::router_dependencies::error::{
     ComplexityConfigWriteError, ComplexityPlacementError, StrategyRouterWriteError,
 };
 
