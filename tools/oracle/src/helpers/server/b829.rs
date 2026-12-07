@@ -128,14 +128,14 @@ async fn answer(input: &Input) -> HelperResult {
         store: Some(&store),
         caller: &caller,
     };
-    match input.route {
+    let body = match input.route {
         Route::Settings => match context.settings(&input.budget_id).await {
-            Ok(descriptors) => Ok(success(serde_json::to_value(descriptors)?)),
-            Err(error) => error_answer(error).await,
+            Ok(descriptors) => serde_json::to_value(descriptors)?,
+            Err(error) => return error_answer(error).await,
         },
         Route::List => match context.list().await {
-            Ok(rows) => Ok(success(serde_json::to_value(rows)?)),
-            Err(error) => error_answer(error).await,
+            Ok(rows) => serde_json::to_value(rows)?,
+            Err(error) => return error_answer(error).await,
         },
         Route::Delete => match context
             .delete(BudgetDeleteRequest {
@@ -143,14 +143,11 @@ async fn answer(input: &Input) -> HelperResult {
             })
             .await
         {
-            Ok(row) => Ok(success(serde_json::to_value(row)?)),
-            Err(error) => error_answer(error).await,
+            Ok(row) => serde_json::to_value(row)?,
+            Err(error) => return error_answer(error).await,
         },
-    }
-}
-
-fn success(body: Value) -> Value {
-    json!({"status": 200_u16, "body": body})
+    };
+    Ok(json!({"status": 200_u16, "body": body}))
 }
 
 // FastAPI's HTTPException answer, or the server's generic 500 body, as the route itself writes it.

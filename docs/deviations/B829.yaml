@@ -1,12 +1,12 @@
 task: B829
 deviations:
-  - what: A body carrying the JSON literals NaN, Infinity or -Infinity is refused with 422 before the budget checks run, where LiteLLM's json.loads accepts those literals and the handler then answers 400 "max_budget must be a non-negative finite number. Received: nan".
+  - what: "A body carrying the JSON literals NaN, Infinity or -Infinity is refused with 422 before the budget checks run, where LiteLLM's json.loads accepts those literals and the handler then answers 400 \"max_budget must be a non-negative finite number. Received: nan\"."
     why: betterlite reads request bodies with serde_json, which accepts no non-finite number literals, so the value never becomes a request field; the typed validate_amounts boundary keeps rejecting it below HTTP (reject_nonfinite_max and reject_nonfinite_soft).
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L69-L78
-  - what: A negative max_budget or soft_budget is refused with the Decimal text of the value ("Received: -1") where LiteLLM prints the Python float ("Received: -1.0"); both answer 400 with the same field check.
+  - what: "A negative max_budget or soft_budget is refused with the Decimal text of the value (\"Received: -1\") where LiteLLM prints the Python float (\"Received: -1.0\"); both answer 400 with the same field check."
     why: betterlite holds monetary values as Decimal, and docs/compatibility.md ends parity at Python's repr of a value; the behavior tests pin the betterlite text and the oracle cases ignore this diagnostic while still comparing the 400 and the envelope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L69-L78
-  - what: An invalid budget_duration is refused with "invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'" where LiteLLM answers "Invalid budget_duration '<value>'. Use a format like '1h', '24h', '7d', or '30d'."
+  - what: "An invalid budget_duration is refused with \"invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'\" where LiteLLM answers \"Invalid budget_duration '<value>'. Use a format like '1h', '24h', '7d', or '30d'.\""
     why: B861 owns the shared duration validation whose wording every other management route already uses, and the task text hands duration validation to it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/timezone_utils.py#L102-L103
   - what: A nonempty model_max_budget map is validated and stored without an enterprise license, where LiteLLM refuses every such map with 400 "You must have an enterprise license to set model_max_budget." before it validates the map, unless premium_user is set.

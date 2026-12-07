@@ -19,7 +19,7 @@ AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
 class Input(TypedDict):
     route: Literal["settings", "list", "delete"]
     caller_role: str
-    budget_id: NotRequired[str]
+    budget_id: str
     row: NotRequired[dict[str, JsonValue]]
 
 
@@ -76,13 +76,17 @@ def app_for(caller: UserAPIKeyAuth) -> FastAPI:
 def ask(input_value: Input, caller: UserAPIKeyAuth) -> JsonValue:
     client = TestClient(app_for(caller), raise_server_exceptions=False)
     if input_value["route"] == "settings":
-        response = client.get("/budget/settings", params={"budget_id": input_value["budget_id"]})
+        response = client.request(
+            "GET", "/budget/settings", params={"budget_id": input_value["budget_id"]}
+        )
     elif input_value["route"] == "delete":
-        response = client.post("/budget/delete", json={"id": input_value["budget_id"]})
+        payload: dict[str, JsonValue] = {"id": input_value["budget_id"]}
+        response = client.post("/budget/delete", json=payload)
     else:
         response = client.get("/budget/list")
     body = JSON.validate_json(response.content)
-    return JSON.validate_python({"status": response.status_code, "body": body})
+    answer_body: dict[str, JsonValue] = {"status": response.status_code, "body": body}
+    return JSON.validate_python(answer_body)
 
 
 def answer(input_value: Input) -> JsonValue:
@@ -91,7 +95,8 @@ def answer(input_value: Input) -> JsonValue:
     table = BudgetTable(None if row is None else StoreRow(row))
     proxy.prisma_client = FakePrisma(table)
     sys.modules[PROXY_MODULE] = proxy
-    caller = AUTH.validate_python({"user_role": input_value["caller_role"]})
+    fields: dict[str, JsonValue] = {"user_role": input_value["caller_role"]}
+    caller = AUTH.validate_python(fields)
     return ask(input_value, caller)
 
 

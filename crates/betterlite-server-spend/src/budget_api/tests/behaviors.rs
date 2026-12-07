@@ -3,6 +3,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_management::proxy_request_contracts::budget::BudgetRequest;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::budget_api::caller::Caller;
@@ -934,21 +935,18 @@ async fn delete_reports_a_missing_row_as_an_internal_error() {
     assert_eq!(body, internal_error_body());
 }
 
-#[test]
-fn a_serialized_row_carries_the_unloaded_relations_as_nulls() {
+#[rstest]
+#[case::organization("organization")]
+#[case::projects("projects")]
+#[case::keys("keys")]
+#[case::end_users("end_users")]
+#[case::tags("tags")]
+#[case::model_access_groups("model_access_groups")]
+#[case::team_membership("team_membership")]
+#[case::organization_membership("organization_membership")]
+fn a_serialized_row_carries_the_unloaded_relations_as_nulls(#[case] relation: &str) {
     let fields = values(&serde_json::to_string(&row("b1")).unwrap());
-    for relation in [
-        "organization",
-        "projects",
-        "keys",
-        "end_users",
-        "tags",
-        "model_access_groups",
-        "team_membership",
-        "organization_membership",
-    ] {
-        assert_eq!(fields.get(relation), Some(&JsonData::Null));
-    }
+    assert_eq!(fields.get(relation), Some(&JsonData::Null));
 }
 
 #[tokio::test]
