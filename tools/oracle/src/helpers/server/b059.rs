@@ -1,28 +1,25 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
-use std::sync::{Mutex, PoisonError};
 
-use betterlite_analytics::daily_metrics::{DailySpendMetadata, DailySpendPage};
-use betterlite_db::identity_rows::PydanticBool;
+use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::customer_create::rows::CustomerResponse;
 use betterlite_server_management::customer_read::error::{
-    CustomerActivityError, CustomerCaught, CustomerReadError, StoreError,
+    CustomerActivityError, CustomerCaught, CustomerReadError,
 };
-use betterlite_server_management::customer_read::scope::{CustomerAliasStore, EndUserAliasRow};
 use betterlite_server_management::customer_read::service::{end_user_info, list_end_users};
-use betterlite_server_management::customer_read::store::CustomerReadStore;
 use betterlite_server_management::customer_read::{
     CUSTOMER_READ_ROUTES, CustomerDailyActivityQuery, CustomerDailyActivityRequest,
-    CustomerDailyActivityService, customer_daily_activity,
+    customer_daily_activity,
 };
-use betterlite_server_management::organization_activity::DailyActivityFailure;
-use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
+
+use self::support::{Recorder, Script};
+
+mod support;
 
 const DEFAULT_PAGE: i64 = 1;
 const DEFAULT_PAGE_SIZE: i64 = 10;
@@ -238,145 +235,4 @@ fn routes_view() -> Vec<Value> {
         .into_iter()
         .map(|route| json!({"path": route.path, "documented": route.documented}))
         .collect()
-}
-
-// The fake Prisma table: rows answer find_first, find_many and find_many_in in LiteLLM's order.
-struct Script {
-    rows: Vec<CustomerResponse>,
-    aliases: Vec<EndUserAliasRow>,
-    events: Mutex<Vec<String>>,
-}
-
-impl Script {
-    fn new(input: &Input) -> Self {
-        let mut rows = Vec::with_capacity(input.rows.len());
-        let mut aliases = Vec::with_capacity(input.rows.len());
-        for row in &input.rows {
-            rows.push(CustomerResponse {
-                user_id: row.user_id.clone(),
-                blocked: PydanticBool(row.blocked),
-                alias: row.alias.clone(),
-                spend: Decimal::ZERO,
-                allowed_model_region: None,
-                default_model: None,
-                budget_id: None,
-                litellm_budget_table: None,
-                object_permission_id: None,
-                object_permission: None,
-            });
-            aliases.push(EndUserAliasRow {
-                user_id: row.user_id.clone(),
-                alias: row.alias.clone(),
-            });
-        }
-        Self {
-            rows,
-            aliases,
-            events: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn clear_events(&self) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-    }
-
-    fn events(&self) -> Vec<String> {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl CustomerReadStore for Script {
-    fn find_customer(
-        &self,
-        end_user_id: &str,
-    ) -> impl Future<Output = Result<Option<CustomerResponse>, StoreError>> + Send {
-        ready(Ok(self
-            .rows
-            .iter()
-            .find(|row| row.user_id == end_user_id)
-            .cloned()))
-    }
-
-    fn list_customers(
-        &self,
-    ) -> impl Future<Output = Result<Vec<CustomerResponse>, StoreError>> + Send {
-        ready(Ok(self.rows.clone()))
-    }
-}
-
-impl CustomerAliasStore for Script {
-    fn end_user_aliases(
-        &self,
-        end_user_ids: Option<&[String]>,
-    ) -> impl Future<Output = Result<Vec<EndUserAliasRow>, StoreError>> + Send {
-        let Some(ids) = end_user_ids else {
-            self.events
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push("find_many all".to_owned());
-            return ready(Ok(self.aliases.clone()));
-        };
-        let mut unique: Vec<&str> = Vec::new();
-        for end_user_id in ids {
-            if !unique.contains(&end_user_id.as_str()) {
-                unique.push(end_user_id);
-            }
-        }
-        if unique.is_empty() {
-            return ready(Ok(Vec::new()));
-        }
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("find_many_in {}", unique.join(",")));
-        ready(Ok(self
-            .aliases
-            .iter()
-            .filter(|row| unique.contains(&row.user_id.as_str()))
-            .cloned()
-            .collect()))
-    }
-}
-
-// The get_daily_activity the endpoint calls, replaced so the case sees its arguments.
-struct Recorder {
-    calls: Mutex<Vec<CustomerDailyActivityRequest>>,
-}
-
-impl Recorder {
-    const fn new() -> Self {
-        Self {
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn latest(&self) -> Option<CustomerDailyActivityRequest> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last()
-            .cloned()
-    }
-}
-
-impl CustomerDailyActivityService for Recorder {
-    fn customer_page(
-        &self,
-        request: CustomerDailyActivityRequest,
-    ) -> impl Future<Output = Result<DailySpendPage, DailyActivityFailure>> + Send {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(request);
-        ready(Ok(DailySpendPage {
-            results: Vec::new(),
-            metadata: DailySpendMetadata::default(),
-        }))
-    }
 }
