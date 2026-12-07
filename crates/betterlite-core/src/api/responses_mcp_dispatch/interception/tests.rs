@@ -535,6 +535,46 @@ async fn gateway_without_tool_calls() {
     assert_eq!(seen(&events), vec!["list", "create"]);
 }
 
+#[tokio::test]
+async fn broken_auth_fails_the_round() {
+    let events: Events = Arc::new(Mutex::new(Vec::new()));
+    let mut direct = gateway_call(None);
+    direct.kwargs.insert(
+        String::from("user_api_key_auth"),
+        JsonValue::Text(String::from("not a key")),
+    );
+    let direct_args = direct.args();
+    let direct_interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
+    let direct_failure = direct_interception.mcp(&direct_args, ()).await.unwrap_err();
+    assert!(!direct_failure.message.is_empty());
+    assert!(seen(&events).is_empty());
+    let mut nested = gateway_call(None);
+    nested.kwargs.insert(
+        String::from("litellm_metadata"),
+        parse(r#"{"user_api_key_auth":"not a key"}"#),
+    );
+    let nested_args = nested.args();
+    let nested_interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
+    let nested_failure = nested_interception.mcp(&nested_args, ()).await.unwrap_err();
+    assert!(!nested_failure.message.is_empty());
+    assert!(seen(&events).is_empty());
+}
+
+#[tokio::test]
+async fn broken_guardrail_metadata_fails_the_round() {
+    let events: Events = Arc::new(Mutex::new(Vec::new()));
+    let mut call = gateway_call(None);
+    call.kwargs.insert(
+        String::from("litellm_metadata"),
+        parse(r#"{"guardrails":"not a list"}"#),
+    );
+    let interception = build(gateway_ports(&events, Vec::new(), Vec::new()));
+    let args = call.args();
+    let failure = interception.mcp(&args, ()).await.unwrap_err();
+    assert!(failure.message.contains("litellm_metadata.guardrails"));
+    assert!(seen(&events).is_empty());
+}
+
 fn provider_stream() -> InitialAnswer {
     InitialAnswer::Stream(ProviderStream {
         stream: Box::new(PayloadEvents {
