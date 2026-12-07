@@ -183,9 +183,9 @@ fn add_optional_kwargs(
 }
 
 // run_spend_event's decoded args, with the compact response the event carried
-pub fn from_callback_args(args: CallbackArgs) -> Result<SuccessCall, CallbackEventError> {
-    let kwargs = encode(&args.kwargs)?;
-    let Json::Object(kwargs) = kwargs else {
+pub fn from_callback_args(args: &CallbackArgs) -> Result<SuccessCall, CallbackEventError> {
+    let encoded = encode(&args.kwargs)?;
+    let Json::Object(kwargs) = encoded else {
         return Err(CallbackEventError::PayloadShape);
     };
     let response = encode(&args.response_obj)?;
@@ -218,9 +218,15 @@ fn seconds(value: Decimal, field: &'static str) -> Result<SpendTimestamp, Callba
         .trunc()
         .to_i64()
         .ok_or(CallbackEventError::Time { field })?;
-    let nanos = (value.fract() * Decimal::from(1_000_000_000_i64)).trunc();
-    let nanos = u32::try_from(nanos.to_i64().ok_or(CallbackEventError::Time { field })?)
-        .map_err(|_out_of_range| CallbackEventError::Time { field })?;
+    let fraction = value
+        .fract()
+        .checked_mul(Decimal::from(1_000_000_000_i64))
+        .ok_or(CallbackEventError::Time { field })?
+        .trunc()
+        .to_i64()
+        .ok_or(CallbackEventError::Time { field })?;
+    let nanos =
+        u32::try_from(fraction).map_err(|_out_of_range| CallbackEventError::Time { field })?;
     let moment =
         DateTime::<Utc>::from_timestamp(whole, nanos).ok_or(CallbackEventError::Time { field })?;
     Ok(SpendTimestamp::Aware(moment.fixed_offset()))

@@ -39,7 +39,7 @@ pub struct ProxyDbLogger {
 
 impl ProxyDbLogger {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         tracker: Arc<CostTracker>,
         producer: Option<Arc<Mutex<SpendEventProducer>>>,
         shutdown: CancellationToken,
@@ -48,6 +48,23 @@ impl ProxyDbLogger {
             tracker,
             producer,
             shutdown,
+        }
+    }
+
+    async fn offload(&self, producer: &Mutex<SpendEventProducer>, call: &SuccessCall) {
+        let line = match serialize_event(&self.tracker, call) {
+            Ok(line) => line,
+            Err(reason) => {
+                tracing::warn!(
+                    "collector: tracking cost in-process, event not buildable: {reason}"
+                );
+                track_success(&self.tracker, call.clone()).await;
+                return;
+            }
+        };
+        let guard = producer.lock().await;
+        if let Err(error) = guard.publish(line, &self.shutdown).await {
+            tracing::error!(%error, "collector: spend event was not admitted");
         }
     }
 }
@@ -76,25 +93,6 @@ impl CallbackLogger for ProxyDbLogger {
     }
 }
 
-impl ProxyDbLogger {
-    async fn offload(&self, producer: &Mutex<SpendEventProducer>, call: &SuccessCall) {
-        let line = match serialize_event(&self.tracker, call) {
-            Ok(line) => line,
-            Err(reason) => {
-                tracing::warn!(
-                    "collector: tracking cost in-process, event not buildable: {reason}"
-                );
-                track_success(&self.tracker, call.clone()).await;
-                return;
-            }
-        };
-        let producer = producer.lock().await;
-        if let Err(error) = producer.publish(line, &self.shutdown).await {
-            tracing::error!(%error, "collector: spend event was not admitted");
-        }
-    }
-}
-
 pub(super) fn serialize_event(
     tracker: &CostTracker,
     call: &SuccessCall,
@@ -114,8 +112,8 @@ pub(super) fn serialize_event(
         kwargs: &call.kwargs,
         typed_auth: &typed,
         response: &response,
-        start_time: EventTime::new(call.start_time.clone()),
-        end_time: EventTime::new(call.end_time.clone()),
+        start_time: EventTime::new(call.start_time),
+        end_time: EventTime::new(call.end_time),
         store_bodies: tracker.settings.store_bodies,
         cache: if tracker.settings.cache_configured {
             CachePresence::On
@@ -127,11 +125,12 @@ pub(super) fn serialize_event(
 }
 
 // the fallback closure owns the tracker, so a dropped requester still finishes the in-process callback
+#[must_use]
 pub fn in_process_fallback(tracker: Arc<CostTracker>) -> Fallback {
     Arc::new(move |line| {
-        let tracker = Arc::clone(&tracker);
+        let owned = Arc::clone(&tracker);
         Box::pin(async move {
-            run_spend_event(tracker.as_ref(), &line).await;
+            run_spend_event(owned.as_ref(), &line).await;
             Ok::<(), FallbackError>(())
         })
     })
@@ -153,7 +152,7 @@ pub async fn run_spend_event(tracker: &CostTracker, line: &[u8]) {
             return;
         }
     };
-    let call = match from_callback_args(args) {
+    let call = match from_callback_args(&args) {
         Ok(call) => call,
         Err(error) => {
             tracing::error!("collector: discarding undecodable spend event: {error}");

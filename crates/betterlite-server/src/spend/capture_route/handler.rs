@@ -56,7 +56,7 @@ pub(super) async fn capture_rate(
     identity: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    let Some(identity) = identity else {
+    let Some(caller) = identity else {
         return unauthenticated();
     };
     let requested = match decode_capture_query(raw_query.as_deref().unwrap_or_default().as_bytes())
@@ -64,7 +64,7 @@ pub(super) async fn capture_rate(
         Ok(requested) => requested,
         Err(error) => return CaptureRouteError::Validation(error).into_response(),
     };
-    if !is_admin(&identity.principal) {
+    if !is_admin(&caller.principal) {
         return CaptureRouteError::Forbidden.into_response();
     }
     let Some(spend) = handle.spend.as_deref() else {
@@ -73,7 +73,12 @@ pub(super) async fn capture_rate(
     if requested.end_date < requested.start_date {
         return CaptureRouteError::ReversedRange.into_response();
     }
-    if (requested.end_date - requested.start_date).num_days() >= MAX_RANGE_DAYS {
+    if requested
+        .end_date
+        .signed_duration_since(requested.start_date)
+        .num_days()
+        >= MAX_RANGE_DAYS
+    {
         return CaptureRouteError::RangeTooLarge.into_response();
     }
     match report(&handle, spend, &requested).await {

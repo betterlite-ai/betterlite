@@ -92,7 +92,7 @@ fn input<'spend>(
     }
 }
 
-fn callback_spend<'spend>(
+const fn callback_spend<'spend>(
     settlement: &Settlement<'_, 'spend>,
     response: Option<&'spend Json>,
 ) -> CallbackSpend<'spend> {

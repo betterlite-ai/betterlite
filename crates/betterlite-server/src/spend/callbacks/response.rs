@@ -52,6 +52,7 @@ pub struct BatchFields {
     pub request_counts: Option<RequestCounts>,
 }
 
+#[must_use]
 pub fn classify(call_type: &str, response: Option<&Json>) -> CallbackResponse {
     if interaction::BATCH_CALL_TYPES.contains(&call_type) {
         return response.map_or(CallbackResponse::Absent, |value| {

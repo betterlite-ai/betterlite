@@ -1,6 +1,7 @@
 pub mod shadow;
 
 use std::collections::BTreeMap;
+use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use betterlite_config::collector::{TracebackPolicy, load_collector_settings};
@@ -78,26 +79,25 @@ pub struct SpendProducerHandle {
 
 impl SpendProducerHandle {
     pub async fn drain(&self) {
-        let mut producer = self.producer.lock().await;
-        producer.close().await;
+        self.producer.lock().await.close().await;
         tracing::info!("spend collector: producer flushed on shutdown");
     }
 }
 
 // cost_tracking: the callback and the async-success entry exist only beside a database
-pub async fn start(inputs: SpendStartup<'_>) -> Option<SpendProducerHandle> {
+pub fn start(inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
     if inputs.database.is_none() {
-        return None;
+        return ready(None);
     }
     let Some(parts) = inputs.parts else {
         tracing::error!("the spend callback cannot start without its settlement and cache ports");
-        return None;
+        return ready(None);
     };
     let settings = match callback_settings(&inputs.picker, parts.cache_configured) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!(%error, "the spend callback settings do not load");
-            return None;
+            return ready(None);
         }
     };
     let tracker = Arc::new(CostTracker {
@@ -123,7 +123,7 @@ pub async fn start(inputs: SpendStartup<'_>) -> Option<SpendProducerHandle> {
         shutdown,
     ));
     register(inputs.picker.registry, logger);
-    producer.map(|producer| SpendProducerHandle { producer })
+    ready(producer.map(|started| SpendProducerHandle { producer: started }))
 }
 
 fn callback_settings(
@@ -152,7 +152,7 @@ fn build_producer(
         }
     };
     match SpendEventProducer::build(&collector, in_process_fallback(tracker), &picker.tasks) {
-        Ok(producer) => producer.map(|producer| Arc::new(Mutex::new(producer))),
+        Ok(producer) => producer.map(|started| Arc::new(Mutex::new(started))),
         Err(error) => {
             tracing::error!(%error, "the spend collector producer could not start");
             None

@@ -44,12 +44,12 @@ pub fn decode_capture_query(raw_query: &[u8]) -> Result<CaptureQuery, CaptureQue
     if !issues.is_empty() {
         return Err(CaptureQueryError { issues });
     }
-    let (Some(start_date), Some(end_date)) = (start_date, end_date) else {
+    let (Some(start), Some(end)) = (start_date, end_date) else {
         return Err(CaptureQueryError { issues });
     };
     Ok(CaptureQuery {
-        start_date,
-        end_date,
+        start_date: start,
+        end_date: end,
         provider,
         threshold,
         project_ids,
@@ -86,10 +86,9 @@ fn date_parameter(
 
 // pydantic reads the calendar form only: four digits, two, two.
 fn strict_date(value: &str) -> Option<NaiveDate> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    let [_, _, _, _, b'-', _, _, b'-', _, _] = value.as_bytes() else {
         return None;
-    }
+    };
     NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
 
@@ -97,18 +96,17 @@ fn provider_parameter(
     pairs: &[(String, String)],
     issues: &mut Vec<ValidationIssue>,
 ) -> SpendCaptureProvider {
-    match last_value(pairs, "provider") {
-        None => SpendCaptureProvider::Openai,
-        Some("openai") => SpendCaptureProvider::Openai,
-        Some(_) => {
-            issues.push(ValidationIssue {
-                kind: "enum",
-                loc: ["query", "provider"],
-                msg: "Input should be 'openai'".to_owned(),
-            });
-            SpendCaptureProvider::Openai
-        }
+    let Some(value) = last_value(pairs, "provider") else {
+        return SpendCaptureProvider::Openai;
+    };
+    if value != "openai" {
+        issues.push(ValidationIssue {
+            kind: "enum",
+            loc: ["query", "provider"],
+            msg: "Input should be 'openai'".to_owned(),
+        });
     }
+    SpendCaptureProvider::Openai
 }
 
 fn threshold_parameter(pairs: &[(String, String)], issues: &mut Vec<ValidationIssue>) -> Decimal {
@@ -124,7 +122,7 @@ fn threshold_parameter(pairs: &[(String, String)], issues: &mut Vec<ValidationIs
         return Decimal::ZERO;
     };
     // pydantic checks the upper bound first, so a NaN threshold reports less_than_equal
-    if value.is_nan() || value > 1.0 {
+    if value.is_nan() || value > 1.0_f64 {
         issues.push(ValidationIssue {
             kind: "less_than_equal",
             loc: ["query", "threshold"],
@@ -132,7 +130,7 @@ fn threshold_parameter(pairs: &[(String, String)], issues: &mut Vec<ValidationIs
         });
         return Decimal::ONE;
     }
-    if value <= 0.0 {
+    if value <= 0.0_f64 {
         issues.push(ValidationIssue {
             kind: "greater_than",
             loc: ["query", "threshold"],
@@ -140,17 +138,15 @@ fn threshold_parameter(pairs: &[(String, String)], issues: &mut Vec<ValidationIs
         });
         return Decimal::ZERO;
     }
-    match Decimal::try_from(value) {
-        Ok(threshold) => threshold,
-        Err(_) => {
-            issues.push(ValidationIssue {
-                kind: "finite_number",
-                loc: ["query", "threshold"],
-                msg: "Input should be a finite number".to_owned(),
-            });
-            Decimal::ONE
-        }
+    if let Ok(threshold) = Decimal::try_from(value) {
+        return threshold;
     }
+    issues.push(ValidationIssue {
+        kind: "finite_number",
+        loc: ["query", "threshold"],
+        msg: "Input should be a finite number".to_owned(),
+    });
+    Decimal::ONE
 }
 
 fn project_ids(pairs: &[(String, String)]) -> Vec<String> {

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use betterlite_models::capture_rate::settings::SpendCaptureProvider;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use crate::spend::capture_route::query::decode_capture_query;
 
@@ -14,8 +15,8 @@ fn replays_the_capture_query_corpus(#[files("fuzz/corpus/capture_query/*")] path
     match (&decoded, &again) {
         (Ok(first), Ok(second)) => {
             assert_eq!(first, second);
-            assert!(first.threshold > rust_decimal::Decimal::ZERO);
-            assert!(first.threshold <= rust_decimal::Decimal::ONE);
+            assert!(first.threshold > Decimal::ZERO);
+            assert!(first.threshold <= Decimal::ONE);
             assert_eq!(first.provider, SpendCaptureProvider::Openai);
         }
         (Err(first), Err(second)) => assert_eq!(first, second),

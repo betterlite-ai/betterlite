@@ -236,9 +236,10 @@ fn tracker(
     let counters: Arc<dyn CallbackCounters> = Arc::new(FakeCounters {
         recorder: recorder.clone(),
     });
+    let settlement: Arc<dyn ReservationSettlement> = Arc::clone(reservations);
     CostTracker {
         settings: settings(),
-        reservations: Arc::clone(reservations),
+        reservations: settlement,
         batch: Arc::new(FakeBatch {
             recorder: recorder.clone(),
         }),

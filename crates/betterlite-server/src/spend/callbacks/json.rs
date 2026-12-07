@@ -55,7 +55,7 @@ pub(super) fn json_text(value: &Json) -> Result<String, TrackError> {
     })
 }
 
-pub(super) fn object_of(value: Option<&Json>) -> Option<&JsonObject> {
+pub(super) const fn object_of(value: Option<&Json>) -> Option<&JsonObject> {
     match value {
         Some(Json::Object(fields)) => Some(fields),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
