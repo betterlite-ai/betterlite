@@ -2,7 +2,7 @@ id: B10110
 milestone: M4 keys, spend and management
 title: Seeded users prove the organization route policy over HTTP
 status: todo
-depends_on: [B052, B870, B754, B1229, B10109, B10249, B10250, B10258]
+depends_on: [B052, B870, B754, B1229, B10109, B10249, B10250, B10258, B10265]
 file: tasks/B10110-seeded-organization-route-cases.yaml
 covers: []
 parent: null
