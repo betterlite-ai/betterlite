@@ -124,6 +124,7 @@ class ProbeEligibility:
         self,
         model: str,
         request_kwargs: dict[str, JsonValue],
+        *,
         messages: Sequence[Mapping[str, object]] | None,
         parent_otel_span: object,
         health_check_probe: bool,
