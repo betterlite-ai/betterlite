@@ -1,0 +1,77 @@
+name: claude-plugin-access-enabled-plugins
+config: |
+  general_settings:
+    master_key: oracle-master-marketplace
+    public_routes:
+      - /claude-code/marketplace.json
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    teams: [{team_id: team-red}]
+steps:
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: {content-type: application/json, authorization: Bearer oracle-master-marketplace}
+      body:
+        name: market-alpha
+        source: {source: github, repo: org/market-alpha}
+        version: "2.1.0"
+        description: First marketplace plugin
+        author: {name: Ada, email: ada@example.com}
+        homepage: https://example.com/market-alpha
+        keywords: [one, two]
+        category: dev
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /plugin/id, why: each peer generates its own plugin id}
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: {content-type: application/json, authorization: Bearer oracle-master-marketplace}
+      body:
+        name: market-beta
+        source: {source: url, url: "https://github.com/org/market-beta.git"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /plugin/id, why: each peer generates its own plugin id}
+  - request:
+      method: POST
+      path: /claude-code/plugins/market-beta/disable
+      headers: {authorization: Bearer oracle-master-marketplace}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /claude-code/marketplace.json
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /claude-code/marketplace.json?key=oracle-master-marketplace
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

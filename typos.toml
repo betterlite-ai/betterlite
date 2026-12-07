@@ -7,3 +7,5 @@ initalization = "initalization"
 asend = "asend"
 # AI21 on Bedrock takes frequencePenalty, and LiteLLM sends it under that name (amazon_ai21_transformation.py)
 frequence = "frequence"
+# LiteLLM logs "Exception occured" (common_request_processing.py, proxy_server.py), and the server tests match that text
+occured = "occured"

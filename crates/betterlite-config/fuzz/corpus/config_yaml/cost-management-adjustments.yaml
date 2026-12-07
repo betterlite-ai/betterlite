@@ -1,0 +1,9 @@
+litellm_settings:
+  cost_discount_config:
+    openai: 0.05
+    anthropic: "0.25"
+  cost_margin_config:
+    global: 0.05
+    vertex_ai:
+      percentage: 0.08
+      fixed_amount: 0.0005

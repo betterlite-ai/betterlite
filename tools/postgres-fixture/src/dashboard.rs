@@ -1,13 +1,9 @@
 mod insert;
 pub mod payload;
-pub(crate) mod schema;
 mod tests;
 mod validate;
 
 use std::collections::BTreeSet;
-use std::io;
-use std::path::PathBuf;
-use std::str::Utf8Error;
 
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -129,37 +125,6 @@ pub enum DashboardFixtureError {
     },
     #[error("dashboard log row {row} has a negative request_duration_ms")]
     NegativeDuration { row: usize },
-    #[error("dashboard schema manifest {path} cannot be read: {source}")]
-    ManifestRead {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("dashboard schema manifest is not UTF-8: {source}")]
-    ManifestUtf8 {
-        #[source]
-        source: Utf8Error,
-    },
-    #[error("dashboard schema manifest digest {digest} is not the pinned digest")]
-    ManifestDigest { digest: String },
-    #[error("dashboard schema manifest line {line} is not a sha256 digest and filename")]
-    ManifestLine { line: usize },
-    #[error("dashboard schema filename {name:?} is outside the pinned sql directory")]
-    UnsafeFilename { name: String },
-    #[error("dashboard schema file {file} cannot be read: {source}")]
-    SqlRead {
-        file: String,
-        #[source]
-        source: io::Error,
-    },
-    #[error("dashboard schema file {file} digest {digest} is not the pinned digest")]
-    SqlDigest { file: String, digest: String },
-    #[error("dashboard schema file {file} is not UTF-8: {source}")]
-    SqlUtf8 {
-        file: String,
-        #[source]
-        source: Utf8Error,
-    },
     #[error("dashboard log row {row} failed to insert")]
     Insert {
         row: usize,

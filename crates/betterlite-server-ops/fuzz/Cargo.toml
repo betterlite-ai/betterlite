@@ -28,3 +28,10 @@ path = "fuzz_targets/gcp_iam_token.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "spend_ingress"
+path = "fuzz_targets/spend_ingress.rs"
+test = false
+doc = false
+bench = false
