@@ -1,0 +1,42 @@
+kind: helper
+name: team-delete-email-only-identity-recovery
+call:
+  b811:
+    team_ids: [team-one]
+    teams:
+      - team_id: team-one
+        team_alias: alias-one
+        members_with_roles:
+          - {user_id: u1, role: user}
+          - {user_id: null, user_email: B@x, role: user}
+          - {user_id: null, user_email: a@x, role: user}
+        admins: []
+        members: []
+        metadata: {}
+        model_spend: {}
+        model_max_budget: {}
+        models: []
+        created_at: "2026-01-01T00:00:00"
+        updated_at: "2026-01-01T00:00:00"
+    audit_teams: []
+    keys: []
+    jwt_cache_keys: []
+    users:
+      - {user_id: user-b, user_email: b@x, teams: [team-one]}
+      - {user_id: user-a, user_email: A@X, teams: [team-one]}
+    memberships: []
+    audit_enabled: false
+    fail_at: null
+    caller:
+      user_id: admin-user
+      user_role: proxy_admin
+      api_key: admin-key
+      team_id: null
+      metadata: null
+      team_metadata: null
+    litellm_changed_by: null
+env: {}
+compare:
+  ignore:
+    - pointer: /metrics
+      why: the fixture records betterlite's gauge set; the Python helper's Prometheus path needs a live collector and B10140 owns the metric
