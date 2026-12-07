@@ -37,6 +37,7 @@ use crate::openai_dispatch::OpenAiPrepared;
 use crate::openai_media_dispatch::OpenAiMediaPrepared;
 use crate::openai_resource_dispatch::OpenAiResourcePrepared;
 use crate::operation::OperationError;
+use crate::provider::subscription::SubscriptionPrepared;
 use crate::regional_host_dispatch::gateway::RegionalPrepared;
 use crate::self_hosted_dispatch::SelfHostedPrepared;
 use crate::studio_dispatch::GeminiPrepared;
@@ -109,6 +110,7 @@ pub enum PreparedRequest {
     VertexEmbedding(VertexEmbeddingPrepared),
     Regional(RegionalPrepared),
     HostedPlatform(Box<HostedPlatformPrepared>),
+    Subscription(SubscriptionPrepared),
 }
 
 // The prepared calls that hold an HTTP request; this one match is where a new prepared variant has to be placed
@@ -135,7 +137,8 @@ impl PreparedRequest {
             | Self::AzureMedia(_) | Self::AzureResource(_) | Self::FoundryResource(_) | Self::BedrockChat(_)
             | Self::BedrockOther(_) | Self::BedrockServices(_) | Self::BedrockImage(_) | Self::BedrockAgent(_)
             | Self::BedrockInteractive(_) | Self::VertexPartner(_) | Self::VertexMedia(_) | Self::VertexService(_)
-            | Self::VertexEmbedding(_) | Self::Regional(_) | Self::HostedPlatform(_) => PreparedKind::Other,
+            | Self::VertexEmbedding(_) | Self::Regional(_) | Self::HostedPlatform(_)
+            | Self::Subscription(_) => PreparedKind::Other,
         }
     }
 

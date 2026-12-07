@@ -4286,6 +4286,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_repr",
  "serde_with",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",

@@ -240,6 +240,7 @@ fn deployment(base: &str, global_drop_params: bool) -> Deployment {
         anthropic: None,
         regional: None,
         self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }
