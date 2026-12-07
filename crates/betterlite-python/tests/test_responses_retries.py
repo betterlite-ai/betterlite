@@ -172,6 +172,35 @@ def test_defaults_reach_the_server() -> None:
     assert type(ours_caught.value).__name__ == type(reference_caught.value).__name__
 
 
+async def async_defaults_reach() -> tuple[int, int, str, str]:
+    with ResponsesServer() as server:
+        with pytest.raises(AuthenticationError) as ours_caught:
+            await aresponses_with_retries(
+                input=INPUT, model=MODEL, api_base=server.url, api_key=BAD_KEY,
+            )
+        ours_calls = len(server.calls)
+        del server.calls[:]
+        with pytest.raises(LITELLM_ERRORS.AuthenticationError) as reference_caught:
+            await LITELLM_ASYNC.aresponses_with_retries(
+                input=INPUT, model=MODEL, api_base=server.url, api_key=BAD_KEY,
+            )
+        reference_calls = len(server.calls)
+    return (
+        ours_calls,
+        reference_calls,
+        type(ours_caught.value).__name__,
+        type(reference_caught.value).__name__,
+    )
+
+
+def test_async_defaults_reach() -> None:
+    ours_calls, reference_calls, ours_class, reference_class = asyncio.run(
+        async_defaults_reach()
+    )
+    assert ours_calls == reference_calls == ATTEMPTS
+    assert ours_class == reference_class
+
+
 def test_retries_raise_last_error() -> None:
     ours_error = RuntimeError(ERROR_TEXT)
     reference_error = RuntimeError(ERROR_TEXT)
@@ -208,6 +237,9 @@ def test_async_retry_matches_ref() -> None:
     ours_calls = asyncio.run(async_retry_counts(ours_fake, reference_fake))
     assert ours_calls == reference_fake.calls
     assert ours_calls == FAILURES + 1
+    assert ours_fake.kwargs == reference_fake.kwargs
+    assert ours_fake.kwargs[0]["num_retries"] == NO_RETRIES
+    assert ours_fake.kwargs[0]["max_retries"] == NO_RETRIES
 
 
 async def async_last_errors(

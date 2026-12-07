@@ -3,7 +3,7 @@ import importlib
 import inspect
 import time
 from collections.abc import Coroutine
-from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
+from typing import ClassVar, Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
 import httpx
 import litellm
@@ -22,9 +22,9 @@ from typing_extensions import TypedDict
 
 import betterlite
 from betterlite._completion.arguments import SessionLike
-from betterlite._endpoints import CallValue, to_call_payload
+from betterlite._endpoints import CallValue
 from betterlite._native import NativeResponsesError
-from betterlite._responses.calls import payload_values
+from betterlite._responses import calls
 from betterlite._responses.results import ResponsesAnswer
 from betterlite.exceptions import APIConnectionError, AuthenticationError
 from betterlite.main import UnsupportedCallArgument
@@ -391,17 +391,61 @@ def test_timeout_is_accepted() -> None:
     assert ours == reference
 
 
-def test_timeout_reaches_rust() -> None:
+class RecordedCallError(Exception): ...
+
+
+class RecordingSession:
+    payloads: ClassVar[list[str]] = []
+
+    def __init__(self, _settings: str) -> None:
+        pass
+
+    def responses(self, payload: str, _blobs: list[bytes]) -> tuple[str, str]:
+        self.payloads.append(payload)
+        raise RecordedCallError
+
+    async def aresponses(self, payload: str, _blobs: list[bytes]) -> tuple[str, str]:
+        self.payloads.append(payload)
+        await asyncio.sleep(0)
+        raise RecordedCallError
+
+    async def aresponses_api_with_mcp(
+        self, payload: str, _blobs: list[bytes]
+    ) -> tuple[str, str]:
+        self.payloads.append(payload)
+        await asyncio.sleep(0)
+        raise RecordedCallError
+
+
+def test_timeout_reaches_rust(monkeypatch: pytest.MonkeyPatch) -> None:
     timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
-    named: dict[str, CallValue] = {
-        "input": INPUT,
-        "model": GOOD_MODEL,
-        "api_key": GOOD_KEY,
-        "timeout": timeout,
-    }
-    payload = to_call_payload(payload_values(named, {}, {}))
-    envelope = PAYLOAD.validate_json(payload.text)
+    RecordingSession.payloads.clear()
+    # ast-grep-ignore: no-string-mocking
+    monkeypatch.setattr(calls, "NativeResponsesSession", RecordingSession)
+    with pytest.raises(RecordedCallError):
+        responses(input=INPUT, model=GOOD_MODEL, timeout=timeout)
+    envelope = PAYLOAD.validate_json(RecordingSession.payloads[0])
     assert envelope["request"]["timeout"] == READ_SECONDS
+
+
+async def async_timeout_payloads() -> list[str]:
+    timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
+    RecordingSession.payloads.clear()
+    with pytest.raises(RecordedCallError):
+        await aresponses(input=INPUT, model=GOOD_MODEL, timeout=timeout)
+    with pytest.raises(RecordedCallError):
+        await aresponses_api_with_mcp(input=INPUT, model=GOOD_MODEL, timeout=timeout)
+    return list(RecordingSession.payloads)
+
+
+def test_async_timeout_reaches(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ast-grep-ignore: no-string-mocking
+    monkeypatch.setattr(calls, "NativeResponsesSession", RecordingSession)
+    payloads = asyncio.run(async_timeout_payloads())
+    direct = PAYLOAD.validate_json(payloads[0])
+    with_mcp = PAYLOAD.validate_json(payloads[1])
+    assert direct["request"]["timeout"] == READ_SECONDS
+    assert with_mcp["request"]["timeout"] == READ_SECONDS
 
 
 def test_trusted_flags_match_ref() -> None:
