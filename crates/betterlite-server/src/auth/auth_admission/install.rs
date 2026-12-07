@@ -10,6 +10,7 @@ use axum::http::Request;
 use betterlite_auth::agent_policy::inference::InferenceModelKind;
 use betterlite_auth::auth_admission::input::SharedModelResolver;
 use betterlite_auth::auth_headers::mode::flags;
+use betterlite_auth::auth_headers::public_route::normalize_public_auth_route;
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
 use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_auth::central_auth_checks::input::{
@@ -99,6 +100,9 @@ fn rule_setup(
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return Ok(None);
     };
+    if metrics_auth_disabled(&state, request) {
+        return Ok(None);
+    }
     let tasks = request
         .extensions()
         .get::<TaskTracker>()
@@ -168,6 +172,12 @@ fn admission_stage(
         return Err(StageFailure::Unhandled);
     };
     Ok(*stage)
+}
+
+// require_auth_for_metrics_endpoint=false: LiteLLM's PrometheusAuthMiddleware passes /metrics through without auth
+fn metrics_auth_disabled(state: &ServerState, request: &Request<Body>) -> bool {
+    normalize_public_auth_route(&request_route(request)) == "/metrics"
+        && !state.auth_headers.settings.metrics_required
 }
 
 fn request_route(request: &Request<Body>) -> String {
