@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::request_pricing::fields::without_server_derived_pricing;
@@ -11,7 +9,6 @@ use crate::jobs::ptu::attribution::PtuAttribution;
 use crate::model_block::reload::WriteReload;
 use crate::model_effective_fields::ptu::{check_ptu_fields_allowed, check_ptu_model_info};
 use crate::model_ptu_pricing::zeroed::ptu_priced_deployment;
-use crate::model_reload::cache::ReconcileOutcome;
 use crate::model_reload::live_ids::live_model_ids_snapshot;
 // ast-grep-ignore: no-long-names
 use crate::model_reload::verdict::raise_if_reload_degraded_serving as raise_if_degraded;
@@ -76,13 +73,20 @@ where
     let row = persist(&priced, writer, &dependencies.teams).await?;
     let outcome = reload.reload_after_write().await;
     notify(dependencies.alerting, dependencies.alerts, &row, &priced).await;
-    judge_reload(
-        &row,
-        &live_before,
-        &outcome,
-        dependencies.catalog,
-        dependencies.environment,
-    )?;
+    // the row is durable, and the 500 speaks only for this pod's serving state
+    let written = [WrittenModel {
+        id: row.model_id.clone(),
+        model_info: Json::Object(row.model_info.clone()),
+    }];
+    let state = ReloadState {
+        before: &live_before,
+        written: &written,
+        still_desired: outcome.still_desired.as_ref(),
+        live_after: outcome.live_after.as_ref(),
+        catalog: dependencies.catalog,
+        environment: dependencies.environment,
+    };
+    raise_if_degraded(&state, "create").map_err(|exception| CreateFailure { exception })?;
     Ok(row)
 }
 
@@ -162,7 +166,7 @@ async fn priced_deployment<G>(
     })
 }
 
-// The row write plus the price keys the table mirrors onto model_info when it reads a row back; the response drops what the read added.
+// The row write: the plain insert, or the team write that renames the row and grants the public name, then the inner catch and the mirrored price keys the table adds on read.
 async fn persist<S>(
     priced: &DeploymentSpec,
     writer: &ModelWriter<'_>,
@@ -171,10 +175,19 @@ async fn persist<S>(
 where
     S: TeamModelStore + ?Sized,
 {
-    let mut row = match write_row(priced, writer, teams).await {
-        Ok(row) => row,
-        Err(error) => return Err(write_failure(error)),
+    let record = priced.to_json();
+    let written = match priced.model_info.get("team_id") {
+        Some(Json::Text(_)) => match add_team_model_to_db(&record, writer, teams).await {
+            Ok(Some(row)) => Ok(row),
+            Ok(None) => Err(ModelTeamAssignmentError::Failure {
+                message: "the team deployment has no team_id".to_owned(),
+            }),
+            Err(error) => Err(error),
+        },
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => add_model_to_db(&record, writer).await,
     };
+    let mut row = written.map_err(write_failure)?;
     for field in MIRRORED_PRICING_FIELDS {
         if !priced.model_info.contains_key(field) {
             row.model_info.shift_remove(field);
@@ -203,28 +216,6 @@ async fn notify(
     }
 }
 
-// the add_new_model try body: the plain table, or the team write that renames the row and grants the public name
-async fn write_row<S>(
-    priced: &DeploymentSpec,
-    writer: &ModelWriter<'_>,
-    teams: &TeamAssignment<'_, S>,
-) -> Result<StoredDeployment, ModelTeamAssignmentError>
-where
-    S: TeamModelStore + ?Sized,
-{
-    let record = priced.to_json();
-    match priced.model_info.get("team_id") {
-        Some(Json::Text(_)) => match add_team_model_to_db(&record, writer, teams).await? {
-            Some(row) => Ok(row),
-            None => Err(ModelTeamAssignmentError::Failure {
-                message: "the team deployment has no team_id".to_owned(),
-            }),
-        },
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => add_model_to_db(&record, writer).await,
-    }
-}
-
 // add_new_model's inner catch: the team grant's HTTPExceptions reach the outer catch, every other write failure is logged and answered by the None response's 500.
 fn write_failure(error: ModelTeamAssignmentError) -> CreateFailure {
     if let ModelTeamAssignmentError::TeamModels(team_error) = &error
@@ -234,27 +225,4 @@ fn write_failure(error: ModelTeamAssignmentError) -> CreateFailure {
     }
     tracing::error!("Exception in add_new_model: {error}");
     CreateFailure::http(500, WRITE_FAILED.to_owned())
-}
-
-// the row is durable, and the 500 speaks only for this pod's serving state.
-fn judge_reload(
-    row: &StoredDeployment,
-    live_before: &BTreeSet<String>,
-    outcome: &ReconcileOutcome,
-    catalog: Option<&CatalogHandle>,
-    environment: Option<&str>,
-) -> Result<(), CreateFailure> {
-    let written = [WrittenModel {
-        id: row.model_id.clone(),
-        model_info: Json::Object(row.model_info.clone()),
-    }];
-    let state = ReloadState {
-        before: live_before,
-        written: &written,
-        still_desired: outcome.still_desired.as_ref(),
-        live_after: outcome.live_after.as_ref(),
-        catalog,
-        environment,
-    };
-    raise_if_degraded(&state, "create").map_err(|exception| CreateFailure { exception })
 }
