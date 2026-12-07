@@ -420,6 +420,23 @@ async fn duration_without_default_creates_window() {
 }
 
 #[tokio::test]
+async fn missing_default_with_duration_returns_none() {
+    let fake = FakeBudget::new();
+    let reset_clock = TestClock::new();
+    let request = NewMemberBudgetRequest {
+        max_budget_in_team: None,
+        allowed_models: None,
+        budget_duration: Some("1h"),
+        default_team_budget_id: Some("team-default"),
+    };
+    let id = resolve_member_budget_id(&fake, None, &request, "member", &reset_clock.clock())
+        .await
+        .unwrap();
+    assert_eq!(id, None);
+    assert!(fake.created().is_empty());
+}
+
+#[tokio::test]
 async fn default_with_duration_clones() {
     let fake = FakeBudget::new();
     fake.seed_budget(record(r#"{"budget_id":"team-default","max_budget":10.0}"#));
@@ -576,6 +593,15 @@ async fn entity_update_old_before_relink() {
     );
     assert!(!update.contains_key("budget_duration"));
     assert!(!update.contains_key("budget_reset_at"));
+    assert!(outcome.events.is_empty());
+}
+
+#[tokio::test]
+async fn entity_update_without_budget_fields_keeps_old_id() {
+    let data = EntityBudgetData::from_model(values("{}"));
+    let outcome = handle_entity(&data, Some("old-budget"), false, Some("admin-user")).await;
+    assert_eq!(outcome.budget_id, Some(String::from("old-budget")));
+    assert!(outcome.updates.is_empty());
     assert!(outcome.events.is_empty());
 }
 
