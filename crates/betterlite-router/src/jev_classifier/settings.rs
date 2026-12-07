@@ -87,7 +87,7 @@ impl Settings {
             transport: transport(classifier, input)?,
             tier_set: input.tiers.clone(),
             classifier_fallback: input.classifier_fallback,
-            context: input.context.clone(),
+            context: input.context,
             gate: ClassifierGate::DoesNotCallLlm,
             vision: VisionSettings::default(),
         })

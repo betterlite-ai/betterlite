@@ -23,7 +23,7 @@ where
         Ok(DecisionsOutput::OpenAi(_)) => Err(JevTransportError::Unsupported {
             kind: "openai decisions",
         }),
-        Err(error) => Err(entry_error(error)),
+        Err(error) => Err(entry_error(&error)),
     }
 }
 
@@ -66,7 +66,7 @@ fn unserializable(_error: serde_json::Error) -> JevTransportError {
     }
 }
 
-fn entry_error(error: DecisionsEntryError) -> JevTransportError {
+fn entry_error(error: &DecisionsEntryError) -> JevTransportError {
     if matches!(error.class(), ErrorClass::Timeout(_)) {
         return JevTransportError::Timeout;
     }

@@ -16,9 +16,11 @@ use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::price_fields::nested::{MetadataPricing, ProviderSpecificPricing};
-use betterlite_models::price_fields::values::{
-    CachePricing, InputPricing, OtherPricing, OutputPricing, PricingValues,
-};
+use betterlite_models::price_fields::values::PricingValues;
+use betterlite_models::price_fields::values::cache::CachePricing;
+use betterlite_models::price_fields::values::input::InputPricing;
+use betterlite_models::price_fields::values::other::OtherPricing;
+use betterlite_models::price_fields::values::output::OutputPricing;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;

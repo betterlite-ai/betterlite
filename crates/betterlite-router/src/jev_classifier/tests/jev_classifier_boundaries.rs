@@ -85,7 +85,7 @@ fn resolve(
 
 #[test]
 fn the_parser_bound_and_endpoint_defaults_are_the_declared_values() {
-    assert_eq!(MAX_VERDICT_BYTES, 1_048_576);
+    assert_eq!(MAX_VERDICT_BYTES, 0x0010_0000);
     assert_eq!(DEFAULT_API_BASE, "https://api.typesafe.ai");
     assert!(DEFAULT_JEV_INSTRUCTIONS.starts_with("Pick the cheapest tier"));
 }

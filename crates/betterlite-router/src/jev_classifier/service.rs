@@ -60,7 +60,7 @@ impl JevClassifierService {
         let Some(circuit) = self.circuit.as_ref() else {
             return match self.attempt(request, transport).await {
                 Attempt::Verdict(classification) => Ok(*classification),
-                Attempt::Failed { .. } => fallback(self, request, None),
+                Attempt::TimedOut | Attempt::Failed => fallback(self, request, None),
             };
         };
         let Some(permit) = circuit.acquire_permit() else {
@@ -72,8 +72,12 @@ impl JevClassifierService {
                 guard.record_success();
                 Ok(*classification)
             }
-            Attempt::Failed { is_timeout } => {
-                guard.record_failure(is_timeout);
+            Attempt::TimedOut => {
+                guard.record_failure(true);
+                fallback(self, request, None)
+            }
+            Attempt::Failed => {
+                guard.record_failure(false);
                 fallback(self, request, None)
             }
         }
@@ -86,7 +90,7 @@ impl JevClassifierService {
         transport: &mut dyn JevTransport,
     ) -> Attempt {
         let Some(call) = self.outbound(request) else {
-            return Attempt::Failed { is_timeout: false };
+            return Attempt::Failed;
         };
         match timeout(
             self.settings.timeout,
@@ -94,7 +98,7 @@ impl JevClassifierService {
         )
         .await
         {
-            Err(_elapsed) => Attempt::Failed { is_timeout: true },
+            Err(_elapsed) => Attempt::TimedOut,
             Ok(attempt) => attempt,
         }
     }
@@ -146,9 +150,11 @@ impl Outbound {
     }
 }
 
+// one bounded call's result: the verdict, a timeout the breaker records, or any other failure
 pub(super) enum Attempt {
     Verdict(Box<JevClassification>),
-    Failed { is_timeout: bool },
+    TimedOut,
+    Failed,
 }
 
 // the permit is recorded exactly once: by an explicit outcome, or by the drop that means cancellation

@@ -64,7 +64,7 @@ fn proxy_server_request(
     deployment_name: &str,
 ) -> Result<Json, serde_json::Error> {
     let mut updated = body.clone();
-    updated.model = deployment_name.to_owned();
+    deployment_name.clone_into(&mut updated.model);
     let mut request_body = IndexMap::with_capacity(2);
     request_body.insert(
         "originating_request_masked".to_owned(),

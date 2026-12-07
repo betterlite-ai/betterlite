@@ -43,108 +43,119 @@ pub(super) async fn evaluate(
     let started_at = SystemTime::now();
     let reply = match transport.call(call.borrow()).await {
         Ok(reply) => reply,
-        Err(JevTransportError::Timeout) => return Attempt::Failed { is_timeout: true },
+        Err(JevTransportError::Timeout) => return Attempt::TimedOut,
         Err(JevTransportError::Failed { .. } | JevTransportError::Unsupported { .. }) => {
-            return Attempt::Failed { is_timeout: false };
+            return Attempt::Failed;
         }
     };
-    let finished_at = SystemTime::now();
+    let window = CallWindow {
+        start: started_at,
+        end: SystemTime::now(),
+    };
     match (call, reply) {
         (Outbound::Decisions(_), JevReply::Decisions(response)) => {
-            service.classified(deployment_verdict(&response), true)
+            classified(service, deployment_verdict(&response).as_ref(), true)
         }
-        (Outbound::Http(http), JevReply::Http(reply)) => {
-            service.http_reply(&http.request, &reply, request, started_at, finished_at)
+        (Outbound::Http(http), JevReply::Http(response)) => {
+            http_reply(service, &http.request, &response, request, window)
         }
         (Outbound::Decisions(_), JevReply::Http(_))
-        | (Outbound::Http(_), JevReply::Decisions(_)) => Attempt::Failed { is_timeout: false },
+        | (Outbound::Http(_), JevReply::Decisions(_)) => Attempt::Failed,
     }
 }
 
-impl JevClassifierService {
-    // raise_for_status, then _log_response, whose failure is swallowed before the body is parsed
-    fn http_reply(
-        &self,
-        request: &JevSystemOneRequest,
-        reply: &JevHttpReply,
-        parent: &ClassifierRequest<'_>,
-        started_at: SystemTime,
-        finished_at: SystemTime,
-    ) -> Attempt {
-        if !(200_u16..300_u16).contains(&reply.status) {
-            return Attempt::Failed { is_timeout: false };
-        }
-        if let Some(observer) = self.observer.as_ref()
-            && let Ok(record) = JevLogRecord::new(
-                request,
-                reply,
-                parent.request_kwargs,
-                started_at,
-                finished_at,
-            )
-        {
-            let _logged = observer.observe(&record);
-        }
-        self.classified(parse_verdict(&reply.body).ok(), false)
-    }
+// the transport call's captured instants, for the Jev log record's latency
+#[derive(Clone, Copy)]
+struct CallWindow {
+    start: SystemTime,
+    end: SystemTime,
+}
 
-    // the verdict extraction that turns a parsed response into the tier, signals and attribution
-    fn classified(&self, parsed: Option<JevSystemOneResponse>, deployed: bool) -> Attempt {
-        let Some((classification, verdict)) = parsed
-            .as_ref()
-            .and_then(|response| self.success(response, deployed))
-        else {
-            return Attempt::Failed { is_timeout: false };
-        };
-        Attempt::Verdict(Box::new(JevClassification {
-            outcome: ClassifierOutcome::Classified(classification),
-            verdict: Some(verdict),
-        }))
+// raise_for_status, then _log_response, whose failure is swallowed before the body is parsed
+fn http_reply(
+    service: &JevClassifierService,
+    request: &JevSystemOneRequest,
+    reply: &JevHttpReply,
+    parent: &ClassifierRequest<'_>,
+    window: CallWindow,
+) -> Attempt {
+    if !(200_u16..300_u16).contains(&reply.status) {
+        return Attempt::Failed;
     }
+    if let Some(observer) = service.observer.as_ref()
+        && let Ok(record) = JevLogRecord::new(
+            request,
+            reply,
+            parent.request_kwargs,
+            window.start,
+            window.end,
+        )
+    {
+        let _logged = observer.observe(&record);
+    }
+    classified(service, parse_verdict(&reply.body).ok().as_ref(), false)
+}
 
-    // the answer must name a configured tier that still has models, or _jev_classifier_outcome raises
-    fn success(
-        &self,
-        response: &JevSystemOneResponse,
-        deployed: bool,
-    ) -> Option<(Classification, JevVerdict)> {
-        let answer = response.answers.get("tier")?;
-        let tier = self
-            .settings
-            .tier_set
-            .resolve_classified_tier(&answer.choice)?;
-        if !self.tier_has_models(tier.name()) {
-            return None;
-        }
-        let model = response
-            .model
-            .clone()
-            .unwrap_or_else(|| self.settings.model.clone());
-        let cost = if deployed {
-            response.classifier_cost
-        } else {
-            super::cost::jev_classifier_cost(response, &self.settings.model, &self.catalog)
-        };
-        let verdict = JevVerdict {
-            label: answer.choice.clone(),
-            probabilities: answer.probabilities.clone(),
-            confidence: answer.confidence,
-            model,
-            cost,
-            provider: "typesafe",
-        };
-        let classification = classification(tier, &verdict);
-        Some((classification, verdict))
-    }
+// the verdict extraction that turns a parsed response into the tier, signals and attribution
+fn classified(
+    service: &JevClassifierService,
+    parsed: Option<&JevSystemOneResponse>,
+    deployed: bool,
+) -> Attempt {
+    let Some((classification, verdict)) =
+        parsed.and_then(|response| success(service, response, deployed))
+    else {
+        return Attempt::Failed;
+    };
+    Attempt::Verdict(Box::new(JevClassification {
+        outcome: ClassifierOutcome::Classified(classification),
+        verdict: Some(verdict),
+    }))
+}
 
-    // _tier_pools().get(tier_name): a tier with no configured models cannot be routed to
-    fn tier_has_models(&self, tier: &str) -> bool {
-        self.settings
-            .tier_set
-            .pools
-            .get(tier)
-            .is_some_and(|pool| !pool.is_empty())
+// the answer must name a configured tier that still has models, or _jev_classifier_outcome raises
+fn success(
+    service: &JevClassifierService,
+    response: &JevSystemOneResponse,
+    deployed: bool,
+) -> Option<(Classification, JevVerdict)> {
+    let answer = response.answers.get("tier")?;
+    let tier = service
+        .settings
+        .tier_set
+        .resolve_classified_tier(&answer.choice)?;
+    if !tier_has_models(service, tier.name()) {
+        return None;
     }
+    let model = response
+        .model
+        .clone()
+        .unwrap_or_else(|| service.settings.model.clone());
+    let cost = if deployed {
+        response.classifier_cost
+    } else {
+        super::cost::jev_classifier_cost(response, &service.settings.model, &service.catalog)
+    };
+    let verdict = JevVerdict {
+        label: answer.choice.clone(),
+        probabilities: answer.probabilities.clone(),
+        confidence: answer.confidence,
+        model,
+        cost,
+        provider: "typesafe",
+    };
+    let classification = classification(tier, &verdict);
+    Some((classification, verdict))
+}
+
+// _tier_pools().get(tier_name): a tier with no configured models cannot be routed to
+fn tier_has_models(service: &JevClassifierService, tier: &str) -> bool {
+    service
+        .settings
+        .tier_set
+        .pools
+        .get(tier)
+        .is_some_and(|pool| !pool.is_empty())
 }
 
 // _jev_classifier_outcome's signals: the tier name, the confidence, then every probability
@@ -186,26 +197,30 @@ fn criterion(name: &str) -> Option<&'static str> {
 
 // the tier rubric _jev_classifier_outcome sends: descriptions, else the built-in criterion, else the name
 pub(super) fn criteria(tiers: &TierSet) -> IndexMap<String, String> {
-    match &tiers.definitions {
-        Some(definitions) => definitions
-            .iter()
-            .map(|definition| {
-                let fallback = criterion(&definition.name)
-                    .map_or_else(|| definition.name.clone(), str::to_owned);
-                (
-                    definition.name.clone(),
-                    definition.description.clone().unwrap_or(fallback),
-                )
-            })
-            .collect(),
-        None => tiers
-            .labeled_tiers()
-            .into_iter()
-            .map(|(tier, label)| {
-                let text =
-                    criterion(tier.name()).map_or_else(|| tier.name().to_owned(), str::to_owned);
-                (label.to_owned(), text)
-            })
-            .collect(),
-    }
+    tiers.definitions.as_ref().map_or_else(
+        || {
+            tiers
+                .labeled_tiers()
+                .into_iter()
+                .map(|(tier, label)| {
+                    let text = criterion(tier.name())
+                        .map_or_else(|| tier.name().to_owned(), str::to_owned);
+                    (label.to_owned(), text)
+                })
+                .collect()
+        },
+        |definitions| {
+            definitions
+                .iter()
+                .map(|definition| {
+                    let fallback = criterion(&definition.name)
+                        .map_or_else(|| definition.name.clone(), str::to_owned);
+                    (
+                        definition.name.clone(),
+                        definition.description.clone().unwrap_or(fallback),
+                    )
+                })
+                .collect()
+        },
+    )
 }

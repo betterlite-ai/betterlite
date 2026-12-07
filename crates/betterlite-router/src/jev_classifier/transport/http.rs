@@ -50,7 +50,13 @@ fn invalid_url(url: &str) -> JevTransportError {
 fn transport_error(error: HttpError) -> JevTransportError {
     match error {
         HttpError::Timeout => JevTransportError::Timeout,
-        other => JevTransportError::Failed {
+        other @ (HttpError::Required { .. }
+        | HttpError::DotSegment { .. }
+        | HttpError::UnsupportedProxyScheme { .. }
+        | HttpError::InvalidProxyUrl { .. }
+        | HttpError::Client(_)
+        | HttpError::Request(_)
+        | HttpError::TooLarge { .. }) => JevTransportError::Failed {
             message: other.to_string(),
         },
     }

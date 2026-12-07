@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 // the bound betterlite adds at this parser boundary; LiteLLM hands the bytes to pydantic unbounded
-pub const MAX_VERDICT_BYTES: usize = 1_048_576;
+pub const MAX_VERDICT_BYTES: usize = 0x0010_0000;
 
 // JevChoiceQuestion.type and JevChoiceAnswer.type are the literal "choice"
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,7 +15,7 @@ pub enum ChoiceType {
 }
 
 // JevChoiceQuestion: the one question a JEV request asks
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JevChoiceQuestion {
     #[serde(rename = "type", default)]
     pub kind: ChoiceType,
@@ -24,7 +24,7 @@ pub struct JevChoiceQuestion {
 }
 
 // JevSystemOneRequest: the System One body the direct endpoint receives
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JevSystemOneRequest {
     pub state: String,
     pub model: String,
