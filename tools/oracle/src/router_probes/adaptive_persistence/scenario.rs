@@ -160,10 +160,10 @@ async fn run_step(
     })
 }
 
-fn service_for<'a>(
-    services: &'a [Arc<AdaptivePersistence<FakeStore>>],
+fn service_for<'services>(
+    services: &'services [Arc<AdaptivePersistence<FakeStore>>],
     step: &Step,
-) -> Result<&'a Arc<AdaptivePersistence<FakeStore>>, OperationError> {
+) -> Result<&'services Arc<AdaptivePersistence<FakeStore>>, OperationError> {
     let (kind, writer) = step.meta();
     let Some(service) = services.get(writer) else {
         return Err(OperationError::InvalidRequest {

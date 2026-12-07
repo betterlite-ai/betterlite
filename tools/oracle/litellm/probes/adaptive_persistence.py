@@ -427,7 +427,7 @@ class StateTable:
         self.db = database
 
     async def find_many(self, *, where: Mapping[str, object]) -> Sequence[StateRecord]:
-        router_name = RouterWhere.validate_python(where).router_name
+        router_name = RouterWhere.model_validate(where).router_name
         return [
             StateRecord(request_type=request_type, model_name=model, alpha=state.alpha, beta=state.beta)
             for (router, request_type, model), state in sorted(self.db.states.items(), key=lambda entry: entry[0])
@@ -435,9 +435,9 @@ class StateTable:
         ]
 
     async def upsert(self, *, where: Mapping[str, object], data: Mapping[str, object]) -> None:
-        key = StateWhere.validate_python(where).router_name_request_type_model_name
-        create = StateCreate.validate_python(data["create"])
-        update = StateUpdate.validate_python(data["update"])
+        key = StateWhere.model_validate(where).router_name_request_type_model_name
+        create = StateCreate.model_validate(data["create"])
+        update = StateUpdate.model_validate(data["update"])
         self.db.state_writes += 1
         if key.model_name in self.db.fail_state:
             raise StoreError(f"the state row {key.model_name} was refused")
@@ -460,9 +460,9 @@ class SessionTable:
         self.db = database
 
     async def upsert(self, *, where: Mapping[str, object], data: Mapping[str, object]) -> None:
-        key = SessionWhere.validate_python(where).session_id_router_name_model_name
-        create = Snapshot.validate_python(data["create"])
-        _ = SessionUpdate.validate_python(data["update"])
+        key = SessionWhere.model_validate(where).session_id_router_name_model_name
+        create = Snapshot.model_validate(data["create"])
+        _ = SessionUpdate.model_validate(data["update"])
         self.db.session_writes += 1
         if key.session_id in self.db.fail_sessions:
             raise StoreError(f"the session row {key.session_id} was refused")
@@ -608,9 +608,7 @@ async def execute(operation: AdaptivePersistence) -> Output:
     prisma = Prisma(database)
     writers = [Writer(operation, samples) for _index in range(max(operation.writers, 1))]
     run = Run(operation, database, prisma, writers)
-    steps: list[StepOutput] = []
-    for step in operation.steps:
-        steps.append(await run_step(run, step))
+    steps: list[StepOutput] = [await run_step(run, step) for step in operation.steps]
     return Output(flush_interval_seconds=flush_interval_seconds(), steps=steps)
 
 
