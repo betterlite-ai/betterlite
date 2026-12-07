@@ -12,7 +12,7 @@ use super::failure::ToolCallFailure;
 use super::ports::CallLog;
 
 // LiteLLM's _safe_fire_mcp_tool_call_logging: a guardrail rejection or a cancel propagates, any other logging failure is swallowed
-pub async fn safe_fire_mcp_tool_call_logging(
+pub async fn safe_success_logging(
     log: Option<&dyn CallLog>,
     result: CallToolResult,
     window: LogWindow,
@@ -28,7 +28,7 @@ pub async fn safe_fire_mcp_tool_call_logging(
 }
 
 // LiteLLM's _safe_fire_mcp_tool_call_failure_logging: a logging failure never replaces the tool call's own error
-pub async fn safe_fire_mcp_tool_call_failure_logging(
+pub async fn safe_failure_logging(
     log: &dyn CallLog,
     failure: &ToolCallFailure,
     window: LogWindow,
@@ -65,7 +65,7 @@ pub async fn logged<T>(
         Ok(value) => return Ok(value),
         Err(failure) => failure,
     };
-    safe_fire_mcp_tool_call_failure_logging(log, &failure, window(start), auth, request_data).await;
+    safe_failure_logging(log, &failure, window(start), auth, request_data).await;
     Err(failure)
 }
 
@@ -77,7 +77,7 @@ pub(super) async fn finish_call(
     auth: &UserAPIKeyAuth,
     request_data: &RequestData,
 ) -> Result<ToolListReply, ToolCallFailure> {
-    let result = safe_fire_mcp_tool_call_logging(
+    let response = safe_success_logging(
         Some(log),
         result,
         window(tool_started),
@@ -85,5 +85,5 @@ pub(super) async fn finish_call(
         request_data,
     )
     .await?;
-    Ok(ToolListReply::json(200, &result))
+    Ok(ToolListReply::json(200, &response))
 }

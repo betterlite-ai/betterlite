@@ -61,10 +61,9 @@ async fn send(
 }
 
 fn allow(ids: &[&str]) -> FakeDeps {
-    FakeDeps {
-        allowed: ids.iter().map(|id| (*id).to_owned()).collect(),
-        ..FakeDeps::default()
-    }
+    let mut deps = FakeDeps::default();
+    deps.allowed = ids.iter().map(|id| (*id).to_owned()).collect();
+    deps
 }
 
 #[tokio::test]

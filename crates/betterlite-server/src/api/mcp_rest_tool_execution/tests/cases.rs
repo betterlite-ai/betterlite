@@ -3,7 +3,6 @@ use std::fs::read_to_string;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
@@ -24,14 +23,12 @@ use crate::pre_call::failure::PreCallFailure;
 
 use super::super::failure::{GuardrailBlock, PiiBlock, ToolCallFailure};
 use super::super::fields;
-use super::super::logging::{
-    safe_fire_mcp_tool_call_failure_logging, safe_fire_mcp_tool_call_logging,
-};
-use super::super::relay::relay_upstream_auth_http_exception;
+use super::super::logging::{safe_failure_logging, safe_success_logging};
+use super::super::relay::relay_auth_exception;
 use super::super::stamp::stamp_mcp_tool_metadata;
 use super::support::{
-    ALPHA, FakeLogs, RecordReply, call_log, detail_text, detail_value, error_result, server,
-    start_time, text_of, text_result, upstream_auth_error, user_auth,
+    ALPHA, FakeLogs, RecordReply, call_log, detail_text, detail_value, error_result,
+    proxy_exception, server, start_time, text_of, text_result, upstream_auth_error, user_auth,
 };
 
 fn facts(base_url: Option<&str>, request_path: &str) -> RequestFacts {
@@ -115,9 +112,9 @@ async fn stamp_falls_back_to_the_requested_id() {
 #[test]
 fn relay_keeps_the_upstream_challenge() {
     let error = upstream_auth_error(401, Some("Bearer realm=\"up\""), "alpha");
-    let exception = relay_upstream_auth_http_exception(
+    let exception = relay_auth_exception(
         &error,
-        &facts(Some("http://proxy:4000"), "/mcp-rest/tools/call"),
+        Some(&facts(Some("http://proxy:4000"), "/mcp-rest/tools/call")),
     );
     assert_eq!(exception.status_code, 401);
     assert_eq!(exception.detail, "Unauthorized");
@@ -133,9 +130,9 @@ fn relay_keeps_the_upstream_challenge() {
 #[test]
 fn relay_fabricates_the_standard_resource_metadata_challenge() {
     let error = upstream_auth_error(401, None, "alpha");
-    let exception = relay_upstream_auth_http_exception(
+    let exception = relay_auth_exception(
         &error,
-        &facts(Some("http://proxy:4000/"), "/mcp-rest/tools/call"),
+        Some(&facts(Some("http://proxy:4000/"), "/mcp-rest/tools/call")),
     );
     assert_eq!(
         exception
@@ -151,8 +148,10 @@ fn relay_fabricates_the_standard_resource_metadata_challenge() {
 #[test]
 fn relay_fabricates_the_legacy_resource_metadata_challenge() {
     let error = upstream_auth_error(401, None, "alpha");
-    let exception =
-        relay_upstream_auth_http_exception(&error, &facts(Some("http://proxy:4000"), "/alpha/mcp"));
+    let exception = relay_auth_exception(
+        &error,
+        Some(&facts(Some("http://proxy:4000"), "/alpha/mcp")),
+    );
     assert_eq!(
         exception
             .headers
@@ -167,7 +166,7 @@ fn relay_fabricates_the_legacy_resource_metadata_challenge() {
 #[test]
 fn relay_skips_fabrication_without_a_base_url() {
     let error = upstream_auth_error(401, None, "alpha");
-    let exception = relay_upstream_auth_http_exception(&error, &facts(None, "/alpha/mcp"));
+    let exception = relay_auth_exception(&error, Some(&facts(None, "/alpha/mcp")));
     assert_eq!(exception.detail, "Unauthorized");
     assert!(exception.headers.is_empty());
 }
@@ -175,16 +174,16 @@ fn relay_skips_fabrication_without_a_base_url() {
 #[test]
 fn relay_skips_fabrication_with_an_empty_base_url() {
     let error = upstream_auth_error(401, None, "alpha");
-    let exception = relay_upstream_auth_http_exception(&error, &facts(Some(""), "/alpha/mcp"));
+    let exception = relay_auth_exception(&error, Some(&facts(Some(""), "/alpha/mcp")));
     assert!(exception.headers.is_empty());
 }
 
 #[test]
 fn relay_reports_forbidden_for_a_403_without_fabricating() {
     let error = upstream_auth_error(403, None, "alpha");
-    let exception = relay_upstream_auth_http_exception(
+    let exception = relay_auth_exception(
         &error,
-        &facts(Some("http://proxy:4000"), "/mcp-rest/tools/call"),
+        Some(&facts(Some("http://proxy:4000"), "/mcp-rest/tools/call")),
     );
     assert_eq!(exception.status_code, 403);
     assert_eq!(exception.detail, "Forbidden");
@@ -194,9 +193,9 @@ fn relay_reports_forbidden_for_a_403_without_fabricating() {
 #[test]
 fn relay_keeps_a_challenge_on_a_403_too() {
     let error = upstream_auth_error(403, Some("Bearer error=\"invalid_token\""), "alpha");
-    let exception = relay_upstream_auth_http_exception(
+    let exception = relay_auth_exception(
         &error,
-        &facts(Some("http://proxy:4000"), "/mcp-rest/tools/call"),
+        Some(&facts(Some("http://proxy:4000"), "/mcp-rest/tools/call")),
     );
     assert_eq!(exception.status_code, 403);
     assert_eq!(
@@ -206,6 +205,15 @@ fn relay_keeps_a_challenge_on_a_403_too() {
             .map(String::as_str),
         Some("Bearer error=\"invalid_token\"")
     );
+}
+
+#[test]
+fn relay_without_request_facts_has_no_challenge() {
+    let error = upstream_auth_error(401, None, "alpha");
+    let exception = relay_auth_exception(&error, None);
+    assert_eq!(exception.status_code, 401);
+    assert_eq!(exception.detail, "Unauthorized");
+    assert!(exception.headers.is_empty());
 }
 
 #[test]
@@ -280,12 +288,18 @@ fn guardrail_and_modify_response_share_the_violation_shape() {
         message: "swapped".to_owned(),
         guardrail_name: None,
     });
-    for failure in [raised, modified] {
-        let reply = failure.reply(None);
-        assert_eq!(reply.status, 400);
-        let detail = detail_value(&reply);
-        assert_eq!(text_of(&detail, "error"), "guardrail_violation");
-    }
+    let raised_reply = raised.reply(None);
+    assert_eq!(raised_reply.status, 400);
+    assert_eq!(
+        text_of(&detail_value(&raised_reply), "error"),
+        "guardrail_violation"
+    );
+    let modified_reply = modified.reply(None);
+    assert_eq!(modified_reply.status, 400);
+    assert_eq!(
+        text_of(&detail_value(&modified_reply), "error"),
+        "guardrail_violation"
+    );
 }
 
 #[test]
@@ -352,8 +366,7 @@ fn internal_failure_wraps_the_message() {
 
 #[test]
 fn parameter_failures_name_the_missing_field() {
-    let reply =
-        ToolCallFailure::missing_parameter("server_id is required in request body").reply(None);
+    let reply = ToolCallFailure::missing_parameter("server_id").reply(None);
     assert_eq!(reply.status, 400);
     let detail = detail_value(&reply);
     assert_eq!(text_of(&detail, "error"), "missing_parameter");
@@ -412,11 +425,7 @@ fn pre_call_http_failure_maps_to_its_status_and_detail() {
 
 #[test]
 fn pre_call_proxy_exception_maps_to_a_500() {
-    let exception = ProxyException::new(ProxyExceptionInit {
-        message: "routing broke".to_owned(),
-        error_type: "RoutingError".to_owned(),
-        ..ProxyExceptionInit::default()
-    });
+    let exception = proxy_exception("routing broke", "RoutingError");
     let failure = ToolCallFailure::from_pre_call(PreCallFailure::Proxy(Box::new(exception)));
     let reply = failure.reply(None);
     assert_eq!(reply.status, 500);
@@ -531,14 +540,10 @@ fn failure_logging_uses_info_and_error_levels() {
 
 #[test]
 fn hook_proxy_exception_and_sensitive_route_are_internal() {
-    let exception = ProxyException::new(ProxyExceptionInit {
-        message: "guardrail failed".to_owned(),
-        error_type: "GuardrailFailure".to_owned(),
-        ..ProxyExceptionInit::default()
-    });
-    let failure = ToolCallFailure::from_hook(ProxyHookError::Proxy(Box::new(exception)));
-    assert_eq!(failure.call_failure().error_type, "GuardrailFailure");
-    let failure = ToolCallFailure::from_hook(ProxyHookError::SensitiveDataRoute(Box::new(
+    let exception = proxy_exception("guardrail failed", "GuardrailFailure");
+    let proxy_failure = ToolCallFailure::from_hook(ProxyHookError::Proxy(Box::new(exception)));
+    assert_eq!(proxy_failure.call_failure().error_type, "GuardrailFailure");
+    let route_failure = ToolCallFailure::from_hook(ProxyHookError::SensitiveDataRoute(Box::new(
         crate::guardrails::callback_caps::errors::SensitiveRouteError {
             session_id: "sess".to_owned(),
             route_to_model: "safe-model".to_owned(),
@@ -548,17 +553,20 @@ fn hook_proxy_exception_and_sensitive_route_are_internal() {
         },
     )));
     assert_eq!(
-        failure.call_failure().error_type,
+        route_failure.call_failure().error_type,
         "SensitiveDataRouteException"
     );
-    let failure = ToolCallFailure::from_hook(ProxyHookError::RejectedRequest {
+    let rejected_failure = ToolCallFailure::from_hook(ProxyHookError::RejectedRequest {
         message: "no model".to_owned(),
         model: "m".to_owned(),
     });
-    assert_eq!(failure.call_failure().error_type, "RejectedRequest");
-    let failure = ToolCallFailure::from_hook(ProxyHookError::Other("odd".to_owned()));
-    assert_eq!(failure.call_failure().error_type, "Exception");
-    assert_eq!(failure.call_failure().message, "odd");
+    assert_eq!(
+        rejected_failure.call_failure().error_type,
+        "RejectedRequest"
+    );
+    let other_failure = ToolCallFailure::from_hook(ProxyHookError::Other("odd".to_owned()));
+    assert_eq!(other_failure.call_failure().error_type, "Exception");
+    assert_eq!(other_failure.call_failure().message, "odd");
 }
 
 #[test]
@@ -638,19 +646,19 @@ fn merge_model_group_creates_and_extends_metadata() {
         Some(&JsonValue::String("MCP: echo".to_owned()))
     );
 
-    let mut body: JsonMap =
+    let mut existing: JsonMap =
         serde_json::from_str(r#"{"metadata":{"trace":"t1","model_group":"old"}}"#).expect("body");
-    fields::merge_model_group(&mut body, "ping").expect("existing metadata");
-    let metadata = body
+    fields::merge_model_group(&mut existing, "ping").expect("existing metadata");
+    let existing_metadata = existing
         .get("metadata")
         .and_then(JsonValue::as_object)
         .expect("metadata");
     assert_eq!(
-        metadata.get("trace"),
+        existing_metadata.get("trace"),
         Some(&JsonValue::String("t1".to_owned()))
     );
     assert_eq!(
-        metadata.get("model_group"),
+        existing_metadata.get("model_group"),
         Some(&JsonValue::String("MCP: ping".to_owned()))
     );
 }
@@ -682,15 +690,16 @@ fn optional_text_and_nested_arguments_read_the_virtual_call_shape() {
     assert!(nested.contains_key("a"));
 
     let wrong: ToolArguments = serde_json::from_str(r#"{"tool_name":5}"#).expect("arguments");
-    let failure = fields::optional_text(&wrong, "tool_name").expect_err("number");
+    let text_failure = fields::optional_text(&wrong, "tool_name").expect_err("number");
     assert_eq!(
-        detail_text(&failure.reply(None)),
+        detail_text(&text_failure.reply(None)),
         "the request field 'tool_name' must be a string"
     );
-    let wrong: ToolArguments = serde_json::from_str(r#"{"arguments":"no"}"#).expect("arguments");
-    let failure = fields::nested_arguments(&wrong).expect_err("string");
+    let wrong_arguments: ToolArguments =
+        serde_json::from_str(r#"{"arguments":"no"}"#).expect("arguments");
+    let nested_failure = fields::nested_arguments(&wrong_arguments).expect_err("string");
     assert_eq!(
-        detail_text(&failure.reply(None)),
+        detail_text(&nested_failure.reply(None)),
         "the request field 'arguments' must be a JSON object"
     );
 }
@@ -716,10 +725,9 @@ fn request_data() -> RequestData {
 async fn safe_success_logging_without_a_handle_returns_the_result() {
     let auth = user_auth();
     let data = request_data();
-    let result =
-        safe_fire_mcp_tool_call_logging(None, text_result("ok"), window(), Some(&auth), &data)
-            .await
-            .expect("result");
+    let result = safe_success_logging(None, text_result("ok"), window(), Some(&auth), &data)
+        .await
+        .expect("result");
     assert_eq!(result, text_result("ok"));
 }
 
@@ -729,7 +737,7 @@ async fn safe_success_logging_returns_the_rewritten_result() {
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let result = safe_fire_mcp_tool_call_logging(
+    let result = safe_success_logging(
         Some(log.as_ref()),
         text_result("ok"),
         window(),
@@ -748,7 +756,7 @@ async fn safe_success_logging_suppresses_a_failed_hook() {
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let result = safe_fire_mcp_tool_call_logging(
+    let result = safe_success_logging(
         Some(log.as_ref()),
         text_result("ok"),
         window(),
@@ -767,7 +775,7 @@ async fn safe_success_logging_reraises_a_guardrail_rejection() {
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let failure = safe_fire_mcp_tool_call_logging(
+    let failure = safe_success_logging(
         Some(log.as_ref()),
         text_result("ok"),
         window(),
@@ -789,7 +797,7 @@ async fn safe_success_logging_reraises_a_cancellation() {
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let failure = safe_fire_mcp_tool_call_logging(
+    let failure = safe_success_logging(
         Some(log.as_ref()),
         text_result("ok"),
         window(),
@@ -807,7 +815,7 @@ async fn safe_success_logging_records_an_iserror_result_as_a_failure_row() {
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let result = safe_fire_mcp_tool_call_logging(
+    let result = safe_success_logging(
         Some(log.as_ref()),
         error_result("tool failed"),
         window(),
@@ -842,7 +850,7 @@ async fn safe_success_logging_skips_the_failure_hook_without_auth() {
     let logs = FakeLogs::default();
     let log = call_log(&logs);
     let data = request_data();
-    let result = safe_fire_mcp_tool_call_logging(
+    let result = safe_success_logging(
         Some(log.as_ref()),
         error_result("no"),
         window(),
@@ -864,14 +872,12 @@ async fn safe_success_logging_skips_the_failure_hook_without_auth() {
 
 #[tokio::test]
 async fn safe_success_logging_keeps_the_result_when_the_record_fails() {
-    let logs = FakeLogs {
-        record: RecordReply::Failed,
-        ..FakeLogs::default()
-    };
+    let mut logs = FakeLogs::default();
+    logs.record = RecordReply::Failed;
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
-    let result = safe_fire_mcp_tool_call_logging(
+    let result = safe_success_logging(
         Some(log.as_ref()),
         text_result("ok"),
         window(),
@@ -893,8 +899,7 @@ async fn failure_logging_writes_the_row_before_the_hook() {
         error_type: "ValueError".to_owned(),
         message: "boom".to_owned(),
     };
-    safe_fire_mcp_tool_call_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data)
-        .await;
+    safe_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data).await;
     assert_eq!(
         logs.events(),
         vec![
@@ -915,18 +920,15 @@ async fn failure_logging_skips_the_hook_for_an_upstream_auth_error() {
     let auth = user_auth();
     let data = request_data();
     let failure = ToolCallFailure::UpstreamAuth(upstream_auth_error(401, None, "alpha"));
-    safe_fire_mcp_tool_call_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data)
-        .await;
+    safe_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data).await;
     assert_eq!(logs.events(), vec!["call:failure:MCPUpstreamAuthError"]);
 }
 
 #[tokio::test]
 async fn failure_logging_suppresses_logging_errors() {
-    let logs = FakeLogs {
-        record: RecordReply::Failed,
-        failure_hook: super::support::FailureHookReply::Failed,
-        ..FakeLogs::default()
-    };
+    let mut logs = FakeLogs::default();
+    logs.record = RecordReply::Failed;
+    logs.failure_hook = super::support::FailureHookReply::Failed;
     let log = call_log(&logs);
     let auth = user_auth();
     let data = request_data();
@@ -934,8 +936,7 @@ async fn failure_logging_suppresses_logging_errors() {
         error_type: "ValueError".to_owned(),
         message: "boom".to_owned(),
     };
-    safe_fire_mcp_tool_call_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data)
-        .await;
+    safe_failure_logging(log.as_ref(), &failure, window(), Some(&auth), &data).await;
     assert_eq!(
         logs.events(),
         vec![

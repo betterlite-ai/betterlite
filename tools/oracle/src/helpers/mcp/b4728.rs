@@ -5,7 +5,7 @@ use betterlite_mcp::rest_access::headers::extract_mcp_headers;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::api::mcp_rest_tool_execution::relay::relay_upstream_auth_http_exception;
+use betterlite_server::api::mcp_rest_tool_execution::relay::relay_auth_exception;
 use betterlite_server::api::mcp_rest_tools::facts::RequestFacts;
 use serde::Deserialize;
 
@@ -39,7 +39,7 @@ impl Helper for Op {
             www_authenticate: input.www_authenticate.clone(),
             server_name: input.server_name.clone(),
         };
-        let exception = relay_upstream_auth_http_exception(&error, &facts);
+        let exception = relay_auth_exception(&error, Some(&facts));
         Ok(serde_json::json!({
             "status": exception.status_code,
             "detail": exception.detail,

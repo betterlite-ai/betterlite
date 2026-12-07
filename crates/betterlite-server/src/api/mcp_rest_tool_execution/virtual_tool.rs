@@ -1,11 +1,11 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use betterlite_mcp::request_headers::client_headers::oauth2_headers;
 use chrono::Utc;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
 use crate::api::mcp_rest_tools::reply::ToolListReply;
-use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::tool_search::{
     AGENT_SEARCH_TOOL_NAME, MCP_TOOL_CALL_TOOL_NAME, MCP_TOOL_SEARCH_TOOL_NAME,
     SKILL_SEARCH_TOOL_NAME,
@@ -54,41 +54,27 @@ where
     match call.tool_name {
         MCP_TOOL_CALL_TOOL_NAME => tool_call(state, auth, facts, call).await,
         AGENT_SEARCH_TOOL_NAME | SKILL_SEARCH_TOOL_NAME | MCP_TOOL_SEARCH_TOOL_NAME => {
-            virtual_search(state, auth, facts, call.tool_name, &call.arguments).await
+            let query = fields::optional_text(&call.arguments, "query")?.unwrap_or("");
+            let oauth = oauth2_headers(&facts.raw);
+            let result = state
+                .ports
+                .virtual_search(VirtualSearchCall {
+                    tool_name: call.tool_name,
+                    query,
+                    top_k: call.arguments.get("top_k"),
+                    auth,
+                    client_ip: facts.client_ip.as_deref(),
+                    mcp: &facts.mcp,
+                    oauth2_headers: &oauth,
+                })
+                .await?;
+            Ok(ToolListReply::json(200, &result))
         }
         _ => Err(ToolCallFailure::Internal {
             error_type: "UnknownVirtualTool".to_owned(),
             message: format!("{} is not a virtual MCP tool", call.tool_name),
         }),
     }
-}
-
-async fn virtual_search<P, L>(
-    state: &ToolCallState<P, L>,
-    auth: &UserAPIKeyAuth,
-    facts: &RequestFacts,
-    tool_name: &str,
-    arguments: &ToolArguments,
-) -> Result<ToolListReply, ToolCallFailure>
-where
-    P: ToolCallDeps,
-    L: ToolCallLogs,
-{
-    let query = fields::optional_text(arguments, "query")?.unwrap_or("");
-    let oauth = oauth2_headers(&facts.raw);
-    let result = state
-        .ports
-        .virtual_search(VirtualSearchCall {
-            tool_name,
-            query,
-            top_k: arguments.get("top_k"),
-            auth,
-            client_ip: facts.client_ip.as_deref(),
-            mcp: &facts.mcp,
-            oauth2_headers: &oauth,
-        })
-        .await?;
-    Ok(ToolListReply::json(200, &result))
 }
 
 async fn tool_call<P, L>(
@@ -105,10 +91,10 @@ where
     let parts = call.parts;
     let body = call.body;
     let arguments = call.arguments;
-    let original_data = fields::request_data(&body)?;
+    let original_data = serde_json::from_value(JsonValue::Object(body.clone()))?;
     let output = run_pre_call(state, auth, parts, body, PreCallOptions(false, started)).await?;
     let PreCallOutput { data, logging } = output;
-    let request_data = fields::request_data(&data)?;
+    let request_data = serde_json::from_value(JsonValue::Object(data.clone()))?;
     let log = state.logs.call_log(logging, &request_data);
     let tool_started = Utc::now().fixed_offset();
     let guardrail_context = state.ports.resolve_guardrail_context(&data);

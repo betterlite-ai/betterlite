@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_exception::{ProxyException, ProxyExceptionInit};
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::request_headers::raw_headers::DUPLICATE_AUTHORIZATION_DETAIL;
@@ -20,9 +19,9 @@ use super::super::failure::{GuardrailBlock, PiiBlock, ToolCallFailure};
 use super::super::ports::ToolCallMetadata;
 use super::support::{
     ALPHA, CallSpec, FakeDeps, FakeLogs, FakePreCall, HookReply, OAUTH_V1, PASSTHROUGH, RESTRICTED,
-    ToolReply, auth, credential, decode, detail_text, detail_value, input_required, respond,
-    rest_error, server, start_time, state, state_with, text_of, text_result, upstream_auth_error,
-    user_auth,
+    ToolReply, auth, credential, decode, detail_text, detail_value, input_required,
+    proxy_exception, respond, rest_error, server, start_time, state, state_with, text_of,
+    text_result, upstream_auth_error, user_auth,
 };
 
 fn body(name: &str, server_id: &str, arguments: &str) -> String {
@@ -30,10 +29,9 @@ fn body(name: &str, server_id: &str, arguments: &str) -> String {
 }
 
 fn allow(ids: &[&str]) -> FakeDeps {
-    FakeDeps {
-        allowed: ids.iter().map(|id| (*id).to_owned()).collect(),
-        ..FakeDeps::default()
-    }
+    let mut deps = FakeDeps::default();
+    deps.allowed = ids.iter().map(|id| (*id).to_owned()).collect();
+    deps
 }
 
 fn call(server_id: &str) -> CallSpec {
@@ -110,9 +108,9 @@ async fn direct_call_runs_pre_call_stamps_executes_and_logs_success() {
 #[tokio::test]
 async fn direct_call_executes_with_the_parsed_headers_and_client_context() {
     let (_reply, state, _pre_call) = run_direct_success().await;
-    let executed = state.ports.executed.lock().expect("executed");
-    assert_eq!(executed.len(), 1);
-    let executed = &executed[0];
+    let executed_calls = state.ports.executed.lock().expect("executed");
+    assert_eq!(executed_calls.len(), 1);
+    let executed = &executed_calls[0];
     assert_eq!(executed.name, "echo");
     assert_eq!(
         executed.arguments.get("q"),
@@ -121,7 +119,10 @@ async fn direct_call_executes_with_the_parsed_headers_and_client_context() {
     assert_eq!(executed.allowed_ids, vec!["s1".to_owned()]);
     assert_eq!(executed.requested_server_id, "s1");
     assert_eq!(executed.auth_user.as_deref(), Some("u1"));
-    assert_eq!(executed.mcp_auth_header.as_deref(), Some("client-token"));
+    assert_eq!(
+        executed.headers.mcp_auth_header.as_deref(),
+        Some("client-token")
+    );
     assert_eq!(
         executed
             .server_auth_headers
@@ -130,13 +131,15 @@ async fn direct_call_executes_with_the_parsed_headers_and_client_context() {
             .map(|value| value.expose_secret().to_owned()),
         Some("server-key".to_owned())
     );
-    assert_eq!(executed.oauth2_headers, None);
+    assert_eq!(executed.headers.oauth2_headers, None);
     assert_eq!(executed.client_ip.as_deref(), Some("198.51.100.7"));
-    assert!(
+    assert_eq!(
         executed
+            .headers
             .raw_headers
-            .iter()
-            .any(|(name, value)| name == "authorization" && value == "Bearer caller")
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer caller")
     );
     assert!(executed.start_time >= start_time());
 }
@@ -187,7 +190,7 @@ async fn direct_call_does_not_forward_an_empty_auth_header() {
     let reply = respond(&state, &user_auth(), call("s1").header("x-mcp-auth", "")).await;
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
-    assert_eq!(executed[0].mcp_auth_header, None);
+    assert_eq!(executed[0].headers.mcp_auth_header, None);
     let log_data = state.logs.call_data.lock().expect("log data");
     assert!(!log_data[0].contains_key("mcp_auth_header"));
 }
@@ -284,11 +287,7 @@ async fn direct_call_pre_call_rate_limit_keeps_the_headers() {
 
 #[tokio::test]
 async fn direct_call_pre_call_proxy_exception_is_a_500() {
-    let exception = ProxyException::new(ProxyExceptionInit {
-        message: "routing broke".to_owned(),
-        error_type: "RoutingError".to_owned(),
-        ..ProxyExceptionInit::default()
-    });
+    let exception = proxy_exception("routing broke", "RoutingError");
     let pre_call = FakePreCall::failing(PreCallFailure::Proxy(Box::new(exception)));
     let state = state_with(
         allow(&["s1"]),
@@ -597,7 +596,7 @@ async fn direct_call_uses_the_users_oauth_credential_for_a_v1_server() {
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
     assert_eq!(
-        executed[0].oauth2_headers,
+        executed[0].headers.oauth2_headers,
         Some(BTreeMap::from([(
             "Authorization".to_owned(),
             "Bearer user-token".to_owned(),
@@ -620,7 +619,7 @@ async fn direct_call_skips_user_oauth_without_a_user_id() {
     .await;
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
-    assert_eq!(executed[0].oauth2_headers, None);
+    assert_eq!(executed[0].headers.oauth2_headers, None);
 }
 
 #[tokio::test]
@@ -634,7 +633,7 @@ async fn direct_call_suppresses_a_credential_read_failure() {
     let reply = respond(&state, &user_auth(), call("s4")).await;
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
-    assert_eq!(executed[0].oauth2_headers, None);
+    assert_eq!(executed[0].headers.oauth2_headers, None);
 }
 
 #[tokio::test]
@@ -653,7 +652,7 @@ async fn direct_call_forwards_the_callers_oauth_for_a_passthrough_server() {
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
     assert_eq!(
-        executed[0].oauth2_headers,
+        executed[0].headers.oauth2_headers,
         Some(BTreeMap::from([(
             "Authorization".to_owned(),
             "Bearer caller".to_owned(),
@@ -672,7 +671,7 @@ async fn direct_call_does_not_forward_oauth_for_a_plain_server() {
     .await;
     assert_eq!(reply.status, 200);
     let executed = state.ports.executed.lock().expect("executed");
-    assert_eq!(executed[0].oauth2_headers, None);
+    assert_eq!(executed[0].headers.oauth2_headers, None);
 }
 
 #[tokio::test]

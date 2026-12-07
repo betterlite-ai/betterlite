@@ -1,7 +1,6 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::rest_access::acting::resolve_acting_auth;
-use betterlite_mcp::rest_access::error::RestDetail;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 use http::request::Parts;
@@ -9,7 +8,7 @@ use http::request::Parts;
 use crate::api::mcp_rest_tools::error::ToolListError;
 use crate::api::mcp_rest_tools::facts::RequestFacts;
 use crate::api::mcp_rest_tools::flow::ToolListRequest;
-use crate::api::mcp_rest_tools::reply::{DetailBody, ToolListReply};
+use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallOutput};
@@ -67,7 +66,7 @@ where
     match state.pre_call.pre_call(input).await {
         Ok(output) => Ok(output),
         Err(error) => {
-            let request_data = fields::request_data(&error.data)?;
+            let request_data = serde_json::from_value(JsonValue::Object(error.data.clone()))?;
             let log = state.logs.failure_log(&request_data);
             logged(
                 log.as_ref(),
@@ -93,7 +92,7 @@ where
 {
     let body = match parse_body(request.body) {
         Ok(body) => body,
-        Err(message) => return bad_request(message),
+        Err(failure) => return failure.reply(None),
     };
     let list_request = ToolListRequest {
         query: None,
@@ -159,8 +158,8 @@ where
         .await;
     }
     // server_id is validated before name, so a request missing both reports server_id
-    let server_id = fields::required_text(&body, "server_id")?.to_owned();
-    let name = fields::required_text(&body, "name")?.to_owned();
+    let server_id = fields::required_text(&body, "server_id")?;
+    let name = fields::required_text(&body, "name")?;
     direct::call_direct(
         state,
         auth,
@@ -177,26 +176,19 @@ where
 }
 
 // An empty or malformed JSON body is a 400; LiteLLM's request.json() would surface it as the generic 500
-fn parse_body(bytes: &[u8]) -> Result<JsonMap, &'static str> {
-    let value: JsonValue =
-        serde_json::from_slice(bytes).map_err(|_error| "the request body is not valid JSON")?;
+fn parse_body(bytes: &[u8]) -> Result<JsonMap, ToolCallFailure> {
+    let value: JsonValue = serde_json::from_slice(bytes)
+        .map_err(|_error| ToolCallFailure::bad_request("the request body is not valid JSON"))?;
     match value {
         JsonValue::Object(fields) => Ok(fields),
         JsonValue::Null
         | JsonValue::Bool(_)
         | JsonValue::Number(_)
         | JsonValue::String(_)
-        | JsonValue::Array(_) => Err("the request body must be a JSON object"),
+        | JsonValue::Array(_) => Err(ToolCallFailure::bad_request(
+            "the request body must be a JSON object",
+        )),
     }
-}
-
-fn bad_request(message: &str) -> ToolListReply {
-    ToolListReply::json(
-        400,
-        &DetailBody {
-            detail: &RestDetail::Text(message.to_owned()),
-        },
-    )
 }
 
 fn facts_failure(error: ToolListError) -> ToolListReply {

@@ -11,6 +11,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -118,6 +119,13 @@ impl Default for ResultReply {
     }
 }
 
+fn result_reply(reply: &ResultReply) -> Result<CallToolResult, ToolCallFailure> {
+    match reply {
+        ResultReply::Complete(result) => Ok(result.clone()),
+        ResultReply::Fail(failure) => Err(failure.clone()),
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum HookReply {
     #[default]
@@ -142,16 +150,63 @@ pub(crate) enum FailureHookReply {
     Failed,
 }
 
+pub(crate) struct RecordedHeaders {
+    pub(crate) mcp_auth_header: Option<String>,
+    pub(crate) oauth2_headers: Option<BTreeMap<String, String>>,
+    pub(crate) raw_headers: BTreeMap<String, String>,
+}
+
+impl RecordedHeaders {
+    fn read<'pair, I>(
+        mcp_auth_header: Option<&SecretString>,
+        oauth2_headers: Option<&BTreeMap<String, SecretString>>,
+        raw_headers: I,
+    ) -> Self
+    where
+        I: Iterator<Item = (&'pair String, &'pair SecretString)>,
+    {
+        let header = mcp_auth_header.map(|value| value.expose_secret().to_owned());
+        let oauth2 = oauth2_headers.map(|headers| secret_map(headers.iter()));
+        Self {
+            mcp_auth_header: header,
+            oauth2_headers: oauth2,
+            raw_headers: secret_map(raw_headers),
+        }
+    }
+}
+
+pub(crate) fn assert_caller_headers(headers: &RecordedHeaders) {
+    assert_eq!(headers.mcp_auth_header.as_deref(), Some("token"));
+    assert_eq!(
+        headers.oauth2_headers,
+        Some(BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer caller".to_owned()
+        )]))
+    );
+    assert_eq!(
+        headers.raw_headers.get("authorization").map(String::as_str),
+        Some("Bearer caller")
+    );
+}
+
+fn secret_map<'pair, I>(pairs: I) -> BTreeMap<String, String>
+where
+    I: Iterator<Item = (&'pair String, &'pair SecretString)>,
+{
+    pairs
+        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        .collect()
+}
+
 pub(crate) struct RecordedExecute {
     pub(crate) name: String,
     pub(crate) arguments: ToolArguments,
     pub(crate) allowed_ids: Vec<String>,
     pub(crate) requested_server_id: String,
     pub(crate) auth_user: Option<String>,
-    pub(crate) mcp_auth_header: Option<String>,
     pub(crate) server_auth_headers: ServerAuthHeaders,
-    pub(crate) oauth2_headers: Option<BTreeMap<String, String>>,
-    pub(crate) raw_headers: Vec<(String, String)>,
+    pub(crate) headers: RecordedHeaders,
     pub(crate) client_ip: Option<String>,
     pub(crate) guardrail_context: GuardrailContext,
     pub(crate) request_data: RequestData,
@@ -163,18 +218,14 @@ pub(crate) struct RecordedSearch {
     pub(crate) query: String,
     pub(crate) top_k: Option<Json>,
     pub(crate) client_ip: Option<String>,
-    pub(crate) mcp_auth_header: Option<String>,
-    pub(crate) oauth2_headers: BTreeMap<String, String>,
-    pub(crate) raw_headers: BTreeMap<String, String>,
+    pub(crate) headers: RecordedHeaders,
 }
 
 pub(crate) struct RecordedVirtualCall {
     pub(crate) tool_name: String,
     pub(crate) arguments: ToolArguments,
     pub(crate) client_ip: Option<String>,
-    pub(crate) mcp_auth_header: Option<String>,
-    pub(crate) oauth2_headers: BTreeMap<String, String>,
-    pub(crate) raw_headers: BTreeMap<String, String>,
+    pub(crate) headers: RecordedHeaders,
     pub(crate) guardrail_context: GuardrailContext,
     pub(crate) request_data: RequestData,
     pub(crate) logging: bool,
@@ -205,6 +256,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn access_or<T>(error: &Option<RestAccessError>, value: T) -> Result<T, RestAccessError> {
+    match error {
+        Some(failure) => Err(failure.clone()),
+        None => Ok(value),
+    }
+}
+
 #[async_trait]
 impl ToolCallPorts for FakeDeps {
     fn reject_client(
@@ -233,36 +291,7 @@ impl ToolCallPorts for FakeDeps {
         &self,
         call: ExecuteToolCall<'_>,
     ) -> Result<ToolCallResult, ToolCallFailure> {
-        lock(&self.executed).push(RecordedExecute {
-            name: call.name.to_owned(),
-            arguments: call.arguments.clone(),
-            allowed_ids: call
-                .allowed_servers
-                .iter()
-                .map(|server| server.fields.server_id.clone())
-                .collect(),
-            requested_server_id: call.requested_server_id.to_owned(),
-            auth_user: call.auth.and_then(|auth| auth.user_id.clone()),
-            mcp_auth_header: call
-                .mcp_auth_header
-                .map(|value| value.expose_secret().to_owned()),
-            server_auth_headers: call.server_auth_headers.clone(),
-            oauth2_headers: call.oauth2_headers.map(|headers| {
-                headers
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                    .collect()
-            }),
-            raw_headers: call
-                .raw_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-            client_ip: call.client_ip.map(str::to_owned),
-            guardrail_context: call.guardrail_context.clone(),
-            request_data: call.request_data.clone(),
-            start_time: call.start_time,
-        });
+        lock(&self.executed).push(record_execute(call));
         match &self.execute {
             ToolReply::Complete(result) => Ok(ToolCallResult::Complete(result.clone())),
             ToolReply::InputRequired(result) => Ok(ToolCallResult::InputRequired(result.clone())),
@@ -274,66 +303,71 @@ impl ToolCallPorts for FakeDeps {
         &self,
         call: VirtualSearchCall<'_>,
     ) -> Result<CallToolResult, ToolCallFailure> {
-        lock(&self.searched).push(RecordedSearch {
-            tool_name: call.tool_name.to_owned(),
-            query: call.query.to_owned(),
-            top_k: call.top_k.cloned(),
-            client_ip: call.client_ip.map(str::to_owned),
-            mcp_auth_header: call
-                .mcp
-                .mcp_auth_header
-                .as_ref()
-                .map(|value| value.expose_secret().to_owned()),
-            oauth2_headers: call
-                .oauth2_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-            raw_headers: call
-                .mcp
-                .raw_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-        });
-        match &self.search {
-            ResultReply::Complete(result) => Ok(result.clone()),
-            ResultReply::Fail(failure) => Err(failure.clone()),
-        }
+        lock(&self.searched).push(record_search(call));
+        result_reply(&self.search)
     }
 
     async fn virtual_tool_call(
         &self,
         call: VirtualToolCallRequest<'_>,
     ) -> Result<CallToolResult, ToolCallFailure> {
-        lock(&self.virtual_calls).push(RecordedVirtualCall {
-            tool_name: call.tool_name.to_owned(),
-            arguments: call.arguments.clone(),
-            client_ip: call.client_ip.map(str::to_owned),
-            mcp_auth_header: call
-                .mcp
-                .mcp_auth_header
-                .as_ref()
-                .map(|value| value.expose_secret().to_owned()),
-            oauth2_headers: call
-                .oauth2_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-            raw_headers: call
-                .mcp
-                .raw_headers
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-                .collect(),
-            guardrail_context: call.guardrail_context.clone(),
-            request_data: call.request_data.clone(),
-            logging: true,
-        });
-        match &self.virtual_call {
-            ResultReply::Complete(result) => Ok(result.clone()),
-            ResultReply::Fail(failure) => Err(failure.clone()),
-        }
+        lock(&self.virtual_calls).push(record_virtual_call(call));
+        result_reply(&self.virtual_call)
+    }
+}
+
+fn record_virtual_call(call: VirtualToolCallRequest<'_>) -> RecordedVirtualCall {
+    RecordedVirtualCall {
+        tool_name: call.tool_name.to_owned(),
+        arguments: call.arguments.clone(),
+        client_ip: call.client_ip.map(str::to_owned),
+        headers: RecordedHeaders::read(
+            call.mcp.mcp_auth_header.as_ref(),
+            Some(call.oauth2_headers),
+            call.mcp.raw_headers.iter(),
+        ),
+        guardrail_context: call.guardrail_context.clone(),
+        request_data: call.request_data.clone(),
+        logging: true,
+    }
+}
+
+fn record_execute(call: ExecuteToolCall<'_>) -> RecordedExecute {
+    RecordedExecute {
+        name: call.name.to_owned(),
+        arguments: call.arguments.clone(),
+        allowed_ids: call
+            .allowed_servers
+            .iter()
+            .map(|server| server.fields.server_id.clone())
+            .collect(),
+        requested_server_id: call.requested_server_id.to_owned(),
+        auth_user: call.auth.and_then(|auth| auth.user_id.clone()),
+        server_auth_headers: call.server_auth_headers.clone(),
+        headers: RecordedHeaders::read(
+            call.mcp_auth_header,
+            call.oauth2_headers,
+            call.raw_headers.iter().map(|pair| (&pair.0, &pair.1)),
+        ),
+        client_ip: call.client_ip.map(str::to_owned),
+        guardrail_context: call.guardrail_context.clone(),
+        request_data: call.request_data.clone(),
+        start_time: call.start_time,
+    }
+}
+
+fn record_search(call: VirtualSearchCall<'_>) -> RecordedSearch {
+    let headers = RecordedHeaders::read(
+        call.mcp.mcp_auth_header.as_ref(),
+        Some(call.oauth2_headers),
+        call.mcp.raw_headers.iter(),
+    );
+    RecordedSearch {
+        tool_name: call.tool_name.to_owned(),
+        query: call.query.to_owned(),
+        top_k: call.top_k.cloned(),
+        client_ip: call.client_ip.map(str::to_owned),
+        headers,
     }
 }
 
@@ -343,10 +377,7 @@ impl ActingPorts for FakeDeps {
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
         self.acting_calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(error) = &self.acting_error {
-            return ready(Err(error.clone()));
-        }
-        ready(Ok(auth.clone()))
+        ready(access_or(&self.acting_error, auth.clone()))
     }
 
     fn toolset_by_name(
@@ -370,21 +401,14 @@ impl AccessContexts for FakeDeps {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
-        if let Some(error) = &self.contexts_error {
-            return ready(Err(error.clone()));
-        }
-        ready(Ok(vec![auth.clone()]))
+        ready(access_or(&self.contexts_error, vec![auth.clone()]))
     }
 
     fn allowed_servers(
         &self,
         _context: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
-        if let Some(error) = &self.allowed_error {
-            return ready(Err(error.clone()));
-        }
-        let servers = self.allowed.clone();
-        ready(Ok(servers))
+        ready(access_or(&self.allowed_error, self.allowed.clone()))
     }
 }
 
@@ -394,11 +418,7 @@ impl UserTokenReads for FakeDeps {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
-        if let Some(error) = &self.credential_error {
-            return ready(Err(error.clone()));
-        }
-        let credential = self.credential.clone();
-        ready(Ok(credential))
+        ready(access_or(&self.credential_error, self.credential.clone()))
     }
 
     fn user_credentials(
@@ -532,10 +552,9 @@ pub(crate) struct FakeLogs {
 
 impl FakeLogs {
     pub(crate) fn with_hook(hook: HookReply) -> Self {
-        Self {
-            hook,
-            ..Self::default()
-        }
+        let mut logs = Self::default();
+        logs.hook = hook;
+        logs
     }
 
     pub(crate) fn events(&self) -> Vec<String> {
@@ -712,10 +731,11 @@ pub(crate) fn state_with(
     servers: Vec<MCPServer>,
     pre_call: Arc<FakePreCall>,
 ) -> ToolCallState<FakeDeps, FakeLogs> {
+    let pre_call_step: Arc<dyn PreCall<UserAPIKeyAuth>> = pre_call;
     ToolCallState {
         ports: Arc::new(ports),
         logs: Arc::new(logs),
-        pre_call: pre_call as Arc<dyn PreCall<UserAPIKeyAuth>>,
+        pre_call: pre_call_step,
         registry: Arc::new(RwLock::new(ServerRegistry::new(
             RegistrySettings {
                 public_mcp_servers: Vec::new(),
@@ -751,12 +771,24 @@ pub(crate) fn plain_search_auth() -> UserAPIKeyAuth {
 }
 
 pub(crate) fn credential(token: &str) -> OAuthCredentialPayload {
-    OAuthCredentialPayload {
-        access_token: Some(SecretString::from(token.to_owned())),
-        ..OAuthCredentialPayload::default()
-    }
+    let mut credential = OAuthCredentialPayload::default();
+    credential.access_token = Some(SecretString::from(token.to_owned()));
+    credential
 }
 
+pub(crate) fn proxy_exception(message: &str, error_type: &str) -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: message.to_owned(),
+        error_type: error_type.to_owned(),
+        param: None,
+        code: ExceptionCode::Absent,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+#[derive(Default)]
 pub(crate) struct CallSpec {
     pub(crate) body: Vec<u8>,
     pub(crate) headers: Vec<(Vec<u8>, Vec<u8>)>,
@@ -767,13 +799,9 @@ pub(crate) struct CallSpec {
 
 impl CallSpec {
     pub(crate) fn json(text: &str) -> Self {
-        Self {
-            body: text.as_bytes().to_vec(),
-            headers: Vec::new(),
-            peer: None,
-            base_url: None,
-            original_path: None,
-        }
+        let mut spec = Self::default();
+        spec.body = text.as_bytes().to_vec();
+        spec
     }
 
     pub(crate) fn header(mut self, name: &str, value: &str) -> Self {

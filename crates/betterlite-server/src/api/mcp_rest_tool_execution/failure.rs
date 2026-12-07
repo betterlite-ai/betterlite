@@ -13,7 +13,7 @@ use crate::mcp::ops_execution::logging::LogError;
 use crate::mcp::ops_execution::types::CallFailure;
 use crate::pre_call::failure::PreCallFailure;
 
-use super::relay::relay_upstream_auth_http_exception;
+use super::relay::relay_auth_exception;
 
 mod details;
 
@@ -64,6 +64,9 @@ pub enum ToolCallFailure {
     },
 }
 
+// The message the endpoint returns when the post-call hook is cancelled
+const CANCELLED_MESSAGE: &str = "the MCP tool call was cancelled";
+
 impl ToolCallFailure {
     #[must_use]
     pub fn field_type(field: &str, expected: &str) -> Self {
@@ -75,17 +78,57 @@ impl ToolCallFailure {
     }
 
     #[must_use]
-    pub fn missing_parameter(message: &str) -> Self {
-        parameter_failure(400, "missing_parameter", message)
+    pub fn bad_request(message: &str) -> Self {
+        Self::Http {
+            status: 400,
+            detail: JsonValue::String(message.to_owned()),
+            headers: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn parameter(status: u16, error: &'static str, message: &str) -> Self {
+        let detail = details::ParameterDetail { error, message };
+        Self::Http {
+            status,
+            detail: serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
+            headers: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn missing_parameter(field: &str) -> Self {
+        Self::parameter(
+            400,
+            "missing_parameter",
+            &format!("{field} is required in request body"),
+        )
     }
 
     #[must_use]
     pub fn forbidden(tool_name: &str) -> Self {
-        parameter_failure(
+        Self::parameter(
             403,
             "forbidden",
             &format!("{tool_name} requires mcp_tool_search_enabled on the key"),
         )
+    }
+
+    #[must_use]
+    fn http_failure(status: u16, detail: JsonValue) -> Self {
+        Self::Http {
+            status,
+            detail,
+            headers: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    fn internal(error_type: &str, message: &str) -> Self {
+        Self::Internal {
+            error_type: error_type.to_owned(),
+            message: message.to_owned(),
+        }
     }
 
     // LiteLLM's MCPMissingUserEnvVarsError catch; the 412 body's message is the error's own text
@@ -105,15 +148,12 @@ impl ToolCallFailure {
     #[must_use]
     pub fn from_hook(error: ProxyHookError) -> Self {
         match error {
-            ProxyHookError::Http { status, detail } => Self::Http {
-                status,
-                detail: JsonValue::String(detail),
-                headers: BTreeMap::new(),
-            },
-            ProxyHookError::Proxy(exception) => Self::Internal {
-                error_type: exception.error_type.clone(),
-                message: exception.message.clone(),
-            },
+            ProxyHookError::Http { status, detail } => {
+                Self::http_failure(status, JsonValue::String(detail))
+            }
+            ProxyHookError::Proxy(exception) => {
+                Self::internal(&exception.error_type, &exception.message)
+            }
             ProxyHookError::GuardrailRaised {
                 message,
                 guardrail_name,
@@ -123,59 +163,46 @@ impl ToolCallFailure {
                 message,
                 guardrail_name,
             }),
-            ProxyHookError::SensitiveDataRoute(route) => Self::Internal {
-                error_type: "SensitiveDataRouteException".to_owned(),
-                message: route.to_string(),
-            },
+            ProxyHookError::SensitiveDataRoute(route) => {
+                Self::internal("SensitiveDataRouteException", &route.to_string())
+            }
             ProxyHookError::ModifyResponse(response) => Self::ModifyResponse(GuardrailBlock {
                 error: "guardrail_violation",
                 message: response.message.clone(),
                 guardrail_name: response.guardrail_name.clone(),
             }),
-            ProxyHookError::RejectedRequest { message, .. } => Self::Internal {
-                error_type: "RejectedRequest".to_owned(),
-                message,
-            },
-            ProxyHookError::Other(message) => Self::Internal {
-                error_type: "Exception".to_owned(),
-                message,
-            },
+            ProxyHookError::RejectedRequest { message, .. } => {
+                Self::internal("RejectedRequest", &message)
+            }
+            ProxyHookError::Other(message) => Self::internal("Exception", &message),
         }
     }
 
     // A pre-call guardrail rejection arrives as the hook's three failure kinds; a ProxyException is not an HTTPException
     #[must_use]
     pub fn from_pre_call(failure: PreCallFailure) -> Self {
-        match failure {
-            PreCallFailure::Http { status, detail } => Self::Http {
-                status,
-                detail,
-                headers: BTreeMap::new(),
-            },
-            PreCallFailure::RateLimited(limited) => Self::Http {
-                status: 429,
-                detail: limited.detail.clone(),
-                headers: limited.headers.as_ref().map(header_map).unwrap_or_default(),
-            },
-            PreCallFailure::Proxy(exception) => Self::Internal {
-                error_type: exception.error_type.clone(),
-                message: exception.message.clone(),
-            },
+        let limited = match failure {
+            PreCallFailure::Http { status, detail } => return Self::http_failure(status, detail),
+            PreCallFailure::RateLimited(rate) => rate,
+            PreCallFailure::Proxy(exception) => {
+                return Self::internal(&exception.error_type, &exception.message);
+            }
+        };
+        Self::Http {
+            status: 429,
+            detail: limited.detail.clone(),
+            headers: limited.headers.as_ref().map(header_map).unwrap_or_default(),
         }
     }
 
     #[must_use]
     pub fn from_access(error: RestAccessError) -> Self {
         match error {
-            RestAccessError::Http { status, detail } => Self::Http {
+            RestAccessError::Http { status, detail } => Self::http_failure(
                 status,
-                detail: serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
-                headers: BTreeMap::new(),
-            },
-            RestAccessError::Port(message) => Self::Internal {
-                error_type: "RestAccessError".to_owned(),
-                message,
-            },
+                serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
+            ),
+            RestAccessError::Port(message) => Self::internal("RestAccessError", &message),
         }
     }
 
@@ -184,14 +211,8 @@ impl ToolCallFailure {
     pub fn from_log(error: LogError) -> Self {
         match error {
             LogError::Guardrail(hook) => Self::from_hook(hook),
-            LogError::Cancelled => Self::Internal {
-                error_type: "CancelledError".to_owned(),
-                message: "the MCP tool call was cancelled".to_owned(),
-            },
-            LogError::Failed(message) => Self::Internal {
-                error_type: "MCPLoggingError".to_owned(),
-                message,
-            },
+            LogError::Cancelled => Self::internal("CancelledError", CANCELLED_MESSAGE),
+            LogError::Failed(message) => Self::internal("MCPLoggingError", &message),
         }
     }
 
@@ -246,10 +267,9 @@ impl ToolCallFailure {
             Self::GuardrailRaised(error) | Self::ModifyResponse(error) => {
                 ToolListReply::json(400, &DetailBody { detail: error })
             }
-            Self::UpstreamAuth(error) => ToolListReply::exception(facts.map_or_else(
-                || error.to_http_exception(None, None),
-                |facts| relay_upstream_auth_http_exception(error, facts),
-            )),
+            Self::UpstreamAuth(error) => {
+                ToolListReply::exception(relay_auth_exception(error, facts))
+            }
             Self::Http {
                 status,
                 detail,
@@ -264,11 +284,8 @@ impl ToolCallFailure {
     }
 }
 
-fn parameter_failure(status: u16, error: &'static str, message: &str) -> ToolCallFailure {
-    let detail = details::ParameterDetail { error, message };
-    ToolCallFailure::Http {
-        status,
-        detail: serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
-        headers: BTreeMap::new(),
+impl From<serde_json::Error> for ToolCallFailure {
+    fn from(error: serde_json::Error) -> Self {
+        Self::internal("SerializationError", &error.to_string())
     }
 }
