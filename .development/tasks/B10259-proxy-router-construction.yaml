@@ -51,6 +51,7 @@ scope:
     - crates/betterlite-server-inference/src/shadow_eval_validation/router_view.rs
     - crates/betterlite-server-inference/src/router_preview_validation/catalog.rs
     - crates/betterlite-server/src/routing/benchmark_aggregates.rs
+    - tools/oracle/src/router_probes/router_dependencies.rs
     - crates/betterlite-config/src/sections.rs
     - crates/betterlite-config/src/sections/deployment_construction.rs
     - crates/betterlite-config/src/sections/deployment_construction/**
