@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -27,14 +27,6 @@ pub(super) struct Record {
 }
 
 pub(super) type Shared = Arc<Mutex<Record>>;
-
-pub(super) fn shared() -> Shared {
-    Arc::new(Mutex::new(Record::default()))
-}
-
-pub(super) fn guard(record: &Shared) -> MutexGuard<'_, Record> {
-    record.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct QueryCall {
@@ -80,7 +72,7 @@ impl ExpiredSessionKeyRows for FakeRows {
         before: DateTime<Utc>,
         take: i64,
     ) -> Result<Vec<LiteLLMVerificationToken>, ExpiredRowsError> {
-        let mut record = guard(&self.record);
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         record.journal.push("query".to_owned());
         record.queries.push(QueryCall {
             team_id: team_id.to_owned(),
@@ -104,7 +96,9 @@ impl SessionCleanupLock for FakeLock {
     }
 
     async fn acquire(&self, cronjob_id: &str) -> Result<Option<bool>, CleanupLockError> {
-        guard(&self.record)
+        self.record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .journal
             .push(format!("acquire:{cronjob_id}"));
         match self.mode {
@@ -117,7 +111,9 @@ impl SessionCleanupLock for FakeLock {
     }
 
     async fn release(&self, cronjob_id: &str) -> Result<(), CleanupLockError> {
-        guard(&self.record)
+        self.record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .journal
             .push(format!("release:{cronjob_id}"));
         if matches!(self.mode, LockMode::ReleaseFails) {
@@ -144,7 +140,7 @@ impl VerificationTokenDeleter for FakeDeleter {
         caller: &DeleteCaller,
         litellm_changed_by: Option<&str>,
     ) -> Result<SessionDeletion, SessionDeletionError> {
-        let mut record = guard(&self.record);
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         record.journal.push("delete".to_owned());
         record.deletions.push(DeleteCall {
             tokens: tokens.to_vec(),
@@ -173,7 +169,7 @@ pub(super) struct FakeHook {
 #[async_trait]
 impl DeletedKeyHook for FakeHook {
     async fn deleted(&self, call: DeletedKeyHookCall<'_>) -> Result<(), HookError> {
-        let mut record = guard(&self.record);
+        let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         record.journal.push("hook".to_owned());
         record.hooks.push(HookCall {
             request: call.request.clone(),

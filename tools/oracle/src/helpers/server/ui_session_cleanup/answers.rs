@@ -1,16 +1,15 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::user_roles::UserRole;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::ui_session_cleanup::error::CleanupError;
 use betterlite_server_management::ui_session_cleanup::manager::ExpiredUiSessionCleanupManager;
 use betterlite_server_management::ui_session_cleanup::ports::SessionCleanupLock;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 
 use super::support::{
-    DeleteCall, FakeDeleter, FakeHook, FakeLock, FakeRows, FixedClock, HookCall, QueryCall, Shared,
-    guard, shared, token_rows,
+    DeleteCall, FakeDeleter, FakeHook, FakeLock, FakeRows, FixedClock, HookCall, QueryCall, Record,
+    Shared, token_rows,
 };
 use super::{CallInput, Input, LockMode, failure};
 
@@ -23,7 +22,7 @@ pub(super) async fn answer(input: &Input) -> HelperResult {
 }
 
 async fn answer_call(call: &CallInput) -> HelperResult {
-    let record = shared();
+    let record = Arc::new(Mutex::new(Record::default()));
     let rows = FakeRows {
         record: Arc::clone(&record),
         rows: token_rows(&call.rows).map_err(|error| failure("ValueError", error.to_string()))?,
@@ -60,7 +59,7 @@ async fn answer_call(call: &CallInput) -> HelperResult {
 }
 
 fn call_state(record: &Shared, result: Result<i64, CleanupError>) -> Value {
-    let state = guard(record);
+    let state = record.lock().unwrap_or_else(PoisonError::into_inner);
     let (count, release_failed) = match result {
         Ok(count) => (Some(count), false),
         Err(CleanupError::Release(_)) => (None, true),
@@ -87,34 +86,35 @@ fn delete_state(call: &DeleteCall) -> Value {
     json!({
         "tokens": &call.tokens,
         "user_id": &call.caller.user_id,
-        "user_role": role_text(call.caller.user_role),
-        "api_key": exposed(call.caller.api_key.as_ref()),
-        "token": exposed(call.caller.token.as_ref()),
+        "user_role": call.caller.user_role.map(|role| role.to_string()),
+        "api_key": call.caller.api_key.as_ref().map(|secret| secret.expose_secret().to_owned()),
+        "token": call.caller.token.as_ref().map(|secret| secret.expose_secret().to_owned()),
         "changed_by": &call.changed_by,
     })
 }
 
 fn hook_state(call: &HookCall) -> Value {
+    let user_id = &call.caller.user_id;
+    let role = call.caller.user_role.map(|role| role.to_string());
+    let api_key = call
+        .caller
+        .api_key
+        .as_ref()
+        .map(|secret| secret.expose_secret().to_owned());
+    let auth_token = call
+        .caller
+        .token
+        .as_ref()
+        .map(|secret| secret.expose_secret().to_owned());
+    let changed_by = &call.changed_by;
     json!({
         "keys": &call.request.keys,
-        "rows": call
-            .rows
-            .iter()
-            .map(|row| row.token.as_ref().map(|token| token.expose_secret().to_owned()))
-            .collect::<Vec<Option<String>>>(),
+        "rows": call.rows.iter().map(|row| row.token.as_ref().map(|token| token.expose_secret().to_owned())).collect::<Vec<Option<String>>>(),
         "response": &call.response,
-        "user_id": &call.caller.user_id,
-        "user_role": role_text(call.caller.user_role),
-        "api_key": exposed(call.caller.api_key.as_ref()),
-        "token": exposed(call.caller.token.as_ref()),
-        "changed_by": &call.changed_by,
+        "user_id": user_id,
+        "user_role": role,
+        "api_key": api_key,
+        "token": auth_token,
+        "changed_by": changed_by,
     })
-}
-
-fn role_text(role: Option<UserRole>) -> Option<String> {
-    role.map(|role| role.to_string())
-}
-
-fn exposed(secret: Option<&SecretString>) -> Option<String> {
-    secret.map(|value| value.expose_secret().to_owned())
 }
