@@ -8,6 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_management::key_policy_fields::model_budget::validate_model_max_budget;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
 };
@@ -81,12 +82,8 @@ fn authenticated_caller(auth: Option<Extension<AuthContext>>) -> Result<Caller, 
 // Each POST path binds its own request contract; only the four registered paths reach this function.
 fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Box<Response>> {
     match path {
-        NEW_BUDGET_PATH => BudgetNewRequest::from_value(value)
-            .map(WriteRequest::Create)
-            .map_err(|error| Box::new(validation_error(&error))),
-        UPDATE_BUDGET_PATH => BudgetNewRequest::from_value(value)
-            .map(WriteRequest::Update)
-            .map_err(|error| Box::new(validation_error(&error))),
+        NEW_BUDGET_PATH => new_budget(value).map(WriteRequest::Create),
+        UPDATE_BUDGET_PATH => new_budget(value).map(WriteRequest::Update),
         INFO_BUDGET_PATH => BudgetRequest::from_value(value)
             .map(WriteRequest::Info)
             .map_err(|error| Box::new(validation_error(&error))),
@@ -94,6 +91,15 @@ fn decode_write(path: &str, value: &JsonValue) -> Result<WriteRequest, Box<Respo
             .map(WriteRequest::Delete)
             .map_err(|error| Box::new(validation_error(&error))),
     }
+}
+
+// FastAPI parses model_max_budget into BudgetConfig before the handler, so a wrong-typed entry is a 422.
+fn new_budget(value: &JsonValue) -> Result<BudgetNewRequest, Box<Response>> {
+    let request =
+        BudgetNewRequest::from_value(value).map_err(|error| Box::new(validation_error(&error)))?;
+    validate_model_max_budget(request.model_max_budget.as_ref().map(|payload| &payload.0))
+        .map_err(|error| Box::new(validation_error(&error)))?;
+    Ok(request)
 }
 
 fn reset_clock(state: &BudgetApiState) -> BudgetResetClock<'_> {

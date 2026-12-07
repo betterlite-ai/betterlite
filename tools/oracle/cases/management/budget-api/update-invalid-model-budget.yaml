@@ -21,8 +21,8 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - pointer: /detail/error
-      why: the 400 matches; B1224 owns the model map wording, which differs from LiteLLM's
+    - pointer: /detail
+      why: LiteLLM's 422 detail is FastAPI's validation error list and betterlite answers one detail string; the status and content type are the contract
 database:
   seed:
     users:

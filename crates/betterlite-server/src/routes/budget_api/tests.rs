@@ -193,6 +193,24 @@ async fn unreadable_bodies_answer_422(#[case] payload: &str) {
     assert!(!detail.detail.is_empty());
 }
 
+// FastAPI parses model_max_budget into BudgetConfig before the handler, so a wrong-typed entry is a 422.
+#[rstest]
+#[case::create("/budget/new")]
+#[case::update("/budget/update")]
+#[tokio::test]
+async fn a_wrong_typed_model_budget_answers_422(#[case] path: &str) {
+    let (status, body) = send(
+        mounted().layer(Extension(master_caller())),
+        Method::POST,
+        path,
+        r#"{"budget_id":"b1","model_max_budget":{"gpt-4o":{"tpm_limit":"many"}}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let detail: DetailBody = serde_json::from_str(&body).unwrap();
+    assert!(detail.detail.contains("tpm_limit"));
+}
+
 #[tokio::test]
 async fn a_missing_budget_id_answers_422() {
     let (status, body) = send(
