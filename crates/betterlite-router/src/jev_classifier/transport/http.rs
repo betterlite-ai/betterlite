@@ -47,7 +47,7 @@ fn invalid_url(url: &str) -> JevTransportError {
     }
 }
 
-fn transport_error(error: HttpError) -> JevTransportError {
+pub(super) fn transport_error(error: HttpError) -> JevTransportError {
     match error {
         HttpError::Timeout => JevTransportError::Timeout,
         other @ (HttpError::Required { .. }

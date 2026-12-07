@@ -28,7 +28,7 @@ where
 }
 
 // the keyword arguments RouterJevClassifierClient passes to the router's adecisions call
-fn decisions_args(dispatch: &JevDispatch) -> Result<DecisionsArgs, JevTransportError> {
+pub(super) fn decisions_args(dispatch: &JevDispatch) -> Result<DecisionsArgs, JevTransportError> {
     let encoded_questions = serde_json::to_value(&dispatch.questions).map_err(unserializable)?;
     let questions = serde_json::from_value(encoded_questions).map_err(unserializable)?;
     let mut kwargs = dispatch.metadata.clone();
@@ -66,7 +66,7 @@ fn unserializable(_error: serde_json::Error) -> JevTransportError {
     }
 }
 
-fn entry_error(error: &DecisionsEntryError) -> JevTransportError {
+pub(super) fn entry_error(error: &DecisionsEntryError) -> JevTransportError {
     if matches!(error.class(), ErrorClass::Timeout(_)) {
         return JevTransportError::Timeout;
     }

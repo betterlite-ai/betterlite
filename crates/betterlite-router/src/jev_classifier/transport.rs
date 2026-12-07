@@ -14,6 +14,9 @@ use super::wire::{JevChoiceQuestion, JevSystemOneRequest};
 pub mod decisions;
 pub mod http;
 
+#[cfg(test)]
+mod tests;
+
 // RouterJevClassifierClient.evaluate's adecisions arguments, already resolved from the parent request
 #[derive(Debug)]
 pub struct JevDispatch {
