@@ -1,0 +1,4 @@
+litellm_settings:
+  default_internal_user_params:
+    user_role: os.environ/B1208_AVAILABLE_TEAMS_USER_ROLE
+    available_teams: []

@@ -32,6 +32,7 @@ betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 caseless = "0.2.2"
 chrono.workspace = true
 fancy-regex = "0.19.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex.workspace = true
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
