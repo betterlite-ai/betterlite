@@ -10,6 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -18,6 +19,7 @@ use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_tokenizer::count::error::CountError;
+use serde_json::from_str;
 use tower::ServiceExt as _;
 
 use super::RESPONSE;
@@ -76,7 +78,7 @@ fn boot(config: &Config) -> Router {
     )
 }
 
-async fn ask(app: Router, body: &str) -> axum::response::Response {
+async fn ask(app: Router, body: &str) -> Response {
     app.oneshot(
         Request::post("/v1/responses")
             .header("authorization", format!("Bearer {MASTER}"))
@@ -88,7 +90,7 @@ async fn ask(app: Router, body: &str) -> axum::response::Response {
     .expect("the router answers")
 }
 
-async fn body_text(response: axum::response::Response) -> String {
+async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), 1 << 20)
         .await
         .expect("the body");
@@ -184,7 +186,7 @@ async fn a_copilot_responses_model_answers_natively() {
         captured.head
     );
     assert!(captured.body.contains("hello"), "{}", captured.body);
-    let body: Json = serde_json::from_str(&body_text(response).await).expect("the response body");
+    let body: Json = from_str(&body_text(response).await).expect("the response body");
     let Json::Object(fields) = body else {
         panic!("expected a Responses object");
     };
@@ -226,7 +228,7 @@ async fn a_gate_refused_copilot_model_reaches_the_subscription_adapter_through_t
         "{}",
         captured.head
     );
-    let body: Json = serde_json::from_str(&body_text(response).await).expect("the response body");
+    let body: Json = from_str(&body_text(response).await).expect("the response body");
     let Json::Object(fields) = body else {
         panic!("expected a Responses object");
     };

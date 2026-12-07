@@ -50,7 +50,7 @@ pub struct SubscriptionRuntime {
     // EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, read by main.py's Copilot stanza and its dispatch
     pub experimental_handler: bool,
     pub client: ProxiedClient,
-    copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
+    pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
 }
 
 impl fmt::Debug for SubscriptionRuntime {

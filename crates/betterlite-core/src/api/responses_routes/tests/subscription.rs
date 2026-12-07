@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -598,7 +599,7 @@ async fn the_chatgpt_sse_body_becomes_one_response() {
     let exchange = chatgpt_exchange(serving).await;
     let subscriptions = subscriptions();
     let provider = provider(&subscriptions, "chatgpt", false);
-    let text = std::str::from_utf8(&exchange.answer.body).expect("the reply text");
+    let text = from_utf8(&exchange.answer.body).expect("the reply text");
     let mut logging = Logging::new();
     let transformed = logging.transform(
         &provider,

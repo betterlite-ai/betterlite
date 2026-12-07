@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 
 use super::ItemIdSource;
 use crate::api::copilot_responses::stream::StreamItemIds;
-use crate::api::responses_stream_driver::source::{PayloadSource, PrefetchedSource};
+use crate::api::responses_stream_driver::source::{PayloadSource as _, PrefetchedSource};
 
 #[tokio::test]
 async fn a_stream_chunk_takes_the_anchor_its_first_event_registered() {
