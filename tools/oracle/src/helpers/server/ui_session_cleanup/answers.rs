@@ -29,9 +29,13 @@ async fn answer_call(call: &CallInput) -> HelperResult {
     };
     let lock: Option<Box<dyn SessionCleanupLock>> = match call.lock {
         LockMode::Absent => None,
-        mode => Some(Box::new(FakeLock {
+        LockMode::NoCache
+        | LockMode::DeniedFalse
+        | LockMode::DeniedNull
+        | LockMode::Acquired
+        | LockMode::ReleaseFails => Some(Box::new(FakeLock {
             record: Arc::clone(&record),
-            mode,
+            mode: call.lock,
         })),
     };
     let deleter = FakeDeleter {
@@ -55,13 +59,13 @@ async fn answer_call(call: &CallInput) -> HelperResult {
         batch_size: call.batch_size,
     };
     let result = manager.cleanup_expired_keys().await;
-    Ok(call_state(&record, result))
+    Ok(call_state(&record, &result))
 }
 
-fn call_state(record: &Shared, result: Result<i64, CleanupError>) -> Value {
+fn call_state(record: &Shared, result: &Result<i64, CleanupError>) -> Value {
     let state = record.lock().unwrap_or_else(PoisonError::into_inner);
     let (count, release_failed) = match result {
-        Ok(count) => (Some(count), false),
+        Ok(count) => (Some(*count), false),
         Err(CleanupError::Release(_)) => (None, true),
     };
     json!({
