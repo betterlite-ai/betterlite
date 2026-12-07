@@ -417,7 +417,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
             };
             assert_eq!(record.url, "https://typesafe.test/v1/systemone");
             assert_eq!(record.authorization, "Bearer sk-config");
-            assert_eq!(record.timeout, super::timeout(3000));
+            assert_eq!(record.timeout, timeout(3000));
             let request_body: JevSystemOneRequest = serde_json::from_slice(&record.body).unwrap();
             assert_eq!(request_body.model, "jev-latest");
             assert!(request_body.state.contains("api"));
@@ -462,7 +462,7 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 panic!("the deployment branch sends a Decisions call");
             };
             assert_eq!(record.model, "typesafe/jev-latest");
-            assert_eq!(record.timeout, super::timeout(3000));
+            assert_eq!(record.timeout, timeout(3000));
             assert_eq!(record.questions.len(), 1);
             let proxy = object(&record.proxy_server_request);
             let body = object(proxy.get("body").expect("the call body"));
