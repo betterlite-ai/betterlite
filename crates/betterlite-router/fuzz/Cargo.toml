@@ -89,3 +89,10 @@ path = "fuzz_targets/affinity.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "jev_verdict"
+path = "fuzz_targets/jev_verdict.rs"
+test = false
+doc = false
+bench = false
