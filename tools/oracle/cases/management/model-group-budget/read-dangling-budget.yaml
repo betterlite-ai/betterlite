@@ -1,0 +1,18 @@
+kind: helper
+name: model-access-group-budget-read-dangling-budget
+call:
+  b825:
+    calls:
+      - method: get
+        access_group: production-models
+        body: null
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets: []
+          links:
+            - {access_group_name: production-models, spend: 3.5, budget_id: missing-budget, created_by: seed, updated_by: seed}
+        caller: {user_id: user-1}
+env: {}
+compare: {ignore: []}

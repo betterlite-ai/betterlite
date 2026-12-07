@@ -1,0 +1,84 @@
+kind: http_scenario
+name: callback-replay-terminal-realtime-success-and-failure
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: a-terminal-success-replays-through-the-success-handler
+    request:
+      method: POST
+      path: /v1/rust_control_plane/logs
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-test
+      body:
+        records:
+          - status: success
+            standard_logging_payload:
+              id: chatcmpl-oracle-1
+              trace_id: trace-oracle-1
+              call_type: acompletion
+              stream: false
+              response_cost: 0.001
+              status: success
+              model: gpt-4
+              model_id: gpt-4
+              model_group: gpt-4
+              custom_llm_provider: openai
+              api_base: https://api.openai.com/v1
+              startTime: 1700000000.0
+              endTime: 1700000001.0
+              completionStartTime: 1700000000.5
+              prompt_tokens: 3
+              completion_tokens: 4
+              total_tokens: 7
+              cache_hit: false
+              messages:
+                - {role: user, content: hi}
+              response:
+                id: chatcmpl-oracle-1
+                choices:
+                  - {index: 0, finish_reason: stop, message: {role: assistant, content: hello}}
+              metadata:
+                user_api_key_hash: hash-oracle-1
+                user_api_key_alias: alias-oracle-1
+    compare:
+      body: whole
+  - name: a-terminal-failure-replays-through-the-failure-handler
+    request:
+      method: POST
+      path: /v1/rust_control_plane/logs
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-test
+      body:
+        records:
+          - status: failure
+            error: oracle replay failure
+            standard_logging_payload:
+              id: chatcmpl-oracle-2
+              trace_id: trace-oracle-2
+              call_type: acompletion
+              stream: false
+              response_cost: 0.0
+              status: failure
+              model: gpt-4
+              model_id: gpt-4
+              model_group: gpt-4
+              custom_llm_provider: openai
+              api_base: https://api.openai.com/v1
+              startTime: 1700000000.0
+              endTime: 1700000001.0
+              prompt_tokens: 3
+              completion_tokens: 0
+              total_tokens: 3
+              cache_hit: false
+              messages:
+                - {role: user, content: hi}
+              metadata:
+                user_api_key_hash: hash-oracle-2
+                user_api_key_alias: alias-oracle-2
+    compare:
+      body: whole

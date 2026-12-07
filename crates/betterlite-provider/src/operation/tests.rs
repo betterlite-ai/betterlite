@@ -43,6 +43,7 @@ fn deployment() -> Deployment {
         anthropic: None,
         regional: None,
         self_hosted: None,
+        subscription: None,
         model_id: None,
     }
 }

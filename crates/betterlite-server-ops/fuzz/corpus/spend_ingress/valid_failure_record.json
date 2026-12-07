@@ -1,0 +1,1 @@
+{"records":[{"status":"failure","standard_logging_payload":{"id":"call-2","error_str":"upstream exploded"},"error":"boom"}]}

@@ -7,6 +7,7 @@ pub mod data_generator_select;
 pub mod docs_routes;
 pub mod error_body;
 pub mod first_byte_sse;
+pub mod json_body;
 pub mod keepalive_interval;
 pub mod key_fields;
 pub mod management_admins;

@@ -1,4 +1,5 @@
 use betterlite_config::sections::mock_response::selection::resolve_mock;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::control_options::{
     ControlOptions, InvalidControlOption, parse_control_options,
@@ -28,6 +29,7 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
     pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
+    pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
 }
 
@@ -89,6 +91,7 @@ async fn provider_chat(
     inputs.anthropic = runtimes.anthropic.cloned();
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
+    inputs.subscription = runtimes.subscription.cloned();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: inputs.model.clone(),
         request: request.clone(),

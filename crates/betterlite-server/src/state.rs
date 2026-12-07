@@ -72,6 +72,7 @@ use crate::routing::routing_state::RoutingState;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use std::sync::Arc;
@@ -145,6 +146,8 @@ pub struct ServerState {
     pub request_setup: request_setup::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub spend_runtime: spend_runtime::Slot,
+    // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
+    pub subscription_runtime: Arc<SubscriptionRuntime>,
     pub team_budget_admission: team_budget_admission::Slot,
     pub trusted_network: trusted_network::Slot,
     pub virtual_key_auth: virtual_key_auth::Slot,
@@ -226,6 +229,7 @@ impl ServerState {
             request_setup: request_setup::Slot::new(config, &shared),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
+            subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
