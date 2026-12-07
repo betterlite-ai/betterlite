@@ -25,7 +25,7 @@ scope:
     - "crates/betterlite-server/tests/logging_integration.rs"
     - "crates/betterlite-server/Cargo.toml"
     - "crates/betterlite-server/src/pass_through_logging/tinyfish/tests/sse_extraction.rs"
-    - "crates/betterlite-server/src/request_form/decode.rs"
+    - "crates/betterlite-server/src/api/request_form/decode.rs"
     - Cargo.lock
     - crates/betterlite-models/src/utf8_text.rs
     - crates/betterlite-models/src/utf8_text/**
@@ -101,7 +101,7 @@ scope:
     - crates/betterlite-provider/fuzz/fuzz_targets/langgraph_stream.rs
     - crates/betterlite-proxy/Cargo.toml
     - crates/betterlite-proxy/src/agent_endpoints/a2a_stream/lines.rs
-    - crates/betterlite-server/src/request_form.rs
+    - crates/betterlite-server/src/api/request_form.rs
     - crates/betterlite-server/src/mcp/transport_checks/peek.rs
     - crates/betterlite-server/src/mcp/transport_checks/peek/tests.rs
     - crates/betterlite-server/fuzz/fuzz_targets/mcp_routing_peek.rs
@@ -164,7 +164,7 @@ checks:
         crates/betterlite-openai/src/perplexity_embedding/reply.rs crates/betterlite-openai/src/chat_choices/reply.rs
         crates/betterlite-prompts/src/gitlab_client/payload.rs crates/betterlite-provider/src/azure_media_dispatch/parts.rs
         crates/betterlite-provider/src/bedrock_interactive_dispatch/responses.rs crates/betterlite-proxy/src/agent_endpoints/a2a_stream/lines.rs
-        crates/betterlite-server/src/request_form.rs crates/betterlite-server/src/mcp/transport_checks/peek.rs
+        crates/betterlite-server/src/api/request_form.rs crates/betterlite-server/src/mcp/transport_checks/peek.rs
         crates/betterlite-server/src/pass_through_logging/tinyfish/sse.rs crates/betterlite-server/src/mcp/debug/preview.rs
         crates/betterlite-tokenizer/src/engine/tiktoken.rs crates/betterlite-vertex/src/gemini_embedding_call/execute.rs
         crates/betterlite-vertex/src/google_genai_guardrail/sse.rs
@@ -226,7 +226,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-proxy --no-tests=fail -E 'test(/^agent_endpoints::a2a_stream::/)'
     - id: server-tests
       why: A form field, an MCP routing peek, a TinyFish run id, an MCP debug preview or an Anthropic guardrail stream frame reads differently.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(request_form|mcp::transport_checks|pass_through_logging::tinyfish|mcp::debug|guardrails::anthropic_translation)::/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(api::request_form|mcp::transport_checks|pass_through_logging::tinyfish|mcp::debug|guardrails::anthropic_translation)::/)'
     - id: tokenizer-tests
       why: A tiktoken decode changed.
       run: cargo nextest run --locked -p betterlite-tokenizer --no-tests=fail -E 'test(/^engine::/)'
