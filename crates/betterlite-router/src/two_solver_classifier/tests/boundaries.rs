@@ -32,6 +32,7 @@ use super::{
 #[case::reply_byte_bound(assert_reply_byte_bound)]
 #[case::scan_budget(assert_scan_budget)]
 #[case::reply_encoding(assert_reply_encoding)]
+#[case::masked_constants_scan(assert_masked_constants_scan)]
 #[case::router_validation(assert_router_validation)]
 #[case::router_tier_models(assert_router_tier_models)]
 fn two_solver_classifier_boundaries(#[case] check: fn()) {
@@ -436,6 +437,20 @@ fn assert_reply_encoding() {
         parse_solver_reply(b"no object here"),
         Err(TwoSolverError::NoVerdictObject)
     ));
+}
+
+// a reply whose only object holds a constant: the scan masks it, and serde still refuses its value
+fn assert_masked_constants_scan() {
+    for reply in [
+        "{\"p_solve\":NaN}",
+        "{\"p_solve\":Infinity}",
+        "{\"p_solve\":-Infinity}",
+        "{\"crux\":\"x\",\"p_solve\":NaN}",
+        "{\"p_solve\":NaN,\"crux\":\"x\"}",
+    ] {
+        assert_eq!(first_object(reply, SCAN_BUDGET), Some(reply));
+        assert_schema_error(reply);
+    }
 }
 
 fn assert_prompt_override(config: &Config, input: &RouterInputs<'_>) {

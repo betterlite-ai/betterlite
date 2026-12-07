@@ -66,33 +66,15 @@ fn object_at<'input>(content: &'input str, masked: &str, start: usize) -> Scan<'
         .ok_or(decoded)
 }
 
-// Python's decoder accepts NaN and Infinity; the stand-ins only mark where its object ends
+// Python's decoder accepts NaN and Infinity; the stand-ins keep the length, so the object end found in the copy also bounds the original text
 fn mask_constants(content: &str) -> String {
     let bytes = content.as_bytes();
     let mut masked = Vec::with_capacity(bytes.len());
     let mut index = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
     while let Some(byte) = bytes.get(index).copied() {
-        if in_string {
-            masked.push(byte);
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            index = index.saturating_add(1);
-            continue;
-        }
-        if byte == b'"' {
-            in_string = true;
-            masked.push(byte);
-            index = index.saturating_add(1);
-            continue;
-        }
-        if let Some((replacement, length)) = masked_constant(bytes, index) {
+        if let Some((replacement, length)) = masked_constant(bytes, index)
+            && length != 0
+        {
             masked.extend_from_slice(replacement);
             index = index.saturating_add(length);
             continue;

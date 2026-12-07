@@ -261,7 +261,7 @@ where
     };
     let from_environment = text.starts_with("os.environ/");
     let resolved = resolve_string(text, path, lookup)?;
-    if from_environment && resolved.is_empty() {
+    if from_environment && resolved.trim().is_empty() {
         return Ok(None);
     }
     Ok(Some(resolved))
