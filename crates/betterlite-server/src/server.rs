@@ -204,6 +204,7 @@ pub(crate) fn application(
         anthropic: None,
         regional: state.regional_runtime.runtime.as_ref().ok(),
         self_hosted: state.self_hosted_runtime.runtime.as_ref().ok(),
+        subscription: Some(&state.subscription_runtime),
         azure: &state.azure_runtime.composition,
     };
     let embeddings = embedding_routes(executor, vertex, read_through, runtimes);

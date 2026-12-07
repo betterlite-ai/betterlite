@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
@@ -162,7 +162,7 @@ impl McpService {
         let mut selected: Vec<&ConfiguredServer> = Vec::new();
         for name in scoped {
             if let Some(found) = self.find(name)
-                && !selected.iter().any(|server| eq(*server, found))
+                && !selected.iter().any(|server| addr_eq(*server, found))
             {
                 selected.push(found);
             }

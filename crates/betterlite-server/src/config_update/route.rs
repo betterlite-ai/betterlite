@@ -7,8 +7,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::sections::settings::{JsonValue, Section};
-use secrecy::SecretString;
-use serde::Deserialize;
+use betterlite_server_base::caller_identity::audit_identity;
 use serde::Serialize;
 
 use super::body::{DecodedConfigUpdate, decode_config_update};
@@ -33,15 +32,6 @@ struct UpdateContext<'context> {
     store: &'context dyn ConfigUpdateStore,
     state: &'context ConfigUpdateState,
     caller: &'context CallerIdentity,
-}
-
-// the identity LiteLLM reads off user_api_key_dict, from the caller's key: user_id and the hashed api_key
-#[derive(Debug, Deserialize)]
-struct AuditKeyView {
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default, rename = "api_key")]
-    hashed_api_key: Option<String>,
 }
 
 pub(super) async fn update_config(
@@ -79,7 +69,7 @@ async fn apply(
     let Some(store) = state.database.as_deref() else {
         return Err(ConfigUpdateError::NoDatabase);
     };
-    let caller = audit_caller(principal)?;
+    let caller = audit_identity(principal)?;
     let context = UpdateContext {
         config: &state.config,
         store,
@@ -219,17 +209,4 @@ fn spawn_audit(
         )
         .await;
     }));
-}
-
-fn audit_caller(principal: &Principal) -> Result<CallerIdentity, ConfigUpdateError> {
-    let Some(key) = principal.source_key.0.as_ref() else {
-        return Ok(CallerIdentity::default());
-    };
-    let view: AuditKeyView = serde_json::from_value(serde_json::to_value(key)?)?;
-    Ok(CallerIdentity {
-        user_id: view.user_id,
-        api_key: view.hashed_api_key.map(SecretString::from),
-        metadata: None,
-        team_metadata: None,
-    })
 }

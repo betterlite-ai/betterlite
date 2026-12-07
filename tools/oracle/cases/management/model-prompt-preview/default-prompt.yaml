@@ -1,0 +1,8 @@
+kind: helper
+name: model-prompt-preview-default-prompt
+call:
+  b840:
+    transport: get
+    context_window_size: 3
+env: {}
+compare: {ignore: []}

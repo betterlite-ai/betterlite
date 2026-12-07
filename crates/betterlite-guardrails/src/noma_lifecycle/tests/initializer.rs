@@ -133,7 +133,7 @@ fn initialize_guardrail_builds_registers_and_returns_the_legacy_guardrail() {
         initialize_guardrail(request(&litellm_params(LEGACY_PARAMS), "my-noma"), context).unwrap();
     assert_eq!(recorder.callbacks.len(), 1);
     let guardrail = legacy(&recorder.callbacks[0]);
-    assert!(ptr::eq(guardrail, legacy(&returned)));
+    assert!(ptr::addr_eq(guardrail, legacy(&returned)));
     let settings = &guardrail.policy.settings;
     assert_eq!(settings.guardrail_name.as_deref(), Some("my-noma"));
     assert_eq!(
@@ -244,7 +244,7 @@ fn initialize_guardrail_v2_builds_registers_and_returns_the_v2_guardrail() {
         initialize_guardrail_v2(request(&litellm_params(V2_PARAMS), "my-v2"), context).unwrap();
     assert_eq!(recorder.callbacks.len(), 1);
     let guardrail = v2(&recorder.callbacks[0]);
-    assert!(ptr::eq(guardrail, v2(&returned)));
+    assert!(ptr::addr_eq(guardrail, v2(&returned)));
     assert_eq!(guardrail.settings.gateway_name.as_deref(), Some("gw"));
     assert!(guardrail.settings.monitor_mode);
     assert_eq!(
