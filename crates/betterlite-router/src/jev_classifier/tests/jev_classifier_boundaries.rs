@@ -6,10 +6,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use betterlite_config::sections::jev_classifier as section;
 use betterlite_models::decisions::Json;
-use betterlite_models::decisions::systemone::{
-    DecisionAnswer, DecisionsResponse, DecisionsUsage,
-};
 use betterlite_models::decisions::TokenCount;
+use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -28,9 +26,7 @@ use super::super::logging::{JevLogError, JevLogRecord};
 use super::super::settings::{
     DEFAULT_API_BASE, DEFAULT_JEV_INSTRUCTIONS, Settings, SettingsError, SettingsInputs, Transport,
 };
-use super::super::transport::{
-    JevCall, JevReply, JevTransport, JevTransportError,
-};
+use super::super::transport::{JevCall, JevReply, JevTransport, JevTransportError};
 use super::super::verdict::criteria;
 use super::super::wire::{
     JevChoiceQuestion, JevSystemOneRequest, MAX_VERDICT_BYTES, VerdictError, build_jev_request,
@@ -136,10 +132,10 @@ fn bytes_that_are_not_json_name_the_json_error() {
 #[rstest]
 #[case("1.5", "0.5")]
 #[case("-0.1", "0.5")]
-#[case("1e400", "0.5")]
+#[case("1.0000001", "0.5")]
 #[case("0.5", "1.1")]
 #[case("0.5", "-0.1")]
-#[case("0.5", "1e400")]
+#[case("0.5", "1.0000001")]
 fn a_confidence_or_probability_outside_the_unit_interval_is_rejected(
     #[case] confidence: &str,
     #[case] probability: &str,
@@ -170,11 +166,11 @@ fn confidence_and_probabilities_inside_the_interval_are_kept(
 #[rstest]
 #[case("1e400")]
 #[case("-1e400")]
-fn a_non_finite_classifier_cost_is_rejected(#[case] cost: &str) {
+fn a_classifier_cost_outside_the_float_range_is_invalid_json(#[case] cost: &str) {
     let body = format!("{{\"answers\":{{}},\"classifier_cost\":{cost}}}");
     match parse_verdict(body.as_bytes()).unwrap_err() {
-        VerdictError::InvalidField { field } => assert_eq!(field, "classifier_cost"),
-        other => panic!("expected InvalidField, got {other:?}"),
+        VerdictError::InvalidJson { .. } => {}
+        other => panic!("expected InvalidJson, got {other:?}"),
     }
 }
 
@@ -208,27 +204,30 @@ fn usage_counts_are_strict_integers() {
         Some(super::super::wire::JevUsage::default())
     );
     assert_eq!(
-        parsed_verdict(
-            br#"{"answers":{},"usage":{"input_tokens":3,"output_tokens":4}}"#
-        )
-        .usage
-        .map(|usage| (usage.input_tokens, usage.output_tokens)),
+        parsed_verdict(br#"{"answers":{},"usage":{"input_tokens":3,"output_tokens":4}}"#)
+            .usage
+            .map(|usage| (usage.input_tokens, usage.output_tokens)),
         Some((3, 4))
     );
-    assert!(parse_verdict(br#"{"answers":{},"usage":{"input_tokens":-1}}"#).is_err());
-    assert!(parse_verdict(br#"{"answers":{},"usage":{"input_tokens":1.5}}"#).is_err());
+    let _negative = parse_verdict(br#"{"answers":{},"usage":{"input_tokens":-1}}"#).unwrap_err();
+    let _fractional = parse_verdict(br#"{"answers":{},"usage":{"input_tokens":1.5}}"#).unwrap_err();
 }
 
 #[test]
 fn the_answers_field_is_required() {
-    assert!(parse_verdict(br#"{"model":"jev-latest"}"#).is_err());
+    let _missing = parse_verdict(br#"{"model":"jev-latest"}"#).unwrap_err();
 }
 
 #[test]
 fn build_jev_request_folds_a_system_prompt_into_the_state() {
     let criteria_map = IndexMap::from([("SIMPLE".to_owned(), "small".to_owned())]);
-    let request_body =
-        build_jev_request("ask", Some("be terse"), "jev-latest", "tier it", criteria_map);
+    let request_body = build_jev_request(
+        "ask",
+        Some("be terse"),
+        "jev-latest",
+        "tier it",
+        criteria_map,
+    );
     assert_eq!(
         request_body.state,
         "System prompt:\nbe terse\n\nRequest:\nask"
@@ -259,8 +258,14 @@ fn a_question_without_a_type_reads_as_a_choice_question() {
 }
 
 #[rstest]
-#[case("NON_REASONING", "Relaying, reformatting, or extracting stated information without judgment")]
-#[case("SIMPLE", "Greetings, chitchat, or short factual lookups with known answers")]
+#[case(
+    "NON_REASONING",
+    "Relaying, reformatting, or extracting stated information without judgment"
+)]
+#[case(
+    "SIMPLE",
+    "Greetings, chitchat, or short factual lookups with known answers"
+)]
 #[case(
     "MEDIUM",
     "Everyday requests needing explanation, light reasoning, or minor technical work"
@@ -390,7 +395,10 @@ fn a_deployment_name_chooses_the_router_deployment() {
 #[rstest]
 #[case(true, false)]
 #[case(false, true)]
-fn a_deployment_name_refuses_the_direct_connection(#[case] with_key: bool, #[case] with_base: bool) {
+fn a_deployment_name_refuses_the_direct_connection(
+    #[case] with_key: bool,
+    #[case] with_base: bool,
+) {
     let mut classifier = section_config();
     classifier.deployment_name = Some("typesafe/jev-latest".to_owned());
     classifier.api_key = with_key.then(|| SecretString::from("sk-config"));
@@ -496,7 +504,10 @@ fn an_absent_usage_has_no_cost() {
         None,
         None,
     ));
-    assert_eq!(jev_classifier_cost(&response, "jev-latest", &catalog()), None);
+    assert_eq!(
+        jev_classifier_cost(&response, "jev-latest", &catalog()),
+        None
+    );
 }
 
 #[test]
@@ -508,7 +519,10 @@ fn an_unknown_model_has_no_cost() {
         Some("jev-unknown"),
         Some((1, 1)),
     ));
-    assert_eq!(jev_classifier_cost(&response, "jev-latest", &catalog()), None);
+    assert_eq!(
+        jev_classifier_cost(&response, "jev-latest", &catalog()),
+        None
+    );
 }
 
 #[test]
@@ -689,13 +703,18 @@ fn a_deployment_response_becomes_the_jev_response_shape() {
     let converted = deployment_verdict(&response).expect("a valid deployment verdict");
     assert_eq!(converted.model.as_deref(), Some("jev-latest"));
     assert_eq!(
-        converted.answers.get("tier").map(|answer| answer.choice.as_str()),
+        converted
+            .answers
+            .get("tier")
+            .map(|answer| answer.choice.as_str()),
         Some("COMPLEX")
     );
     assert_eq!(converted.classifier_cost, Some(0.5_f64));
     assert_eq!(converted.classifier_provider.as_deref(), Some("typesafe"));
     assert_eq!(
-        converted.usage.map(|usage| (usage.input_tokens, usage.output_tokens)),
+        converted
+            .usage
+            .map(|usage| (usage.input_tokens, usage.output_tokens)),
         Some((3, 4))
     );
 }
@@ -710,10 +729,9 @@ fn a_deployment_response_without_a_cost_field_has_none() {
 #[test]
 fn a_deployment_response_whose_cost_is_not_a_number_is_refused() {
     let mut response = decisions_response("SIMPLE");
-    response.hidden_params.insert(
-        "response_cost".to_owned(),
-        Json::Text("0.5".to_owned()),
-    );
+    response
+        .hidden_params
+        .insert("response_cost".to_owned(), Json::Text("0.5".to_owned()));
     assert!(deployment_verdict(&response).is_none());
 }
 
@@ -738,7 +756,10 @@ fn the_log_record_attaches_the_parent_attribution() {
     litellm_metadata.insert("team".to_owned(), Json::Text("research".to_owned()));
     let mut kwargs = IndexMap::new();
     kwargs.insert("metadata".to_owned(), Json::Object(metadata));
-    kwargs.insert("litellm_metadata".to_owned(), Json::Object(litellm_metadata));
+    kwargs.insert(
+        "litellm_metadata".to_owned(),
+        Json::Object(litellm_metadata),
+    );
     kwargs.insert(
         "litellm_trace_id".to_owned(),
         Json::Text("trace-9".to_owned()),
@@ -755,14 +776,8 @@ fn the_log_record_attaches_the_parent_attribution() {
         r#"{"answers":{},"usage":{"input_tokens":3},"model":"jev-latest"}"#,
         200,
     );
-    let record = JevLogRecord::new(
-        &jev_body(),
-        &reply,
-        Some(&kwargs),
-        started_at,
-        finished_at,
-    )
-    .unwrap();
+    let record =
+        JevLogRecord::new(&jev_body(), &reply, Some(&kwargs), started_at, finished_at).unwrap();
     assert_eq!(record.model, "typesafe/jev-latest");
     assert_eq!(record.message_content, jev_body().state);
     assert_eq!(record.call_type, "pass_through_endpoint");
@@ -792,7 +807,15 @@ fn the_log_record_attaches_the_parent_attribution() {
 #[case("not json")]
 #[case("[1, 2]")]
 fn a_body_that_is_not_an_object_is_refused(#[case] body: &str) {
-    match JevLogRecord::new(&jev_body(), &http_reply(body, 200), None, SystemTime::now(), SystemTime::now()).unwrap_err() {
+    match JevLogRecord::new(
+        &jev_body(),
+        &http_reply(body, 200),
+        None,
+        SystemTime::now(),
+        SystemTime::now(),
+    )
+    .unwrap_err()
+    {
         JevLogError::Body => {}
         other => panic!("expected Body, got {other:?}"),
     }
@@ -801,8 +824,14 @@ fn a_body_that_is_not_an_object_is_refused(#[case] body: &str) {
 #[test]
 fn an_invalid_usage_is_refused() {
     let reply = http_reply(r#"{"usage":{"input_tokens":-1}}"#, 200);
-    match JevLogRecord::new(&jev_body(), &reply, None, SystemTime::now(), SystemTime::now())
-        .unwrap_err()
+    match JevLogRecord::new(
+        &jev_body(),
+        &reply,
+        None,
+        SystemTime::now(),
+        SystemTime::now(),
+    )
+    .unwrap_err()
     {
         JevLogError::Usage => {}
         other => panic!("expected Usage, got {other:?}"),
@@ -811,42 +840,42 @@ fn an_invalid_usage_is_refused() {
 
 #[test]
 fn an_absent_or_null_usage_is_valid() {
-    assert!(
-        JevLogRecord::new(
-            &jev_body(),
-            &http_reply(r#"{"answers":{}}"#, 200),
-            None,
-            SystemTime::now(),
-            SystemTime::now(),
-        )
-        .is_ok()
-    );
-    assert!(
-        JevLogRecord::new(
-            &jev_body(),
-            &http_reply(r#"{"answers":{},"usage":null}"#, 200),
-            None,
-            SystemTime::now(),
-            SystemTime::now(),
-        )
-        .is_ok()
-    );
+    let _absent = JevLogRecord::new(
+        &jev_body(),
+        &http_reply(r#"{"answers":{}}"#, 200),
+        None,
+        SystemTime::now(),
+        SystemTime::now(),
+    )
+    .unwrap();
+    let _null = JevLogRecord::new(
+        &jev_body(),
+        &http_reply(r#"{"answers":{},"usage":null}"#, 200),
+        None,
+        SystemTime::now(),
+        SystemTime::now(),
+    )
+    .unwrap();
 }
 
 #[test]
 fn non_text_attribution_fields_are_ignored() {
     let mut kwargs = IndexMap::new();
     kwargs.insert("user".to_owned(), Json::Number(Number::from(7_u64)));
-    kwargs.insert(
-        "litellm_session_id".to_owned(),
-        Json::Bool(true),
-    );
+    kwargs.insert("litellm_session_id".to_owned(), Json::Bool(true));
     kwargs.insert(
         "turn_off_message_logging".to_owned(),
         Json::Text("yes".to_owned()),
     );
     let reply = http_reply(r#"{"answers":{},"model":7}"#, 201);
-    let record = JevLogRecord::new(&jev_body(), &reply, Some(&kwargs), SystemTime::now(), SystemTime::now()).unwrap();
+    let record = JevLogRecord::new(
+        &jev_body(),
+        &reply,
+        Some(&kwargs),
+        SystemTime::now(),
+        SystemTime::now(),
+    )
+    .unwrap();
     assert_eq!(record.user, None);
     assert_eq!(record.session_id, None);
     assert_eq!(record.turn_off_message_logging, None);
@@ -854,18 +883,28 @@ fn non_text_attribution_fields_are_ignored() {
     assert_eq!(record.status, 201);
 }
 
-struct HangingTransport {
+// the first call hangs until its caller is dropped, the second answers a verdict
+struct SlowThenVerdictTransport {
     calls: Arc<AtomicUsize>,
 }
 
 #[async_trait]
-impl JevTransport for HangingTransport {
-    async fn call(&mut self, _call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        sleep(Duration::from_secs(60)).await;
-        Err(JevTransportError::Failed {
-            message: "the call should have been cancelled".to_owned(),
-        })
+impl JevTransport for SlowThenVerdictTransport {
+    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst);
+        if count == 0 {
+            sleep(Duration::from_secs(60)).await;
+        }
+        let JevCall::Http(request) = call else {
+            return Err(JevTransportError::Unsupported { kind: "http" });
+        };
+        Ok(JevReply::Http(Box::new(
+            super::super::transport::JevHttpReply {
+                status: 200,
+                body: verdict_body("SIMPLE", 0.9_f64, &[("SIMPLE", 0.9_f64)], None, None),
+                url: request.url.clone(),
+            },
+        )))
     }
 }
 
@@ -880,7 +919,7 @@ async fn a_cancelled_call_leaves_no_verdict_and_the_circuit_closed() {
     let clock = Arc::new(AtomicU64::new(0));
     let classifier = super::service(configured, None, clock);
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut transport = HangingTransport {
+    let mut transport = SlowThenVerdictTransport {
         calls: Arc::clone(&calls),
     };
     let cancelled = tokio::time::timeout(
@@ -888,15 +927,12 @@ async fn a_cancelled_call_leaves_no_verdict_and_the_circuit_closed() {
         classifier.classify(&request(PROMPT, None, None), &mut transport),
     )
     .await;
-    assert!(cancelled.is_err());
+    let _elapsed = cancelled.expect_err("the outer timeout cancels the hanging call");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let outcome = classifier
         .classify(&request(PROMPT, None, None), &mut transport)
         .await
         .unwrap();
-    assert!(matches!(
-        outcome.outcome,
-        crate::llm_classifier::outcome::ClassifierOutcome::Classified(_)
-    ));
+    assert!(outcome.verdict.is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

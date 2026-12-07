@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
@@ -8,9 +8,7 @@ use crate::tier_definitions::checks::ClassifierFallback;
 use super::jev_classifier_behaviors::{
     CapturingObserver, Reply, ScriptedTransport, classified, deciding_http, harness,
 };
-use super::{
-    PROMPT, request, section_config, service, settings, tiers, timeout, verdict_body,
-};
+use super::{PROMPT, request, section_config, service, settings, tiers, timeout, verdict_body};
 
 #[tokio::test]
 async fn a_cancelled_call_reopens_the_half_open_circuit() {
@@ -44,7 +42,7 @@ async fn a_cancelled_call_reopens_the_half_open_circuit() {
         classifier.classify(&request(PROMPT, None, None), &mut transport),
     )
     .await;
-    assert!(cancelled.is_err());
+    let _probe = cancelled.expect_err("the probe is cancelled before it answers");
     clock.store(62_000, Ordering::SeqCst);
     let recovered = classifier
         .classify(&request(PROMPT, None, None), &mut transport)
@@ -72,7 +70,7 @@ async fn a_late_verdict_after_a_cancelled_call_never_logs() {
         classifier.classify(&request(PROMPT, None, None), &mut transport),
     )
     .await;
-    assert!(cancelled.is_err());
+    let _elapsed = cancelled.expect_err("the call is cancelled while the reply is pending");
     assert!(observer.records().is_empty());
     assert_eq!(transport.call_count(), 1);
 }

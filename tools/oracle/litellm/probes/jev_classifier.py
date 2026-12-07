@@ -1,7 +1,7 @@
 import asyncio
 import time
 import warnings
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine
 from typing import ClassVar, Final
 from unittest.mock import patch
 

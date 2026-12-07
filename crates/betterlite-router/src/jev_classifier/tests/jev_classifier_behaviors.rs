@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
-use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
 use betterlite_models::decisions::TokenCount;
+use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -25,13 +25,11 @@ use crate::tier_definitions::model::TierPool;
 use super::super::logging::{JevLogError, JevLogRecord, JevResponseObserver};
 use super::super::service::JevClassifierService;
 use super::super::settings::Settings;
-use super::super::transport::{
-    JevCall, JevHttpReply, JevReply, JevTransport, JevTransportError,
-};
+use super::super::transport::{JevCall, JevHttpReply, JevReply, JevTransport, JevTransportError};
 use super::super::wire::{JevChoiceQuestion, JevSystemOneRequest};
 use super::{
-    PROMPT, custom_tiers, deployment_config, pool, request, section_config, service, settings, tiers,
-    timeout, verdict_body,
+    PROMPT, custom_tiers, deployment_config, pool, request, section_config, service, settings,
+    tiers, timeout, verdict_body,
 };
 
 pub(super) fn classified(classification: &ClassifierOutcome) -> &Classification {
@@ -44,7 +42,11 @@ pub(super) fn classified(classification: &ClassifierOutcome) -> &Classification 
 }
 
 pub(super) fn deciding_http(names: &[&str]) -> Settings {
-    settings(&section_config(), &tiers(names), ClassifierFallback::Heuristic)
+    settings(
+        &section_config(),
+        &tiers(names),
+        ClassifierFallback::Heuristic,
+    )
 }
 
 fn deciding_deployment(deployment_name: &str) -> Settings {
@@ -56,10 +58,7 @@ fn deciding_deployment(deployment_name: &str) -> Settings {
 }
 
 pub(super) enum Reply {
-    Http {
-        status: u16,
-        body: Vec<u8>,
-    },
+    Http { status: u16, body: Vec<u8> },
     Decisions(Box<DecisionsResponse>),
     Crossed,
     Failed,
@@ -365,7 +364,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                     ),
                 }],
             );
-            let outcome = service.classify(&request(PROMPT, None, None), &mut transport).await.unwrap();
+            let outcome = service
+                .classify(&request(PROMPT, None, None), &mut transport)
+                .await
+                .unwrap();
             let classification = classified(&outcome.outcome);
             assert_eq!(classification.tier, Tier::BuiltIn(ComplexityTier::Simple));
             assert_eq!(classification.score, None);
@@ -383,7 +385,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 classification.classifier_cost,
                 Some(Decimal::from_str("0.042").unwrap())
             );
-            assert_eq!(outcome.outcome.classifier_cost(), classification.classifier_cost);
+            assert_eq!(
+                outcome.outcome.classifier_cost(),
+                classification.classifier_cost
+            );
             let verdict = outcome.verdict.expect("a successful verdict");
             assert_eq!(verdict.label, "SIMPLE");
             assert_eq!(verdict.model, "jev-latest");
@@ -589,16 +594,24 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
         Behavior::TimeoutOpensCircuit => {
             let mut configured = deciding_http(&["SIMPLE"]);
             configured.timeout = timeout(5);
-            let (service, mut transport, _clock) =
-                harness(configured, vec![Reply::Hang, Reply::Http {
-                    status: 200,
-                    body: verdict_body("SIMPLE", 0.9_f64, &[("SIMPLE", 0.9_f64)], None, None),
-                }]);
+            let (service, mut transport, _clock) = harness(
+                configured,
+                vec![
+                    Reply::Hang,
+                    Reply::Http {
+                        status: 200,
+                        body: verdict_body("SIMPLE", 0.9_f64, &[("SIMPLE", 0.9_f64)], None, None),
+                    },
+                ],
+            );
             let first = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
                 .unwrap();
-            assert_eq!(classified(&first.outcome).cause, RoutingDecisionCause::HeuristicScorer);
+            assert_eq!(
+                classified(&first.outcome).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
             let second = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -625,7 +638,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
                 .unwrap();
-            assert_eq!(classified(&first.outcome).cause, RoutingDecisionCause::HeuristicScorer);
+            assert_eq!(
+                classified(&first.outcome).cause,
+                RoutingDecisionCause::HeuristicScorer
+            );
             let second = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -670,7 +686,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
                 .unwrap();
-            assert_eq!(first.outcome, ClassifierOutcome::DefaultModelFallback { signal: None });
+            assert_eq!(
+                first.outcome,
+                ClassifierOutcome::DefaultModelFallback { signal: None }
+            );
             let second = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -726,33 +745,30 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .pools
                 .insert("REASONING".to_owned(), TierPool::Pool(Vec::new()));
             configured.tier_set = empty;
-            let (service, mut transport, _clock) = harness(configured, vec![Reply::Http {
-                status: 200,
-                body: verdict_body(
-                    "REASONING",
-                    0.9_f64,
-                    &[("REASONING", 0.9_f64)],
-                    None,
-                    None,
-                ),
-            }]);
+            let (service, mut transport, _clock) = harness(
+                configured,
+                vec![Reply::Http {
+                    status: 200,
+                    body: verdict_body("REASONING", 0.9_f64, &[("REASONING", 0.9_f64)], None, None),
+                }],
+            );
             let outcome = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
             let mut with_model = deciding_http(&["SIMPLE"]);
-            with_model.tier_set.pools.insert("REASONING".to_owned(), pool());
-            let (routed, mut transport, _clock) = harness(with_model, vec![Reply::Http {
-                status: 200,
-                body: verdict_body(
-                    "REASONING",
-                    0.9_f64,
-                    &[("REASONING", 0.9_f64)],
-                    None,
-                    None,
-                ),
-            }]);
+            with_model
+                .tier_set
+                .pools
+                .insert("REASONING".to_owned(), pool());
+            let (routed, mut transport, _clock) = harness(
+                with_model,
+                vec![Reply::Http {
+                    status: 200,
+                    body: verdict_body("REASONING", 0.9_f64, &[("REASONING", 0.9_f64)], None, None),
+                }],
+            );
             let outcome = routed
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -809,8 +825,10 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 .await
                 .unwrap();
             assert_eq!(outcome.verdict, None);
-            let (deployed, mut transport, _clock) =
-                harness(deciding_deployment("typesafe/jev-latest"), vec![Reply::Crossed]);
+            let (deployed, mut transport, _clock) = harness(
+                deciding_deployment("typesafe/jev-latest"),
+                vec![Reply::Crossed],
+            );
             let outcome = deployed
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -824,16 +842,19 @@ async fn jev_classifier_behaviors(#[case] behavior: Behavior) {
                 ("SIMPLE", None),
             ]);
             let configured = settings(&section_config(), &tier_set, ClassifierFallback::Heuristic);
-            let (service, mut transport, _clock) = harness(configured, vec![Reply::Http {
-                status: 200,
-                body: verdict_body(
-                    "premium",
-                    0.8_f64,
-                    &[("budget", 0.2_f64), ("premium", 0.8_f64)],
-                    None,
-                    None,
-                ),
-            }]);
+            let (service, mut transport, _clock) = harness(
+                configured,
+                vec![Reply::Http {
+                    status: 200,
+                    body: verdict_body(
+                        "premium",
+                        0.8_f64,
+                        &[("budget", 0.2_f64), ("premium", 0.8_f64)],
+                        None,
+                        None,
+                    ),
+                }],
+            );
             let outcome = service
                 .classify(&request(PROMPT, None, None), &mut transport)
                 .await
@@ -955,4 +976,3 @@ fn observed_harness(
     let classifier = service(configured, Some(observer), Arc::clone(&clock));
     (classifier, ScriptedTransport::new(replies), clock)
 }
-

@@ -8,8 +8,8 @@ use betterlite_config::sections::complexity_scoring as scoring_section;
 use betterlite_config::sections::jev_classifier as section;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
 use betterlite_models::decisions::TokenCount;
+use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
 use betterlite_router::classifier_context::settings::ContextSettings;
 use betterlite_router::complexity_scoring::classify::Scorer;
 use betterlite_router::complexity_scoring::config as scoring_config;
@@ -86,12 +86,11 @@ fn classifier_config(payload: &Payload) -> Result<section::Config, OperationErro
 
 // the probe writes the cooldown in milliseconds in both languages, and the config takes seconds
 fn cooldown_seconds(payload: &Payload) -> Result<f64, OperationError> {
-    let millis = payload
-        .cooldown_millis
-        .parse::<f64>()
-        .map_err(|_error| OperationError::InvalidRequest {
+    let millis = payload.cooldown_millis.parse::<f64>().map_err(|_error| {
+        OperationError::InvalidRequest {
             message: format!("{:?} is not a number", payload.cooldown_millis),
-        })?;
+        }
+    })?;
     Ok(millis.mul_add(0.001_f64, 0.0_f64))
 }
 

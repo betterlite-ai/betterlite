@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use betterlite_config::sections::complexity_scoring as scoring_section;
@@ -30,9 +30,7 @@ use crate::tier_definitions::model::{TierDefinition, TierModelEntry, TierPool, T
 
 use super::service::{JevClassifierService, JevServiceDeps};
 use super::settings::{Settings, SettingsInputs};
-use super::wire::{
-    ChoiceType, JevChoiceAnswer, JevSystemOneResponse, JevUsage, parse_verdict,
-};
+use super::wire::{ChoiceType, JevChoiceAnswer, JevSystemOneResponse, JevUsage, parse_verdict};
 
 mod jev_classifier_behaviors;
 mod jev_classifier_boundaries;
@@ -168,19 +166,11 @@ pub(super) fn catalog() -> Arc<ModelCatalog> {
     let mut entries = BTreeMap::new();
     entries.insert(
         "typesafe/jev-latest".to_owned(),
-        entry(
-            "typesafe/jev-latest",
-            Some("0.000000042"),
-            Some("0"),
-        ),
+        entry("typesafe/jev-latest", Some("0.000000042"), Some("0")),
     );
     entries.insert(
         "typesafe/jev-large".to_owned(),
-        entry(
-            "typesafe/jev-large",
-            Some("0.0000001"),
-            Some("0.0000002"),
-        ),
+        entry("typesafe/jev-large", Some("0.0000001"), Some("0.0000002")),
     );
     entries.insert(
         "typesafe/jev-input-only".to_owned(),
@@ -238,10 +228,7 @@ pub(super) fn service(
     )
 }
 
-pub(super) fn wire_request(
-    prompt: &str,
-    kwargs: Option<&RequestKwargs>,
-) -> ClassifierRequest<'_> {
+pub(super) fn wire_request(prompt: &str, kwargs: Option<&RequestKwargs>) -> ClassifierRequest<'_> {
     request(prompt, kwargs, None)
 }
 
@@ -287,11 +274,14 @@ fn replays_the_jev_verdict_corpus(#[files("fuzz/corpus/jev_verdict/*")] path: Pa
     if name.contains("-valid") {
         let response = outcome.unwrap();
         assert_eq!(
-            response.answers.get("tier").map(|answer| answer.choice.as_str()),
+            response
+                .answers
+                .get("tier")
+                .map(|answer| answer.choice.as_str()),
             Some("SIMPLE"),
             "{name} must decode"
         );
     } else {
-        assert!(outcome.is_err(), "{name} must not decode");
+        let _error = outcome.unwrap_err();
     }
 }

@@ -90,14 +90,6 @@ pub fn parse_verdict(bytes: &[u8]) -> Result<JevSystemOneResponse, VerdictError>
 }
 
 fn validate(response: &JevSystemOneResponse) -> Result<(), VerdictError> {
-    if response
-        .classifier_cost
-        .is_some_and(|cost| !cost.is_finite())
-    {
-        return Err(VerdictError::InvalidField {
-            field: "classifier_cost",
-        });
-    }
     if !response.answers.values().all(answer_is_valid) {
         return Err(VerdictError::InvalidField { field: "answers" });
     }

@@ -98,11 +98,7 @@ fn a_deployment_without_the_router_config_keeps_its_index() {
 
 #[test]
 fn a_router_that_does_not_use_jev_has_no_config() {
-    let found = settings(
-        &router("        classifier_type: heuristic\n"),
-        &[],
-    )
-    .unwrap();
+    let found = settings(&router("        classifier_type: heuristic\n"), &[]).unwrap();
     assert!(found.deployments[0].is_none());
 }
 
@@ -133,11 +129,7 @@ fn declared_values_replace_the_defaults() {
         "          circuit_breaker_enabled: false\n",
         "          circuit_breaker_cooldown_seconds: 12.5\n"
     );
-    let found = configured(
-        &jev_fields(extra),
-        &[("JEV_KEY", KEY)],
-    )
-    .unwrap();
+    let found = configured(&jev_fields(extra), &[("JEV_KEY", KEY)]).unwrap();
     assert_eq!(found.model, "jev-large");
     assert_eq!(
         found.api_key.as_ref().map(|key| key.expose_secret()),
@@ -212,10 +204,13 @@ fn the_environment_key_stands_in_for_the_config_key() {
 
 #[test]
 fn the_typesafe_environment_values_are_read_once() {
-    let resolved = settings(&router("        classifier_type: jev\n        jev_classifier_config:\n          {}\n"), &[
-        ("TYPESAFE_API_KEY", KEY),
-        ("TYPESAFE_API_BASE", "https://env.typesafe"),
-    ])
+    let resolved = settings(
+        &router("        classifier_type: jev\n        jev_classifier_config:\n          {}\n"),
+        &[
+            ("TYPESAFE_API_KEY", KEY),
+            ("TYPESAFE_API_BASE", "https://env.typesafe"),
+        ],
+    )
     .unwrap();
     assert_eq!(
         resolved
@@ -267,7 +262,9 @@ fn empty_environment_values_count_as_unset() {
     assert_eq!(found.timeout_ms, DEFAULT_TIMEOUT_MS);
     assert_eq!(found.instructions, None);
     assert_eq!(found.circuit_breaker_enabled, DEFAULT_BREAKER_ENABLED);
-    assert!((found.circuit_breaker_cooldown_seconds - DEFAULT_COOLDOWN_SECONDS).abs() < f64::EPSILON);
+    assert!(
+        (found.circuit_breaker_cooldown_seconds - DEFAULT_COOLDOWN_SECONDS).abs() < f64::EPSILON
+    );
 }
 
 #[test]
@@ -307,7 +304,10 @@ fn the_smallest_declared_timeout_is_accepted() {
 #[case("          circuit_breaker_cooldown_seconds: -1.5\n")]
 fn a_cooldown_the_declaration_refuses_is_rejected(#[case] extra: &str) {
     let error = configured(&jev_fields(extra), &[]).unwrap_err();
-    assert!(error.contains("circuit_breaker_cooldown_seconds"), "{error}");
+    assert!(
+        error.contains("circuit_breaker_cooldown_seconds"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -317,7 +317,10 @@ fn a_non_finite_cooldown_is_rejected() {
         &[("JEV_COOLDOWN", "-inf")],
     )
     .unwrap_err();
-    assert!(error.contains("circuit_breaker_cooldown_seconds"), "{error}");
+    assert!(
+        error.contains("circuit_breaker_cooldown_seconds"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -351,9 +354,7 @@ fn a_blank_string_is_rejected(#[case] extra: &str, #[case] path: &str) {
 
 #[test]
 fn every_string_key_resolves_an_environment_reference() {
-    let extra = concat!(
-        "          deployment_name: os.environ/JEV_DEPLOYMENT\n"
-    );
+    let extra = concat!("          deployment_name: os.environ/JEV_DEPLOYMENT\n");
     let found = configured(&jev_fields(extra), &[("JEV_DEPLOYMENT", "routed")]).unwrap();
     assert_eq!(found.deployment_name.as_deref(), Some("routed"));
     let found = configured(
@@ -383,10 +384,14 @@ fn replays_the_config_yaml_corpus(
     #[files("fuzz/corpus/config_yaml/jev-classifier-*")] path: PathBuf,
 ) {
     let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("every corpus seed has a name");
     let lookup = BTreeMap::from([("JEV_CORPUS_KEY".to_owned(), KEY.to_owned())]);
     let outcome = ConfigLoader { lookup }.load(&source);
-    if path.to_string_lossy().contains("invalid") {
-        assert!(outcome.is_err(), "the invalid seed is rejected");
+    if name.contains("invalid") {
+        let _error = outcome.unwrap_err();
         return;
     }
     let resolved = outcome.expect("every valid corpus seed loads");
