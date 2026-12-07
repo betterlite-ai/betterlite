@@ -160,29 +160,21 @@ pub(super) enum LockSetup {
 
 impl LockSetup {
     pub(super) fn fake(self, record: &Shared) -> Option<Box<dyn SessionCleanupLock>> {
-        match self {
-            Self::Absent => None,
-            Self::NoCache => Some(lock(record, false, Some(true), false)),
-            Self::DeniedFalse => Some(lock(record, true, Some(false), false)),
-            Self::DeniedNull => Some(lock(record, true, None, false)),
-            Self::Acquired => Some(lock(record, true, Some(true), false)),
-            Self::ReleaseFails => Some(lock(record, true, Some(true), true)),
-        }
+        let (cache, acquire, release_fails) = match self {
+            Self::Absent => return None,
+            Self::NoCache => (false, Some(true), false),
+            Self::DeniedFalse => (true, Some(false), false),
+            Self::DeniedNull => (true, None, false),
+            Self::Acquired => (true, Some(true), false),
+            Self::ReleaseFails => (true, Some(true), true),
+        };
+        Some(Box::new(FakeLock {
+            record: Arc::clone(record),
+            cache,
+            acquire,
+            release_fails,
+        }))
     }
-}
-
-fn lock(
-    record: &Shared,
-    cache: bool,
-    acquire: Option<bool>,
-    release_fails: bool,
-) -> Box<dyn SessionCleanupLock> {
-    Box::new(FakeLock {
-        record: Arc::clone(record),
-        cache,
-        acquire,
-        release_fails,
-    })
 }
 
 #[derive(Clone, Copy)]
