@@ -24,6 +24,17 @@ deviations:
       type internal_server_error, param null and code "500" match LiteLLM, and the permission oracle cases
       ignore only the message pointer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/end_user.py#L17-L27
+  - what: >-
+      A body that does not fit UpdateCustomerRequest or DeleteCustomerRequest answers 422 with a
+      single detail item whose type is value_error (json_invalid when the bytes are not JSON) and
+      whose loc is ["body"], where FastAPI answers pydantic's per-field type, such as missing or
+      string_type, under loc ["body", "<field>"] (or the byte offset for json_invalid).
+    why: >-
+      The shared request decoder keeps the message and reports it under the body location instead of
+      rebuilding pydantic's error catalogue. Status 422 and the issue-list shape match FastAPI, the
+      message still names the missing or invalid field, and missing_user_id_is_422 and
+      invalid_body_is_422 pin the type, location and message betterlite returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L580-L591
 kept_bugs:
   - what: >-
       Any /customer/update or /end_user/update call that sends a non-null object_permission returns 500.
