@@ -4,7 +4,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_spend::member_budget_patch::patch::{
-    BudgetLimitValue, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
+    BudgetLimitValue as _, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
     member_budget_patch, prisma_value,
 };
 use serde::Deserialize;
