@@ -35,7 +35,7 @@ use super::state::CustomerUpdateRouteState;
 
 fn caller() -> AuthContext {
     let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"user","roles":[],"auth_method":"api_key"}"#,
+        r#"{"principal_type":"human","subject":"user","roles":[],"auth_method":"api_key","user":{"id":"caller-user"}}"#,
     )
     .expect("the test principal");
     AuthContext { principal }
@@ -141,6 +141,7 @@ struct FakeStore {
     failure: Option<Failure>,
     existing_ids: Vec<String>,
     delete_count: usize,
+    budget_created: Mutex<Option<BTreeMap<String, JsonData>>>,
 }
 
 impl FakeStore {
@@ -151,7 +152,15 @@ impl FakeStore {
             failure: None,
             existing_ids: Vec::new(),
             delete_count: 1,
+            budget_created: Mutex::new(None),
         }
+    }
+
+    fn budget_created(&self) -> Option<BTreeMap<String, JsonData>> {
+        self.budget_created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn failing(mut self, failure: Failure) -> Self {
@@ -193,7 +202,11 @@ impl CustomerUpdateStore for FakeStore {
         Ok(())
     }
 
-    async fn create_budget(&self, _data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
+    async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
+        *self
+            .budget_created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(data);
         Ok("budget-route".to_owned())
     }
 
@@ -504,6 +517,36 @@ async fn successful_update_evicts_the_end_user_key() {
             "end_user_id:evict-customer".to_owned(),
             "end_user_restricted_registry".to_owned(),
         ]]
+    );
+}
+
+#[tokio::test]
+async fn update_passes_the_caller_as_the_budget_actor() {
+    let linked = ExistingCustomer {
+        budget_id: None,
+        object_permission_id: None,
+    };
+    let store = Arc::new(FakeStore::new(Some(linked), "actor-customer"));
+    let injected: Arc<dyn CustomerUpdateStore> = Arc::clone(&store);
+    let application = http::mount(Arc::new(state(Some(injected), Arc::new(NoopEndUserCache))));
+    let (status, _body) = post(
+        application,
+        "/customer/update",
+        r#"{"user_id": "actor-customer", "max_budget": 12}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let created = store
+        .budget_created()
+        .expect("the budget insert was recorded");
+    assert_eq!(
+        created.get("created_by"),
+        Some(&JsonData::String("caller-user".to_owned()))
+    );
+    assert_eq!(
+        created.get("updated_by"),
+        Some(&JsonData::String("caller-user".to_owned()))
     );
 }
 
