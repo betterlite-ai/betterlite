@@ -280,15 +280,15 @@ fn harness_with(
         recorder: recorder.clone(),
         failed: Journal::default(),
     });
-    let updates_port: Arc<dyn SpendCacheUpdates> = Arc::clone(&updates);
-    let alerts_port: Arc<dyn CallbackAlerts> = Arc::clone(&alerts);
+    let updates_port: Arc<dyn SpendCacheUpdates> = Arc::<FakeUpdates>::clone(&updates);
+    let alerts_port: Arc<dyn CallbackAlerts> = Arc::<FakeAlerts>::clone(&alerts);
     let counters: Arc<dyn CallbackCounters> = Arc::new(FakeCounters {
         recorder: recorder.clone(),
     });
-    let settlement: Arc<dyn ReservationSettlement> = Arc::clone(&reservations);
+    let settlement: Arc<dyn ReservationSettlement> = Arc::<FakeReservations>::clone(&reservations);
     let identity_port = identity
         .as_ref()
-        .map(|fake| -> Arc<dyn FailureIdentityLookup> { Arc::clone(fake) });
+        .map(|fake| -> Arc<dyn FailureIdentityLookup> { Arc::<FakeIdentity>::clone(fake) });
     let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
     let tracker = Arc::new(CostTracker {
         settings,
@@ -439,11 +439,11 @@ fn call(cost_value: Json, call_type: &str, response: CallbackResponse) -> Succes
 }
 
 fn interaction(status: &str, id: Option<&str>) -> CallbackResponse {
-    let id = match id {
+    let id_json = match id {
         Some(value) => format!("\"{value}\""),
         None => "null".to_owned(),
     };
-    let text = format!("{{\"id\":{id},\"status\":\"{status}\"}}");
+    let text = format!("{{\"id\":{id_json},\"status\":\"{status}\"}}");
     let parsed: InteractionsApiResponse = serde_json::from_str(&text).unwrap();
     CallbackResponse::Interaction(Box::new(parsed))
 }

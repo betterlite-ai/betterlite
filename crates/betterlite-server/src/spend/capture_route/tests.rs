@@ -425,13 +425,13 @@ async fn one_hundred_eighty_days_are_refused_and_one_less_is_read() {
         r#"{"detail":"Date range too large; maximum is 180 days"}"#
     );
     let allowed = start.checked_add_days(Days::new(179)).unwrap();
-    let reply = call(
+    let allowed_reply = call(
         &harness,
         Some(admin()),
         &window("2026-01-01", &allowed.format("%Y-%m-%d").to_string()),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(allowed_reply.status, StatusCode::OK);
 }
 
 #[tokio::test]

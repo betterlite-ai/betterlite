@@ -168,8 +168,8 @@ fn parts() -> SpendTrackerParts {
     }
 }
 
-fn database() -> Option<Arc<PostgresStore>> {
-    Some(Arc::new(PostgresStore { pool: None }))
+fn database() -> Arc<PostgresStore> {
+    Arc::new(PostgresStore { pool: None })
 }
 
 fn environment() -> BTreeMap<String, String> {
@@ -240,7 +240,7 @@ async fn without_a_database_nothing_registers() {
 #[tokio::test]
 async fn without_parts_nothing_registers() {
     let mut harness = harness();
-    let handle = run(&mut harness, database(), None, &environment()).await;
+    let handle = run(&mut harness, Some(database()), None, &environment()).await;
     assert!(handle.is_none());
     assert!(names(&harness.registry, CallbackList::Callbacks).is_empty());
     assert!(names(&harness.registry, CallbackList::Success).is_empty());
@@ -250,7 +250,13 @@ async fn without_parts_nothing_registers() {
 #[tokio::test]
 async fn with_parts_the_logger_registers_in_the_callback_and_success_lists_once() {
     let mut harness = harness();
-    let handle = run(&mut harness, database(), Some(parts()), &environment()).await;
+    let handle = run(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+    )
+    .await;
     assert!(handle.is_none());
     assert_eq!(
         names(&harness.registry, CallbackList::Callbacks),
@@ -279,8 +285,8 @@ async fn an_enabled_collector_returns_a_handle_that_drains_and_keeps_the_registr
         "LITELLM_COLLECTOR_DRAIN_TIMEOUT_SECONDS".to_owned(),
         "0.2".to_owned(),
     );
-    let handle = run(&mut harness, database(), Some(parts()), &environment).await;
-    let handle = handle.expect("an enabled collector builds a producer");
+    let started = run(&mut harness, Some(database()), Some(parts()), &environment).await;
+    let handle = started.expect("an enabled collector builds a producer");
     assert_eq!(
         names(&harness.registry, CallbackList::Success),
         vec![CALLBACK_NAME.to_owned()]
@@ -305,7 +311,7 @@ async fn a_bad_polling_setting_keeps_the_callback_unregistered() {
         "BACKGROUND_INTERACTION_COST_POLL_INITIAL_INTERVAL_SECONDS".to_owned(),
         "not-a-number".to_owned(),
     );
-    let handle = run(&mut harness, database(), Some(parts()), &environment).await;
+    let handle = run(&mut harness, Some(database()), Some(parts()), &environment).await;
     assert!(handle.is_none());
     assert!(names(&harness.registry, CallbackList::Callbacks).is_empty());
     assert!(names(&harness.registry, CallbackList::Success).is_empty());
@@ -321,7 +327,7 @@ async fn a_remote_collector_address_keeps_the_callback_in_process() {
         "LITELLM_COLLECTOR_ADDRESS".to_owned(),
         "tcp://10.0.0.1:4000".to_owned(),
     );
-    let handle = run(&mut harness, database(), Some(parts()), &environment).await;
+    let handle = run(&mut harness, Some(database()), Some(parts()), &environment).await;
     assert!(handle.is_none());
     assert_eq!(
         names(&harness.registry, CallbackList::Callbacks),

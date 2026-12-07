@@ -403,7 +403,7 @@ async fn writes_the_request_tool_usage_and_discovery_from_the_runtime_queues() {
     };
     let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
     let kwargs = JsonObject::new();
-    let names = vec!["lookup".to_owned()];
+    let names = ["lookup".to_owned()];
     let mut request = support::request();
     request.kwargs = Some(&kwargs);
     request.response_names = &names;
