@@ -181,25 +181,23 @@ pub(super) fn decisions_reply(reply: &Reply) -> Result<DecisionsResponse, JevTra
     Ok(DecisionsResponse {
         model: reply.model.clone(),
         answers: IndexMap::from([("tier".to_owned(), answer)]),
-        usage: usage(reply)?,
+        usage: usage(reply),
         hidden_params,
         extra: IndexMap::new(),
     })
 }
 
 // absent token counts read as zero, and absent usage as none, as DecisionsUsage declares them
-fn usage(reply: &Reply) -> Result<Option<DecisionsUsage>, JevTransportError> {
-    let Some(input) = reply.input_tokens else {
-        return Ok(None);
-    };
+fn usage(reply: &Reply) -> Option<DecisionsUsage> {
+    let input = reply.input_tokens?;
     let output = reply.output_tokens.unwrap_or(0);
-    Ok(Some(DecisionsUsage {
+    Some(DecisionsUsage {
         input_tokens: TokenCount(Number::from(input)),
         output_tokens: TokenCount(Number::from(output)),
         cached_tokens: TokenCount::default(),
         cache_write_tokens: TokenCount::default(),
         extra: IndexMap::new(),
-    }))
+    })
 }
 
 fn number(text: &str) -> Result<Number, JevTransportError> {

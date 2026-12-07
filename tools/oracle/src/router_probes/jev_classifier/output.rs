@@ -24,7 +24,7 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
-    pub(super) fn cancelled() -> Self {
+    pub(super) const fn cancelled() -> Self {
         Self {
             tier: None,
             score: None,
@@ -166,11 +166,11 @@ fn http_call_out(call: &JevHttpCall) -> CallOut {
     let mut out = CallOut::empty("http");
     out.url = Some(call.url.clone());
     out.authorization = Some(call.authorization.expose_secret().to_owned());
-    out.model = request.as_ref().map(|request| request.model.clone());
-    out.state = request.as_ref().map(|request| request.state.clone());
+    out.model = request.as_ref().map(|body| body.model.clone());
+    out.state = request.as_ref().map(|body| body.state.clone());
     out.questions = request
         .as_ref()
-        .map_or(Json::Null, |request| json_of(&request.questions));
+        .map_or(Json::Null, |body| json_of(&body.questions));
     out.timeout_millis = u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX);
     out
 }

@@ -75,12 +75,13 @@ async fn run_step(
             Poll::Pending => Poll::Ready(None),
         })
         .await;
-        return match polled {
-            Some(result) => recorded(result),
-            None => Ok(Outcome::cancelled()),
+        let Some(result) = polled else {
+            return Ok(Outcome::cancelled());
         };
+        recorded(result)
+    } else {
+        recorded(call.await)
     }
-    recorded(call.await)
 }
 
 fn recorded(result: Result<JevClassification, ClassifierError>) -> Result<Outcome, OperationError> {
