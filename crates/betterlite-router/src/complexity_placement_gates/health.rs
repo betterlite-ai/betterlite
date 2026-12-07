@@ -64,11 +64,7 @@ fn recovery_facts<'gate>(
     decided: &'gate str,
     request: &GateRequest<'gate>,
 ) -> Result<Recovery<'gate, 'gate>, GateError> {
-    let eligible = if image_gate_active(gates, request)? {
-        Some(eligible_models(gates))
-    } else {
-        None
-    };
+    let eligible = image_gate_active(gates, request)?.then(|| eligible_models(gates));
     let pools = tier_pools(gates.placement.tiers);
     let recover_context = needs_context_recovery(previous, &pools, decided, request.context_fit);
     let names = gates.placement.tiers.tier_names();
@@ -81,7 +77,7 @@ fn recovery_facts<'gate>(
         pools,
         eligible,
         tiers,
-        context_recovery: recover_context,
+        context_upward: recover_context,
     })
 }
 
@@ -238,7 +234,7 @@ fn fallback_response(
         },
     )?;
     let mut recovered = response.clone();
-    recovered.model = default_model.to_owned();
+    default_model.clone_into(&mut recovered.model);
     recovered.litellm_params = Some(params);
     recovered.routing_decision = Some(decision);
     Ok(recovered)

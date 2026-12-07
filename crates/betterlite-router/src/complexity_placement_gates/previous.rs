@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::str::FromStr as _;
 
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
@@ -19,7 +19,7 @@ pub(crate) struct Previous<'decision>(pub(crate) Option<&'decision RoutingDecisi
 
 impl<'decision> Previous<'decision> {
     // the cause the gate branches on; a name betterlite cannot type is a corrupt record, not a routing fact
-    pub(crate) fn cause(&self) -> Result<Option<RoutingDecisionCause>, GateError> {
+    pub(crate) fn cause(self) -> Result<Option<RoutingDecisionCause>, GateError> {
         let Some(found) = self.text("cause").filter(|keyword| !keyword.is_empty()) else {
             return Ok(None);
         };
@@ -30,28 +30,28 @@ impl<'decision> Previous<'decision> {
         Ok(Some(cause))
     }
 
-    pub(crate) fn text(&self, key: &str) -> Option<&'decision str> {
+    pub(crate) fn text(self, key: &str) -> Option<&'decision str> {
         let Json::Text(found) = self.0?.get(key)? else {
             return None;
         };
         Some(found)
     }
 
-    fn score(&self) -> Option<f64> {
+    fn score(self) -> Option<f64> {
         let Json::Number(number) = self.0?.get("score")? else {
             return None;
         };
         number.as_f64()
     }
 
-    fn signals(&self) -> Vec<String> {
+    fn signals(self) -> Vec<String> {
         let Some(Json::List(items)) = self.0.and_then(|decision| decision.get("signals")) else {
             return Vec::new();
         };
         items.iter().filter_map(text).map(str::to_owned).collect()
     }
 
-    fn conversation_continuing(&self) -> bool {
+    fn conversation_continuing(self) -> bool {
         let Some(value) = self
             .0
             .and_then(|decision| decision.get("conversation_continuing"))
@@ -61,21 +61,21 @@ impl<'decision> Previous<'decision> {
         matches!(value, Json::Bool(true))
     }
 
-    fn escalated(&self) -> bool {
+    fn escalated(self) -> bool {
         matches!(
             self.0.and_then(|decision| decision.get("escalated")),
             Some(Json::Bool(true))
         )
     }
 
-    fn context_original_tier(&self) -> Option<Tier> {
+    fn context_original_tier(self) -> Option<Tier> {
         let Json::Text(tier) = self.0?.get("context_escalation_original_tier")? else {
             return None;
         };
         Some(Tier::Named(tier.clone()))
     }
 
-    fn classifier_cost(&self) -> Option<Decimal> {
+    fn classifier_cost(self) -> Option<Decimal> {
         let Json::Number(number) = self.0?.get("classifier_cost")? else {
             return None;
         };

@@ -18,7 +18,7 @@ pub(super) struct Recovery<'reference, 'decision> {
     pub(super) pools: BTreeMap<String, Vec<String>>,
     pub(super) eligible: Option<BTreeSet<String>>,
     pub(super) tiers: Vec<String>,
-    pub(super) context_recovery: bool,
+    pub(super) context_upward: bool,
 }
 
 // an upward context recovery only takes a peer whose whole group provably fits the window
@@ -45,7 +45,7 @@ pub(super) fn recovery_candidates(
     };
     let mut candidates = Vec::new();
     for peer in offered {
-        if recovery.context_recovery
+        if recovery.context_upward
             && candidate_tier != recovery.decided
             && !peer_provably_fits(recovery, peer)
         {
