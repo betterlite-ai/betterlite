@@ -11,8 +11,8 @@ use crate::budget_api::values::ValuesMode;
 
 use super::support::{
     ADMIN_VIEWER_ROLE, CreateFailure, FakeStore, INTERNAL_USER_ROLE, TestClock, caller,
-    delete_request, failure, internal_error_body, json, rejection_text, request, row, serialized,
-    values,
+    delete_request, failure, internal_error_body, json, json_value, rejection_text, request, row,
+    serialized, values,
 };
 
 const SETTINGS_FIELDS: [&str; 8] = [
@@ -247,6 +247,32 @@ async fn create_rejects_a_duplicate_without_an_id() {
         rejection_text(&body),
         "Budget with id 'None' already exists."
     );
+}
+
+#[tokio::test]
+async fn create_reports_a_database_error_as_an_internal_error() {
+    let store = FakeStore::default()
+        .returning(row("b1"))
+        .failing(CreateFailure::Database);
+    let admin = caller(PROXY_ADMIN_ROLE);
+    let context = BudgetContext {
+        store: Some(&store),
+        caller: &admin,
+    };
+    let clock = TestClock::new();
+    let (status, body) = failure(
+        context
+            .write(
+                ValuesMode::Create,
+                request(r#"{"budget_id":"b1"}"#),
+                &clock.clock(),
+            )
+            .await
+            .unwrap_err(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, internal_error_body());
 }
 
 #[tokio::test]
@@ -642,7 +668,7 @@ async fn info_returns_the_requested_rows_once() {
         caller: &admin,
     };
     let found = context
-        .info(BudgetRequest::from_value(&json(r#"{"budgets":["b2","b1","b1"]}"#)).unwrap())
+        .info(BudgetRequest::from_value(&json_value(r#"{"budgets":["b2","b1","b1"]}"#)).unwrap())
         .await
         .unwrap();
     let mut ids: Vec<&str> = found
@@ -663,7 +689,7 @@ async fn info_rejects_an_empty_list() {
     };
     let (status, body) = failure(
         context
-            .info(BudgetRequest::from_value(&json(r#"{"budgets":[]}"#)).unwrap())
+            .info(BudgetRequest::from_value(&json_value(r#"{"budgets":[]}"#)).unwrap())
             .await
             .unwrap_err(),
     )
@@ -684,7 +710,7 @@ async fn info_requires_a_database() {
     };
     let (status, body) = failure(
         context
-            .info(BudgetRequest::from_value(&json(r#"{"budgets":["b1"]}"#)).unwrap())
+            .info(BudgetRequest::from_value(&json_value(r#"{"budgets":["b1"]}"#)).unwrap())
             .await
             .unwrap_err(),
     )
@@ -755,7 +781,7 @@ async fn settings_returns_nulls_for_an_unknown_budget() {
     assert!(
         descriptors
             .iter()
-            .all(|descriptor| descriptor.stored_in_db && descriptor.editable)
+            .all(|descriptor| descriptor.stored_in_db.0 && descriptor.editable.0)
     );
 }
 

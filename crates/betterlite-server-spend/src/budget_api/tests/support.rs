@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -24,9 +24,11 @@ use tokio_postgres::NoTls;
 
 use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
 use crate::budget_api::error::BudgetApiError;
+use crate::budget_api::postgres::PostgresBudgetStore;
 use crate::budget_api::row::BudgetRow;
+use crate::budget_api::service::BudgetContext;
 use crate::budget_api::store::{BudgetStore, BudgetStoreError};
-use crate::budget_api::values::BudgetResetClock;
+use crate::budget_api::values::{BudgetResetClock, ValuesMode};
 
 pub(crate) const ADMIN_VIEWER_ROLE: &str = "proxy_admin_viewer";
 pub(crate) const INTERNAL_USER_ROLE: &str = "internal_user";
@@ -98,7 +100,7 @@ pub(crate) fn values(text: &str) -> BTreeMap<String, JsonData> {
     serde_json::from_str(text).unwrap()
 }
 
-fn json_value(text: &str) -> JsonValue {
+pub(crate) fn json_value(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
 }
 
@@ -168,21 +170,25 @@ pub(crate) struct FakeStore {
 }
 
 impl FakeStore {
+    #[must_use]
     pub(crate) fn returning(mut self, row: BudgetRow) -> Self {
         self.row = Some(row);
         self
     }
 
+    #[must_use]
     pub(crate) fn finding(mut self, found: Vec<BudgetRow>) -> Self {
         self.found = found;
         self
     }
 
+    #[must_use]
     pub(crate) fn failing(mut self, create_failure: CreateFailure) -> Self {
         self.create_failure = create_failure;
         self
     }
 
+    #[must_use]
     pub(crate) fn missing(mut self, missing: bool) -> Self {
         self.missing = missing;
         self
@@ -222,12 +228,15 @@ impl BudgetStore for FakeStore {
         &self,
         values: BTreeMap<String, JsonData>,
     ) -> Result<BudgetRow, BudgetStoreError> {
-        {
-            let mut state = self.state.lock().unwrap();
-            state.created.push(values);
-        }
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .created
+            .push(values);
         match self.create_failure {
-            CreateFailure::None => Ok(self.row.clone().unwrap()),
+            CreateFailure::None => self.row.clone().ok_or_else(|| BudgetStoreError::Database {
+                message: String::from("the fake store created no row"),
+            }),
             CreateFailure::Duplicate => Err(BudgetStoreError::Duplicate),
             CreateFailure::Database => Err(BudgetStoreError::Database {
                 message: String::from("boom"),
@@ -337,4 +346,43 @@ impl Database {
         }
         fixture.close_async().await.unwrap();
     }
+}
+
+// One provisioned database with the postgres store and the admin caller the routes use.
+pub(crate) struct PostgresCase {
+    pub(crate) database: Database,
+    pub(crate) store: PostgresBudgetStore,
+    pub(crate) clock: TestClock,
+    admin: Caller,
+}
+
+impl PostgresCase {
+    pub(crate) async fn provision() -> Self {
+        let database = Database::provision().await;
+        let store = PostgresBudgetStore::new(Arc::clone(&database.store));
+        Self {
+            database,
+            store,
+            clock: TestClock::new(),
+            admin: caller(PROXY_ADMIN_ROLE),
+        }
+    }
+
+    pub(crate) fn context(&self) -> BudgetContext<'_> {
+        BudgetContext {
+            store: Some(&self.store),
+            caller: &self.admin,
+        }
+    }
+
+    pub(crate) async fn close(self) {
+        self.database.close().await;
+    }
+}
+
+pub(crate) async fn create_budget(case: &PostgresCase, body: &str) {
+    case.context()
+        .write(ValuesMode::Create, request(body), &case.clock.clock())
+        .await
+        .unwrap();
 }
