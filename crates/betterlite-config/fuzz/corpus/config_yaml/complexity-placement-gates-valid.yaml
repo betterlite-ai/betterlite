@@ -1,0 +1,10 @@
+model_list:
+  - model_name: complexity-placement-gates
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        modality_routing: true
+        modality_pin_override: true
+  - model_name: plain
+    litellm_params:
+      model: openai/gpt-4o-mini
