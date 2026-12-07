@@ -4,9 +4,9 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_secrets::error::SecretError;
+use betterlite_server_management::credential_store::CredentialStoreError;
 use thiserror::Error;
 
-use super::store::CredentialStoreError;
 use crate::error_body::json_error;
 
 #[derive(Debug, Error)]

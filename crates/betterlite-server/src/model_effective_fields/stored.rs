@@ -3,10 +3,9 @@ use betterlite_db::resource_repository::table::KeyFilter;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_management::model_effective_fields::error::ModelFieldError;
 use serde::Deserialize;
 use serde_with::{DefaultOnNull, serde_as};
-
-use super::error::ModelFieldError;
 
 // MirroredPricingParams in litellm/types/utils.py: the prices Deployment.__init__ copies onto model_info
 const MIRRORED_PRICING_FIELDS: [&str; 7] = [

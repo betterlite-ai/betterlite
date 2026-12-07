@@ -1,8 +1,3 @@
-#![expect(
-    clippy::pub_use,
-    reason = "B836 keeps the server path the oracle helper imports"
-)]
-
 pub mod encryption;
 pub mod error;
 pub mod lookup;
@@ -11,7 +6,6 @@ pub mod merge;
 pub mod registry;
 pub mod request;
 pub mod state;
-pub use betterlite_server_management::credential_store as store;
 
 mod context;
 mod create;
