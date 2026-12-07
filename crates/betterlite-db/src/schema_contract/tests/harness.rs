@@ -1,7 +1,7 @@
 use super::catalog::Attribute;
-use super::history::litellm_statements;
 use crate::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Client, Manager, Pool};
 use futures_util::FutureExt as _;
@@ -32,7 +32,7 @@ where
         .map(SecretString::from);
     let mut resources = Vec::new();
     let outcome = AssertUnwindSafe(async {
-        let mut pinned = litellm_statements();
+        let mut pinned = pinned_schema::statements().await.unwrap();
         // LiteLLM's files match the packaged ones byte for byte, so one more statement gives the reference its own template and OIDs
         pinned.push("SELECT 1".to_owned());
         for statements in [pinned, catalog_statements(&PACKAGED_CATALOGS).unwrap()] {
