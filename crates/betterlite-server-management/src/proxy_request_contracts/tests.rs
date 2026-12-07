@@ -6,8 +6,6 @@ use std::path::PathBuf;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 
-use crate::customer_update::records::{DeleteCustomerRequest, UpdateCustomerRequest};
-
 use super::ContractError;
 use super::budget::{BudgetDeleteRequest, BudgetNewRequest, BudgetRequest};
 use super::coordination_redis::{CoordinationRedisNode, CoordinationRedisParams};
@@ -76,8 +74,6 @@ fn check_every_record(value: &JsonValue) {
     drop(BudgetRequest::from_value(value));
     drop(BudgetDeleteRequest::from_value(value));
     drop(NewCustomerRequest::from_value(value));
-    drop(UpdateCustomerRequest::from_value(value));
-    drop(DeleteCustomerRequest::try_from(value));
     drop(CostEstimateRequest::from_value(value));
     drop(CostEstimateResponse::from_value(value));
     drop(CoordinationRedisNode::from_value(value));
