@@ -1,14 +1,13 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_server_management::key_policy_fields::{microsecond_precision, zulu_datetime};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::Deserialize;
 use serde_json::Number;
 
-use crate::member_budget_patch::patch::{
-    BUDGET_RESET_AT, integer_value, list_value, timestamp_value,
-};
+use crate::member_budget_patch::patch::BUDGET_RESET_AT;
 
 // The LiteLLM_BudgetTable columns the member helpers read back, keeping each column's stored type.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -47,74 +46,78 @@ fn decimal_value(amount: Decimal) -> JsonData {
         .map_or(JsonData::Null, JsonData::Number)
 }
 
-fn optional_decimal(amount: Option<Decimal>) -> JsonData {
-    amount.map_or(JsonData::Null, decimal_value)
-}
-
-fn optional_list(models: Option<Vec<String>>) -> JsonData {
-    models.as_deref().map_or(JsonData::Null, list_value)
-}
-
-fn optional_limit(limit: Option<i64>) -> JsonData {
-    limit.map_or(JsonData::Null, integer_value)
-}
-
-fn optional_string(text: Option<String>) -> JsonData {
-    text.map_or(JsonData::Null, JsonData::String)
-}
-
-fn optional_timestamp(timestamp: Option<Timestamp>) -> JsonData {
-    timestamp.map_or(JsonData::Null, timestamp_value)
-}
-
 impl BudgetRecord {
     // model_dump(): every column the budget helpers read, an absent one written as null.
     #[must_use]
     pub fn values(&self) -> BTreeMap<String, JsonData> {
-        let mut values = self.usage_columns();
-        values.extend(self.allowance_columns());
-        values
-    }
-
-    // The identity column and the caps that make a row meaningful.
-    fn usage_columns(&self) -> BTreeMap<String, JsonData> {
         [
             ("budget_id", JsonData::String(self.budget_id.clone())),
-            ("max_budget", optional_decimal(self.max_budget)),
-            ("soft_budget", optional_decimal(self.soft_budget)),
+            (
+                "max_budget",
+                self.max_budget.map_or(JsonData::Null, decimal_value),
+            ),
+            (
+                "soft_budget",
+                self.soft_budget.map_or(JsonData::Null, decimal_value),
+            ),
             (
                 "max_parallel_requests",
-                optional_limit(self.max_parallel_requests),
+                self.max_parallel_requests.map_or(JsonData::Null, |limit| {
+                    JsonData::Number(Number::from(limit))
+                }),
             ),
-            ("tpm_limit", optional_limit(self.tpm_limit)),
-            ("rpm_limit", optional_limit(self.rpm_limit)),
-            ("tpd_limit", optional_limit(self.tpd_limit)),
+            (
+                "tpm_limit",
+                self.tpm_limit.map_or(JsonData::Null, |limit| {
+                    JsonData::Number(Number::from(limit))
+                }),
+            ),
+            (
+                "rpm_limit",
+                self.rpm_limit.map_or(JsonData::Null, |limit| {
+                    JsonData::Number(Number::from(limit))
+                }),
+            ),
+            (
+                "tpd_limit",
+                self.tpd_limit.map_or(JsonData::Null, |limit| {
+                    JsonData::Number(Number::from(limit))
+                }),
+            ),
             (
                 "model_max_budget",
                 self.model_max_budget.clone().unwrap_or(JsonData::Null),
             ),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
-    }
-
-    // The spend window and the allowances a member row also carries.
-    fn allowance_columns(&self) -> BTreeMap<String, JsonData> {
-        [
             (
                 "budget_duration",
-                optional_string(self.budget_duration.clone()),
+                self.budget_duration
+                    .clone()
+                    .map_or(JsonData::Null, JsonData::String),
             ),
-            (BUDGET_RESET_AT, optional_timestamp(self.budget_reset_at)),
-            ("allowed_models", optional_list(self.allowed_models.clone())),
+            (
+                BUDGET_RESET_AT,
+                self.budget_reset_at.map_or(JsonData::Null, |timestamp| {
+                    JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
+                }),
+            ),
+            (
+                "allowed_models",
+                self.allowed_models
+                    .as_ref()
+                    .map_or(JsonData::Null, |models| {
+                        JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
+                    }),
+            ),
             (
                 "temp_budget_increase",
-                optional_decimal(self.temp_budget_increase),
+                self.temp_budget_increase
+                    .map_or(JsonData::Null, decimal_value),
             ),
             (
                 "temp_budget_expiry",
-                optional_timestamp(self.temp_budget_expiry),
+                self.temp_budget_expiry.map_or(JsonData::Null, |timestamp| {
+                    JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
+                }),
             ),
         ]
         .into_iter()
@@ -125,6 +128,8 @@ impl BudgetRecord {
     // An inherited window is carried only when the column holds a time; a null column carries nothing.
     #[must_use]
     pub fn reset_value(&self) -> Option<JsonData> {
-        self.budget_reset_at.map(timestamp_value)
+        self.budget_reset_at.map(|timestamp| {
+            JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
+        })
     }
 }

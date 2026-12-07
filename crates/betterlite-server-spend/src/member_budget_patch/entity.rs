@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::key_policy_fields::{microsecond_precision, zulu_datetime};
 use betterlite_server_management::proxy_request_contracts::budget::BudgetNewRequest;
+use serde_json::Number;
 
 use crate::budget_api::service::BudgetContext;
 use crate::budget_api::values::{BudgetResetClock, ValuesMode};
 use crate::member_budget_patch::error::MemberBudgetError;
-use crate::member_budget_patch::patch::{integer_value, list_value, money_value, timestamp_value};
+use crate::member_budget_patch::patch::money_value;
 use crate::member_budget_patch::ports::BudgetTable;
 
 // LiteLLM_BudgetTable.model_fields: the user-settable budget columns an entity request may carry.
@@ -33,10 +35,6 @@ pub struct EntityBudgetData {
     pub fields: BTreeMap<String, JsonData>,
 }
 
-fn known_field(name: &str) -> bool {
-    BUDGET_FIELD_NAMES.contains(&name)
-}
-
 impl EntityBudgetData {
     // data.model_dump(exclude_none=True): budget_id is an attribute, and only non-null fields remain.
     #[must_use]
@@ -54,7 +52,9 @@ impl EntityBudgetData {
         };
         let fields = dumped
             .into_iter()
-            .filter(|(name, value)| known_field(name) && !matches!(value, JsonData::Null))
+            .filter(|(name, value)| {
+                BUDGET_FIELD_NAMES.contains(&name.as_str()) && !matches!(value, JsonData::Null)
+            })
             .collect();
         Self { budget_id, fields }
     }
@@ -64,7 +64,7 @@ impl EntityBudgetData {
     pub fn from_mapping(mapping: BTreeMap<String, JsonData>) -> Self {
         let fields = mapping
             .into_iter()
-            .filter(|(name, _)| known_field(name))
+            .filter(|(name, _)| BUDGET_FIELD_NAMES.contains(&name.as_str()))
             .collect();
         Self {
             budget_id: None,
@@ -92,47 +92,65 @@ fn limit_values(budget: &LiteLLMBudgetTable) -> BTreeMap<String, JsonData> {
         values.insert("max_budget".to_owned(), money_value(Amount(amount)));
     }
     if let Some(limit) = budget.max_parallel_requests {
-        values.insert("max_parallel_requests".to_owned(), integer_value(limit));
+        values.insert(
+            "max_parallel_requests".to_owned(),
+            JsonData::Number(Number::from(limit)),
+        );
     }
     if let Some(limit) = budget.tpm_limit {
-        values.insert("tpm_limit".to_owned(), integer_value(limit));
+        values.insert(
+            "tpm_limit".to_owned(),
+            JsonData::Number(Number::from(limit)),
+        );
     }
     if let Some(limit) = budget.rpm_limit {
-        values.insert("rpm_limit".to_owned(), integer_value(limit));
+        values.insert(
+            "rpm_limit".to_owned(),
+            JsonData::Number(Number::from(limit)),
+        );
     }
     if let Some(limit) = budget.tpd_limit {
-        values.insert("tpd_limit".to_owned(), integer_value(limit));
+        values.insert(
+            "tpd_limit".to_owned(),
+            JsonData::Number(Number::from(limit)),
+        );
     }
     values
 }
 
+// The window and allowances the entity model also dumps; a null column is left out, as exclude_none does.
 fn member_values(budget: &LiteLLMBudgetTable) -> BTreeMap<String, JsonData> {
-    let mut values = BTreeMap::new();
-    if let Some(models) = &budget.model_max_budget {
-        values.insert(
-            "model_max_budget".to_owned(),
-            JsonData::Object(models.clone()),
-        );
-    }
-    if let Some(duration) = &budget.budget_duration {
-        values.insert(
-            "budget_duration".to_owned(),
-            JsonData::String(duration.clone()),
-        );
-    }
-    if let Some(models) = &budget.allowed_models {
-        values.insert("allowed_models".to_owned(), list_value(models));
-    }
-    if let Some(amount) = budget.temp_budget_increase {
-        values.insert(
-            "temp_budget_increase".to_owned(),
-            money_value(Amount(amount)),
-        );
-    }
-    if let Some(timestamp) = budget.temp_budget_expiry {
-        values.insert("temp_budget_expiry".to_owned(), timestamp_value(timestamp));
-    }
-    values
+    [
+        (
+            "model_max_budget",
+            budget.model_max_budget.clone().map(JsonData::Object),
+        ),
+        (
+            "budget_duration",
+            budget.budget_duration.clone().map(JsonData::String),
+        ),
+        (
+            "allowed_models",
+            budget.allowed_models.as_ref().map(|models| {
+                JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
+            }),
+        ),
+        (
+            "temp_budget_increase",
+            budget
+                .temp_budget_increase
+                .map(|amount| money_value(Amount(amount))),
+        ),
+        (
+            "temp_budget_expiry",
+            budget.temp_budget_expiry.map(|timestamp| {
+                JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
+            }),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.map(|value| (name.to_owned(), value)))
+    .collect()
 }
 
 // budget_row.model_dump(exclude_none=True) for the LiteLLM_BudgetTable validation model.

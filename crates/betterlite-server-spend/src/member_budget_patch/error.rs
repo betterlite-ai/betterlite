@@ -27,7 +27,7 @@ pub enum MemberBudgetError {
     InvalidBudget(#[source] serde_json::Error),
     #[error("the {field} value did not have the request's type")]
     Field {
-        field: &'static str,
+        field: String,
         #[source]
         source: serde_json::Error,
     },

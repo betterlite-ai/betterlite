@@ -9,5 +9,4 @@ pub mod record;
 pub mod resolve;
 pub mod upsert;
 
-#[cfg(test)]
 mod tests;

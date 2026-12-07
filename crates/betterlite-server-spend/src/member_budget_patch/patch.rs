@@ -24,7 +24,7 @@ pub const MEMBER_BUDGET_PATCH_FIELDS: [(&str, &str); 7] = [
 ];
 
 // _TEAM_MEMBER_BUDGET_LIMIT_FIELDS: the budget columns that can make a row meaningful.
-pub const TEAM_MEMBER_BUDGET_LIMIT_FIELDS: [&str; 10] = [
+pub const BUDGET_LIMIT_FIELDS: [&str; 10] = [
     "max_budget",
     "soft_budget",
     "max_parallel_requests",
@@ -142,8 +142,12 @@ impl MemberBudgetPatchSource {
             MemberBudgetField::MaxBudgetInTeam => {
                 self.max_budget_in_team.map_or(JsonData::Null, money_value)
             }
-            MemberBudgetField::TpmLimit => self.tpm_limit.map_or(JsonData::Null, integer_value),
-            MemberBudgetField::RpmLimit => self.rpm_limit.map_or(JsonData::Null, integer_value),
+            MemberBudgetField::TpmLimit => self.tpm_limit.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
+            MemberBudgetField::RpmLimit => self.rpm_limit.map_or(JsonData::Null, |limit| {
+                JsonData::Number(Number::from(limit))
+            }),
             MemberBudgetField::BudgetDuration => self
                 .budget_duration
                 .as_ref()
@@ -153,23 +157,30 @@ impl MemberBudgetPatchSource {
             MemberBudgetField::AllowedModels => self
                 .allowed_models
                 .as_ref()
-                .map_or(JsonData::Null, |models| list_value(models)),
+                .map_or(JsonData::Null, |models| {
+                    JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
+                }),
             MemberBudgetField::TempBudgetIncrease => self
                 .temp_budget_increase
                 .map_or(JsonData::Null, money_value),
-            MemberBudgetField::TempBudgetExpiry => self
-                .temp_budget_expiry
-                .map_or(JsonData::Null, timestamp_value),
+            MemberBudgetField::TempBudgetExpiry => {
+                self.temp_budget_expiry.map_or(JsonData::Null, |timestamp| {
+                    JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
+                })
+            }
         }
     }
 }
 
-fn decode_field<T>(value: &JsonData, field: &'static str) -> Result<T, MemberBudgetError>
+fn decode_field<T>(value: &JsonData, field: &str) -> Result<T, MemberBudgetError>
 where
     T: DeserializeOwned,
 {
-    serde_json::from_value(value.clone())
-        .map_err(|source| MemberBudgetError::Field { field, source })
+    let text = serde_json::to_string(value).map_err(MemberBudgetError::Encode)?;
+    serde_json::from_str(&text).map_err(|source| MemberBudgetError::Field {
+        field: field.to_owned(),
+        source,
+    })
 }
 
 #[must_use]
@@ -179,21 +190,6 @@ pub fn money_value(amount: Amount) -> JsonData {
         .to_f64()
         .and_then(Number::from_f64)
         .map_or(JsonData::Null, JsonData::Number)
-}
-
-#[must_use]
-pub fn integer_value(limit: i64) -> JsonData {
-    JsonData::Number(Number::from(limit))
-}
-
-#[must_use]
-pub fn list_value(models: &[String]) -> JsonData {
-    JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
-}
-
-#[must_use]
-pub fn timestamp_value(timestamp: Timestamp) -> JsonData {
-    JsonData::String(zulu_datetime(microsecond_precision(timestamp.utc())))
 }
 
 // get_budget_reset_time: the reset window a sent duration starts at the caller's clock.
@@ -271,7 +267,7 @@ pub fn has_meaningful_budget_limit<V>(values: &BTreeMap<String, V>) -> bool
 where
     V: BudgetLimitValue,
 {
-    TEAM_MEMBER_BUDGET_LIMIT_FIELDS.iter().any(|field| {
+    BUDGET_LIMIT_FIELDS.iter().any(|field| {
         values
             .get(*field)
             .is_some_and(|value| value.is_set_budget_value())

@@ -7,8 +7,8 @@ use crate::member_budget_patch::patch::{
 };
 use crate::member_budget_patch::ports::BudgetTable;
 
-// _CLONABLE_BUDGET_FIELDS: the configuration an admin sets, copied into the member's own row.
-pub const CLONABLE_BUDGET_FIELDS: [&str; 8] = [
+// _CLONEABLE_BUDGET_FIELDS: the configuration an admin sets, copied into the member's own row.
+pub const CLONEABLE_BUDGET_FIELDS: [&str; 8] = [
     "max_budget",
     "soft_budget",
     "max_parallel_requests",
@@ -20,7 +20,7 @@ pub const CLONABLE_BUDGET_FIELDS: [&str; 8] = [
 ];
 
 // _clone_team_default_budget_for_member: a private copy of the team default, never the default itself.
-pub async fn clone_team_default_budget_for_member(
+pub async fn clone_default_budget(
     table: &dyn BudgetTable,
     default_team_budget_id: &str,
     actor: &str,
@@ -34,7 +34,7 @@ pub async fn clone_team_default_budget_for_member(
     let mut create_data = BudgetPatch::new();
     create_data.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
     create_data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
-    for field in CLONABLE_BUDGET_FIELDS {
+    for field in CLONEABLE_BUDGET_FIELDS {
         if let Some(value) = values.get(field)
             && value.is_set_budget_value()
         {

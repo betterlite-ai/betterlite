@@ -5,8 +5,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use crate::budget_api::values::BudgetResetClock;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{
-    BUDGET_RESET_AT, BudgetLimitValue, BudgetPatch, TEAM_MEMBER_BUDGET_LIMIT_FIELDS,
-    TEMP_BUDGET_FIELDS, has_meaningful_budget_limit, reset_value,
+    BUDGET_LIMIT_FIELDS, BUDGET_RESET_AT, BudgetLimitValue, BudgetPatch, TEMP_BUDGET_FIELDS,
+    has_meaningful_budget_limit, reset_value,
 };
 use crate::member_budget_patch::ports::BudgetWriteTx;
 use crate::member_budget_patch::record::BudgetRecord;
@@ -98,7 +98,7 @@ fn create_values(
     create_data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
     if let Some(source) = source {
         let values = source.values();
-        for field in TEAM_MEMBER_BUDGET_LIMIT_FIELDS {
+        for field in BUDGET_LIMIT_FIELDS {
             if let Some(value) = values.get(field)
                 && value.is_set_budget_value()
             {
