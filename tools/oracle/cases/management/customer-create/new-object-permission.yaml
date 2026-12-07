@@ -1,0 +1,27 @@
+name: customer-create-new-object-permission
+config: |
+  general_settings:
+    master_key: oracle-master-permission
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-permission
+  body:
+    user_id: permission-customer
+    object_permission:
+      mcp_servers: [server-1]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /object_permission_id
+      why: both sides mint a fresh uuid for the created permission row
+    - pointer: /object_permission/object_permission_id
+      why: both sides mint a fresh uuid for the created permission row
