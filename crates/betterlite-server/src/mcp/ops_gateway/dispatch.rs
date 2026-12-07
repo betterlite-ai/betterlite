@@ -8,8 +8,10 @@ use std::sync::Arc;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 
-use self::details::ListingKind;
-use self::discover::discovery_result;
+use self::call::{authorized_operation, call_tool_operation};
+use self::details::{ListingKind, get_prompt_operation, listing, read_resource_operation};
+use self::discover::{discovery_capabilities, discovery_result};
+use self::listings::list_tools_result;
 use crate::mcp::ops_gateway::backend::GatewayBackend;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
@@ -41,33 +43,40 @@ impl<Backend> GatewayOperations<Backend> {
         self.host_progress_callback = Some(callback);
         self
     }
-}
 
-impl<Backend: GatewayBackend> GatewayOperations<Backend> {
     pub async fn execute(
         &self,
         operation: GatewayOperation,
         context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
+    ) -> Result<GatewayResult, GatewayError>
+    where
+        Backend: GatewayBackend,
+    {
         match operation {
             GatewayOperation::Discover => {
-                let capabilities = self.discovery_capabilities(context).await?;
+                let capabilities = discovery_capabilities(self, context).await?;
                 Ok(discovery_result(&self.configured, context, capabilities))
             }
-            GatewayOperation::Authorized(call) => self.authorized_operation(&call, context).await,
+            GatewayOperation::Authorized(call) => Ok(GatewayResult::ToolCall(
+                authorized_operation(self, &call, context).await?,
+            )),
             GatewayOperation::ListTools => Ok(GatewayResult::ListTools(
-                self.list_tools_result(context, true).await?,
+                list_tools_result(self, context, true).await?,
             )),
             GatewayOperation::CallTool(params) => {
-                Ok(self.call_tool_operation(&params, context).await)
+                Ok(call_tool_operation(self, &params, context).await)
             }
-            GatewayOperation::ListPrompts => self.listing(ListingKind::Prompts, context).await,
-            GatewayOperation::GetPrompt(params) => self.get_prompt_operation(params, context).await,
-            GatewayOperation::ListResources => self.listing(ListingKind::Resources, context).await,
+            GatewayOperation::ListPrompts => listing(self, ListingKind::Prompts, context).await,
+            GatewayOperation::GetPrompt(params) => {
+                get_prompt_operation(self, params, context).await
+            }
+            GatewayOperation::ListResources => listing(self, ListingKind::Resources, context).await,
             GatewayOperation::ListResourceTemplates => {
-                self.listing(ListingKind::Templates, context).await
+                listing(self, ListingKind::Templates, context).await
             }
-            GatewayOperation::ReadResource(url) => self.read_resource_operation(url, context).await,
+            GatewayOperation::ReadResource(url) => {
+                read_resource_operation(self, url, context).await
+            }
         }
     }
 }

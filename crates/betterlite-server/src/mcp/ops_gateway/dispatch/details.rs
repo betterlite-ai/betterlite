@@ -30,122 +30,129 @@ pub(super) enum ListingKind {
     Templates,
 }
 
-impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // _execute_list_prompts, _execute_list_resources and _execute_list_resource_templates
-    pub(super) async fn listing(
-        &self,
-        kind: ListingKind,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return Err(proxy_rejection());
-        }
-        let discovery = match kind {
-            ListingKind::Prompts => DiscoveryKind::Prompts,
-            ListingKind::Resources => DiscoveryKind::Resources,
-            ListingKind::Templates => DiscoveryKind::Templates,
-        };
-        let items = self.discover(discovery, context).await;
-        Ok(match kind {
-            ListingKind::Prompts => GatewayResult::ListPrompts(ListPromptsResult {
-                prompts: items.prompts,
+// _execute_list_prompts, _execute_list_resources and _execute_list_resource_templates
+pub(super) async fn listing<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    kind: ListingKind,
+    context: &OperationContext,
+) -> Result<GatewayResult, GatewayError> {
+    if context.mcp_proxy_mode {
+        return Err(proxy_rejection());
+    }
+    let discovery = match kind {
+        ListingKind::Prompts => DiscoveryKind::Prompts,
+        ListingKind::Resources => DiscoveryKind::Resources,
+        ListingKind::Templates => DiscoveryKind::Templates,
+    };
+    let items = discover(operations, discovery, context).await;
+    Ok(match kind {
+        ListingKind::Prompts => GatewayResult::ListPrompts(ListPromptsResult {
+            prompts: items.prompts,
+            next_cursor: None,
+            meta: None,
+        }),
+        ListingKind::Resources => GatewayResult::ListResources(ListResourcesResult {
+            resources: items.resources,
+            next_cursor: None,
+            meta: None,
+        }),
+        ListingKind::Templates => {
+            GatewayResult::ListResourceTemplates(ListResourceTemplatesResult {
+                resource_templates: items.templates,
                 next_cursor: None,
                 meta: None,
-            }),
-            ListingKind::Resources => GatewayResult::ListResources(ListResourcesResult {
-                resources: items.resources,
-                next_cursor: None,
-                meta: None,
-            }),
-            ListingKind::Templates => {
-                GatewayResult::ListResourceTemplates(ListResourceTemplatesResult {
-                    resource_templates: items.templates,
-                    next_cursor: None,
-                    meta: None,
-                })
-            }
-        })
-    }
+            })
+        }
+    })
+}
 
-    // _execute_get_prompt: address one server by its name, then read the bare prompt from it
-    pub(super) async fn get_prompt_operation(
-        &self,
-        params: GetPromptRequestParams,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return Err(proxy_rejection());
-        }
-        let allowed = self
-            .backend
-            .request_scope(ScopedCall::from_context(context))
-            .await?;
-        if allowed.is_empty() {
-            return Err(GatewayError::Http {
-                status: 403,
-                detail: JsonValue::String(PROMPT_NOT_ALLOWED.to_owned()),
-            });
-        }
-        let (bare_name, server_name) =
-            split_server_prefix_from_name(&params.name, &self.prefixes.separator);
-        let Some(server) = allowed
-            .iter()
-            .find(|candidate| candidate.fields.name == server_name)
-        else {
-            return Err(GatewayError::Http {
-                status: 403,
-                detail: JsonValue::String(PROMPT_NOT_ALLOWED.to_owned()),
-            });
-        };
-        let call = detail_call(server, context)?;
-        let prompt = GetPromptRequestParams {
-            name: bare_name,
-            arguments: params.arguments,
-        };
-        let result = self.backend.get_prompt(call, prompt).await?;
-        Ok(GatewayResult::GetPrompt(result))
+// _execute_get_prompt: address one server by its name, then read the bare prompt from it
+pub(super) async fn get_prompt_operation<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    params: GetPromptRequestParams,
+    context: &OperationContext,
+) -> Result<GatewayResult, GatewayError> {
+    if context.mcp_proxy_mode {
+        return Err(proxy_rejection());
     }
+    let allowed = operations
+        .backend
+        .request_scope(ScopedCall::from_context(context))
+        .await?;
+    if allowed.is_empty() {
+        return Err(GatewayError::Http {
+            status: 403,
+            detail: JsonValue::String(PROMPT_NOT_ALLOWED.to_owned()),
+        });
+    }
+    let (bare_name, server_name) =
+        split_server_prefix_from_name(&params.name, &operations.prefixes.separator);
+    let Some(server) = allowed
+        .iter()
+        .find(|candidate| candidate.fields.name == server_name)
+    else {
+        return Err(GatewayError::Http {
+            status: 403,
+            detail: JsonValue::String(PROMPT_NOT_ALLOWED.to_owned()),
+        });
+    };
+    let call = detail_call(server, context)?;
+    let prompt = GetPromptRequestParams {
+        name: bare_name,
+        arguments: params.arguments,
+    };
+    let result = operations.backend.get_prompt(call, prompt).await?;
+    Ok(GatewayResult::GetPrompt(result))
+}
 
-    // _execute_read_resource: exactly one allowed server, addressed by the request's URI
-    pub(super) async fn read_resource_operation(
-        &self,
-        url: Url,
-        context: &OperationContext,
-    ) -> Result<GatewayResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return Err(proxy_rejection());
-        }
-        let allowed = self
-            .backend
-            .request_scope(ScopedCall::from_context(context))
-            .await?;
-        let mut servers = allowed.into_iter();
-        let Some(server) = servers.next() else {
-            return Err(GatewayError::Http {
-                status: 403,
-                detail: JsonValue::String(RESOURCE_NOT_ALLOWED.to_owned()),
-            });
-        };
-        if servers.next().is_some() {
-            return Err(GatewayError::Http {
-                status: 400,
-                detail: JsonValue::String(MULTIPLE_SERVERS.to_owned()),
-            });
-        }
-        let call = detail_call(&server, context)?;
-        let result = self.backend.read_resource(call, url).await?;
-        Ok(GatewayResult::ReadResource(result))
+// _execute_read_resource: exactly one allowed server, addressed by the request's URI
+pub(super) async fn read_resource_operation<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    url: Url,
+    context: &OperationContext,
+) -> Result<GatewayResult, GatewayError> {
+    if context.mcp_proxy_mode {
+        return Err(proxy_rejection());
     }
+    let allowed = operations
+        .backend
+        .request_scope(ScopedCall::from_context(context))
+        .await?;
+    let mut servers = allowed.into_iter();
+    let Some(server) = servers.next() else {
+        return Err(GatewayError::Http {
+            status: 403,
+            detail: JsonValue::String(RESOURCE_NOT_ALLOWED.to_owned()),
+        });
+    };
+    if servers.next().is_some() {
+        return Err(GatewayError::Http {
+            status: 400,
+            detail: JsonValue::String(MULTIPLE_SERVERS.to_owned()),
+        });
+    }
+    let call = detail_call(&server, context)?;
+    let result = operations.backend.read_resource(call, url).await?;
+    Ok(GatewayResult::ReadResource(result))
+}
 
-    pub(super) async fn discover(
-        &self,
-        kind: DiscoveryKind,
-        context: &OperationContext,
-    ) -> DiscoveryItems {
-        self.backend
-            .discover(kind, ListingCall::from_context(context))
-            .await
-    }
+pub(super) async fn discover<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    kind: DiscoveryKind,
+    context: &OperationContext,
+) -> DiscoveryItems {
+    operations
+        .backend
+        .discover(
+            kind,
+            ListingCall {
+                headers: context_headers(context),
+                names: context.mcp_servers.as_deref(),
+                client_ip: context.client_ip.as_deref(),
+                proxy_mode: context.mcp_proxy_mode,
+            },
+        )
+        .await
 }
 
 // _reject_mcp_proxy_operation, written where each prompt and resource operation rejects

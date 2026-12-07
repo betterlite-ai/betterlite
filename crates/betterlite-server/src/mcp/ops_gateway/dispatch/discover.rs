@@ -8,42 +8,42 @@ use betterlite_mcp::wire_compat::capabilities::versions::{
 };
 
 use super::GatewayOperations;
+use super::details::discover;
+use super::listings::list_tools_result;
 use crate::mcp::ops_gateway::backend::GatewayBackend;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::ops_listing::backend::DiscoveryKind;
 
-impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // Proxy mode advertises only the tools it answers itself; every other listing feeds the capabilities
-    pub(super) async fn discovery_capabilities(
-        &self,
-        context: &OperationContext,
-    ) -> Result<ServerCapabilities, GatewayError> {
-        if context.mcp_proxy_mode {
-            let tools = self.list_tools_result(context, false).await?;
-            return Ok(ServerCapabilities {
-                tools: (!tools.tools.is_empty()).then_some(ListChangedCapability::default()),
-                prompts: None,
-                resources: None,
-                extensions: None,
-            });
-        }
-        let (tools, prompts, resources, templates) = tokio::join!(
-            self.list_tools_result(context, false),
-            self.discover(DiscoveryKind::Prompts, context),
-            self.discover(DiscoveryKind::Resources, context),
-            self.discover(DiscoveryKind::Templates, context),
-        );
-        let tools = tools?;
-        let resources = !resources.resources.is_empty() || !templates.templates.is_empty();
-        Ok(ServerCapabilities {
+// Proxy mode advertises only the tools it answers itself; every other listing feeds the capabilities
+pub(super) async fn discovery_capabilities<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    context: &OperationContext,
+) -> Result<ServerCapabilities, GatewayError> {
+    if context.mcp_proxy_mode {
+        let tools = list_tools_result(operations, context, false).await?;
+        return Ok(ServerCapabilities {
             tools: (!tools.tools.is_empty()).then_some(ListChangedCapability::default()),
-            prompts: (!prompts.prompts.is_empty()).then_some(ListChangedCapability::default()),
-            resources: resources.then_some(ResourcesCapability::default()),
+            prompts: None,
+            resources: None,
             extensions: None,
-        })
+        });
     }
+    let (tools, prompts, resources, templates) = tokio::join!(
+        list_tools_result(operations, context, false),
+        discover(operations, DiscoveryKind::Prompts, context),
+        discover(operations, DiscoveryKind::Resources, context),
+        discover(operations, DiscoveryKind::Templates, context),
+    );
+    let listed = tools?;
+    let has_resources = !resources.resources.is_empty() || !templates.templates.is_empty();
+    Ok(ServerCapabilities {
+        tools: (!listed.tools.is_empty()).then_some(ListChangedCapability::default()),
+        prompts: (!prompts.prompts.is_empty()).then_some(ListChangedCapability::default()),
+        resources: has_resources.then_some(ResourcesCapability::default()),
+        extensions: None,
+    })
 }
 
 pub(super) fn discovery_result(
@@ -66,8 +66,8 @@ pub(super) fn discovery_result(
 
 // prepare_context's protocol_version: absent takes the latest handshake revision, an explicit value is used as given
 fn requested_revision(context: &OperationContext) -> Option<SpecVersion> {
-    match context.protocol_version.as_deref() {
-        None => SpecVersion::from_wire(LATEST_HANDSHAKE_VERSION),
-        Some(version) => SpecVersion::from_wire(version),
-    }
+    context.protocol_version.as_deref().map_or_else(
+        || SpecVersion::from_wire(LATEST_HANDSHAKE_VERSION),
+        SpecVersion::from_wire,
+    )
 }

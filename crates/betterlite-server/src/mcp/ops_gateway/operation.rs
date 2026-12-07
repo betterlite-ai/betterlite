@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::contracts::{AuthorizedToolCall, ProgressCallback};
+use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
 use url::Url;
 
@@ -13,7 +14,7 @@ use crate::mcp::ops_execution::types::RequestData;
 // LiteLLM's GatewayOperation union: the Python overloads become one enum and execute matches on it
 pub enum GatewayOperation {
     Discover,
-    Authorized(AuthorizedCall),
+    Authorized(Box<AuthorizedCall>),
     ListTools,
     CallTool(CallToolParams),
     ListPrompts,
@@ -63,11 +64,9 @@ impl AuthorizedCall {
     where
         Callback: ProgressCallback + Send + Sync + 'static,
     {
-        let host_progress_callback: Option<Arc<dyn ProgressSink>> =
-            match call.host_progress_callback {
-                Some(callback) => Some(Arc::new(callback)),
-                None => None,
-            };
+        let host_progress_callback: Option<Arc<dyn ProgressSink>> = call
+            .host_progress_callback
+            .map_or_else(|| None, |callback| Some(Arc::new(callback)));
         Ok(Self {
             name: call.name,
             arguments: serde_json::from_value(serde_json::to_value(&call.arguments)?)?,
@@ -80,5 +79,22 @@ impl AuthorizedCall {
             },
             logging_data: serde_json::from_value(serde_json::to_value(&call.logging_data)?)?,
         })
+    }
+
+    // logging_data's requested_server_id; an empty or non-string value names no server
+    #[must_use]
+    pub fn requested_server_id(&self) -> Option<String> {
+        match self.logging_data.get("requested_server_id") {
+            Some(Json::Text(text)) if !text.is_empty() => Some(text.clone()),
+            Some(
+                Json::Null
+                | Json::Bool(_)
+                | Json::Number(_)
+                | Json::Text(_)
+                | Json::List(_)
+                | Json::Object(_),
+            )
+            | None => None,
+        }
     }
 }

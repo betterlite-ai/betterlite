@@ -19,7 +19,7 @@ use crate::mcp::ops_execution::types::RequestData;
 use crate::mcp::ops_execution::virtual_dispatch::VirtualCall;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
-use crate::mcp::ops_gateway::operation::ProgressSink;
+use crate::mcp::ops_gateway::operation::{AuthorizedCall, ProgressSink};
 use crate::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
 use crate::mcp::upstream_auth::{Headers, RawHeaders};
 
@@ -47,17 +47,22 @@ pub struct DetailCall<'call> {
     pub client_ip: Option<&'call str>,
 }
 
-// call_mcp_tool's execute_mcp_tool call once the caller has resolved the allowed servers
-pub struct ToolCall<'call> {
-    pub name: &'call str,
-    pub arguments: Option<&'call ToolArguments>,
-    pub allowed_servers: &'call [MCPServer],
+// The request's credentials and transport headers, the same six on every tool-call entry point
+pub struct RequestCredentials<'call> {
     pub auth: Option<&'call UserAPIKeyAuth>,
     pub mcp_auth_header: Option<&'call SecretString>,
     pub server_auth_headers: Option<&'call ServerAuthHeaders>,
     pub oauth2_headers: Option<&'call Headers>,
     pub raw_headers: &'call RawHeaders,
     pub client_ip: Option<&'call str>,
+}
+
+// call_mcp_tool's execute_mcp_tool call once the caller has resolved the allowed servers
+pub struct ToolCall<'call> {
+    pub name: &'call str,
+    pub arguments: Option<&'call ToolArguments>,
+    pub allowed_servers: &'call [MCPServer],
+    pub credentials: RequestCredentials<'call>,
     pub request_data: &'call RequestData,
     pub wire_compat: WireCompat,
     pub start_time: DateTime<FixedOffset>,
@@ -68,13 +73,8 @@ pub struct ExecuteCall<'call> {
     pub name: &'call str,
     pub arguments: &'call ToolArguments,
     pub allowed_servers: &'call [MCPServer],
-    pub requested_server_id: Option<&'call str>,
-    pub auth: Option<&'call UserAPIKeyAuth>,
-    pub mcp_auth_header: Option<&'call SecretString>,
-    pub server_auth_headers: Option<&'call ServerAuthHeaders>,
-    pub oauth2_headers: Option<&'call Headers>,
-    pub raw_headers: &'call RawHeaders,
-    pub client_ip: Option<&'call str>,
+    pub requested_server_id: Option<String>,
+    pub credentials: RequestCredentials<'call>,
     pub guardrail_context: Option<&'call GuardrailContext>,
     pub request_data: &'call RequestData,
     pub wire_compat: WireCompat,
@@ -149,14 +149,34 @@ pub trait GatewayBackend: Send + Sync {
     async fn enrich_logging(&self, call: EnrichCall<'_>) -> Result<RequestData, GatewayError>;
 }
 
-impl<'call> ListingCall<'call> {
+impl<'call> RequestCredentials<'call> {
+    // The context's auth, MCP headers and client ip, as every backend call's credential block
     #[must_use]
     pub fn from_context(context: &'call OperationContext) -> Self {
         Self {
-            headers: context_headers(context),
-            names: context.mcp_servers.as_deref(),
+            auth: context.user_api_key_auth.as_ref(),
+            mcp_auth_header: context.mcp_auth_header.as_ref(),
+            server_auth_headers: context.mcp_server_auth_headers.as_ref(),
+            oauth2_headers: context.oauth2_headers.as_ref(),
+            raw_headers: context.raw_headers.as_slice(),
             client_ip: context.client_ip.as_deref(),
-            proxy_mode: context.mcp_proxy_mode,
+        }
+    }
+}
+
+impl<'call> EnrichCall<'call> {
+    // add_litellm_data_to_request's call: the synthetic body plus the request's headers and client ip
+    #[must_use]
+    pub fn new(
+        body: RequestData,
+        auth: &'call UserAPIKeyAuth,
+        context: &'call OperationContext,
+    ) -> Self {
+        Self {
+            body,
+            auth,
+            raw_headers: context.raw_headers.as_slice(),
+            client_ip: context.client_ip.as_deref(),
         }
     }
 }
@@ -173,7 +193,7 @@ impl<'call> ScopedCall<'call> {
 }
 
 #[must_use]
-pub fn context_headers(context: &OperationContext) -> HeaderInput<'_> {
+pub const fn context_headers(context: &OperationContext) -> HeaderInput<'_> {
     HeaderInput {
         per_server: context.mcp_server_auth_headers.as_ref(),
         fallback: context.mcp_auth_header.as_ref(),

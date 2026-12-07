@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use super::GatewayOperations;
 use crate::mcp::catalog_guard::types::MCPTool;
 use crate::mcp::ops_execution::virtual_dispatch::tool_search_enabled;
-use crate::mcp::ops_gateway::backend::{GatewayBackend, ListingCall};
+use crate::mcp::ops_gateway::backend::{GatewayBackend, ListingCall, context_headers};
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::{GatewayError, INVALID_REQUEST, http_detail_message};
 use crate::mcp::ops_gateway::results::ListToolsResult;
@@ -17,44 +17,50 @@ use crate::mcp::tool_search::virtual_tools::{
     MCP_PROXY_TOOL_DEFINITIONS, VIRTUAL_TOOL_DEFINITIONS, VirtualToolDefinition,
 };
 
-impl<Backend: GatewayBackend> GatewayOperations<Backend> {
-    // _execute_handle_list_tools: an HTTP exception becomes an MCP protocol error, any other failure an empty listing
-    pub(super) async fn list_tools_result(
-        &self,
-        context: &OperationContext,
-        log_to_spendlogs: bool,
-    ) -> Result<ListToolsResult, GatewayError> {
-        match self.list_tools_body(context, log_to_spendlogs).await {
-            Ok(listing) => Ok(listing),
-            Err(GatewayError::Http { detail, .. }) => Err(GatewayError::Mcp {
-                code: INVALID_REQUEST,
-                message: http_detail_message(&detail),
-            }),
-            Err(_error) => Ok(ListToolsResult {
-                tools: Vec::new(),
-                next_cursor: None,
-                meta: None,
-            }),
-        }
+// _execute_handle_list_tools: an HTTP exception becomes an MCP protocol error, any other failure an empty listing
+pub(super) async fn list_tools_result<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    context: &OperationContext,
+    log_to_spendlogs: bool,
+) -> Result<ListToolsResult, GatewayError> {
+    match list_tools_body(operations, context, log_to_spendlogs).await {
+        Ok(listing) => Ok(listing),
+        Err(GatewayError::Http { detail, .. }) => Err(GatewayError::Mcp {
+            code: INVALID_REQUEST,
+            message: http_detail_message(&detail),
+        }),
+        Err(_error) => Ok(ListToolsResult {
+            tools: Vec::new(),
+            next_cursor: None,
+            meta: None,
+        }),
     }
+}
 
-    async fn list_tools_body(
-        &self,
-        context: &OperationContext,
-        log_to_spendlogs: bool,
-    ) -> Result<ListToolsResult, GatewayError> {
-        if context.mcp_proxy_mode {
-            return defined_tools(&MCP_PROXY_TOOL_DEFINITIONS);
-        }
-        if tool_search_enabled(context.user_api_key_auth.as_ref()) {
-            return defined_tools(&VIRTUAL_TOOL_DEFINITIONS);
-        }
-        let listing = self
-            .backend
-            .list_tools(ListingCall::from_context(context), log_to_spendlogs)
-            .await?;
-        listing_result(&listing)
+async fn list_tools_body<Backend: GatewayBackend>(
+    operations: &GatewayOperations<Backend>,
+    context: &OperationContext,
+    log_to_spendlogs: bool,
+) -> Result<ListToolsResult, GatewayError> {
+    if context.mcp_proxy_mode {
+        return defined_tools(&MCP_PROXY_TOOL_DEFINITIONS);
     }
+    if tool_search_enabled(context.user_api_key_auth.as_ref()) {
+        return defined_tools(&VIRTUAL_TOOL_DEFINITIONS);
+    }
+    let listing = operations
+        .backend
+        .list_tools(
+            ListingCall {
+                headers: context_headers(context),
+                names: context.mcp_servers.as_deref(),
+                client_ip: context.client_ip.as_deref(),
+                proxy_mode: context.mcp_proxy_mode,
+            },
+            log_to_spendlogs,
+        )
+        .await?;
+    listing_result(&listing)
 }
 
 fn defined_tools(definitions: &[VirtualToolDefinition]) -> Result<ListToolsResult, GatewayError> {

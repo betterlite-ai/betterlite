@@ -72,6 +72,7 @@ impl Default for OperationContext {
 
 impl OperationContext {
     // LiteLLM sets the trace and session id from the request headers when call_mcp_tool builds its logging body
+    #[must_use]
     pub fn chain_id(&self) -> Option<String> {
         let plain: IndexMap<String, String> = self
             .raw_headers
@@ -86,8 +87,5 @@ impl OperationContext {
 fn raw_header_pairs(
     headers: Option<BTreeMap<String, SecretString>>,
 ) -> Vec<(String, SecretString)> {
-    match headers {
-        Some(values) => values.into_iter().collect(),
-        None => Vec::new(),
-    }
+    headers.map_or_else(Vec::new, |values| values.into_iter().collect())
 }
