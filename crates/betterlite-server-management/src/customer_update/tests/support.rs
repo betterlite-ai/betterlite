@@ -20,6 +20,8 @@ use crate::object_permissions::error::ObjectPermissionError;
 
 pub(crate) const REGISTRY_KEY: &str = "end_user_restricted_registry";
 
+type JsonRow = BTreeMap<String, JsonData>;
+
 pub(crate) struct RecordingCache {
     calls: Mutex<Vec<Vec<String>>>,
     fails: bool,
@@ -68,7 +70,7 @@ struct FixedPermission;
 impl ObjectPermissionUpdates for FixedPermission {
     async fn update_object_permission(
         &self,
-        data: &mut BTreeMap<String, JsonData>,
+        data: &mut JsonRow,
         _existing_object_permission_id: Option<&str>,
     ) -> Result<Option<String>, ObjectPermissionError> {
         data.remove("object_permission");
@@ -108,6 +110,57 @@ impl MemoryStore {
             delete_count: 1,
             deleted: Mutex::new(None),
         }
+    }
+
+    fn note(&self, call: &'static str) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
+
+    fn remember<T>(&self, call: &'static str, cell: &Mutex<Option<T>>, value: T) {
+        self.note(call);
+        *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+    }
+
+    fn snapshot<T: Clone>(cell: &Mutex<Option<T>>) -> Option<T> {
+        cell.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn recorded_find(&self) -> Result<Option<ExistingCustomer>, StoreError> {
+        self.note("find");
+        Ok(Self::snapshot(&self.existing))
+    }
+
+    fn recorded_project(&self) -> Result<CustomerResponse, StoreError> {
+        self.note("project");
+        Self::snapshot(&self.result).ok_or(StoreError::MissingRow)
+    }
+
+    fn recorded_create_budget(&self, data: JsonRow) -> Result<String, StoreError> {
+        self.remember("budget-create", &self.budget_created, data);
+        Ok("budget-new".to_owned())
+    }
+
+    fn recorded_update_budget(&self, update: (String, JsonRow)) -> Result<(), StoreError> {
+        self.remember("budget-update", &self.budget_updated, update);
+        Ok(())
+    }
+
+    fn recorded_update_customer(&self, data: JsonRow) -> Result<Option<()>, StoreError> {
+        self.remember("customer", &self.customer_updated, data);
+        Ok(Self::snapshot(&self.result).map(|_response| ()))
+    }
+
+    fn recorded_delete(&self, user_ids: &[String]) -> Result<usize, StoreError> {
+        self.remember("delete", &self.deleted, user_ids.to_vec());
+        Ok(self.delete_count)
+    }
+
+    fn recorded_existing_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.note("find-existing");
+        Ok(self.existing_ids.clone())
     }
 
     pub(crate) fn calls(&self) -> Vec<&'static str> {
@@ -156,122 +209,55 @@ impl MemoryStore {
 #[async_trait]
 impl CustomerUpdateStore for MemoryStore {
     async fn find_customer(&self, _user_id: &str) -> Result<Option<ExistingCustomer>, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("find");
-        Ok(self
-            .existing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+        self.recorded_find()
     }
 
     async fn apply_object_permission(
         &self,
-        non_default_values: &mut BTreeMap<String, JsonData>,
-        existing_object_permission_id: Option<&str>,
-        customer_data: &mut BTreeMap<String, JsonData>,
+        data: &mut JsonRow,
+        existing: Option<&str>,
+        target: &mut JsonRow,
     ) -> Result<(), ObjectPermissionError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("permission");
+        self.note("permission");
         *self
             .permission_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = non_default_values
+            .unwrap_or_else(PoisonError::into_inner) = data
             .get("object_permission")
             .cloned()
-            .map(|value| (existing_object_permission_id.map(str::to_owned), value));
+            .map(|value| (existing.map(str::to_owned), value));
         if self.permission_fails {
             return Err(ObjectPermissionError::MissingObjectPermissionId);
         }
-        apply_customer_permission(
-            non_default_values,
-            existing_object_permission_id,
-            customer_data,
-            &FixedPermission,
-        )
-        .await
+        apply_customer_permission(data, existing, target, &FixedPermission).await
     }
 
-    async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("budget-create");
-        *self
-            .budget_created
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(data);
-        Ok("budget-new".to_owned())
+    async fn create_budget(&self, data: JsonRow) -> Result<String, StoreError> {
+        self.recorded_create_budget(data)
     }
 
-    async fn update_budget(
-        &self,
-        budget_id: &str,
-        data: BTreeMap<String, JsonData>,
-    ) -> Result<(), StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("budget-update");
-        *self
-            .budget_updated
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((budget_id.to_owned(), data));
-        Ok(())
+    async fn update_budget(&self, budget_id: &str, data: JsonRow) -> Result<(), StoreError> {
+        self.recorded_update_budget((budget_id.to_owned(), data))
     }
 
     async fn update_customer(
         &self,
         _user_id: &str,
-        data: BTreeMap<String, JsonData>,
+        data: JsonRow,
     ) -> Result<Option<()>, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("customer");
-        *self
-            .customer_updated
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(data);
-        Ok(self
-            .result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .map(|_response| ()))
+        self.recorded_update_customer(data)
     }
 
     async fn project_customer(&self, _user_id: &str) -> Result<CustomerResponse, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("project");
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or(StoreError::MissingRow)
+        self.recorded_project()
     }
 
     async fn find_existing_ids(&self, _user_ids: &[String]) -> Result<Vec<String>, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("find-existing");
-        Ok(self.existing_ids.clone())
+        self.recorded_existing_ids()
     }
 
     async fn delete_customers(&self, user_ids: &[String]) -> Result<usize, StoreError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push("delete");
-        *self.deleted.lock().unwrap_or_else(PoisonError::into_inner) = Some(user_ids.to_vec());
-        Ok(self.delete_count)
+        self.recorded_delete(user_ids)
     }
 }
 
@@ -291,9 +277,9 @@ impl<'store> FailingStore<'store> {
         Self { inner, fail_at }
     }
 
-    fn armed(&self, at: FailAt) -> Result<(), StoreError> {
+    fn armed(&self, at: FailAt) -> Result<&dyn CustomerUpdateStore, StoreError> {
         if self.fail_at != at {
-            return Ok(());
+            return Ok(self.inner);
         }
         Err(StoreError::Unavailable {
             message: "the injected write failed".to_owned(),
@@ -309,39 +295,31 @@ impl CustomerUpdateStore for FailingStore<'_> {
 
     async fn apply_object_permission(
         &self,
-        non_default_values: &mut BTreeMap<String, JsonData>,
-        existing_object_permission_id: Option<&str>,
-        customer_data: &mut BTreeMap<String, JsonData>,
+        data: &mut JsonRow,
+        existing: Option<&str>,
+        target: &mut JsonRow,
     ) -> Result<(), ObjectPermissionError> {
         self.inner
-            .apply_object_permission(
-                non_default_values,
-                existing_object_permission_id,
-                customer_data,
-            )
+            .apply_object_permission(data, existing, target)
             .await
     }
 
-    async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
-        self.armed(FailAt::BudgetCreate)?;
-        self.inner.create_budget(data).await
+    async fn create_budget(&self, data: JsonRow) -> Result<String, StoreError> {
+        self.armed(FailAt::BudgetCreate)?.create_budget(data).await
     }
 
-    async fn update_budget(
-        &self,
-        budget_id: &str,
-        data: BTreeMap<String, JsonData>,
-    ) -> Result<(), StoreError> {
+    async fn update_budget(&self, budget_id: &str, data: JsonRow) -> Result<(), StoreError> {
         self.inner.update_budget(budget_id, data).await
     }
 
     async fn update_customer(
         &self,
         user_id: &str,
-        data: BTreeMap<String, JsonData>,
+        data: JsonRow,
     ) -> Result<Option<()>, StoreError> {
-        self.armed(FailAt::CustomerUpdate)?;
-        self.inner.update_customer(user_id, data).await
+        self.armed(FailAt::CustomerUpdate)?
+            .update_customer(user_id, data)
+            .await
     }
 
     async fn project_customer(&self, user_id: &str) -> Result<CustomerResponse, StoreError> {
@@ -364,7 +342,7 @@ pub(crate) fn request(text: &str) -> UpdateCustomerRequest {
 
 pub(crate) fn delete_request(text: &str) -> DeleteCustomerRequest {
     let value: JsonValue = serde_json::from_str(text).expect("the request is JSON");
-    DeleteCustomerRequest::from_value(&value).expect("the delete request decodes")
+    DeleteCustomerRequest::try_from(&value).expect("the delete request decodes")
 }
 
 pub(crate) fn existing(budget_id: Option<&str>) -> ExistingCustomer {

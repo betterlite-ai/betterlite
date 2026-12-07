@@ -84,6 +84,13 @@ struct Environment {
     url: Option<String>,
 }
 
+async fn json_row(pool: &Pool, statement: &str, id: &str) -> Option<JsonValue> {
+    let client = pool.get().await.unwrap();
+    let row = client.query_opt(statement, &[&id]).await.unwrap()?;
+    let text: String = row.get(0);
+    Some(serde_json::from_str(&text).unwrap())
+}
+
 pub(crate) struct TestDatabase {
     fixture: PostgresFixture,
     pool: Pool,
@@ -152,13 +159,7 @@ impl TestDatabase {
     }
 
     pub(crate) async fn end_user(&self, user_id: &str) -> Option<JsonValue> {
-        let client = self.pool.get().await.unwrap();
-        let row = client
-            .query_opt(SELECT_END_USER_SQL, &[&user_id])
-            .await
-            .unwrap()?;
-        let text: String = row.get(0);
-        Some(serde_json::from_str(&text).unwrap())
+        json_row(&self.pool, SELECT_END_USER_SQL, user_id).await
     }
 
     pub(crate) async fn customer_budget(&self, user_id: &str) -> Option<String> {
@@ -182,13 +183,7 @@ impl TestDatabase {
     }
 
     pub(crate) async fn budget(&self, budget_id: &str) -> Option<JsonValue> {
-        let client = self.pool.get().await.unwrap();
-        let row = client
-            .query_opt(SELECT_BUDGET_SQL, &[&budget_id])
-            .await
-            .unwrap()?;
-        let text: String = row.get(0);
-        Some(serde_json::from_str(&text).unwrap())
+        json_row(&self.pool, SELECT_BUDGET_SQL, budget_id).await
     }
 
     pub(crate) async fn budget_actor(&self, budget_id: &str) -> (String, String) {
@@ -201,13 +196,7 @@ impl TestDatabase {
     }
 
     pub(crate) async fn permission(&self, permission_id: &str) -> Option<JsonValue> {
-        let client = self.pool.get().await.unwrap();
-        let row = client
-            .query_opt(SELECT_PERMISSION_SQL, &[&permission_id])
-            .await
-            .unwrap()?;
-        let text: String = row.get(0);
-        Some(serde_json::from_str(&text).unwrap())
+        json_row(&self.pool, SELECT_PERMISSION_SQL, permission_id).await
     }
 
     pub(crate) async fn permission_count(&self) -> i64 {
