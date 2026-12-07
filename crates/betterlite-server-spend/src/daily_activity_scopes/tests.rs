@@ -54,8 +54,8 @@ fn query_split_ids_absent_and_empty_are_none() {
 
 #[test]
 fn query_split_excluded_ids_returns_empty_for_absent() {
-    assert_eq!(split_excluded_ids(None), Vec::new());
-    assert_eq!(split_excluded_ids(Some("")), Vec::new());
+    assert_eq!(split_excluded_ids(None), Vec::<String>::new());
+    assert_eq!(split_excluded_ids(Some("")), Vec::<String>::new());
     assert_eq!(
         split_excluded_ids(Some("x,,y")),
         vec![String::from("x"), String::new(), String::from("y")]
@@ -370,8 +370,8 @@ fn user_resolve_api_key_filter_is_single() {
         Some(vec![String::from("sk-1")])
     );
     query.api_key_hash = Some(String::new());
-    let resolved = resolve_user(&caller, &query).unwrap();
-    assert_eq!(resolved.scope.as_ref().api_keys, None);
+    let resolved_empty = resolve_user(&caller, &query).unwrap();
+    assert_eq!(resolved_empty.scope.as_ref().api_keys, None);
 }
 
 #[tokio::test]
