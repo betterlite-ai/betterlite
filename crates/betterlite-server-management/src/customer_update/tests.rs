@@ -13,6 +13,8 @@ use self::support::{
     FailAt, FailingStore, MemoryStore, REGISTRY_KEY, RecordingCache, capture_warnings, customer,
     delete_request, existing, request,
 };
+use crate::customer_create::error::StoreError;
+
 use super::error::{CustomerDeleteError, CustomerUpdateError};
 use super::records::{DeleteCustomerRequest, UpdateCustomerRequest};
 use super::service::{delete_customers, update_customer};
@@ -620,6 +622,37 @@ async fn postgres_patch_failures() {
         ("default_user_id".to_owned(), "default_user_id".to_owned())
     );
     assert_eq!(database.customer_budget("budget-customer").await, None);
+
+    // a permission update stores the null tool map as the JSON string "null", so the projection fails after the write and eviction
+    database
+        .seed_customer("grant-customer", false, None, None, None)
+        .await;
+    let grant_cache = RecordingCache::new();
+    let error = update_customer(
+        &request(r#"{"user_id": "grant-customer", "object_permission": {"mcp_servers": ["s"]}}"#),
+        &store,
+        &grant_cache,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CustomerUpdateError::Store(StoreError::Row(_))
+    ));
+    let row = database
+        .end_user("grant-customer")
+        .await
+        .expect("the customer row is stored");
+    let permission_id = row["object_permission_id"]
+        .as_str()
+        .expect("the customer links the new permission row")
+        .to_owned();
+    assert_eq!(
+        database.permission(&permission_id).await.unwrap()["mcp_tool_permissions"],
+        JsonValue::String("null".to_owned())
+    );
+    assert_eq!(grant_cache.take().len(), 1);
 
     // an eviction failure after the customer update keeps the row write
     database

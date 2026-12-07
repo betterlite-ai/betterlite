@@ -1,0 +1,60 @@
+name: customer-update-delete-missing-keeps-all
+config: |
+  general_settings:
+    master_key: oracle-master-delete-missing
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-missing
+      body:
+        user_id: missing-keep-a
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-missing
+      body:
+        user_id: missing-keep-b
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # One unknown id fails the whole request with only the missing ids named.
+  - request:
+      method: POST
+      path: /customer/delete
+      headers:
+        Authorization: Bearer oracle-master-delete-missing
+      body:
+        user_ids: [missing-keep-a, absent-customer]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # Both created customers are still there, so the failed request deleted nothing.
+  - request:
+      method: POST
+      path: /customer/delete
+      headers:
+        Authorization: Bearer oracle-master-delete-missing
+      body:
+        user_ids: [missing-keep-a, missing-keep-b]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,38 @@
+name: customer-update-permission-empty-object
+config: |
+  general_settings:
+    master_key: oracle-master-update-permission-empty
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-permission-empty
+      body:
+        user_id: permission-empty-customer
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # An empty object is dumped with the model's twelve null defaults, so it is not the empty-map filter case.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-permission-empty
+      body:
+        user_id: permission-empty-customer
+        object_permission: {}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: both sides fail while decoding the stored tool permissions, and each runtime words its decode failure differently
