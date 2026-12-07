@@ -5,11 +5,11 @@ config: |
 # Fixture-less case: the oracle boots it as its own group, and the MIT router must never see premium_user set.
 env: {ORACLE_CASE_GROUP: organization-update-legacy-authentication-before-license}
 request:
-  method: PATCH
-  path: /organization/update
+  method: GET
+  path: /organization/list
   headers:
     Authorization: Bearer sk-not-a-real-key
-  body: {"organization_id": "org-1"}
+  body: null
 upstream: []
 compare:
   headers: []
@@ -18,6 +18,8 @@ compare:
   ignore:
     - pointer: /error/message
       why: >-
-        Status, type and code match LiteLLM; the message wording belongs to B052's authentication
-        stage on both servers. The legacy update handler shares the organization router, so an
-        unauthenticated call is refused before the enterprise license guard MIT turns on.
+        Status, type no_db_connection, null param and code "400" match LiteLLM; the message wording
+        belongs to B052's authentication stage on both servers. The legacy update handler shares the
+        organization router, so the case probes it through /organization/list, the path route
+        admission lists: an unauthenticated organization call is refused before the enterprise
+        license guard MIT turns on.

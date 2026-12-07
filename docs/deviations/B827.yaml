@@ -63,6 +63,26 @@ deviations:
       metadata it previously stored. B2342 records the same response repair for the v2 route and B2362
       owns jsonify_object.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L769-L786
+  - what: >-
+      PATCH /organization/update answers 404 detail "Not Found" on the production router: betterlite's
+      route admission lists the path nowhere, so the route-match gate refuses it before authentication.
+      LiteLLM registers the route on its organization router and runs the handler for an authenticated
+      caller. The handler is mounted and reached through the router's direct mount, which is how the
+      native tests call it.
+    why: >-
+      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
+      that own route admission. The legacy update path cannot be listed there from here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L693-L698
+  - what: >-
+      DELETE /organization/delete answers the same 404 before authentication on the production router,
+      even though LiteLLM's route tables carry the path in ORG_ADMIN_ONLY_ROUTES: betterlite's
+      route-match gate does not consult that table. The deletion handler is likewise mounted and
+      reached only through the router's direct mount.
+    why: >-
+      Same cause and same scope boundary as the update path: the admission tables are owned by the
+      route-admission tasks, not by this one. The deletion behavior stays testable through the
+      handler's mount and the shared PostgreSQL fixture.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1000-L1005
 kept_bugs:
   - what: >-
       The legacy update is not a transaction: the permission row is written, then the budget row,
