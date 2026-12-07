@@ -63,22 +63,18 @@ impl ResponsesProviderConfig<'_> {
             .filter(|base| !base.is_empty())
     }
 
-    fn openai_base(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+    fn openai_base(&self, params: &CreateParams) -> String {
         let base_url = self.environment_base("OPENAI_BASE_URL");
         let api_base = self.environment_base("OPENAI_API_BASE");
-        Ok(get_complete_url(
+        get_complete_url(
             params.api_base.as_deref(),
             None,
             base_url.as_deref(),
             api_base.as_deref(),
-        ))
+        )
     }
 
-    fn openai_environment(
-        &self,
-        headers: Headers,
-        params: &CreateParams,
-    ) -> Result<Headers, ConfigFailure> {
+    fn openai_environment(&self, headers: Headers, params: &CreateParams) -> Headers {
         let environment = self.environment_key();
         let sources = ApiKeySources {
             litellm_params: params.api_key.as_ref(),
@@ -86,13 +82,13 @@ impl ResponsesProviderConfig<'_> {
             openai: None,
             environment: environment.as_ref(),
         };
-        Ok(validate_environment(
+        validate_environment(
             headers,
             sources,
             params.api_base.as_deref(),
             ResponsesProvider::OpenAi,
             &mut NoWorkloadIdentity,
-        ))
+        )
     }
 }
 

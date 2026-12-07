@@ -9,7 +9,7 @@ use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::full_model_metadata::error::FullMetadataError;
-use betterlite_models::full_model_metadata::record::ModelInfo;
+use betterlite_models::full_model_metadata::record::{ModelInfo, ModelInfoHandle};
 use betterlite_models::full_model_metadata::{
     HelperQuery, HelperSources, get_model_info_helper_cached,
 };
@@ -28,7 +28,6 @@ use betterlite_models::resolution::ResolutionContext;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
-use super::SubscriptionRuntime;
 use crate::api::copilot_responses::model_gate::{MergedModelInfo, supports_responses_api};
 use crate::cost::completion::lookup::NoHfConfig;
 
@@ -94,8 +93,30 @@ impl CopilotModelInfo {
     fn merged(
         &self,
         query: &HelperQuery<'_>,
-        overlay: Option<&IndexMap<String, Json>>,
+        deployment: Option<&IndexMap<String, Json>>,
     ) -> Result<ModelInfo, CopilotModelInfoError> {
+        let mut fields = fields_of(self.cached_fields(query))?;
+        if let Some(overlay) = deployment {
+            for (name, value) in overlay {
+                fields.insert(name.clone(), value.clone());
+            }
+        }
+        Ok(ModelInfo { fields })
+    }
+
+    // the catalog entry decides, with the deployment's own model_info laid over it
+    pub(crate) async fn takes_responses(&self, model: &str) -> bool {
+        let mut source = CopilotSource {
+            info: self,
+            overlay: self.overlays.get(model),
+        };
+        supports_responses_api(model, &mut source, &self.catalog).await
+    }
+
+    fn cached_fields(
+        &self,
+        query: &HelperQuery<'_>,
+    ) -> Option<Result<ModelInfoHandle, FullMetadataError<Infallible>>> {
         let resolution = ResolutionContext {
             catalog: &self.catalog,
             known_model_names: &self.known_model_names,
@@ -125,25 +146,25 @@ impl CopilotModelInfo {
         let found =
             get_model_info_helper_cached(query, &sources, &mut keys, &self.cache).now_or_never();
         drop(keys);
-        let mut fields = match found {
-            Some(Ok(handle)) => handle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .fields
-                .clone(),
-            // a deployment's registered entry makes its model mapped even when the catalog has no entry
-            Some(Err(FullMetadataError::Metadata(ModelMetadataError::NotMapped { .. }))) => {
-                IndexMap::new()
-            }
-            Some(Err(error)) => return Err(CopilotModelInfoError::Metadata(error)),
-            None => return Err(CopilotModelInfoError::Pending),
-        };
-        if let Some(overlay) = overlay {
-            for (name, value) in overlay {
-                fields.insert(name.clone(), value.clone());
-            }
+        found
+    }
+}
+
+fn fields_of(
+    found: Option<Result<ModelInfoHandle, FullMetadataError<Infallible>>>,
+) -> Result<IndexMap<String, Json>, CopilotModelInfoError> {
+    match found {
+        Some(Ok(handle)) => Ok(handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fields
+            .clone()),
+        // a deployment's registered entry makes its model mapped even when the catalog has no entry
+        Some(Err(FullMetadataError::Metadata(ModelMetadataError::NotMapped { .. }))) => {
+            Ok(IndexMap::new())
         }
-        Ok(ModelInfo { fields })
+        Some(Err(error)) => Err(CopilotModelInfoError::Metadata(error)),
+        None => Err(CopilotModelInfoError::Pending),
     }
 }
 
@@ -174,7 +195,7 @@ fn deployment_overlays(config: &Config) -> BTreeMap<String, IndexMap<String, Jso
 }
 
 // ast-grep-ignore: no-one-line-functions
-fn region_split(model: &str) -> (Option<&str>, &str) {
+const fn region_split(model: &str) -> (Option<&str>, &str) {
     (None, model)
 }
 
@@ -192,19 +213,5 @@ impl MergedModelInfo for CopilotSource<'_> {
         query: &HelperQuery<'_>,
     ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
         ready(self.info.merged(query, self.overlay))
-    }
-}
-
-impl SubscriptionRuntime {
-    // a runtime whose catalog failed to load answers false, as LiteLLM does when get_model_info raises
-    pub async fn copilot_responses_supported(&self, model: &str) -> bool {
-        let Ok(info) = &self.copilot_model_info else {
-            return false;
-        };
-        let mut source = CopilotSource {
-            info,
-            overlay: info.overlays.get(model),
-        };
-        supports_responses_api(model, &mut source, &info.catalog).await
     }
 }

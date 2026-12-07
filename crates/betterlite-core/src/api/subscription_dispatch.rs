@@ -111,6 +111,14 @@ impl SubscriptionRuntime {
             },
         )
     }
+
+    // a runtime whose catalog failed to load answers false, as LiteLLM does when get_model_info raises
+    pub async fn copilot_responses_supported(&self, model: &str) -> bool {
+        let Ok(info) = &self.copilot_model_info else {
+            return false;
+        };
+        info.takes_responses(model).await
+    }
 }
 
 // Clock::sleep is reached only by the synchronous poll pause, which parks the calling thread.

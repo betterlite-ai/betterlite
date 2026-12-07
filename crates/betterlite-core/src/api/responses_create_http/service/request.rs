@@ -81,10 +81,11 @@ where
 
 // A provider exception keeps its status the way handle_error reads it; every other failure is a step error
 pub(super) fn step_or_provider(stage: Stage, source: ConfigFailure) -> CreateError {
-    match source.source.downcast_ref::<BaseLlmException>() {
-        Some(exception) => CreateError::Provider(exception.clone()),
-        None => CreateError::Step { stage, source },
-    }
+    let exception = source.source.downcast_ref::<BaseLlmException>().cloned();
+    exception.map_or_else(
+        || CreateError::Step { stage, source },
+        CreateError::Provider,
+    )
 }
 
 // The provider's transform, normalize and extra_body steps; the async handler awaits the off-loop transform

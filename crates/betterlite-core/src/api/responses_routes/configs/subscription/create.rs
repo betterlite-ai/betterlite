@@ -28,7 +28,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
-            Kind::OpenAi => self.openai_environment(headers, params),
+            Kind::OpenAi => Ok(self.openai_environment(headers, params)),
             Kind::HostedVllm => Ok(hosted_vllm_environment(
                 headers,
                 params.api_key.as_ref(),
@@ -41,7 +41,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         match self.kind {
-            Kind::OpenAi => self.openai_base(params),
+            Kind::OpenAi => Ok(self.openai_base(params)),
             Kind::HostedVllm => {
                 hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)
                     .map_err(ConfigFailure::new)
