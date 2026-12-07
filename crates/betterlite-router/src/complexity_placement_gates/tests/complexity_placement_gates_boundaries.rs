@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use rstest::rstest;
 use tokio::time::Instant;
 
@@ -10,7 +11,9 @@ use super::support::{
 use crate::complexity_placement::error::TierPlacementError;
 use crate::complexity_placement_gates::eligibility::{ProbeBatch, can_serve_all};
 use crate::complexity_placement_gates::error::{GateError, PickError};
-use crate::complexity_placement_gates::vision::{Verdict, model_declares_vision_support};
+use crate::complexity_placement_gates::vision::{
+    CatalogVision, Verdict, VisionLookup, model_declares_vision_support,
+};
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::router_predicates::JsonMap;
 
@@ -702,4 +705,18 @@ async fn context_only_peer_filter() {
     let response = run.health().await.unwrap();
     assert_eq!(response.model, "medium-unknown");
     assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
+}
+
+#[test]
+fn catalog_vision_reads_the_model_map() {
+    let catalog = ModelCatalog::parse(
+        r#"{"map-vision":{"supports_vision":true,"litellm_provider":"openai"},"map-text":{"supports_vision":false,"litellm_provider":"openai"},"map-quiet":{"litellm_provider":"openai"}}"#.as_bytes(),
+        UnknownFields::Warn,
+    )
+    .unwrap();
+    let vision = CatalogVision { catalog: &catalog };
+    assert_eq!(vision.verdict("map-vision"), Verdict::Supported);
+    assert_eq!(vision.verdict("map-text"), Verdict::Disabled);
+    assert_eq!(vision.verdict("map-quiet"), Verdict::Unknown);
+    assert_eq!(vision.verdict("map-missing"), Verdict::Unknown);
 }
