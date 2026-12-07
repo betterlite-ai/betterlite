@@ -1,5 +1,6 @@
 use rstest::rstest;
 
+use crate::capability_forecast::reply::{SCAN_BUDGET, first_object};
 use crate::fuse_presets::ProfileText;
 use crate::fuse_presets::error::FusePresetsError;
 use crate::solver_math::within_quality_gap;
@@ -8,9 +9,7 @@ use crate::tier_definitions::model::{TierPool, TierSet};
 use crate::two_solver_classifier::config::{Config, PromptVersion};
 use crate::two_solver_classifier::decision::Decision;
 use crate::two_solver_classifier::error::TwoSolverError;
-use crate::two_solver_classifier::reply::{
-    MAX_SOLVER_REPLY_BYTES, SCAN_BUDGET, first_object, parse_solver_reply,
-};
+use crate::two_solver_classifier::reply::{MAX_SOLVER_REPLY_BYTES, parse_solver_reply};
 use crate::two_solver_classifier::validation::{RouterInputs, validate_router};
 
 use super::{
