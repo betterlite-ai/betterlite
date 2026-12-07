@@ -19,6 +19,7 @@ from responses_server import (
 from typing_extensions import TypedDict
 
 from betterlite._completion.arguments import SessionLike
+from betterlite._endpoints import CallValue
 from betterlite._native import NativeResponsesError
 from betterlite._responses.results import ResponsesAnswer
 from betterlite.exceptions import AuthenticationError
