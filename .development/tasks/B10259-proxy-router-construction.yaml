@@ -47,6 +47,10 @@ scope:
     - crates/betterlite-router/src/strategy_router_kind.rs
     - crates/betterlite-router/src/strategy_router_kind/**
     - crates/betterlite-server-base/src/router_dependencies.rs
+    - crates/betterlite-server-management/src/health_cycle/probe.rs
+    - crates/betterlite-server-inference/src/shadow_eval_validation/router_view.rs
+    - crates/betterlite-server-inference/src/router_preview_validation/catalog.rs
+    - crates/betterlite-server/src/routing/benchmark_aggregates.rs
     - crates/betterlite-config/src/sections.rs
     - crates/betterlite-config/src/sections/deployment_construction.rs
     - crates/betterlite-config/src/sections/deployment_construction/**
@@ -85,7 +89,7 @@ dod:
     proof: [construction-tests, oracle, helper-python]
   - text: LITELLM_ENVIRONMENT and LITELLM_ENABLE_PTU_COST_ATTRIBUTION load through the deployment_construction section and reach the construction through RouterParts.
     proof: [section-tests]
-  - text: classify_strategy_router_model has one home in betterlite-router, and server-base's callers still compile through the re-export.
+  - text: classify_strategy_router_model has one home in betterlite-router, and its callers import it from betterlite_router::strategy_router_kind.
     proof: [strategy-kind-moved, router-regressions]
   - text: Rows 3 and 4 of docs/deviations/B8611.yaml are gone, and every module that builds a ProxyRouter still passes its tests.
     proof: [deviation-row, router-regressions]
