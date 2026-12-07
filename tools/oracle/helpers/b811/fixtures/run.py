@@ -3,10 +3,9 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Final, TypedDict
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
-from litellm.proxy.management_endpoints import team_endpoints
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from .patches import CallerAnswer, caller_auth, install
@@ -91,13 +90,13 @@ def error_text(response: Response) -> str:
             return response.text
 
 
-async def answer(spec: Spec) -> JsonValue:
+async def answer(router: APIRouter, spec: Spec) -> JsonValue:
     if spec["fail_at"] is not None:
         raise RuntimeError(f"the helper does not inject {spec['fail_at']}")
     world = World(spec)
     install(world)
     app = FastAPI()
-    app.include_router(team_endpoints.router)
+    app.include_router(router)
     # callers here are not sent through auth; the route only asks who is making the delete
     app.dependency_overrides[user_api_key_auth] = CallerAnswer(caller_auth(spec["caller"]))  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432
     headers: dict[str, str] = {}
