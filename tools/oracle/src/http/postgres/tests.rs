@@ -3,6 +3,7 @@
     clippy::disallowed_methods,
     reason = "The replay writes its expected provider wire JSON with serde_json::json!."
 )]
+mod pinned_schema;
 use crate::OracleError;
 use crate::case::Compare;
 use crate::case::HttpCase;
@@ -211,6 +212,7 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
             assert_eq!(case.request.method, "POST");
             assert_eq!(case.request.path, "/coordination_redis/settings");
         }
+        "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }
@@ -276,7 +278,7 @@ fn body(source: &str) -> serde_json::Value {
     serde_json::from_str(source).unwrap()
 }
 
-// LiteLLM reads a key through the project view, so these cases take the fixture's verified chain, not the 2025-03 baseline a plain seed applies
+// every case seed, plain ones included, now gets the pinned history, so LiteLLM can build the key view these cases authenticate through
 #[test]
 fn independent_initial_rows() {
     let case = decode_case(
@@ -286,7 +288,7 @@ config: 'general_settings: {master_key: oracle-master}'
 env: {}
 request: {method: POST, path: /user/new, headers: {Authorization: 'Bearer sk-fixture-admin'}, body: {user_id: fixture-seeded, user_role: internal_user, auto_create_key: false}}
 upstream: []
-database: {seed: {dashboard: {logs: []}, users: [{user_id: fixture-admin}, {user_id: fixture-seeded}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}]}}
+database: {seed: {users: [{user_id: fixture-admin}, {user_id: fixture-seeded}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}]}}
 compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
 ",
     )
@@ -321,7 +323,7 @@ config: 'general_settings: {master_key: oracle-master}'
 env: {}
 request: {method: POST, path: /user/new, headers: {Authorization: 'Bearer sk-fixture-admin'}, body: {user_id: fixture-created, user_role: internal_user, auto_create_key: false}}
 upstream: []
-database: {seed: {dashboard: {logs: []}, users: [{user_id: fixture-admin}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}]}}
+database: {seed: {users: [{user_id: fixture-admin}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}]}}
 compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
 ",
     )
@@ -351,7 +353,7 @@ config: 'general_settings: {master_key: oracle-master}'
 env: {}
 request: {method: POST, path: /user/new, headers: {Authorization: 'Bearer sk-fixture-admin'}, body: {user_id: fixture-created, user_role: internal_user, auto_create_key: false}}
 upstream: []
-database: {seed: {dashboard: {logs: []}, users: [{user_id: fixture-admin}, {user_id: fixture-internal}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}, {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}]}}
+database: {seed: {users: [{user_id: fixture-admin}, {user_id: fixture-internal}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}, {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}]}}
 compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
 ";
 
@@ -360,7 +362,7 @@ config: 'general_settings: {master_key: oracle-master}'
 env: {}
 request: {method: POST, path: /user/new, headers: {Authorization: 'Bearer sk-fixture-internal'}, body: {user_id: fixture-denied, user_role: internal_user, auto_create_key: false}}
 upstream: []
-database: {seed: {dashboard: {logs: []}, users: [{user_id: fixture-admin}, {user_id: fixture-internal}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}, {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}]}}
+database: {seed: {users: [{user_id: fixture-admin}, {user_id: fixture-internal}], keys: [{token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}, {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}]}}
 compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
 ";
 

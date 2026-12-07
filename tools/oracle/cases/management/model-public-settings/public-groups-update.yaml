@@ -1,0 +1,12 @@
+kind: helper
+name: public-groups-update
+call:
+  b839:
+    calls:
+      - route: public_groups
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: true
+        stored: {num_retries: 2}
+        model_groups: [gpt-4o, claude-3]
+env: {}
+compare: {ignore: []}

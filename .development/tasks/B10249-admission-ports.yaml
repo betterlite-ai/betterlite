@@ -249,6 +249,7 @@ dod:
   - text: general_settings.completion_model and image_generation_model load through the moderation_model section, with no default, and reach the managed model resolver.
     proof: [config-tests, config-corpus]
 checks:
+  mutants_tests: 'test(/^auth_admission::/) | test(/^managed_admission::/) | test(/^auth_org_lookup::/) | test(/^state::/) | test(/^virtual_key_auth::/) | test(/^auth::(auth_admission|central_auth_checks|auth_common_checks|budget_admission_handoff|end_user_identity|auth_context_sources)::/) | test(/^mcp::live_admission::/) | test(/^sections::moderation_model::/)'
   optional:
     - mutants
   commands:

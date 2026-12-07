@@ -5,35 +5,42 @@ use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorSto
 use crate::api::responses_file_search_loop::{
     ResponsesFileSearchLoop, ResponsesFileSearchLoopInput,
 };
-use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 
 use super::GatewayCreate;
+use super::RefetchTools;
 use super::ResponsesMcpDispatch as Service;
 use super::error::DispatchError;
 use super::params::emulated_kwargs;
 use super::prepare::tools_json;
 use super::records::{ResponsesMcpDispatchInput, ResponsesMcpDispatchResult};
 
-pub(super) trait FileSearchOps<CreateFailure, FollowFailure> {
+pub(super) trait FileSearchOps<CreateFailure, FollowFailure, RefetchFailure> {
     async fn file_search(
         &self,
         input: &ResponsesMcpDispatchInput,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<CreateFailure, FollowFailure>>;
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<CreateFailure, FollowFailure, RefetchFailure>,
+    >;
 }
 
-impl<Create, Executor, FollowUp, Searches> FileSearchOps<Create::Error, FollowUp::Error>
-    for Service<'_, Create, Executor, FollowUp, Searches>
+impl<Create, FollowUp, Searches, Refetch>
+    FileSearchOps<Create::Error, FollowUp::Error, Refetch::Error>
+    for Service<'_, Create, FollowUp, Searches, Refetch>
 where
     Create: GatewayCreate,
-    Executor: ToolExecutor,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
+    Refetch: RefetchTools,
 {
     // _responses_try_dispatch_emulated_file_search runs the emulated loop over the base create call (main.py:1084-L1122)
     async fn file_search(
         &self,
         input: &ResponsesMcpDispatchInput,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<Create::Error, FollowUp::Error, Refetch::Error>,
+    > {
         let loop_input = ResponsesFileSearchLoopInput {
             input: transcode(&input.request.input)?,
             model: input.request.model.clone(),

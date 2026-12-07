@@ -144,6 +144,7 @@ pub mod shared_ports;
 mod shutdown;
 pub mod spend;
 pub mod state;
+pub mod terraform_openapi;
 mod tests;
 pub mod tracing_routes;
 pub mod usage_ai_chat_route;

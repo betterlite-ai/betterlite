@@ -78,6 +78,7 @@ fn seeded_setup() -> ScenarioSetup {
             budget_id: "budget-a".to_owned(),
             user_id: "user-a".to_owned(),
             max_budget: None,
+            soft_budget: None,
         }],
         jwt_mappings: vec![JwtMapping {
             subject: "subject-a".to_owned(),
