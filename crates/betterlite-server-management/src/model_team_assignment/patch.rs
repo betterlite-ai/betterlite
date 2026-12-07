@@ -14,7 +14,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::catalog::LiveCostMap as _;
 use super::error::ModelTeamAssignmentError;
 use super::json::without_nulls;
 use super::types::{
