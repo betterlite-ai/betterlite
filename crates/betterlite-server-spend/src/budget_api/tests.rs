@@ -12,6 +12,7 @@ use crate::budget_api::store::{BudgetStore as _, BudgetStoreError};
 use crate::budget_api::values::ValuesMode;
 
 mod behaviors;
+mod roles;
 mod support;
 
 use self::support::{

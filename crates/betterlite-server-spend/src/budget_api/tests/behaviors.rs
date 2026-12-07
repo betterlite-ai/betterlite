@@ -803,10 +803,10 @@ async fn settings_rejects_a_caller_without_admin_view() {
 
 #[tokio::test]
 async fn settings_requires_a_database() {
-    let viewer = caller(ADMIN_VIEWER_ROLE);
+    let user = caller(INTERNAL_USER_ROLE);
     let context = BudgetContext {
         store: None,
-        caller: &viewer,
+        caller: &user,
     };
     let (status, body) = failure(context.settings("b1").await.unwrap_err()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -843,10 +843,10 @@ async fn list_rejects_a_caller_without_admin_view() {
 
 #[tokio::test]
 async fn list_requires_a_database() {
-    let viewer = caller(ADMIN_VIEWER_ROLE);
+    let user = caller(INTERNAL_USER_ROLE);
     let context = BudgetContext {
         store: None,
-        caller: &viewer,
+        caller: &user,
     };
     let (status, body) = failure(context.list().await.unwrap_err()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
