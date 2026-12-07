@@ -12,8 +12,6 @@ use betterlite_core::api::responses_mcp_discovery::{
     AllowedServersRequest, McpToolListing, ToolListingRequest, ToolsetLookup, ToolsetLookupRequest,
 };
 use betterlite_core::api::responses_mcp_dispatch::gateway_ports::OwnedMcpExecute;
-use betterlite_core::api::responses_mcp_execute::McpToolExecution;
-use betterlite_core::api::responses_mcp_execute::logging::ExecutionLog;
 use betterlite_core::api::responses_mcp_selection::ports::{
     McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource,
 };
@@ -58,11 +56,9 @@ impl ResponsesMcpPorts {
     // The gateway executor over the same service, logged to itself as the chat loop's is.
     #[must_use]
     pub fn executor(&self) -> OwnedMcpExecute {
-        let port: Arc<dyn McpToolExecution> = Arc::clone(&self.service);
-        let logging: Arc<dyn ExecutionLog> = Arc::clone(&self.service);
         OwnedMcpExecute {
-            port,
-            logging,
+            port: Arc::<McpService>::clone(&self.service),
+            logging: Arc::<McpService>::clone(&self.service),
             settings: ExecuteSettings::default(),
             limits: ApiLimits::default(),
             prefixes: PrefixPolicy::default(),

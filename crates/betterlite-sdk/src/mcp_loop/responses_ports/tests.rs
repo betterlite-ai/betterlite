@@ -4,6 +4,10 @@
     dead_code,
     reason = "the shared chat-loop fixtures carry more than these two responses tests read"
 )]
+#[expect(
+    clippy::duplicate_mod,
+    reason = "the chat-loop fixtures are loaded as this module's own support too: mcp_loop::tests::support is private to a sibling, so it can't be imported here"
+)]
 #[path = "../tests/support.rs"]
 mod support;
 
