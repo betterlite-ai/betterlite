@@ -42,11 +42,11 @@ class Closing(Protocol):
 
 
 class SyncCall(Protocol):
-    def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> JsonValue: ...
+    def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> StreamOf: ...
 
 
 class AsyncCall(Protocol):
-    def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> Awaitable[JsonValue]: ...
+    def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> Awaitable[AsyncStreamOf]: ...
 
 
 class LiteLLM(Protocol):
@@ -97,22 +97,6 @@ def closing_of(stream: StreamOf) -> Closing:
             raise AssertionError("the stream has no close methods")
 
 
-def reference_stream(result: object) -> StreamOf:
-    match result:
-        case StreamOf():
-            return result
-        case object():
-            raise AssertionError("the reference call did not answer with a stream")
-
-
-def reference_async_stream(result: object) -> AsyncStreamOf:
-    match result:
-        case AsyncStreamOf():
-            return result
-        case object():
-            raise AssertionError("the reference call did not answer with an async stream")
-
-
 def event_row(event: Dumpable) -> EventRow:
     view = EVENT_VIEW.validate_python(event.model_dump(exclude_none=True))
     event_type = view["type"]
@@ -132,10 +116,8 @@ def our_stream(server_url: str) -> StreamOf:
 
 
 def reference_stream_of(server_url: str) -> StreamOf:
-    return reference_stream(
-        LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True
-        )
+    return LITELLM.responses(
+        input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True
     )
 
 
@@ -171,10 +153,10 @@ def test_async_stream_matches_ref() -> None:
 
 
 async def async_answers(server_url: str) -> list[EventRow]:
-    answered: JsonValue = await LITELLM_ASYNC.aresponses(
+    answered = await LITELLM_ASYNC.aresponses(
         input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True
     )
-    reference = [event_row(event) async for event in reference_async_stream(answered)]
+    reference = [event_row(event) async for event in answered]
     stream = async_stream_of(
         await aresponses(
             input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True

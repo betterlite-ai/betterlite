@@ -65,13 +65,13 @@ CallArgument: TypeAlias = JsonValue | SessionLike
 
 
 class SyncCall(Protocol):
-    def __call__(self, *args: CallArgument, **kwargs: CallArgument) -> JsonValue: ...
+    def __call__(self, *args: CallArgument, **kwargs: CallArgument) -> Dumpable: ...
 
 
 class AsyncCall(Protocol):
     def __call__(
         self, *args: CallArgument, **kwargs: CallArgument
-    ) -> Coroutine[None, None, JsonValue]: ...
+    ) -> Coroutine[None, None, Dumpable]: ...
 
 
 class LiteLLM(Protocol):
@@ -105,14 +105,6 @@ def plain_dump(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
             raise AssertionError("the call answered with a coroutine or a stream")
 
 
-def reference_dump(result: object) -> dict[str, JsonValue]:
-    match result:
-        case Dumpable():
-            return result.model_dump(exclude_none=True)
-        case object():
-            raise AssertionError("the reference call answered with no response")
-
-
 async def settled(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
     match answer:
         case Coroutine():
@@ -122,10 +114,10 @@ async def settled(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
 
 
 async def litellm_async_dump(server_url: str) -> dict[str, JsonValue]:
-    answered: JsonValue = await LITELLM_ASYNC.aresponses(
+    answered = await LITELLM_ASYNC.aresponses(
         input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
     )
-    return reference_dump(answered)
+    return answered.model_dump(exclude_none=True)
 
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
@@ -157,9 +149,9 @@ def test_plain_matches_litellm() -> None:
             responses(input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY)
         )
         ours_call = server.calls[-1]
-        reference = reference_dump(
-            LITELLM.responses(input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY)
-        )
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY
+        ).model_dump(exclude_none=True)
     assert ours == reference
     assert ours_call["path"] == RESPONSES_PATH
     assert ours_call["body"].get("model") == GOOD_MODEL
@@ -171,9 +163,12 @@ def test_plain_stamps_the_provider() -> None:
         answered = responses(
             input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY
         )
-    assert isinstance(answered, ResponsesAPIResponse)
-    provider = answered._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
-    assert provider == "openai"
+    match answered:
+        case ResponsesAPIResponse():
+            provider = answered._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
+            assert provider == "openai"
+        case object():
+            raise AssertionError("the call answered with no response")
 
 
 def test_optional_logging_drop() -> None:
@@ -198,12 +193,10 @@ def test_optional_args_match_ref() -> None:
             )
         )
         ours_body = server.calls[-1]["body"]
-        reference = reference_dump(
-            LITELLM.responses(
-                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-                **OPTIONAL,
-            )
-        )
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            **OPTIONAL,
+        ).model_dump(exclude_none=True)
         reference_body = server.calls[-1]["body"]
     assert ours == reference
     for name in OPTIONAL:
@@ -238,12 +231,10 @@ def test_text_format_matches_ref() -> None:
             )
         )
         ours_text = server.calls[-1]["body"].get("text")
-        reference = reference_dump(
-            LITELLM.responses(
-                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-                text_format=Answer,
-            )
-        )
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            text_format=Answer,
+        ).model_dump(exclude_none=True)
         reference_text = server.calls[-1]["body"].get("text")
     assert ours == reference
     assert ours_text is not None
@@ -259,12 +250,10 @@ def test_timeout_is_accepted() -> None:
                 timeout=timeout,
             )
         )
-        reference = reference_dump(
-            LITELLM.responses(
-                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-                timeout=timeout,
-            )
-        )
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            timeout=timeout,
+        ).model_dump(exclude_none=True)
     assert ours == reference
 
 
@@ -277,12 +266,10 @@ def test_trusted_flags_match_ref() -> None:
             )
         )
         ours_call = server.calls[-1]
-        reference = reference_dump(
-            LITELLM.responses(
-                input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
-                _skip_mcp_handler=True, _require_encrypted_task_support=True,
-            )
-        )
+        reference = LITELLM.responses(
+            input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            _skip_mcp_handler=True, _require_encrypted_task_support=True,
+        ).model_dump(exclude_none=True)
         reference_call = server.calls[-1]
     assert ours == reference
     assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
@@ -344,10 +331,10 @@ async def mcp_answers(server_url: str) -> list[dict[str, JsonValue]]:
 
 
 async def litellm_mcp_answers(server_url: str) -> dict[str, JsonValue]:
-    answered: JsonValue = await LITELLM_ASYNC.aresponses_api_with_mcp(
+    answered = await LITELLM_ASYNC.aresponses_api_with_mcp(
         input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
     )
-    return reference_dump(answered)
+    return answered.model_dump(exclude_none=True)
 
 
 def test_mcp_matches_aresponses() -> None:
@@ -426,13 +413,13 @@ def test_file_search_matches_ref(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         ours_calls = list(server.calls)
         del server.calls[:]
-        answered: JsonValue = asyncio.run(
+        answered = asyncio.run(
             LITELLM_ASYNC.aresponses(
                 input=INPUT, model=GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
                 tools=[FILE_SEARCH_TOOL], use_chat_completions_api=True,
             )
         )
-        reference = reference_dump(answered)
+        reference = answered.model_dump(exclude_none=True)
         reference_calls = list(server.calls)
     assert len(ours_calls) == FILE_SEARCH_REQUESTS
     assert len(reference_calls) == FILE_SEARCH_REQUESTS
