@@ -56,6 +56,22 @@ async fn cleanup_lock_denied(#[case] setup: LockSetup) {
 }
 
 #[tokio::test]
+async fn cleanup_logs_start_and_deleted() {
+    let (log, _guard) = capture_logs();
+    let mut harness = Harness::default();
+    assert_eq!(harness.cleanup().await.unwrap(), 1);
+    let contents = log.contents();
+    assert!(
+        contents.contains("Starting expired UI session key cleanup"),
+        "{contents}"
+    );
+    assert!(
+        contents.contains("Deleted expired UI session key(s)") && contents.contains("count=1"),
+        "{contents}"
+    );
+}
+
+#[tokio::test]
 async fn cleanup_lock_key() {
     let mut harness = Harness::default();
     harness.lock = LockSetup::Acquired;
