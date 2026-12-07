@@ -171,6 +171,32 @@ impl FakeBudget {
     fn state(&self) -> MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    // One membership write: a connect records the id, a disconnect records the absence.
+    fn record_membership(
+        &self,
+        user_id: &str,
+        team_id: &str,
+        budget_id: Option<&str>,
+    ) -> Result<(), MemberBudgetError> {
+        let mut state = self.state();
+        match budget_id {
+            Some(budget_id) => {
+                state.events.push(Event::Connect(budget_id.to_owned()));
+                state.memberships.insert(
+                    (user_id.to_owned(), team_id.to_owned()),
+                    Some(budget_id.to_owned()),
+                );
+            }
+            None => {
+                state.events.push(Event::Disconnect);
+                state
+                    .memberships
+                    .insert((user_id.to_owned(), team_id.to_owned()), None);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -215,12 +241,7 @@ impl BudgetWriteTx for FakeBudget {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        let mut state = self.state();
-        state.events.push(Event::Disconnect);
-        state
-            .memberships
-            .insert((user_id.to_owned(), team_id.to_owned()), None);
-        Ok(())
+        self.record_membership(user_id, team_id, None)
     }
 
     async fn connect_membership(
@@ -229,13 +250,7 @@ impl BudgetWriteTx for FakeBudget {
         team_id: &str,
         budget_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        let mut state = self.state();
-        state.events.push(Event::Connect(budget_id.to_owned()));
-        state.memberships.insert(
-            (user_id.to_owned(), team_id.to_owned()),
-            Some(budget_id.to_owned()),
-        );
-        Ok(())
+        self.record_membership(user_id, team_id, Some(budget_id))
     }
 }
 

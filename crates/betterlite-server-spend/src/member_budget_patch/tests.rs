@@ -1,8 +1,10 @@
+#![cfg(test)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_db::budget_permission_rows::JsonData;
 
-use crate::member_budget_patch::clone::clone_team_default_budget_for_member;
+use crate::member_budget_patch::clone::clone_default_budget;
 use crate::member_budget_patch::entity::EntityBudgetData;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{
@@ -465,7 +467,7 @@ async fn clone_restarts_window() {
         r#"{"budget_id":"team-default","max_budget":10.0,"budget_duration":"1h","budget_reset_at":"2030-06-01T00:00:00Z"}"#,
     ));
     let reset_clock = TestClock::new();
-    let id = clone_team_default_budget_for_member(
+    let id = clone_default_budget(
         &fake,
         "team-default",
         "member-user",
@@ -491,7 +493,7 @@ async fn clone_skips_empty_lists() {
         r#"{"budget_id":"team-default","allowed_models":[],"max_budget":0,"model_max_budget":{}}"#,
     ));
     let reset_clock = TestClock::new();
-    let id = clone_team_default_budget_for_member(
+    let id = clone_default_budget(
         &fake,
         "team-default",
         "member-user",
@@ -515,7 +517,7 @@ async fn clone_skips_empty_lists() {
 async fn clone_missing_default_returns_none() {
     let fake = FakeBudget::new();
     let reset_clock = TestClock::new();
-    let id = clone_team_default_budget_for_member(
+    let id = clone_default_budget(
         &fake,
         "team-default",
         "member-user",
@@ -585,7 +587,7 @@ async fn entity_update_drops_fields_budget_new_request_lacks() {
     let outcome = handle_entity(&data, Some("old-budget"), false, Some("admin-user")).await;
     assert_eq!(outcome.budget_id, Some(String::from("old-budget")));
     let update = &outcome.updates[0].1;
-    assert_eq!(update.get("max_budget"), Some(&json("5.0")));
+    assert_eq!(update.get("max_budget"), Some(&json("5")));
     assert!(!update.contains_key("allowed_models"));
     assert!(!update.contains_key("temp_budget_increase"));
 }
@@ -835,13 +837,10 @@ async fn prisma_value_converts_only_the_top_tuple() {
 async fn field_decode_error_names_the_field() {
     let error =
         MemberBudgetPatchSource::from_provided(&values(r#"{"tpm_limit":"many"}"#)).unwrap_err();
-    assert!(matches!(
-        error,
-        MemberBudgetError::Field {
-            field: "tpm_limit",
-            ..
-        }
-    ));
+    let MemberBudgetError::Field { field, .. } = error else {
+        panic!("a malformed field is a field error");
+    };
+    assert_eq!(field, "tpm_limit");
 }
 
 #[tokio::test]

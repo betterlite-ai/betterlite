@@ -101,7 +101,9 @@ async fn clone_member_budget(database: &Database) {
     let data = patch(r#"{"max_budget":12.5}"#);
     let mut client = database.store.session().await.unwrap();
     let transaction = client.transaction().await.unwrap();
-    let tx = PostgresBudgetTx::new(&transaction);
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
     upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock())
         .await
         .unwrap();
@@ -166,7 +168,7 @@ async fn assert_entity_create_stores_jsonified_model(database: &Database) {
         reader: database.store.as_ref(),
         availability: &availability,
     };
-    let table = RepositoryBudgetTable::new(prisma);
+    let table = RepositoryBudgetTable { client: prisma };
     let data = EntityBudgetData::from_mapping(values(
         r#"{"max_budget":5.0,"model_max_budget":{"gpt-4o":2}}"#,
     ));
@@ -195,7 +197,7 @@ async fn assert_repository_find_and_update(database: &Database) {
         reader: database.store.as_ref(),
         availability: &availability,
     };
-    let table = RepositoryBudgetTable::new(prisma);
+    let table = RepositoryBudgetTable { client: prisma };
     let found = table.find_unique("team-default").await.unwrap().unwrap();
     assert_eq!(found.max_budget, Some(Decimal::from(10_i32)));
     assert!(table.find_unique("missing-budget").await.unwrap().is_none());
@@ -210,7 +212,9 @@ async fn assert_repository_find_and_update(database: &Database) {
 async fn run_patch(client: &mut tokio_postgres::Client, target: &MembershipTarget<'_>, body: &str) {
     let reset_clock = TestClock::new();
     let transaction = client.transaction().await.unwrap();
-    let tx = PostgresBudgetTx::new(&transaction);
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
     upsert_budget_and_membership(
         &tx,
         target,
@@ -281,7 +285,9 @@ async fn rollback_after_connect_failure() {
     let data = patch(r#"{"max_budget":5.0}"#);
     let mut client = database.store.session().await.unwrap();
     let transaction = client.transaction().await.unwrap();
-    let tx = PostgresBudgetTx::new(&transaction);
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
     let outcome =
         upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock())
             .await;
@@ -315,7 +321,7 @@ async fn update_entity_budget(
         reader: database.store.as_ref(),
         availability: &availability,
     };
-    let table = RepositoryBudgetTable::new(prisma);
+    let table = RepositoryBudgetTable { client: prisma };
     let budget_store = PostgresBudgetStore::new(Arc::clone(&database.store));
     let api_caller = caller(Some("admin-user"));
     let budget_context = BudgetContext {
@@ -404,7 +410,9 @@ async fn transaction_reused() {
     let data = patch(r#"{"max_budget":11.0}"#);
     let mut client = database.store.session().await.unwrap();
     let transaction = client.transaction().await.unwrap();
-    let tx = PostgresBudgetTx::new(&transaction);
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
     let outcome = tokio::time::timeout(
         Duration::from_secs(5),
         upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock()),
@@ -432,7 +440,9 @@ async fn create_then_upsert_failure_rolls_back() {
     let data = patch(r#"{"max_budget":5.0}"#);
     let mut client = database.store.session().await.unwrap();
     let transaction = client.transaction().await.unwrap();
-    let tx = PostgresBudgetTx::new(&transaction);
+    let tx = PostgresBudgetTx {
+        session: &transaction,
+    };
     let outcome =
         upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock())
             .await;
