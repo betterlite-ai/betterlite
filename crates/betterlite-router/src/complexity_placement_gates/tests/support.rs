@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
+use std::future::pending;
+use std::mem::take;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -21,8 +23,8 @@ use crate::affinity_claims::AffinityClaims;
 use crate::affinity_claims::local::LocalPins;
 use crate::cache_cost_routing::PreRoutingResponse;
 use crate::catalog_updates::catalog::DeploymentCatalog;
-use crate::complexity_placement::TierPlacement;
 use crate::complexity_placement::error::TierPlacementError;
+use crate::complexity_placement::{RetainedPin, TierPlacement};
 use crate::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
@@ -37,7 +39,7 @@ use crate::complexity_scoring::tier::Tier;
 use crate::complexity_turn_overrides::settings::Settings as TurnSettings;
 use crate::context_placement::ContextPlacement;
 use crate::context_placement::error::PlacementError;
-use crate::context_placement::facts::{ModelLimitKey, RouterModelInfo};
+use crate::context_placement::facts::{ModelLimitKey, RouterModelInfo, WindowFacts};
 use crate::context_placement::fit::ContextFit;
 use crate::context_placement::request::RequestCounter;
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -45,7 +47,7 @@ use crate::router_predicates::JsonMap;
 use crate::routing_value_store::StoreSettings;
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 
-pub const PROBE: &str = "probe";
+pub(super) const PROBE: &str = "probe";
 const AFFINITY: &str = "probe-affinity";
 const BOOKKEEPING: [&str; 3] = [
     "_target_order",
@@ -53,12 +55,12 @@ const BOOKKEEPING: [&str; 3] = [
     "_retry_skipped_deployment_ids",
 ];
 
-pub fn runtime() -> Runtime {
+pub(super) fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 // the draw sequence is always index zero, so a pool pick is the first allowed model
-pub struct FirstRng;
+pub(super) struct FirstRng;
 
 impl TryRng for FirstRng {
     type Error = Infallible;
@@ -77,36 +79,35 @@ impl TryRng for FirstRng {
     }
 }
 
-pub struct PickCall {
+pub(super) struct PickCall {
     pub tier: String,
     pub allowed: Vec<String>,
-    pub retained: Option<String>,
     pub resolved: Option<usize>,
 }
 
-pub enum Scripted {
+pub(super) enum Scripted {
     Model(&'static str),
     Refused,
     EmptyPool,
     Draw,
 }
 
-pub struct ScriptedPicker {
+pub(super) struct ScriptedPicker {
     calls: Mutex<Vec<PickCall>>,
     outcomes: Mutex<VecDeque<Scripted>>,
 }
 
 impl ScriptedPicker {
-    pub fn new(outcomes: Vec<Scripted>) -> Self {
+    pub(super) fn new(outcomes: Vec<Scripted>) -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
             outcomes: Mutex::new(VecDeque::from(outcomes)),
         }
     }
 
-    pub fn calls(&self) -> Vec<PickCall> {
+    pub(super) fn calls(&self) -> Vec<PickCall> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *calls)
+        take(&mut *calls)
     }
 }
 
@@ -118,7 +119,6 @@ impl TierPicker for ScriptedPicker {
         calls.push(PickCall {
             tier: tier.clone(),
             allowed: request.allowed_models.to_vec(),
-            retained: request.retained_pin.map(|pin| pin.model.clone()),
             resolved: request.resolved_messages.map(<[ChatMessage]>::len),
         });
         drop(calls);
@@ -141,12 +141,12 @@ impl TierPicker for ScriptedPicker {
     }
 }
 
-pub struct MapVision {
+pub(super) struct MapVision {
     verdicts: BTreeMap<String, Verdict>,
 }
 
 impl MapVision {
-    pub fn new(entries: &[(&str, Verdict)]) -> Self {
+    pub(super) fn new(entries: &[(&str, Verdict)]) -> Self {
         let mut verdicts = BTreeMap::new();
         for (model, verdict) in entries {
             verdicts.insert((*model).to_owned(), *verdict);
@@ -165,7 +165,7 @@ impl VisionLookup for MapVision {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
+pub(super) enum Answer {
     Live,
     NoHealthy,
     NoHealthyOnce,
@@ -179,7 +179,7 @@ pub enum Answer {
     SlowLive,
 }
 
-pub struct AnswerCall {
+pub(super) struct AnswerCall {
     pub group: String,
     pub health_check_probe: bool,
     pub messages: Option<Vec<Message>>,
@@ -187,7 +187,7 @@ pub struct AnswerCall {
     pub request_kwargs: JsonMap,
 }
 
-pub struct Answers {
+pub(super) struct Answers {
     answers: BTreeMap<String, Answer>,
     calls: Mutex<Vec<AnswerCall>>,
     seen: Mutex<BTreeSet<String>>,
@@ -213,25 +213,46 @@ impl Answers {
         }
     }
 
-    pub fn new(answers: &[(&str, Answer)]) -> Self {
+    pub(super) fn new(answers: &[(&str, Answer)]) -> Self {
         Self::build(answers, false)
     }
 
-    pub fn popping(answers: &[(&str, Answer)]) -> Self {
+    pub(super) fn popping(answers: &[(&str, Answer)]) -> Self {
         Self::build(answers, true)
     }
 
-    pub fn calls(&self) -> Vec<AnswerCall> {
+    pub(super) fn calls(&self) -> Vec<AnswerCall> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *calls)
+        take(&mut *calls)
     }
 
-    pub fn max_active(&self) -> usize {
+    pub(super) fn max_active(&self) -> usize {
         self.max_active.load(Ordering::SeqCst)
     }
 
-    pub fn was_dropped(&self) -> bool {
+    pub(super) fn was_dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst)
+    }
+
+    // the probe's bookkeeping is the caller's copy, so the retry keys may leave it before the call is logged
+    fn record(&self, probe: EligibilityProbe<'_>) -> String {
+        if self.pop_bookkeeping {
+            for key in BOOKKEEPING {
+                probe.request_kwargs.shift_remove(key);
+            }
+        }
+        let group = probe.model_group.to_owned();
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(AnswerCall {
+                group: group.clone(),
+                health_check_probe: probe.health_check_probe,
+                messages: probe.messages.map(<[Message]>::to_vec),
+                input: probe.input.cloned(),
+                request_kwargs: probe.request_kwargs.clone(),
+            });
+        group
     }
 }
 
@@ -263,6 +284,7 @@ fn answer_error(answer: Answer, group: &str) -> Result<bool, EligibilityError> {
             model_group: group.to_owned(),
         }),
         Answer::ValueError(message) => Err(EligibilityError::ValueError {
+            model_group: group.to_owned(),
             message: message.to_owned(),
         }),
         Answer::Unknown => Err(EligibilityError::Unknown {
@@ -274,27 +296,12 @@ fn answer_error(answer: Answer, group: &str) -> Result<bool, EligibilityError> {
 
 #[async_trait]
 impl GroupEligibility for Answers {
-    async fn can_serve(&self, mut probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
-        if self.pop_bookkeeping {
-            for key in BOOKKEEPING {
-                probe.request_kwargs.shift_remove(key);
-            }
-        }
-        let group = probe.model_group.to_owned();
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(AnswerCall {
-                group: group.clone(),
-                health_check_probe: probe.health_check_probe,
-                messages: probe.messages.map(<[Message]>::to_vec),
-                input: probe.input.cloned(),
-                request_kwargs: probe.request_kwargs.clone(),
-            });
+    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        let group = self.record(probe);
         match self.answers.get(&group) {
             Some(Answer::Pending) => {
                 let _guard = CancelGuard(Arc::clone(&self.dropped));
-                std::future::pending::<()>().await;
+                pending::<()>().await;
                 Ok(true)
             }
             Some(Answer::SlowLive) => {
@@ -322,17 +329,16 @@ impl GroupEligibility for Answers {
     }
 }
 
-pub struct World {
+pub(super) struct World {
     pub gates: gate_section::Config,
     pub tiers: TierSet,
     pub default_model: Option<String>,
     pub deployments: DeploymentCatalog,
     pub plugins: bool,
-    pub plan_mode_min_tier: Option<String>,
 }
 
 impl World {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             gates: gate_section::Config::default(),
             tiers: TierSet {
@@ -345,11 +351,10 @@ impl World {
             default_model: None,
             deployments: DeploymentCatalog::default(),
             plugins: false,
-            plan_mode_min_tier: None,
         }
     }
 
-    pub fn tier(&mut self, name: &str, models: &[&str]) -> &mut Self {
+    pub(super) fn tier(&mut self, name: &str, models: &[&str]) -> &mut Self {
         let mut entries: Vec<TierModelEntry> = models
             .iter()
             .map(|model| TierModelEntry {
@@ -366,11 +371,11 @@ impl World {
     }
 
     // the deployment's provider model defaults to its group, so a vision map keyed by group answers both
-    pub fn deployment(&mut self, group: &str, supports_vision: Option<bool>) -> &mut Self {
+    pub(super) fn deployment(&mut self, group: &str, supports_vision: Option<bool>) -> &mut Self {
         self.deployment_on(group, group, supports_vision)
     }
 
-    pub fn deployment_on(
+    pub(super) fn deployment_on(
         &mut self,
         group: &str,
         model: &str,
@@ -391,28 +396,23 @@ impl World {
         self
     }
 
-    pub fn default_model(&mut self, model: &str) -> &mut Self {
+    pub(super) fn default_model(&mut self, model: &str) -> &mut Self {
         self.default_model = Some(model.to_owned());
         self
     }
 
-    pub fn plan_floor(&mut self, tier: &str) -> &mut Self {
-        self.plan_mode_min_tier = Some(tier.to_owned());
-        self
-    }
-
-    pub fn modality(&mut self) -> &mut Self {
+    pub(super) fn modality(&mut self) -> &mut Self {
         self.gates.modality_routing = true;
         self
     }
 
-    pub fn pin_override(&mut self) -> &mut Self {
+    pub(super) fn pin_override(&mut self) -> &mut Self {
         self.modality();
         self.gates.modality_pin_override = true;
         self
     }
 
-    pub fn plugins(&mut self) -> &mut Self {
+    pub(super) fn plugins(&mut self) -> &mut Self {
         self.plugins = true;
         self
     }
@@ -424,7 +424,7 @@ impl Default for World {
     }
 }
 
-struct NoLimits;
+pub(super) struct NoLimits;
 
 impl RouterModelInfo for NoLimits {
     fn limit(
@@ -437,7 +437,7 @@ impl RouterModelInfo for NoLimits {
     }
 }
 
-struct NoCounter;
+pub(super) struct NoCounter;
 
 #[async_trait]
 impl RequestCounter for NoCounter {
@@ -463,25 +463,25 @@ fn claims() -> AffinityClaims {
     }
 }
 
-pub struct Run<'run> {
+pub(super) struct Run<'run> {
     pub world: &'run World,
     pub picker: &'run ScriptedPicker,
     pub answers: &'run Answers,
     pub vision: &'run MapVision,
-    pub response: crate::cache_cost_routing::PreRoutingResponse,
+    pub response: PreRoutingResponse,
     pub kwargs: JsonMap,
     pub fit: ContextFit,
     pub resolved: Vec<ChatMessage>,
     pub messages: Vec<Message>,
     pub input: Option<Json>,
     pub turn: TurnSettings,
-    pub retained: Option<crate::complexity_placement::RetainedPin>,
+    pub retained: Option<RetainedPin>,
     pub deadline: Option<Instant>,
-    placement_config: placement_section::Config,
-    context_config: context_section::Config,
-    claims: AffinityClaims,
-    limits: NoLimits,
-    counter: NoCounter,
+    pub placement_config: placement_section::Config,
+    pub context_config: context_section::Config,
+    pub claims: AffinityClaims,
+    pub limits: NoLimits,
+    pub counter: NoCounter,
 }
 
 enum GateKind {
@@ -490,7 +490,7 @@ enum GateKind {
 }
 
 impl<'run> Run<'run> {
-    pub fn new(
+    pub(super) fn new(
         world: &'run World,
         picker: &'run ScriptedPicker,
         answers: &'run Answers,
@@ -501,7 +501,7 @@ impl<'run> Run<'run> {
             picker,
             answers,
             vision,
-            response: crate::cache_cost_routing::PreRoutingResponse {
+            response: PreRoutingResponse {
                 model: "model".to_owned(),
                 messages: None,
                 routing_decision: None,
@@ -530,73 +530,66 @@ impl<'run> Run<'run> {
         }
     }
 
-    pub fn model(mut self, model: &str) -> Self {
+    pub(super) fn model(mut self, model: &str) -> Self {
         self.response.model = model.to_owned();
         self
     }
 
-    pub fn decision(mut self, decision: RoutingDecision) -> Self {
+    pub(super) fn decision(mut self, decision: RoutingDecision) -> Self {
         self.response.routing_decision = Some(decision);
         self
     }
 
-    pub fn ttl(mut self, seconds: u32) -> Self {
+    pub(super) fn ttl(mut self, seconds: u32) -> Self {
         self.response.session_affinity_ttl_seconds = Some(seconds);
         self
     }
 
-    pub fn kwargs(mut self, kwargs: JsonMap) -> Self {
+    pub(super) fn kwargs(mut self, kwargs: JsonMap) -> Self {
         self.kwargs = kwargs;
         self
     }
 
-    pub fn fit(mut self, fit: ContextFit) -> Self {
+    pub(super) fn fit(mut self, fit: ContextFit) -> Self {
         self.fit = fit;
         self
     }
 
-    pub fn resolved(mut self, messages: Vec<ChatMessage>) -> Self {
+    pub(super) fn resolved(mut self, messages: Vec<ChatMessage>) -> Self {
         self.resolved = messages;
         self
     }
 
-    pub fn input(mut self, input: Json) -> Self {
+    pub(super) fn input(mut self, input: Json) -> Self {
         self.input = Some(input);
         self
     }
 
-    pub fn turn(mut self, turn: TurnSettings) -> Self {
+    pub(super) fn turn(mut self, turn: TurnSettings) -> Self {
         self.turn = turn;
         self
     }
 
-    pub fn plan_floor(mut self, tier: &str) -> Self {
+    pub(super) fn plan_floor(mut self, tier: &str) -> Self {
         self.turn.plan_mode_min_tier = Some(tier.to_owned());
         self
     }
 
-    pub fn deadline(mut self, deadline: Instant) -> Self {
+    pub(super) fn deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self
     }
 
-    pub async fn modality(
-        &mut self,
-    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
+    pub(super) async fn modality(&mut self) -> Result<PreRoutingResponse, GateError> {
         self.run_kind(GateKind::Modality).await
     }
 
-    pub async fn health(
-        &mut self,
-    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
+    pub(super) async fn health(&mut self) -> Result<PreRoutingResponse, GateError> {
         self.run_kind(GateKind::Health).await
     }
 
-    async fn run_kind(
-        &mut self,
-        kind: GateKind,
-    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
-        let mut kwargs = std::mem::take(&mut self.kwargs);
+    async fn run_kind(&mut self, kind: GateKind) -> Result<PreRoutingResponse, GateError> {
+        let mut kwargs = take(&mut self.kwargs);
         let result = self.run_gate(kind, &mut kwargs).await;
         self.kwargs = kwargs;
         result
@@ -628,7 +621,7 @@ impl<'run> Run<'run> {
         }
     }
 
-    pub async fn pick(&self, tier: &Tier, allowed: &[String]) -> Result<String, PickError> {
+    pub(super) async fn pick(&self, tier: &Tier, allowed: &[String]) -> Result<String, PickError> {
         let context = self.context();
         let placement = self.placement(&context);
         let picker = PlacementTierPicker {
@@ -649,18 +642,15 @@ impl<'run> Run<'run> {
             .await
     }
 
-    async fn run_gate(
-        &self,
-        kind: GateKind,
-        kwargs: &mut JsonMap,
-    ) -> Result<crate::cache_cost_routing::PreRoutingResponse, GateError> {
-        let context = self.context();
-        let placement = self.placement(&context);
-        let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
-        let gates = PlacementGates {
+    fn gates<'gate>(
+        &'gate self,
+        scoring: &'gate ScoringConfig,
+        placement: &'gate TierPlacement<'gate>,
+    ) -> PlacementGates<'gate> {
+        PlacementGates {
             config: self.world.gates,
-            scoring: &scoring,
-            placement: &placement,
+            scoring,
+            placement,
             deployments: &self.world.deployments,
             vision: self.vision,
             turn_settings: &self.turn,
@@ -668,7 +658,18 @@ impl<'run> Run<'run> {
             picker: self.picker,
             plugins: self.world.plugins,
             savings_baseline: None,
-        };
+        }
+    }
+
+    async fn run_gate(
+        &self,
+        kind: GateKind,
+        kwargs: &mut JsonMap,
+    ) -> Result<PreRoutingResponse, GateError> {
+        let context = self.context();
+        let placement = self.placement(&context);
+        let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
+        let gates = self.gates(&scoring, &placement);
         let request = GateRequest {
             messages: Some(&self.messages),
             input: self.input.as_ref(),
@@ -705,11 +706,11 @@ fn message(role: Role, content: MessageContent) -> ChatMessage {
     }
 }
 
-pub fn user_text(text: &str) -> ChatMessage {
+pub(super) fn user_text(text: &str) -> ChatMessage {
     message(Role::User, MessageContent::Text(text.to_owned()))
 }
 
-pub fn user_image() -> ChatMessage {
+pub(super) fn user_image() -> ChatMessage {
     let part = ContentPart {
         kind: "image_url".to_owned(),
         fields: IndexMap::new(),
@@ -717,11 +718,11 @@ pub fn user_image() -> ChatMessage {
     message(Role::User, MessageContent::Parts(vec![part]))
 }
 
-pub fn system_text(text: &str) -> ChatMessage {
+pub(super) fn system_text(text: &str) -> ChatMessage {
     message(Role::System, MessageContent::Text(text.to_owned()))
 }
 
-pub fn decision(model: &str, tier: Option<&str>, cause: &str) -> RoutingDecision {
+pub(super) fn decision(model: &str, tier: Option<&str>, cause: &str) -> RoutingDecision {
     let mut decision = RoutingDecision::new();
     decision.insert("router_model_name".to_owned(), Json::Text(PROBE.to_owned()));
     decision.insert(
@@ -737,19 +738,7 @@ pub fn decision(model: &str, tier: Option<&str>, cause: &str) -> RoutingDecision
     decision
 }
 
-pub fn with_signal(mut decision: RoutingDecision, signal: &str) -> RoutingDecision {
-    let Some(Json::List(signals)) = decision.get_mut("signals") else {
-        decision.insert(
-            "signals".to_owned(),
-            Json::List(vec![Json::Text(signal.to_owned())]),
-        );
-        return decision;
-    };
-    signals.push(Json::Text(signal.to_owned()));
-    decision
-}
-
-pub fn context_escalated(mut decision: RoutingDecision, original: &str) -> RoutingDecision {
+pub(super) fn context_escalated(mut decision: RoutingDecision, original: &str) -> RoutingDecision {
     decision.insert("context_escalated".to_owned(), Json::Bool(true));
     decision.insert(
         "context_escalation_original_tier".to_owned(),
@@ -758,7 +747,7 @@ pub fn context_escalated(mut decision: RoutingDecision, original: &str) -> Routi
     decision
 }
 
-pub fn accepting_fit() -> ContextFit {
+pub(super) fn accepting_fit() -> ContextFit {
     ContextFit {
         facts: BTreeMap::new(),
         needed: None,
@@ -767,14 +756,14 @@ pub fn accepting_fit() -> ContextFit {
 }
 
 // one (model, window, has_unknown) fact per group with a counted request
-pub fn fit(facts: &[(&str, Option<u64>, bool)], needed: u64) -> ContextFit {
+pub(super) fn fit(facts: &[(&str, Option<u64>, bool)], needed: u64) -> ContextFit {
     ContextFit {
         facts: facts
             .iter()
             .map(|(model, window, unknown)| {
                 (
                     (*model).to_owned(),
-                    crate::context_placement::facts::WindowFacts {
+                    WindowFacts {
                         window: *window,
                         has_unknown: *unknown,
                     },
@@ -786,14 +775,14 @@ pub fn fit(facts: &[(&str, Option<u64>, bool)], needed: u64) -> ContextFit {
     }
 }
 
-pub fn kwargs(entries: &[(&str, Json)]) -> JsonMap {
+pub(super) fn kwargs(entries: &[(&str, Json)]) -> JsonMap {
     entries
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
         .collect()
 }
 
-pub fn metadata_chosen(model: &str) -> JsonMap {
+pub(super) fn metadata_chosen(model: &str) -> JsonMap {
     let mut metadata = JsonObject::new();
     metadata.insert(
         "adaptive_router_chosen_model".to_owned(),
@@ -810,7 +799,7 @@ fn decision_text(response: &PreRoutingResponse, key: &str) -> Option<String> {
     }
 }
 
-pub fn decision_field(response: &PreRoutingResponse, key: &str) -> Option<Json> {
+pub(super) fn decision_field(response: &PreRoutingResponse, key: &str) -> Option<Json> {
     response
         .routing_decision
         .as_ref()
@@ -818,15 +807,15 @@ pub fn decision_field(response: &PreRoutingResponse, key: &str) -> Option<Json> 
         .cloned()
 }
 
-pub fn decision_tier(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
+pub(super) fn decision_tier(response: &PreRoutingResponse) -> Option<String> {
     decision_text(response, "tier")
 }
 
-pub fn decision_cause(response: &crate::cache_cost_routing::PreRoutingResponse) -> Option<String> {
+pub(super) fn decision_cause(response: &PreRoutingResponse) -> Option<String> {
     decision_text(response, "cause")
 }
 
-pub fn decision_signals(response: &crate::cache_cost_routing::PreRoutingResponse) -> Vec<String> {
+pub(super) fn decision_signals(response: &PreRoutingResponse) -> Vec<String> {
     let Some(decision) = response.routing_decision.as_ref() else {
         return Vec::new();
     };
@@ -840,10 +829,4 @@ pub fn decision_signals(response: &crate::cache_cost_routing::PreRoutingResponse
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         })
         .collect()
-}
-
-pub fn decision_params(
-    response: &crate::cache_cost_routing::PreRoutingResponse,
-) -> Option<JsonMap> {
-    response.litellm_params.clone()
 }

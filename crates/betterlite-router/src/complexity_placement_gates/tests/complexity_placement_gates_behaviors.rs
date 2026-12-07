@@ -3,10 +3,11 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::support::{
-    Answer, Answers, MapVision, Run, Scripted, ScriptedPicker, World, decision, decision_cause,
-    decision_field, decision_signals, decision_tier, fit, kwargs, metadata_chosen, runtime,
-    system_text, user_image, user_text,
+    Answer, Answers, MapVision, Run, Scripted, ScriptedPicker, World, context_escalated, decision,
+    decision_cause, decision_field, decision_signals, decision_tier, fit, kwargs, metadata_chosen,
+    runtime, system_text, user_image, user_text,
 };
+use crate::cache_cost_routing::PreRoutingResponse;
 use crate::complexity_placement_gates::error::GateError;
 use crate::complexity_scoring::decision::RoutingDecision;
 use crate::complexity_scoring::tier::ComplexityTier;
@@ -88,32 +89,16 @@ async fn run(case: Case) {
         Case::PluginRejectsDefault => plugin_rejects_default().await,
         Case::PlanFloorRejectsDefault => plan_floor_rejects_default().await,
         Case::HealthProbeKeepsRetryBookkeeping => health_probe_keeps_retry_bookkeeping().await,
-        Case::UnknownProbeFailureStillFinalChecks => {
-            unknown_probe_failure_still_final_checks().await
-        }
+        Case::UnknownProbeFailureStillFinalChecks => unknown_fault_reads_live().await,
         Case::NativeInputHealthRecovery => native_input_health_recovery().await,
         Case::ModalityGatesOff => modality_gates_off().await,
-        Case::DefaultFallbackPluginPolicy => {
-            default_fallback_case(FallbackCase::PluginPolicy).await
-        }
-        Case::DefaultFallbackSameModel => default_fallback_case(FallbackCase::SameModel).await,
-        Case::DefaultFallbackFitRejected => default_fallback_case(FallbackCase::FitRejected).await,
-        Case::DefaultFallbackIneligibleModel => {
-            default_fallback_case(FallbackCase::Ineligible).await
-        }
-        Case::DefaultFallbackUnliveModel => default_fallback_case(FallbackCase::Unlive).await,
-        Case::ImageModelAcceptedNoop => {
-            modality_noop_scenario("vision-simple", "SIMPLE", user_image(), vec![]).await
-        }
-        Case::NoImageNoop => {
-            modality_noop_scenario(
-                "text-medium",
-                "MEDIUM",
-                user_text("hello"),
-                vec![Scripted::Model("vision-reasoning")],
-            )
-            .await
-        }
+        Case::DefaultFallbackPluginPolicy => fallback(FallbackCase::PluginPolicy).await,
+        Case::DefaultFallbackSameModel => fallback(FallbackCase::SameModel).await,
+        Case::DefaultFallbackFitRejected => fallback(FallbackCase::FitRejected).await,
+        Case::DefaultFallbackIneligibleModel => fallback(FallbackCase::Ineligible).await,
+        Case::DefaultFallbackUnliveModel => fallback(FallbackCase::Unlive).await,
+        Case::ImageModelAcceptedNoop => noop(Noop::Image).await,
+        Case::NoImageNoop => noop(Noop::Text).await,
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
@@ -227,7 +212,7 @@ async fn pin_response<'run>(
     picker: &'run ScriptedPicker,
     answers: &'run Answers,
     vision: &'run MapVision,
-) -> crate::cache_cost_routing::PreRoutingResponse {
+) -> PreRoutingResponse {
     let mut run = pin_run(world, picker, answers, vision);
     run.modality().await.unwrap()
 }
@@ -253,8 +238,10 @@ async fn image_pin_override() {
     let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
     let answers = Answers::new(&[]);
     let response = pin_response(&world, &picker, &answers, &vision).await;
-    let moved = vec!["modality:image", "modality_escalated_from:MEDIUM"];
-    assert_eq!(decision_signals(&response), moved);
+    assert_eq!(
+        decision_signals(&response),
+        ["modality:image", "modality_escalated_from:MEDIUM"]
+    );
     assert_eq!(response.model, "vision-reasoning");
     assert_eq!(
         decision_cause(&response).as_deref(),
@@ -331,7 +318,7 @@ async fn health_default_fallback() {
     assert!(picker.calls().is_empty());
 }
 
-async fn context_upward_known_fit_only() {
+fn context_upward_world() -> World {
     let mut world = World::new();
     world
         .tier("SIMPLE", &["simple-a"])
@@ -343,6 +330,11 @@ async fn context_upward_known_fit_only() {
         .deployment("medium-fits", None)
         .deployment("medium-unknown", None)
         .deployment("medium-narrow", None);
+    world
+}
+
+async fn context_upward_known_fit_only() {
+    let world = context_upward_world();
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(vec![Scripted::Model("medium-fits")]);
     let answers = Answers::new(&[
@@ -351,11 +343,11 @@ async fn context_upward_known_fit_only() {
     ]);
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("simple-a")
-        .decision(super::support::context_escalated(
+        .decision(context_escalated(
             decision("simple-a", Some("SIMPLE"), "heuristic_scorer"),
             "SIMPLE",
         ))
-        .fit(super::support::fit(
+        .fit(fit(
             &[
                 ("medium-fits", Some(106), false),
                 ("medium-unknown", Some(106), true),
@@ -456,7 +448,7 @@ async fn health_probe_keeps_retry_bookkeeping() {
     assert!(calls[0].request_kwargs.get("metadata").is_some());
 }
 
-async fn unknown_probe_failure_still_final_checks() {
+async fn unknown_fault_reads_live() {
     let mut world = World::new();
     world.tier("SIMPLE", &["flaky"]).deployment("flaky", None);
     let vision = MapVision::new(&[]);
@@ -533,7 +525,7 @@ fn indexmap_object(session: &str) -> indexmap::IndexMap<String, Json> {
     metadata
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FallbackCase {
     PluginPolicy,
     SameModel,
@@ -542,118 +534,160 @@ enum FallbackCase {
     Unlive,
 }
 
-async fn default_fallback_case(case: FallbackCase) {
-    match case {
-        FallbackCase::PluginPolicy => {
-            let mut world = World::new();
-            world
-                .tier("SIMPLE", &["down"])
-                .deployment("down", None)
-                .deployment("backup", None)
-                .default_model("backup")
-                .plugins();
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers = Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::Live)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "down");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-        }
-        FallbackCase::SameModel => {
-            let mut world = World::new();
-            world
-                .tier("SIMPLE", &["down"])
-                .deployment("down", None)
-                .default_model("down");
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers = Answers::new(&[("down", Answer::NoHealthyOnce)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "down");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-            assert_eq!(answers.calls().len(), 1);
-        }
-        FallbackCase::FitRejected => {
-            let mut world = World::new();
-            world
-                .tier("SIMPLE", &["down"])
-                .deployment("down", None)
-                .deployment("narrow", None)
-                .default_model("narrow");
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers = Answers::new(&[("down", Answer::NoHealthy), ("narrow", Answer::Live)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-                .fit(fit(&[("narrow", Some(105), false)], 100));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "down");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-        }
-        FallbackCase::Ineligible => {
-            let mut world = World::new();
-            world
-                .modality()
-                .tier("SIMPLE", &["down"])
-                .deployment("down", Some(true))
-                .deployment("text-backup", Some(false))
-                .default_model("text-backup");
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers =
-                Answers::new(&[("down", Answer::NoHealthy), ("text-backup", Answer::Live)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-                .resolved(vec![user_image()]);
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "down");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-        }
-        FallbackCase::Unlive => {
-            let mut world = World::new();
-            world
-                .tier("SIMPLE", &["down"])
-                .deployment("down", None)
-                .deployment("backup", None)
-                .default_model("backup");
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers =
-                Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::NoHealthy)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "down");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-        }
-    }
+#[derive(Clone, Copy)]
+enum Layer {
+    Plain,
+    Plugins,
+    Modality,
 }
 
-async fn modality_noop_scenario(model: &str, tier: &str, resolved: Json, script: Vec<Scripted>) {
+// one health-default fallback case: its world, its scripted answers and the probes it must make
+#[derive(Clone, Copy)]
+struct FallbackSetup {
+    layer: Layer,
+    down_vision: Option<bool>,
+    default_model: &'static str,
+    down_answer: Answer,
+    backup: Option<(&'static str, Option<bool>, Answer)>,
+    fit: Option<u64>,
+    image: bool,
+    calls: usize,
+}
+
+const FALLBACK_SETUPS: [(FallbackCase, FallbackSetup); 5] = [
+    (
+        FallbackCase::PluginPolicy,
+        FallbackSetup {
+            layer: Layer::Plugins,
+            down_vision: None,
+            default_model: "backup",
+            down_answer: Answer::NoHealthy,
+            backup: Some(("backup", None, Answer::Live)),
+            fit: None,
+            image: false,
+            calls: 1,
+        },
+    ),
+    (
+        FallbackCase::SameModel,
+        FallbackSetup {
+            layer: Layer::Plain,
+            down_vision: None,
+            default_model: "down",
+            down_answer: Answer::NoHealthyOnce,
+            backup: None,
+            fit: None,
+            image: false,
+            calls: 1,
+        },
+    ),
+    (
+        FallbackCase::FitRejected,
+        FallbackSetup {
+            layer: Layer::Plain,
+            down_vision: None,
+            default_model: "narrow",
+            down_answer: Answer::NoHealthy,
+            backup: Some(("narrow", None, Answer::Live)),
+            fit: Some(105),
+            image: false,
+            calls: 1,
+        },
+    ),
+    (
+        FallbackCase::Ineligible,
+        FallbackSetup {
+            layer: Layer::Modality,
+            down_vision: Some(true),
+            default_model: "text-backup",
+            down_answer: Answer::NoHealthy,
+            backup: Some(("text-backup", Some(false), Answer::Live)),
+            fit: None,
+            image: true,
+            calls: 1,
+        },
+    ),
+    (
+        FallbackCase::Unlive,
+        FallbackSetup {
+            layer: Layer::Plain,
+            down_vision: None,
+            default_model: "backup",
+            down_answer: Answer::NoHealthy,
+            backup: Some(("backup", None, Answer::NoHealthy)),
+            fit: None,
+            image: false,
+            calls: 2,
+        },
+    ),
+];
+
+fn fallback_world(setup: &FallbackSetup) -> World {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["down"])
+        .deployment("down", setup.down_vision);
+    if let Some((name, vision, _)) = setup.backup {
+        world.deployment(name, vision);
+    }
+    world.default_model(setup.default_model);
+    if matches!(setup.layer, Layer::Plugins) {
+        world.plugins();
+    }
+    if matches!(setup.layer, Layer::Modality) {
+        world.modality();
+    }
+    world
+}
+
+async fn fallback(case: FallbackCase) {
+    let (_, setup) = FALLBACK_SETUPS
+        .iter()
+        .find(|(kind, _)| *kind == case)
+        .expect("every fallback case has a setup");
+    let world = fallback_world(setup);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let mut pairs = vec![("down", setup.down_answer)];
+    if let Some((name, _, answer)) = setup.backup {
+        pairs.push((name, answer));
+    }
+    let answers = Answers::new(&pairs);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    if let Some(window) = setup.fit {
+        run = run.fit(fit(&[("narrow", Some(window), false)], 100));
+    }
+    if setup.image {
+        run = run.resolved(vec![user_image()]);
+    }
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert_eq!(answers.calls().len(), setup.calls);
+}
+
+#[derive(Clone, Copy)]
+enum Noop {
+    Image,
+    Text,
+}
+
+// an image request no deployment can take, and a text request that never asks for one
+async fn noop(case: Noop) {
+    let (model, tier, resolved, script) = match case {
+        Noop::Image => ("vision-simple", "SIMPLE", user_image(), vec![]),
+        Noop::Text => (
+            "text-medium",
+            "MEDIUM",
+            user_text("hello"),
+            vec![Scripted::Model("vision-reasoning")],
+        ),
+    };
     let world = vision_world();
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(script);
@@ -697,7 +731,8 @@ async fn displaced_default_marker() {
     );
 }
 
-fn prior_decision(conversation: bool, escalated: bool) -> RoutingDecision {
+fn prior_decision(state: (bool, bool)) -> RoutingDecision {
+    let (conversation, escalated) = state;
     let mut record = decision("text-medium", Some("MEDIUM"), "heuristic_scorer");
     record.insert(
         "score".to_owned(),
@@ -749,57 +784,43 @@ async fn rewrite_keeps_prior_facts() {
         let answers = Answers::new(&[]);
         let mut run = Run::new(&world, &picker, &answers, &vision)
             .model("text-medium")
-            .decision(prior_decision(conversation, escalated))
+            .decision(prior_decision((conversation, escalated)))
             .resolved(vec![user_image()]);
         let response = run.modality().await.unwrap();
-        assert_eq!(
-            decision_field(&response, "tier_label"),
-            Some(Json::Text("deep".to_owned()))
-        );
-        assert_eq!(
-            decision_field(&response, "score"),
-            Some(Json::Number(Number::from_f64(0.42_f64).unwrap()))
-        );
-        assert_eq!(
-            decision_field(&response, "signals"),
-            Some(Json::List(vec![
+        assert_prior_facts(&response, (conversation, escalated));
+    }
+}
+
+fn assert_prior_facts(response: &PreRoutingResponse, state: (bool, bool)) {
+    let (conversation, escalated) = state;
+    let expected = [
+        ("tier_label", Json::Text("deep".to_owned())),
+        ("score", Json::Number(Number::from_f64(0.42_f64).unwrap())),
+        (
+            "signals",
+            Json::List(vec![
                 Json::Text("prior_signal".to_owned()),
                 Json::Text("modality:image".to_owned()),
                 Json::Text("modality_escalated_from:MEDIUM".to_owned()),
-            ]))
-        );
-        assert_eq!(
-            decision_field(&response, "conversation_continuing"),
-            Some(Json::Bool(conversation))
-        );
-        assert_eq!(
-            decision_field(&response, "escalation_keyword"),
-            Some(Json::Text("bump".to_owned()))
-        );
-        assert_eq!(
-            decision_field(&response, "escalated"),
-            Some(Json::Bool(escalated))
-        );
-        assert_eq!(
-            decision_field(&response, "matched_keyword"),
-            Some(Json::Text("match".to_owned()))
-        );
-        assert_eq!(
-            decision_field(&response, "classifier_model"),
-            Some(Json::Text("cls".to_owned()))
-        );
-        assert_eq!(
-            decision_field(&response, "classifier_cost"),
-            Some(Json::Number(Number::from_f64(1.0_f64).unwrap()))
-        );
-        assert_eq!(
-            decision_field(&response, "context_escalated"),
-            Some(Json::Bool(true))
-        );
-        assert_eq!(
-            decision_field(&response, "context_escalation_original_tier"),
-            Some(Json::Text("SIMPLE".to_owned()))
-        );
+            ]),
+        ),
+        ("conversation_continuing", Json::Bool(conversation)),
+        ("escalation_keyword", Json::Text("bump".to_owned())),
+        ("escalated", Json::Bool(escalated)),
+        ("matched_keyword", Json::Text("match".to_owned())),
+        ("classifier_model", Json::Text("cls".to_owned())),
+        (
+            "classifier_cost",
+            Json::Number(Number::from_f64(1.0_f64).unwrap()),
+        ),
+        ("context_escalated", Json::Bool(true)),
+        (
+            "context_escalation_original_tier",
+            Json::Text("SIMPLE".to_owned()),
+        ),
+    ];
+    for (field, value) in expected {
+        assert_eq!(decision_field(response, field), Some(value), "{field}");
     }
 }
 

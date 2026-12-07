@@ -21,7 +21,7 @@ use crate::router_predicates::JsonMap;
 enum Case {
     NoVisionCandidateExact,
     UnknownCause,
-    PickerRefusedContinuesToDefault,
+    PickerFailuresContinueToDefault,
     PickerDrawFails,
     PlacementPickerDelegates,
     ExpiredDeadlineReadsAsCapacity,
@@ -46,7 +46,7 @@ enum Case {
 #[rstest]
 #[case::no_vision_candidate_exact(Case::NoVisionCandidateExact)]
 #[case::unknown_cause(Case::UnknownCause)]
-#[case::picker_refused_continues_to_default(Case::PickerRefusedContinuesToDefault)]
+#[case::picker_failures_continue_to_default(Case::PickerFailuresContinueToDefault)]
 #[case::picker_draw_fails(Case::PickerDrawFails)]
 #[case::placement_picker_delegates(Case::PlacementPickerDelegates)]
 #[case::expired_deadline_reads_as_capacity(Case::ExpiredDeadlineReadsAsCapacity)]
@@ -74,7 +74,7 @@ async fn run(case: Case) {
     match case {
         Case::NoVisionCandidateExact => no_vision_candidate_exact().await,
         Case::UnknownCause => unknown_cause().await,
-        Case::PickerRefusedContinuesToDefault => picker_refused_continues_to_default().await,
+        Case::PickerFailuresContinueToDefault => picker_failures_continue_to_default().await,
         Case::PickerDrawFails => picker_draw_fails().await,
         Case::PlacementPickerDelegates => placement_picker_delegates().await,
         Case::ExpiredDeadlineReadsAsCapacity => expired_deadline_reads_as_capacity().await,
@@ -84,7 +84,7 @@ async fn run(case: Case) {
         Case::KnownFitJustPastBoundary => known_fit_just_past_boundary().await,
         Case::MixedGroupDisqualified => mixed_group_disqualified().await,
         Case::DeclarationOverridesMap => declaration_overrides_map().await,
-        Case::DeclaresVisionSupport => declares_vision_support().await,
+        Case::DeclaresVisionSupport => declares_vision_support(),
         Case::HealthWithoutDecision => health_without_decision().await,
         Case::UnknownDecidedTier => health_boundary_case(HealthBoundaryCase::UnknownTier).await,
         Case::EmptyCandidatePool => empty_candidate_pool().await,
@@ -163,24 +163,23 @@ async fn unknown_cause() {
     assert!(error.to_string().contains("made_up"));
 }
 
-async fn picker_refused_continues_to_default() {
+async fn picker_failures_continue_to_default() {
     let mut world = World::new();
     world
         .tier("SIMPLE", &["a", "b"])
+        .tier("MEDIUM", &["c"])
         .default_model("backup")
         .deployment("a", None)
         .deployment("b", None)
+        .deployment("c", None)
         .deployment("backup", None);
     let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Refused]);
-    let answers = Answers::new(&[
-        ("a", Answer::NoHealthy),
-        ("b", Answer::Live),
-        ("backup", Answer::Live),
-    ]);
+    let picker = ScriptedPicker::new(vec![Scripted::EmptyPool, Scripted::Refused]);
+    let answers = Answers::new(&[("a", Answer::NoHealthy)]);
+    let decided = context_escalated(decision("a", Some("SIMPLE"), "heuristic_scorer"), "SIMPLE");
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("a")
-        .decision(decision("a", Some("SIMPLE"), "heuristic_scorer"));
+        .decision(decided);
     let response = run.health().await.unwrap();
     assert_eq!(response.model, "backup");
     assert_eq!(
@@ -188,15 +187,18 @@ async fn picker_refused_continues_to_default() {
         Some("health_default_fallback")
     );
     let calls = picker.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tier, "SIMPLE");
     assert_eq!(calls[0].allowed, vec!["b"]);
+    assert_eq!(calls[1].tier, "MEDIUM");
+    assert_eq!(calls[1].allowed, vec!["c"]);
     assert_eq!(
         answers
             .calls()
             .iter()
             .map(|call| call.group.as_str())
             .collect::<Vec<_>>(),
-        vec!["a", "b", "backup"]
+        vec!["a", "b", "c", "backup"]
     );
 }
 
@@ -230,7 +232,7 @@ async fn placement_picker_delegates() {
     let picker = ScriptedPicker::new(vec![]);
     let answers = Answers::new(&[]);
     let run = Run::new(&world, &picker, &answers, &vision);
-    let allowed = vec!["a".to_owned(), "b".to_owned()];
+    let allowed = ["a".to_owned(), "b".to_owned()];
     let chosen = run
         .pick(&Tier::BuiltIn(ComplexityTier::Simple), &allowed)
         .await
@@ -273,14 +275,14 @@ async fn cancelled_gate_drops_probe() {
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("slow")
         .decision(decision("slow", Some("SIMPLE"), "heuristic_scorer"));
-    runtime().block_on(async {
+    {
         let gate = run.health();
         tokio::pin!(gate);
         tokio::select! {
             _ = &mut gate => panic!("the gate completed after its caller cancelled"),
             _ = tokio::time::sleep(Duration::from_millis(10)) => {}
         }
-    });
+    }
     assert!(answers.was_dropped());
 }
 
@@ -300,7 +302,7 @@ async fn semaphore_bounds_fan_out() {
         deadline: None,
     };
     let live = can_serve_all(&answers, &groups, &batch).await;
-    assert!(live.into_iter().all(|live| live));
+    assert!(live.into_iter().all(|served| served));
     assert_eq!(answers.max_active(), 8);
 }
 
@@ -410,7 +412,7 @@ async fn declaration_overrides_map() {
     assert_eq!(calls[0].allowed, vec!["declared-on"]);
 }
 
-async fn declares_vision_support() {
+fn declaration_world() -> World {
     let mut world = World::new();
     world
         .deployment("declared", Some(true))
@@ -418,46 +420,32 @@ async fn declares_vision_support() {
         .deployment_on("mixed", "other", Some(false))
         .deployment_on("fallback", "mapped", None)
         .deployment_on("fallback-empty", "", None);
+    world
+}
+
+fn declares_vision_support() {
+    let world = declaration_world();
     let vision = MapVision::new(&[
         ("mapped", Verdict::Supported),
         ("off", Verdict::Disabled),
         ("fallback-empty", Verdict::Supported),
     ]);
-    assert!(model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "declared"
-    ));
-    assert!(!model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "mixed"
-    ));
-    assert!(model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "mapped"
-    ));
-    assert!(!model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "off"
-    ));
-    assert!(!model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "unmapped"
-    ));
-    assert!(model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "fallback"
-    ));
-    assert!(model_declares_vision_support(
-        &vision,
-        &world.deployments,
-        "fallback-empty"
-    ));
+    let expected = [
+        ("declared", true),
+        ("mixed", false),
+        ("mapped", true),
+        ("off", false),
+        ("unmapped", false),
+        ("fallback", true),
+        ("fallback-empty", true),
+    ];
+    for (model, supported) in expected {
+        assert_eq!(
+            model_declares_vision_support(&vision, &world.deployments, model),
+            supported,
+            "{model}"
+        );
+    }
     assert_eq!(Verdict::from(Some(true)), Verdict::Supported);
     assert_eq!(Verdict::from(Some(false)), Verdict::Disabled);
     assert_eq!(Verdict::from(None), Verdict::Unknown);
@@ -486,106 +474,114 @@ enum HealthBoundaryCase {
 
 async fn health_boundary_case(case: HealthBoundaryCase) {
     match case {
-        HealthBoundaryCase::UnknownTier => {
-            let mut world = World::new();
-            world.tier("SIMPLE", &["a"]).deployment("a", None);
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![]);
-            let answers = Answers::new(&[("a", Answer::NoHealthy)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("a")
-                .decision(decision("a", Some("CUSTOM"), "heuristic_scorer"));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "a");
-            assert_eq!(
-                decision_cause(&response).as_deref(),
-                Some("heuristic_scorer")
-            );
-            let calls = answers.calls();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].group, "a");
-        }
-        HealthBoundaryCase::EligibleFilter => {
-            let mut world = World::new();
-            world
-                .modality()
-                .tier("SIMPLE", &["down", "text"])
-                .tier("MEDIUM", &["vision"])
-                .deployment("down", Some(true))
-                .deployment("text", Some(false))
-                .deployment("vision", Some(true));
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![Scripted::Model("vision")]);
-            let answers = Answers::new(&[
-                ("down", Answer::NoHealthy),
-                ("text", Answer::Live),
-                ("vision", Answer::Live),
-            ]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-                .resolved(vec![user_image()]);
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "vision");
-            assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
-            assert_eq!(
-                answers
-                    .calls()
-                    .iter()
-                    .map(|call| call.group.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["down", "vision"]
-            );
-        }
-        HealthBoundaryCase::StartAtDecided => {
-            let mut world = World::new();
-            world
-                .tier("SIMPLE", &["vision-simple"])
-                .tier("MEDIUM", &["text-medium"])
-                .tier("REASONING", &["vision-reasoning"])
-                .deployment("vision-simple", None)
-                .deployment("text-medium", None)
-                .deployment("vision-reasoning", None);
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
-            let answers = Answers::new(&[("text-medium", Answer::NoHealthy)]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("text-medium")
-                .decision(context_escalated(
-                    decision("text-medium", Some("MEDIUM"), "heuristic_scorer"),
-                    "SIMPLE",
-                ));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "vision-reasoning");
-            assert_eq!(decision_tier(&response).as_deref(), Some("REASONING"));
-            let calls = picker.calls();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].tier, "REASONING");
-        }
-        HealthBoundaryCase::ContextOnly => {
-            let mut world = World::new();
-            world
-                .modality()
-                .tier("SIMPLE", &["down"])
-                .tier("MEDIUM", &["medium-unknown"])
-                .deployment("down", Some(true))
-                .deployment("medium-unknown", Some(true));
-            let vision = MapVision::new(&[]);
-            let picker = ScriptedPicker::new(vec![Scripted::Model("medium-unknown")]);
-            let answers = Answers::new(&[
-                ("down", Answer::NoHealthy),
-                ("medium-unknown", Answer::Live),
-            ]);
-            let mut run = Run::new(&world, &picker, &answers, &vision)
-                .model("down")
-                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-                .resolved(vec![user_image()])
-                .fit(fit(&[("medium-unknown", Some(106), true)], 100));
-            let response = run.health().await.unwrap();
-            assert_eq!(response.model, "medium-unknown");
-            assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
-        }
+        HealthBoundaryCase::UnknownTier => unknown_tier_keeps_routed().await,
+        HealthBoundaryCase::EligibleFilter => eligible_filter_skips_text_peer().await,
+        HealthBoundaryCase::StartAtDecided => health_start_at_decided_tier().await,
+        HealthBoundaryCase::ContextOnly => context_only_peer_filter().await,
     }
+}
+
+async fn unknown_tier_keeps_routed() {
+    let mut world = World::new();
+    world.tier("SIMPLE", &["a"]).deployment("a", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![]);
+    let answers = Answers::new(&[("a", Answer::NoHealthy)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("a")
+        .decision(decision("a", Some("CUSTOM"), "heuristic_scorer"));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "a");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "a");
+}
+
+async fn eligible_filter_skips_text_peer() {
+    let mut world = World::new();
+    world
+        .modality()
+        .tier("SIMPLE", &["down", "text"])
+        .tier("MEDIUM", &["vision"])
+        .deployment("down", Some(true))
+        .deployment("text", Some(false))
+        .deployment("vision", Some(true));
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("vision")]);
+    let answers = Answers::new(&[
+        ("down", Answer::NoHealthy),
+        ("text", Answer::Live),
+        ("vision", Answer::Live),
+    ]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .resolved(vec![user_image()]);
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "vision");
+    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
+    assert_eq!(
+        answers
+            .calls()
+            .iter()
+            .map(|call| call.group.as_str())
+            .collect::<Vec<_>>(),
+        vec!["down", "vision"]
+    );
+}
+
+async fn health_start_at_decided_tier() {
+    let mut world = World::new();
+    world
+        .tier("SIMPLE", &["vision-simple"])
+        .tier("MEDIUM", &["text-medium"])
+        .tier("REASONING", &["vision-reasoning"])
+        .deployment("vision-simple", None)
+        .deployment("text-medium", None)
+        .deployment("vision-reasoning", None);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
+    let answers = Answers::new(&[("text-medium", Answer::NoHealthy)]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("text-medium")
+        .decision(context_escalated(
+            decision("text-medium", Some("MEDIUM"), "heuristic_scorer"),
+            "SIMPLE",
+        ));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "vision-reasoning");
+    assert_eq!(decision_tier(&response).as_deref(), Some("REASONING"));
+    let calls = picker.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tier, "REASONING");
+}
+
+async fn context_only_peer_filter() {
+    let mut world = World::new();
+    world
+        .modality()
+        .tier("SIMPLE", &["down"])
+        .tier("MEDIUM", &["medium-unknown"])
+        .deployment("down", Some(true))
+        .deployment("medium-unknown", Some(true));
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("medium-unknown")]);
+    let answers = Answers::new(&[
+        ("down", Answer::NoHealthy),
+        ("medium-unknown", Answer::Live),
+    ]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .resolved(vec![user_image()])
+        .fit(fit(&[("medium-unknown", Some(106), true)], 100));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "medium-unknown");
+    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
 }
 
 async fn empty_candidate_pool() {
@@ -658,51 +654,52 @@ async fn plan_off_default_used() {
     assert!(picker.calls().is_empty());
 }
 
+const PROBE_ERRORS: [(&str, Answer); 14] = [
+    (
+        "marker-0",
+        Answer::ValueError("Deployment over user-defined ratelimit."),
+    ),
+    (
+        "marker-1",
+        Answer::ValueError("Deployment has all max_parallel_requests slots in use."),
+    ),
+    (
+        "marker-2",
+        Answer::ValueError("No deployments available for selected model"),
+    ),
+    (
+        "marker-3",
+        Answer::ValueError("All deployments for selected model are in cooldown"),
+    ),
+    (
+        "marker-4",
+        Answer::ValueError("Not allowed to access model due to tags configuration"),
+    ),
+    (
+        "marker-5",
+        Answer::ValueError("No deployments available - crossed budget"),
+    ),
+    (
+        "marker-6",
+        Answer::ValueError("There are no healthy deployments for this model"),
+    ),
+    (
+        "marker-7",
+        Answer::ValueError(
+            "Every deployment for it is a strategy router marker (auto_router/...), which is not a callable model, and no pre-routing strategy selected a deployment for this request",
+        ),
+    ),
+    ("quiet", Answer::ValueError("something else went wrong")),
+    ("no-healthy", Answer::NoHealthy),
+    ("bad-request", Answer::BadRequest),
+    ("window", Answer::ContextWindowExceeded),
+    ("cooldown", Answer::RateLimited),
+    ("over-limit", Answer::RateLimitedBasic),
+];
+
 async fn probe_error_matrix() {
-    let entries = [
-        (
-            "marker-0",
-            Answer::ValueError("Deployment over user-defined ratelimit."),
-        ),
-        (
-            "marker-1",
-            Answer::ValueError("Deployment has all max_parallel_requests slots in use."),
-        ),
-        (
-            "marker-2",
-            Answer::ValueError("No deployments available for selected model"),
-        ),
-        (
-            "marker-3",
-            Answer::ValueError("All deployments for selected model are in cooldown"),
-        ),
-        (
-            "marker-4",
-            Answer::ValueError("Not allowed to access model due to tags configuration"),
-        ),
-        (
-            "marker-5",
-            Answer::ValueError("No deployments available - crossed budget"),
-        ),
-        (
-            "marker-6",
-            Answer::ValueError("There are no healthy deployments for this model"),
-        ),
-        (
-            "marker-7",
-            Answer::ValueError(
-                "Every deployment for it is a strategy router marker (auto_router/...), which is not a callable model, and no pre-routing strategy selected a deployment for this request",
-            ),
-        ),
-        ("quiet", Answer::ValueError("something else went wrong")),
-        ("no-healthy", Answer::NoHealthy),
-        ("bad-request", Answer::BadRequest),
-        ("window", Answer::ContextWindowExceeded),
-        ("cooldown", Answer::RateLimited),
-        ("over-limit", Answer::RateLimitedBasic),
-    ];
-    let answers = Answers::new(&entries);
-    let groups: Vec<&str> = entries.iter().map(|(name, _)| *name).collect();
+    let answers = Answers::new(&PROBE_ERRORS);
+    let groups: Vec<&str> = PROBE_ERRORS.iter().map(|(name, _)| *name).collect();
     let request_kwargs = JsonMap::new();
     let batch = ProbeBatch {
         messages: None,

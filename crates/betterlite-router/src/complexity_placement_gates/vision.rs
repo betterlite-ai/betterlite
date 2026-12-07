@@ -128,6 +128,7 @@ pub(crate) fn model_accepts_image_input(
 }
 
 // _model_declares_vision_support: every deployment serving the name is declared capable, B330's classifier reading
+#[must_use]
 pub fn model_declares_vision_support(
     vision: &dyn VisionLookup,
     deployments: &DeploymentCatalog,

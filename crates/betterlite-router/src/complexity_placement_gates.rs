@@ -6,6 +6,7 @@ use betterlite_prompts::message_content::Message;
 use rand::Rng;
 use tokio::time::Instant;
 
+use crate::cache_cost_routing::PreRoutingResponse;
 use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::complexity_placement::{RetainedPin, TierChoice, TierPlacement};
 use crate::complexity_scoring::config::Config as ScoringConfig;
@@ -16,7 +17,7 @@ use crate::context_placement::fit::ContextFit;
 use crate::router_predicates::JsonMap;
 
 use self::eligibility::GroupEligibility;
-use self::error::PickError;
+use self::error::{GateError, PickError};
 use self::vision::VisionLookup;
 
 pub mod eligibility;
@@ -87,4 +88,27 @@ pub struct PlacementGates<'deps> {
     pub picker: &'deps dyn TierPicker,
     pub plugins: bool,
     pub savings_baseline: Option<SavingsBaseline<'deps>>,
+}
+
+// the two gates B366 calls, each a module of its own so one gate's rules never sit beside the other's
+impl PlacementGates<'_> {
+    // _gate_response_modality: an image request never stays on a model that rules images out
+    pub async fn gate_modality(
+        &self,
+        response: PreRoutingResponse,
+        request: GateRequest<'_>,
+        random: &mut (dyn Rng + Send),
+    ) -> Result<PreRoutingResponse, GateError> {
+        modality::gate_modality(self, response, request, random).await
+    }
+
+    // _gate_response_health: a group the dispatch would reject is replaced from its compatible neighbourhood
+    pub async fn gate_health(
+        &self,
+        response: PreRoutingResponse,
+        request: GateRequest<'_>,
+        random: &mut (dyn Rng + Send),
+    ) -> Result<PreRoutingResponse, GateError> {
+        health::gate_health(self, response, request, random).await
+    }
 }

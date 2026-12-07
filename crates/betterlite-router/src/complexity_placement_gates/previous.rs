@@ -19,7 +19,7 @@ pub(crate) struct Previous<'decision>(pub(crate) Option<&'decision RoutingDecisi
 
 impl<'decision> Previous<'decision> {
     // the cause the gate branches on; a name betterlite cannot type is a corrupt record, not a routing fact
-    fn cause(&self) -> Result<Option<RoutingDecisionCause>, GateError> {
+    pub(crate) fn cause(&self) -> Result<Option<RoutingDecisionCause>, GateError> {
         let Some(found) = self.text("cause").filter(|cause| !cause.is_empty()) else {
             return Ok(None);
         };
@@ -30,7 +30,7 @@ impl<'decision> Previous<'decision> {
         Ok(Some(cause))
     }
 
-    fn text(&self, key: &str) -> Option<&'decision str> {
+    pub(crate) fn text(&self, key: &str) -> Option<&'decision str> {
         let Json::Text(found) = self.0?.get(key)? else {
             return None;
         };
@@ -91,6 +91,7 @@ fn text(value: &Json) -> Option<&str> {
 }
 
 // what a gate changes on the record it replaces; every other fact is read back from Previous
+#[derive(Clone, Copy)]
 pub(crate) struct Rewrite<'reference, 'decision> {
     pub(crate) previous: &'reference Previous<'decision>,
     pub(crate) routed_model: &'reference str,

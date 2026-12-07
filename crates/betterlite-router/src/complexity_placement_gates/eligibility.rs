@@ -48,7 +48,10 @@ pub enum EligibilityError {
     #[error("every deployment for {model_group} is over its request limit")]
     RateLimitedBasic { model_group: String },
     #[error("the router exhausted {model_group}: {message}")]
-    ValueError { message: String },
+    ValueError {
+        model_group: String,
+        message: String,
+    },
     #[error("the probe for {model_group} failed: {message}")]
     Unknown {
         model_group: String,
@@ -77,9 +80,9 @@ pub(crate) async fn can_serve_all(
 ) -> Vec<bool> {
     let semaphore = Arc::new(Semaphore::new(PROBE_CONCURRENCY));
     let probes = groups.iter().map(|group| {
-        let semaphore = Arc::clone(&semaphore);
+        let bounded = Arc::clone(&semaphore);
         let name = *group;
-        async move { probe_group(eligibility, name, batch, &semaphore).await }
+        async move { probe_group(eligibility, name, batch, &bounded).await }
     });
     join_all(probes).await
 }
@@ -111,14 +114,14 @@ async fn probe_group(
                 | EligibilityError::RateLimited { .. }
                 | EligibilityError::RateLimitedBasic { .. },
             ) => false,
-            Err(EligibilityError::ValueError { message }) => ROUTER_ERROR_MARKERS
+            Err(EligibilityError::ValueError { message, .. }) => ROUTER_ERROR_MARKERS
                 .iter()
                 .any(|marker| message.contains(*marker)),
             Err(EligibilityError::Unknown { .. }) => true,
         }
     };
-    match batch.deadline {
-        Some(deadline) => timeout_at(deadline, run).await.unwrap_or(true),
-        None => run.await,
-    }
+    let Some(deadline) = batch.deadline else {
+        return run.await;
+    };
+    timeout_at(deadline, run).await.unwrap_or(true)
 }
