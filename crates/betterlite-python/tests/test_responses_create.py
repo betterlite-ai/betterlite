@@ -3,6 +3,7 @@ import importlib
 import inspect
 import time
 from collections.abc import Coroutine, Iterator
+from contextlib import contextmanager
 from typing import ClassVar, Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
 import httpx
@@ -510,25 +511,27 @@ def test_trusted_chat_route() -> None:
     assert ours_path == reference_path
 
 
-@pytest.fixture
-def trusted_globals(monkeypatch: pytest.MonkeyPatch) -> Iterator[ResponsesServer]:
+@contextmanager
+def pinned_globals(
+    monkeypatch: pytest.MonkeyPatch, api_key: str | None, openai_key: str | None
+) -> Iterator[ResponsesServer]:
     for name in OPENAI_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     snapshot = capture_module_globals()
     with ResponsesServer() as server:
-        pin_module_globals(server.url, GOOD_KEY, None)
+        pin_module_globals(server.url, api_key, openai_key)
         try:
             yield server
         finally:
             restore_module_globals(snapshot)
 
 
-def test_trusted_chat_globals(trusted_globals: ResponsesServer) -> None:
-    responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
-    LITELLM.responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
-    assert len(trusted_globals.calls) == 2
-    for recorded in trusted_globals.calls:
-        assert recorded["path"] == CHAT_PATH
+def test_trusted_chat_globals(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pinned_globals(monkeypatch, GOOD_KEY, None) as server:
+        responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
+        LITELLM.responses(input=INPUT, model=GOOD_MODEL, use_chat_completions_api=True)
+    assert [call["path"] for call in server.calls] == [CHAT_PATH, CHAT_PATH]
+    for recorded in server.calls:
         assert header_of(recorded, "Authorization") == f"Bearer {GOOD_KEY}"
 
 
