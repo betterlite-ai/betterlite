@@ -30,7 +30,7 @@ use crate::router_predicates::JsonMap;
 #[case::mixed_group_disqualified(Box::pin(mixed_group_disqualified()))]
 #[case::declaration_overrides_map(Box::pin(declaration_overrides_map()))]
 #[case::declares_vision_support(Box::pin(async {
-    vision_catalog::declares_vision_support()
+    vision_catalog::declares_vision_support();
 }))]
 #[case::health_without_decision(Box::pin(health_without_decision()))]
 #[case::unknown_decided_tier(Box::pin(unknown_tier_keeps_routed()))]
