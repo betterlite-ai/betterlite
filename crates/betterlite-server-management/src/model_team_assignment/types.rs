@@ -1,0 +1,141 @@
+use std::collections::BTreeSet;
+
+use async_trait::async_trait;
+use betterlite_db::model_secrets::PreparedModel;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::team_access::access::TeamAccess;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use secrecy::SecretString;
+use serde::Deserialize;
+use serde_with::{DefaultOnNull, serde_as};
+
+use super::catalog::{LiveCostMap, LoadedCatalog};
+use super::error::ModelTeamAssignmentError;
+use crate::jobs::ptu::attribution::PtuAttribution;
+use crate::model_reconcile_lock::ModelReconcileLock;
+use crate::model_reload::cache::ServingRouter;
+use crate::model_write_fields::access::ModelWriteAccess;
+use crate::team_fields::rows::TeamObjectCache;
+use crate::team_model_cleanup::deployments::DeploymentRows;
+use crate::team_models::store::TeamModelStore;
+
+// SPECIAL_MODEL_INFO_PARAMS: the prices Deployment.__init__ mirrors from litellm_params onto model_info
+pub const MIRRORED_PRICING_FIELDS: [&str; 7] = [
+    "input_cost_per_token",
+    "output_cost_per_token",
+    "input_cost_per_character",
+    "output_cost_per_character",
+    "cache_read_input_token_cost",
+    "cache_creation_input_token_cost",
+    "tiered_pricing",
+];
+
+// A LiteLLM_ProxyModelTable row as the update paths judge it: params stay as stored, encrypted values included.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StoredDeployment {
+    pub model_id: String,
+    pub model_name: String,
+    pub litellm_params: JsonObject,
+    #[serde_as(as = "DefaultOnNull")]
+    #[serde(default)]
+    pub model_info: JsonObject,
+    #[serde(default)]
+    pub blocked: bool,
+}
+
+// updateDeployment: the raw patch bodies, with explicit nulls kept so the clear loops can see them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct UpdateDeployment {
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub litellm_params: Option<JsonObject>,
+    #[serde(default)]
+    pub model_info: Option<JsonObject>,
+    #[serde(default)]
+    pub blocked: Option<bool>,
+}
+
+// PrismaCompatibleUpdateDBModel: both blobs serialized, blocked only when the patch sets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedUpdate {
+    pub model_name: String,
+    pub litellm_params: String,
+    pub model_info: String,
+    pub blocked: Option<bool>,
+}
+
+// The row writes _add_model_to_db and update_db_model make, behind a port so a test injects failures.
+#[async_trait]
+pub trait ModelTable: Send + Sync {
+    async fn create(
+        &self,
+        model: &PreparedModel,
+    ) -> Result<StoredDeployment, ModelTeamAssignmentError>;
+
+    async fn update(
+        &self,
+        model_id: &str,
+        update: &PreparedUpdate,
+    ) -> Result<StoredDeployment, ModelTeamAssignmentError>;
+}
+
+// _add_model_to_db's slot: the capability-init transaction wins over the plain table when a create carries one.
+pub struct ModelWriter<'a> {
+    pub table: &'a dyn ModelTable,
+    pub slot: Option<&'a dyn ModelTable>,
+    pub cipher: &'a DbCipher,
+    pub new_master_key: Option<&'a SecretString>,
+    pub actor: Option<&'a str>,
+}
+
+// Everything the team assignment helpers reach: the append store, the deployment scan, team access and the cache.
+pub struct TeamAssignment<'a, S: TeamModelStore + ?Sized> {
+    pub store: Option<&'a S>,
+    pub deployments: Option<&'a dyn DeploymentRows>,
+    pub access: Option<&'a TeamAccess>,
+    pub cache: &'a dyn TeamObjectCache,
+    pub caller: &'a TeamCaller,
+}
+
+// The row writer plus the authorization port update_team_model_in_db runs before touching anything.
+pub struct TeamUpdateContext<'writer, 'access> {
+    pub writer: &'writer dyn ModelTable,
+    pub model_write: &'writer ModelWriteAccess<'access>,
+}
+
+// The live cost map, the loaded catalog and the PTU flag update_db_model reads.
+pub struct PatchSources<'a> {
+    pub cipher: &'a DbCipher,
+    pub live: &'a dyn LiveCostMap,
+    pub loaded: &'a dyn LoadedCatalog,
+    pub attribution: &'a dyn PtuAttribution,
+}
+
+// Prisma's transaction handle, the config sync publication and the router eviction delete_team_models orders.
+pub struct DeleteEffects<'a> {
+    pub deletion: &'a dyn TeamDeletion,
+    pub publisher: &'a dyn ConfigChangePublisher,
+    pub lock: &'a ModelReconcileLock,
+    pub catalog: &'a mut dyn AutoRouterCatalog,
+    pub router: Option<&'a mut dyn ServingRouter>,
+}
+
+#[async_trait]
+pub trait TeamDeletion: Send + Sync {
+    async fn delete_team_rows(
+        &self,
+        team_ids: &[String],
+    ) -> Result<Vec<String>, ModelTeamAssignmentError>;
+}
+
+#[async_trait]
+pub trait ConfigChangePublisher: Send + Sync {
+    async fn publish(&self, object_type: &str) -> Result<(), ModelTeamAssignmentError>;
+}
+
+pub trait AutoRouterCatalog {
+    fn remove_auto_router_catalog_entries(&mut self, model_ids: &BTreeSet<String>);
+}
