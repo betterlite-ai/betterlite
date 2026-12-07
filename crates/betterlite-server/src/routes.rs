@@ -68,7 +68,7 @@ pub(crate) mod model_public_settings;
 mod model_write;
 mod moderations;
 mod ocr;
-mod organization_activity;
+pub(crate) mod organization_activity;
 mod organization_create;
 mod organization_members;
 mod organization_patch_v2;

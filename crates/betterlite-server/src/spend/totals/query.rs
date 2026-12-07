@@ -17,11 +17,31 @@ pub enum LimitQuery {
     Invalid,
 }
 
+// the integer pydantic reads from text, and the side a magnitude past i64 fell off
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParsedInteger {
+    Value(i64),
+    AboveSignedRange,
+    BelowSignedRange,
+    Invalid,
+}
+
+impl ParsedInteger {
+    pub(crate) const fn value(self) -> Option<i64> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::AboveSignedRange | Self::BelowSignedRange | Self::Invalid => None,
+        }
+    }
+}
+
 #[must_use]
 pub fn decode_spend_totals_query(raw: &[u8]) -> SpendTotalsQuery {
     let values: BTreeMap<String, String> = form_urlencoded::parse(raw).into_owned().collect();
     let limit = values.get(LIMIT_PARAM).map_or(LimitQuery::Absent, |text| {
-        parse_limit(text).map_or(LimitQuery::Invalid, LimitQuery::Value)
+        parse_pydantic_integer(text)
+            .value()
+            .map_or(LimitQuery::Invalid, LimitQuery::Value)
     });
     SpendTotalsQuery {
         api_key: values.get(API_KEY_PARAM).cloned(),
@@ -29,38 +49,47 @@ pub fn decode_spend_totals_query(raw: &[u8]) -> SpendTotalsQuery {
     }
 }
 
-// pydantic reads a JSON int from text: digits with single underscores, an optional sign, and a zero fraction
-fn parse_limit(text: &str) -> Option<i64> {
+// 2^63: one past i64::MAX, and the magnitude of i64::MIN
+const I64_MIN_MAGNITUDE: u128 = 0x8000_0000_0000_0000;
+
+// pydantic reads a JSON int from text: space, a sign, digit groups joined by single underscores and a zeros-only fraction; a magnitude past i64 keeps the sign it was written with
+pub(crate) fn parse_pydantic_integer(text: &str) -> ParsedInteger {
     let trimmed = text.trim();
     let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
         || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
         |rest| (true, rest),
     );
-    let (whole, fraction) = match unsigned.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (unsigned, None),
-    };
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
     if let Some(decimals) = fraction
         && (decimals.is_empty() || !decimals.bytes().all(|byte| byte == b'0'))
     {
-        return None;
+        return ParsedInteger::Invalid;
     }
-    let magnitude = i128::try_from(parse_digits(whole)?).ok()?;
-    let value = if negative {
-        magnitude.checked_neg()?
-    } else {
-        magnitude
+    let Some(magnitude) = digit_magnitude(whole) else {
+        return ParsedInteger::Invalid;
     };
-    i64::try_from(value).ok()
+    if negative && magnitude == I64_MIN_MAGNITUDE {
+        return ParsedInteger::Value(i64::MIN);
+    }
+    match i64::try_from(magnitude) {
+        Ok(value) if negative => ParsedInteger::Value(0_i64.saturating_sub(value)),
+        Ok(value) => ParsedInteger::Value(value),
+        Err(_overflow) if negative => ParsedInteger::BelowSignedRange,
+        Err(_overflow) => ParsedInteger::AboveSignedRange,
+    }
 }
 
-fn parse_digits(digits: &str) -> Option<u128> {
+fn digit_magnitude(digits: &str) -> Option<u128> {
     let mut magnitude = 0_u128;
     let mut after_digit = false;
     for byte in digits.bytes() {
         if byte.is_ascii_digit() {
             let digit = u128::from(byte).checked_sub(u128::from(b'0'))?;
-            magnitude = magnitude.checked_mul(10)?.checked_add(digit)?;
+            magnitude = magnitude.saturating_mul(10).saturating_add(digit);
             after_digit = true;
         } else if byte == b'_' && after_digit {
             after_digit = false;
