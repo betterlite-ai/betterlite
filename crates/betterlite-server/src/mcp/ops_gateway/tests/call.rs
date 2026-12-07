@@ -61,7 +61,7 @@ fn params(name: &str, arguments: Option<ToolArguments>) -> CallToolParams {
     }
 }
 
-fn authenticated_context(server: &str, wire_compat: WireCompat) -> OperationContext {
+pub(super) fn authenticated_context(server: &str, wire_compat: WireCompat) -> OperationContext {
     let mut context = fake::context();
     context.wire_compat = wire_compat;
     context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));

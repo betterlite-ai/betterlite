@@ -4,10 +4,12 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
+use super::call::authenticated_context;
 use super::fake::{self, Call, Credential, Fake, Forwarded, Script};
 use crate::mcp::ops_gateway::dispatch::GatewayOperations;
 use crate::mcp::ops_gateway::error::GatewayError;
@@ -64,6 +66,44 @@ async fn list_prompts_returns_the_discovered_prompts() {
             proxy_mode: false,
             forwarded: Forwarded::default(),
         }]
+    );
+}
+
+#[tokio::test]
+async fn list_prompts_forwards_the_request_credentials_to_the_discovery() {
+    let fake = Fake::new(Script::default());
+    let operations = fake::operations(&fake);
+    let mut context = authenticated_context("srv", WireCompat::Legacy);
+    context.mcp_servers = Some(vec!["srv".to_owned()]);
+    operations
+        .execute(GatewayOperation::ListPrompts, &context)
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::Discover {
+        kind,
+        names,
+        proxy_mode,
+        forwarded,
+    } = &calls[0]
+    else {
+        panic!("expected the discovery listing")
+    };
+    assert_eq!(*kind, "prompts");
+    assert_eq!(names, &Some(vec!["srv".to_owned()]));
+    assert!(!*proxy_mode);
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![
+                Credential::Auth,
+                Credential::Token,
+                Credential::ServerHeaders,
+                Credential::Oauth,
+            ],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
     );
 }
 
