@@ -5,10 +5,12 @@ use tokio::time::timeout;
 
 use crate::classifier_context::payload::{ContextRequest, build_context};
 use crate::complexity_scoring::classify::Scorer;
-use crate::llm_classifier::circuit::ClassifierCircuit;
+use crate::llm_classifier::circuit::{ClassifierCircuit, PermitGuard};
 use crate::llm_classifier::error::ClassifierError;
 use crate::llm_classifier::outcome::CIRCUIT_OPEN_SIGNAL;
-use crate::llm_classifier::service::ClassifierRequest;
+use crate::llm_classifier::service::{ClassifierRequest, FallbackSource};
+use crate::tier_definitions::checks::ClassifierFallback;
+use crate::tier_definitions::model::TierSet;
 
 use super::dispatch::{dispatch, http_call};
 use super::failure::fallback;
@@ -157,37 +159,12 @@ pub(super) enum Attempt {
     Failed,
 }
 
-// the permit is recorded exactly once: by an explicit outcome, or by the drop that means cancellation
-struct PermitGuard<'circuit> {
-    circuit: &'circuit ClassifierCircuit,
-    permit: u64,
-    armed: bool,
-}
-
-impl<'circuit> PermitGuard<'circuit> {
-    const fn new(circuit: &'circuit ClassifierCircuit, permit: u64) -> Self {
-        Self {
-            circuit,
-            permit,
-            armed: true,
-        }
+impl FallbackSource for JevClassifierService {
+    fn fallback_settings(&self) -> (&TierSet, ClassifierFallback) {
+        (&self.settings.tier_set, self.settings.classifier_fallback)
     }
 
-    fn record_success(&mut self) {
-        self.circuit.record_success(self.permit);
-        self.armed = false;
-    }
-
-    fn record_failure(&mut self, is_timeout: bool) {
-        self.circuit.record_failure(self.permit, is_timeout);
-        self.armed = false;
-    }
-}
-
-impl Drop for PermitGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.circuit.record_failure(self.permit, false);
-        }
+    fn local_scorer(&self) -> &Scorer {
+        &self.scorer
     }
 }

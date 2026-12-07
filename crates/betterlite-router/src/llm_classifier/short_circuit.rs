@@ -1,10 +1,11 @@
 use crate::classifier_context::images::{ImagePart, image_parts};
 use crate::complexity_math::within_boundary_margin;
-use crate::complexity_scoring::classify::{ClassificationOutcome, PromptInput};
+use crate::complexity_scoring::classify::{ClassificationOutcome, PromptInput, Scorer};
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::complexity_scoring::tier::Tier;
 use crate::complexity_turn_overrides::settings::{active_tier, tier_severity};
 use crate::tier_definitions::checks::ClassifierFallback;
+use crate::tier_definitions::model::TierSet;
 
 use super::error::ClassifierError;
 use super::outcome::{Classification, ClassifierOutcome};
@@ -76,15 +77,35 @@ fn short_circuited(
     }
 }
 
+// the settings and scorer both classifier services lend the shared fallback ladder
+pub(crate) trait FallbackSource {
+    fn fallback_settings(&self) -> (&TierSet, ClassifierFallback);
+    fn local_scorer(&self) -> &Scorer;
+}
+
+impl FallbackSource for ClassifierService {
+    fn fallback_settings(&self) -> (&TierSet, ClassifierFallback) {
+        (&self.settings.tier_set, self.settings.classifier_fallback)
+    }
+
+    fn local_scorer(&self) -> &Scorer {
+        &self.scorer
+    }
+}
+
 // the already scored outcome when there is one, else the local scorer's
-pub(super) fn resolve_scored(
-    service: &ClassifierService,
+pub(super) fn resolve_scored<Source>(
+    service: &Source,
     request: &ClassifierRequest<'_>,
     scored: Option<Classification>,
-) -> Result<Classification, ClassifierError> {
+) -> Result<Classification, ClassifierError>
+where
+    Source: FallbackSource,
+{
+    let scorer = service.local_scorer();
     match scored {
         Some(classification) => Ok(classification),
-        None => Ok(Classification::scored(&service.scorer.score_and_classify(
+        None => Ok(Classification::scored(&scorer.score_and_classify(
             &PromptInput {
                 prompt: request.prompt,
                 system_prompt: request.system_prompt,
@@ -94,14 +115,18 @@ pub(super) fn resolve_scored(
 }
 
 // _classifier_failure_outcome: fallback_tier, then default_model, then the scored heuristic
-pub(super) fn failure_outcome(
-    service: &ClassifierService,
+pub(crate) fn failure_outcome<Source>(
+    service: &Source,
     request: &ClassifierRequest<'_>,
     scored: Option<Classification>,
     signal: Option<&str>,
-) -> Result<ClassifierOutcome, ClassifierError> {
-    if let Some(fallback_tier) = service.settings.tier_set.fallback.as_deref() {
-        let tier = active_tier(&service.settings.tier_set, fallback_tier)
+) -> Result<ClassifierOutcome, ClassifierError>
+where
+    Source: FallbackSource,
+{
+    let (tiers, classifier_fallback) = service.fallback_settings();
+    if let Some(fallback_tier) = tiers.fallback.as_deref() {
+        let tier = active_tier(tiers, fallback_tier)
             .unwrap_or_else(|_error| Tier::Named(fallback_tier.to_owned()));
         let signal_text = format!("classifier-fallback:{fallback_tier}");
         let classification = Classification {
@@ -115,7 +140,7 @@ pub(super) fn failure_outcome(
             classification.with_signal(signal),
         ));
     }
-    if service.settings.classifier_fallback == ClassifierFallback::DefaultModel {
+    if classifier_fallback == ClassifierFallback::DefaultModel {
         return Ok(ClassifierOutcome::DefaultModelFallback {
             signal: signal.map(str::to_owned),
         });

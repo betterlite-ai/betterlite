@@ -2,14 +2,13 @@ use std::time::Duration;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::decisions::systemone::DecisionsResponse;
-use betterlite_redact::structured::redact::redact_credentials_in_payload;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::classifier_verdict::call::{
     RequestKwargs, effective_logging_off, parent_session_kwargs,
 };
-use crate::llm_classifier::call::forwarded_metadata;
+use crate::llm_classifier::call::{forwarded_metadata, masked_originating_request};
 use crate::llm_classifier::error::ClassifierError;
 use crate::llm_classifier::service::ClassifierRequest;
 
@@ -103,23 +102,4 @@ pub(super) fn deployment_verdict(response: &DecisionsResponse) -> Option<JevSyst
     }
     let bytes = serde_json::to_vec(&Json::Object(fields)).ok()?;
     parse_verdict(&bytes).ok()
-}
-
-// masked_originating_request: the parent body with every credential-named value replaced
-fn masked_originating_request(request_kwargs: Option<&RequestKwargs>) -> Json {
-    let Some(body) = request_kwargs.and_then(|kwargs| {
-        let Some(Json::Object(request)) = kwargs.get("proxy_server_request") else {
-            return None;
-        };
-        request.get("body")
-    }) else {
-        return Json::Null;
-    };
-    let Ok(serialized) = serde_json::to_value(body) else {
-        return Json::Null;
-    };
-    let Some(fields) = serialized.as_object() else {
-        return Json::Null;
-    };
-    serde_json::from_value(redact_credentials_in_payload(fields)).unwrap_or(Json::Null)
 }
