@@ -37,10 +37,9 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L907-L908
   - what: >-
       JSON Schema validation in betterlite-core and betterlite-mcp builds jsonschema without its
-      arbitrary-precision feature, so schema bounds and instance numbers outside the signed 64-bit
-      range are checked with jsonschema's fixed-width comparisons instead of exact big-integer
-      arithmetic. LiteLLM validates with Python's jsonschema, which compares Python integers of any
-      width exactly.
+      arbitrary-precision feature, so an integer bound outside the signed 64-bit range can be rounded
+      to f64 or left unenforced, and an instance number beyond that range is compared as f64 or by its
+      digit text, where LiteLLM's Python jsonschema compares integers of any width exactly.
     why: >-
       serde_json 1.0.157 is the first release patched for RUSTSEC-2026-0649 and RUSTSEC-2026-0650,
       and it moved Number::from_string_unchecked into a hidden trait that no jsonschema release
