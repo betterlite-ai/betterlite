@@ -14,7 +14,7 @@ use betterlite_server_spend::daily_activity_scopes::resolvers::{
     EntityScopeResolver, TEAM_RESOLVER, USER_RESOLVER,
 };
 use betterlite_server_spend::daily_activity_scopes::user::resolve_user;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Debug, Deserialize)]
@@ -49,8 +49,8 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input {
-            Input::UserQuery { query } => Ok(query_value(&user_entity_query(query.clone()))),
-            Input::TeamQuery { query } => Ok(query_value(&team_entity_query(query.clone()))),
+            Input::UserQuery { query } => query_value(&user_entity_query(query.clone())),
+            Input::TeamQuery { query } => query_value(&team_entity_query(query.clone())),
             Input::ResolveUser { caller, query } => resolve_value(caller, query),
             Input::Resolvers => Ok(json!({
                 "user": resolver_value(&USER_RESOLVER),
@@ -71,17 +71,31 @@ fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
 
-fn query_value(query: &EntityQuery) -> serde_json::Value {
-    json!({
-        "entity_ids": query.entity_ids,
-        "exclude_entity_ids": query.exclude_entity_ids,
-        "api_key": query.api_key_hash,
-        "start_date": query.start_date,
-        "end_date": query.end_date,
-        "model": query.model,
-        "timezone_offset_minutes": query.timezone_offset_minutes,
-        "include_current_utc_day": query.include_current_utc_day,
+#[derive(Serialize)]
+struct QueryValue {
+    entity_ids: Option<Vec<String>>,
+    exclude_entity_ids: Vec<String>,
+    #[serde(rename = "api_key")]
+    api_key_hash: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    model: Option<String>,
+    timezone_offset_minutes: Option<i64>,
+    include_current_utc_day: bool,
+}
+
+fn query_value(query: &EntityQuery) -> HelperResult {
+    serde_json::to_value(QueryValue {
+        entity_ids: query.entity_ids.clone(),
+        exclude_entity_ids: query.exclude_entity_ids.clone(),
+        api_key_hash: query.api_key_hash.clone(),
+        start_date: query.start_date.clone(),
+        end_date: query.end_date.clone(),
+        model: query.model.clone(),
+        timezone_offset_minutes: query.timezone_offset_minutes,
+        include_current_utc_day: query.include_current_utc_day,
     })
+    .or_value_error()
 }
 
 fn resolve_value(caller: &Caller, query: &UserQueryParams) -> HelperResult {
