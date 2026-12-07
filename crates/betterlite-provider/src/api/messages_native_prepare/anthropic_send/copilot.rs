@@ -16,14 +16,6 @@ pub struct CopilotTarget {
     pub runtime: Arc<SubscriptionRuntime>,
 }
 
-impl CopilotTarget {
-    #[must_use]
-    // ast-grep-ignore: no-one-line-functions - the port and every test build a target per call
-    pub const fn new(runtime: Arc<SubscriptionRuntime>) -> Self {
-        Self { runtime }
-    }
-}
-
 #[async_trait]
 impl MessagesTarget for CopilotTarget {
     async fn prepare(

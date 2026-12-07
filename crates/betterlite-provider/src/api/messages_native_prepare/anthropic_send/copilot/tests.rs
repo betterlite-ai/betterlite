@@ -93,7 +93,9 @@ async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     // a trailing slash on the stored endpoint must not double the one the path adds
     let stored = format!("{}/", base(serving.address));
     copilot_key(&tokens, "copilot-key", &stored);
-    let target = CopilotTarget::new(runtime(&tokens, CLOSED));
+    let target = CopilotTarget {
+        runtime: runtime(&tokens, CLOSED),
+    };
     let host = host(CLOSED);
     let Ok(MessagesEntryResult::Response(answer)) =
         host.send_to(copilot_call(false), &target).await
@@ -118,7 +120,9 @@ async fn send_keeps_the_callers_headers_over_the_copilot_defaults() {
     let tokens = root.path().join("copilot");
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
     copilot_key(&tokens, "copilot-key", &base(serving.address));
-    let target = CopilotTarget::new(runtime(&tokens, CLOSED));
+    let target = CopilotTarget {
+        runtime: runtime(&tokens, CLOSED),
+    };
     let host = host(CLOSED);
     let mut call = copilot_call(false);
     call.optional_request_params =
@@ -154,7 +158,9 @@ async fn send_ignores_the_calls_api_base_and_its_key() {
     let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
     let elsewhere = RefusedPort::bind().expect("a closed port");
     copilot_key(&tokens, "copilot-key", &base(serving.address));
-    let target = CopilotTarget::new(runtime(&tokens, CLOSED));
+    let target = CopilotTarget {
+        runtime: runtime(&tokens, CLOSED),
+    };
     let host = host(CLOSED);
     let mut call = copilot_call(false);
     call.api_base = Some(format!("http://{}", elsewhere.address));
@@ -173,7 +179,9 @@ async fn send_ignores_the_calls_api_base_and_its_key() {
 async fn send_refuses_a_call_without_a_stored_key() {
     let root = tempfile::tempdir().expect("a temp directory");
     let tokens = root.path().join("copilot");
-    let target = CopilotTarget::new(runtime(&tokens, CLOSED));
+    let target = CopilotTarget {
+        runtime: runtime(&tokens, CLOSED),
+    };
     let host = host(CLOSED);
     let Err(failure) = host.send_to(copilot_call(false), &target).await else {
         panic!("a call without a stored key is refused");
@@ -192,7 +200,9 @@ async fn send_maps_an_unopenable_token_directory_to_internal_server_error() {
     let blocked = root.path().join("blocked");
     fs::write(&blocked, b"not a directory").expect("the blocking file is written");
     let tokens = blocked.join("copilot");
-    let target = CopilotTarget::new(runtime(&tokens, CLOSED));
+    let target = CopilotTarget {
+        runtime: runtime(&tokens, CLOSED),
+    };
     let host = host(CLOSED);
     let Err(failure) = host.send_to(copilot_call(false), &target).await else {
         panic!("an unopenable token directory is refused");

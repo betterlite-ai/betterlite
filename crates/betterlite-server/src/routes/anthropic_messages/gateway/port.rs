@@ -82,8 +82,11 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
             }
             GatewayMessagesConfig::GithubCopilot => {
                 let host = self.gateway().map_err(MessagesFailure::into_native)?;
+                let target = CopilotTarget {
+                    runtime: Arc::clone(&host.subscription),
+                };
                 host.anthropic
-                    .send_to(call, &CopilotTarget::new(Arc::clone(&host.subscription)))
+                    .send_to(call, &target)
                     .await
                     .map_err(MessagesFailure::into_native)
             }
