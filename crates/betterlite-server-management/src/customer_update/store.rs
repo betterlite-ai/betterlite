@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_end_users::rows::END_USER_ONE_SQL;
 use betterlite_db::auxiliary_repository::repository::{
     PrismaClient, PrismaTableRepository, TableError,
 };
@@ -172,7 +171,7 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
     }
 
     async fn project_customer(&self, user_id: &str) -> Result<CustomerResponse, StoreError> {
-        include_customer(self.store.as_ref(), user_id).await
+        self.customer.customer_response(user_id).await
     }
 
     async fn find_existing_ids(&self, user_ids: &[String]) -> Result<Vec<String>, StoreError> {
@@ -211,26 +210,4 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
         usize::try_from(deleted)
             .map_err(|source| StoreError::Table(TableError::RowCount { source }))
     }
-}
-
-// The update's include read: the row with its budget and permission, exactly as B830's create reads it back.
-async fn include_customer(
-    store: &PostgresStore,
-    user_id: &str,
-) -> Result<CustomerResponse, StoreError> {
-    let client = store
-        .session()
-        .await
-        .map_err(|source| StoreError::Table(TableError::Database(source)))?;
-    let fetched = client
-        .query_opt(END_USER_ONE_SQL, &[&user_id])
-        .await
-        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
-    let Some(row) = fetched else {
-        return Err(StoreError::MissingRow);
-    };
-    let text: String = row
-        .try_get(0)
-        .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
-    serde_json::from_str(&text).map_err(StoreError::Row)
 }
