@@ -157,7 +157,7 @@ async fn handler_passes_the_peer_address_to_the_ip_filter() {
 }
 
 #[tokio::test]
-async fn handler_serves_a_restricted_server_without_a_peer_address() {
+async fn handler_fails_closed_for_a_restricted_server_without_a_peer_address() {
     let state = state(
         allow(&["s3"]),
         FakeLogs::default(),
@@ -165,6 +165,17 @@ async fn handler_serves_a_restricted_server_without_a_peer_address() {
     );
     let mut request = post(r#"{"name":"echo","server_id":"s3"}"#);
     request.extensions_mut().insert(context());
-    let (status, _headers, _body) = send(state, request).await;
-    assert_eq!(status, 200);
+    let (status, _headers, body) = send(state, request).await;
+    assert_eq!(status, 403);
+    let detail = body.get("detail").expect("a detail body");
+    assert_eq!(
+        detail.get("error").and_then(JsonValue::as_str),
+        Some("ip_filtering")
+    );
+    assert!(
+        detail
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|message| message.contains("your IP address ()"))
+    );
 }
