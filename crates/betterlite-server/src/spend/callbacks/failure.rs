@@ -84,8 +84,8 @@ pub fn report(tracker: &CostTracker, kwargs: &JsonObject, failure: &TrackError) 
         .map_or_else(Vec::new, |metadata| {
             metadata_keys(Some(&Json::Object(metadata)))
         });
-    let litellm_metadata = params.and_then(|fields| metadata_keys(fields.get("litellm_metadata")));
-    let old_metadata = params.and_then(|fields| metadata_keys(fields.get("metadata")));
+    let litellm_metadata = params.map(|fields| metadata_keys(fields.get("litellm_metadata")));
+    let old_metadata = params.map(|fields| metadata_keys(fields.get("metadata")));
     tracing::debug!(
         model,
         call_type,

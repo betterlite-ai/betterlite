@@ -11,7 +11,7 @@ pub(super) fn cost_of(value: Option<&Json>) -> Result<Option<Decimal>, TrackErro
     match value {
         None | Some(Json::Null) => Ok(None),
         Some(Json::Number(number)) => parse_decimal_lexeme(&number.to_string())
-            .map_err(|source| TrackError::Cost { source })
+            .map_err(TrackError::Cost)
             .map(Some),
         Some(Json::Bool(flag)) => Ok(Some(if *flag { Decimal::ONE } else { Decimal::ZERO })),
         Some(Json::Text(_) | Json::List(_) | Json::Object(_)) => Err(TrackError::FieldType {

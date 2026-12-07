@@ -5,11 +5,11 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::collector_producer::{Fallback, FallbackError, SpendEventProducer};
-use betterlite_logging::spend_event::build::{BuildInput, build_spend_event};
+use betterlite_logging::spend_event::build::build_spend_event;
 use betterlite_logging::spend_event::decode::decode_spend_event;
 use betterlite_logging::spend_event::error::SpendEventBuildError;
 use betterlite_logging::spend_event::input::{
-    CachePresence, ResponseBody, ResponseObject, TypedAuths,
+    BuildInput, CachePresence, ResponseBody, ResponseObject, TypedAuths,
 };
 use betterlite_logging::spend_event::restore::callback_args;
 use betterlite_logging::spend_event::time::EventTime;

@@ -11,11 +11,11 @@ use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_guardrails::failure_hook::ports::Clock;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use crate::alerting::budget_alerts::CustomerSpend;
-use crate::spend::estimates::ports::Clock;
 use crate::spend::settlement::ports::SpendCounterIncrement;
 use crate::spend_cache_update::alerts::SpendBudgetAlerts;
 use crate::spend_cache_update::cache::SpendCache;
@@ -116,10 +116,7 @@ pub struct CounterAdapter<'counters> {
 }
 
 impl SpendCounterIncrement for CounterAdapter<'_> {
-    fn increment(
-        &self,
-        input: &SpendIncrementInput<'_>,
-    ) -> impl Future<Output = Result<(), SpendIncrementError>> + Send {
-        CallbackCounters::increment(self.counters, input)
+    async fn increment(&self, input: &SpendIncrementInput<'_>) -> Result<(), SpendIncrementError> {
+        CallbackCounters::increment(self.counters, input).await
     }
 }

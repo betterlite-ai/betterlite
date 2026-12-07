@@ -234,7 +234,7 @@ fn tracker(
     });
     CostTracker {
         settings: settings(),
-        reservations: Arc::clone(reservations) as Arc<dyn ReservationSettlement>,
+        reservations: Arc::clone(reservations),
         batch: Arc::new(FakeBatch {
             recorder: recorder.clone(),
         }),

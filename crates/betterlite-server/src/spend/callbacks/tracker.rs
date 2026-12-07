@@ -103,10 +103,10 @@ async fn attempt(tracker: &CostTracker, call: &SuccessCall) -> Result<(), TrackE
         &tracker.settings.end_user,
     )?;
     let mut metadata = merged_spend_metadata(&litellm_params)?;
-    let call_type = text_of(kwargs.get("call_type"));
-    enrich_identity(tracker, &mut kwargs, &mut metadata, call_type).await;
+    let call_type = text_of(kwargs.get("call_type")).map(ToOwned::to_owned);
+    enrich_identity(tracker, &mut kwargs, &mut metadata, call_type.as_deref()).await;
     let reservation = handle_from_metadata(&metadata);
-    if deferred_batch_release(tracker, call, call_type, reservation.as_ref()).await? {
+    if deferred_batch_release(tracker, call, call_type.as_deref(), reservation.as_ref()).await? {
         return Ok(());
     }
     let facts = Facts::read(&kwargs, &metadata, end_user_id.as_deref(), tracker)?;
@@ -115,7 +115,7 @@ async fn attempt(tracker: &CostTracker, call: &SuccessCall) -> Result<(), TrackE
         call,
         kwargs: &kwargs,
         reservation: reservation.as_ref(),
-        call_type,
+        call_type: call_type.as_deref(),
     };
     match facts.response_cost {
         Some(_cost) => charge(&context, &facts).await,

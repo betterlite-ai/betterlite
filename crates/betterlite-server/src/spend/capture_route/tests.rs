@@ -161,13 +161,16 @@ struct Harness {
 }
 
 fn handle(harness: &Harness) -> CaptureRateHandle {
-    let spend = harness.spend.as_ref().map(|fake| {
-        let shared: std::sync::Arc<dyn CapturedSpendSource> = std::sync::Arc::clone(fake);
-        shared
-    });
-    let http_get: std::sync::Arc<dyn BillingHttpGet> = std::sync::Arc::clone(&harness.billing);
+    let spend = harness
+        .spend
+        .as_ref()
+        .map(|fake| -> std::sync::Arc<dyn CapturedSpendSource> {
+            std::sync::Arc::<FakeSpend>::clone(fake)
+        });
+    let http_get: std::sync::Arc<dyn BillingHttpGet> =
+        std::sync::Arc::<FakeBilling>::clone(&harness.billing);
     let credentials: std::sync::Arc<dyn BillingCredentials> =
-        std::sync::Arc::clone(&harness.credentials);
+        std::sync::Arc::<FakeCredentials>::clone(&harness.credentials);
     CaptureRateHandle {
         spend,
         http_get,
