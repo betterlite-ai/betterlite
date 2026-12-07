@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
+use self::output::Fields;
 use self::service::invalid;
 use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
