@@ -6,9 +6,9 @@ use rust_decimal::Decimal;
 use crate::complexity_scoring::decision::{
     DecisionInput, RoutingDecision, RoutingDecisionCause, build_routing_decision,
 };
-use crate::complexity_scoring::tier::{ComplexityTier, Tier};
+use crate::complexity_scoring::tier::Tier;
 use crate::router_predicates::JsonMap;
-use crate::tier_definitions::model::{TierSet, label_for};
+use crate::tier_definitions::model::tier_label;
 
 use super::PlacementGates;
 use super::error::GateError;
@@ -117,9 +117,7 @@ pub(crate) fn rebuild(
         cause: rewrite.cause,
         conversation_continuing: previous.conversation_continuing(),
         tier: rewrite.tier,
-        tier_label: rewrite
-            .tier
-            .and_then(|tier| label(gates.placement.tiers, tier)),
+        tier_label: tier_label(gates.placement.tiers, rewrite.tier),
         score: previous.score(),
         boundaries: gates.scoring.tier_boundaries,
         reasoning_override_min_score: gates.scoring.reasoning_override_min_score,
@@ -135,13 +133,4 @@ pub(crate) fn rebuild(
         previous_decision: previous.0,
     })?;
     Ok(decision)
-}
-
-// tier_label rides only on the built-in ladder, where ComplexityTier can name the tier
-fn label<'set>(set: &'set TierSet, tier: &Tier) -> Option<&'set str> {
-    if set.definitions.is_some() {
-        return None;
-    }
-    let built_in = ComplexityTier::built_in(tier.name())?;
-    Some(label_for(&set.labels, built_in))
 }
