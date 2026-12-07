@@ -158,6 +158,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ui_theme_input"
+path = "fuzz_targets/ui_theme_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "user_contracts"
 path = "fuzz_targets/user_contracts.rs"
 test = false
