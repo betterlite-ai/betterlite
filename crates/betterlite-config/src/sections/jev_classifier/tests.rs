@@ -294,9 +294,10 @@ fn a_cooldown_the_declaration_refuses_is_rejected(#[case] extra: &str) {
 
 #[test]
 fn a_non_finite_cooldown_is_rejected() {
+    // the environment reader refuses inf and nan, so an overflowing literal reaches the finite check
     let error = configured(
         &jev_fields("          circuit_breaker_cooldown_seconds: os.environ/JEV_COOLDOWN\n"),
-        &[("JEV_COOLDOWN", "-inf")],
+        &[("JEV_COOLDOWN", "1e999")],
     )
     .unwrap_err();
     assert!(
