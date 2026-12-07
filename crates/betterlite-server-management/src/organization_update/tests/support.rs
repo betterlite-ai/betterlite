@@ -847,14 +847,13 @@ impl Reply {
     }
 
     pub(crate) fn text(&self, name: &str) -> String {
-        match self.field(name) {
-            JsonData::String(text) => text,
-            other @ (JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_)) => panic!("the response field {name} is not text: {other:?}"),
-        }
+        let JsonData::String(text) = self.field(name) else {
+            panic!(
+                "the response field {name} is not text: {body}",
+                body = self.body
+            );
+        };
+        text
     }
 
     // handler refusals: {"detail": {"error": "..."}} or the 403's {"detail": "..."}
