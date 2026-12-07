@@ -10,7 +10,7 @@ use super::*;
 fn logging_copy_returns_nonmodel_events_unchanged() {
     let value = json(r#"{"type":"response.output_text.delta","delta":"x"}"#);
     match logging_copy(LoggingEvent::Value(&value)) {
-        LoggedCopy::Same(same) => assert!(ptr::eq(same, &raw const value)),
+        LoggedCopy::Same(same) => assert!(ptr::addr_eq(same, &raw const value)),
         LoggedCopy::Detached(_) => panic!("plain JSON is handed back unchanged"),
     }
     let generic = ResponsesAPIStreamingResponse::Generic(GenericEvent {

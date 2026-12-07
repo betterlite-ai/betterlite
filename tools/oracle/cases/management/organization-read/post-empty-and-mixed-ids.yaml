@@ -1,0 +1,247 @@
+kind: helper
+name: organization-read-post-empty-and-mixed-ids
+call:
+  b1212:
+    scenarios:
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {organizations: []}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {organizations: [o1, o2, o1, missing]}
+        memberships: []
+        organizations:
+          - organization_id: o1
+            organization_alias: Acme Labs
+            budget_id: b1
+            metadata: {}
+            models: []
+            spend: 0.5
+            model_spend: {}
+            object_permission_id: null
+            created_at: "2026-01-01T00:00:00"
+            created_by: system
+            updated_at: "2026-01-01T00:00:00"
+            updated_by: system
+            litellm_budget_table:
+              budget_id: b1
+              max_budget: 10.5
+              soft_budget: null
+              max_parallel_requests: null
+              tpm_limit: null
+              rpm_limit: null
+              tpd_limit: null
+              model_max_budget: null
+              budget_duration: null
+              budget_reset_at: null
+              allowed_models: []
+              temp_budget_increase: null
+              temp_budget_expiry: null
+              created_at: "2026-01-01T00:00:00"
+              created_by: system
+              updated_at: "2026-01-01T00:00:00"
+              updated_by: system
+              organization: null
+              projects: null
+              keys: null
+              end_users: null
+              tags: null
+              model_access_groups: null
+              team_membership: null
+              organization_membership: null
+            teams: null
+            users: null
+            keys: null
+            members: null
+            object_permission: null
+          - organization_id: o2
+            organization_alias: Beta Works
+            budget_id: b2
+            metadata: {}
+            models: []
+            spend: 0.5
+            model_spend: {}
+            object_permission_id: null
+            created_at: "2026-01-01T00:00:00"
+            created_by: system
+            updated_at: "2026-01-01T00:00:00"
+            updated_by: system
+            litellm_budget_table:
+              budget_id: b2
+              max_budget: null
+              soft_budget: null
+              max_parallel_requests: null
+              tpm_limit: null
+              rpm_limit: null
+              tpd_limit: null
+              model_max_budget: null
+              budget_duration: null
+              budget_reset_at: null
+              allowed_models: []
+              temp_budget_increase: null
+              temp_budget_expiry: null
+              created_at: "2026-01-01T00:00:00"
+              created_by: system
+              updated_at: "2026-01-01T00:00:00"
+              updated_by: system
+              organization: null
+              projects: null
+              keys: null
+              end_users: null
+              tags: null
+              model_access_groups: null
+              team_membership: null
+              organization_membership: null
+            teams: null
+            users: null
+            keys: null
+            members: null
+            object_permission: null
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: internal_user
+        user_id: u1
+        query: null
+        body: {organizations: [o1]}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o9, user_role: org_admin, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_post
+        database: true
+        role: internal_user
+        user_id: u1
+        query: null
+        body: {organizations: [o1, o2]}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o1, user_role: org_admin, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_post
+        database: true
+        role: internal_user
+        user_id: u1
+        query: null
+        body: {organizations: [o1]}
+        memberships: []
+        organizations:
+          - organization_id: o1
+            organization_alias: Acme Labs
+            budget_id: b1
+            metadata: {}
+            models: []
+            spend: 0.5
+            model_spend: {}
+            object_permission_id: null
+            created_at: "2026-01-01T00:00:00"
+            created_by: system
+            updated_at: "2026-01-01T00:00:00"
+            updated_by: system
+            litellm_budget_table:
+              budget_id: b1
+              max_budget: 10.5
+              soft_budget: null
+              max_parallel_requests: null
+              tpm_limit: null
+              rpm_limit: null
+              tpd_limit: null
+              model_max_budget: null
+              budget_duration: null
+              budget_reset_at: null
+              allowed_models: []
+              temp_budget_increase: null
+              temp_budget_expiry: null
+              created_at: "2026-01-01T00:00:00"
+              created_by: system
+              updated_at: "2026-01-01T00:00:00"
+              updated_by: system
+              organization: null
+              projects: null
+              keys: null
+              end_users: null
+              tags: null
+              model_access_groups: null
+              team_membership: null
+              organization_membership: null
+            teams: null
+            users: null
+            keys: null
+            members: null
+            object_permission: null
+        organization: null
+        caller_user: {user_id: u1, organization_memberships: [{user_id: u1, organization_id: o1, user_role: org_admin, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}]}
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {organizations: "o1"}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {organizations: [1]}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: null
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: [o1]
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+      - route: info_post
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: null
+        body: {organizations: [o9]}
+        memberships: []
+        organizations: []
+        organization: null
+        caller_user: null
+env: {}
+compare:
+  ignore: []

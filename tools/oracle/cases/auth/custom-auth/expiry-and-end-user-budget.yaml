@@ -1,0 +1,14 @@
+kind: helper
+name: custom-auth-expiry-and-end-user-budget
+call:
+  custom_auth:
+    function: post_checks
+    post:
+      post_enabled: true
+      end_user_id: true
+      end_user_row: true
+      end_user_budget_exceeded: true
+      expiry: "2026-05-01T00:00:00+00:00"
+      models: [gpt-4]
+env: {}
+compare: {ignore: []}
