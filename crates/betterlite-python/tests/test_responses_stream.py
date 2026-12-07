@@ -9,7 +9,11 @@ from responses_server import GOOD_KEY, GOOD_MODEL, ResponsesServer
 from typing_extensions import TypedDict
 
 from betterlite._responses.results import ResponsesAnswer
-from betterlite.responses.main import aresponses, responses
+from betterlite.responses.main import (
+    BaseResponsesAPIStreamingIterator as ResponsesStream,
+    aresponses,
+    responses,
+)
 
 INPUT: Final = "hi"
 EVENT_COUNT: Final = 4
@@ -33,12 +37,6 @@ class StreamOf(Protocol):
 class AsyncStreamOf(Protocol):
     def __aiter__(self) -> AsyncIterator[Dumpable]: ...
     def __anext__(self) -> Awaitable[Dumpable]: ...
-
-
-@runtime_checkable
-class Closing(Protocol):
-    def close(self) -> None: ...
-    def aclose(self) -> Coroutine[None, None, None]: ...
 
 
 class SyncCall(Protocol):
@@ -73,9 +71,9 @@ LITELLM: LiteLLM = importlib.import_module("litellm")
 LITELLM_ASYNC: LiteLLMAsync = importlib.import_module("litellm")
 
 
-def stream_of(result: ResultOrCoroutine) -> StreamOf:
+def stream_of(result: ResultOrCoroutine) -> ResponsesStream:
     match result:
-        case StreamOf():
+        case ResponsesStream():
             return result
         case object():
             raise AssertionError("the call did not answer with a stream")
@@ -87,12 +85,6 @@ def async_stream_of(result: ResultOrCoroutine) -> AsyncStreamOf:
             return result
         case object():
             raise AssertionError("the call did not answer with an async stream")
-
-
-def closing_of(stream: StreamOf) -> Closing:
-    if not isinstance(stream, Closing):
-        raise AssertionError("the stream has no close methods")
-    return stream
 
 
 def event_row(event: Dumpable) -> EventRow:
@@ -109,7 +101,7 @@ def event_row(event: Dumpable) -> EventRow:
     return (event_type, None, output)
 
 
-def our_stream(server_url: str) -> StreamOf:
+def our_stream(server_url: str) -> ResponsesStream:
     return stream_of(
         responses(input=INPUT, model=GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY, stream=True)
     )
@@ -144,9 +136,8 @@ def test_stream_ends_and_closes() -> None:
         assert len(events) == EVENT_COUNT
         with pytest.raises(StopIteration):
             next(iter(stream))
-        closing = closing_of(stream)
-        closing.close()
-        asyncio.run(closing.aclose())
+        stream.close()
+        asyncio.run(stream.aclose())
 
 
 def test_async_stream_matches_ref() -> None:
