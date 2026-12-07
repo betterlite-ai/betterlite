@@ -384,7 +384,7 @@ fn serialization_failure_keeps_the_serde_source() {
     assert_eq!(failure.call_failure().error_type, "SerializationError");
     let source = failure.source().expect("the serde source");
     let serde_error = source
-        .downcast_ref::<serde_json::Error>()
+        .downcast_ref::<Arc<serde_json::Error>>()
         .expect("the typed serde error");
     assert_eq!(serde_error.to_string(), text);
 }
