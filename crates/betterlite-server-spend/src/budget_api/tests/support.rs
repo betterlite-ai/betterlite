@@ -203,6 +203,14 @@ impl FakeStore {
         }
         self.row.clone()
     }
+
+    fn recorded_after<F>(&self, record: F) -> Option<BudgetRow>
+    where
+        F: FnOnce(&mut FakeState),
+    {
+        record(&mut self.state.lock().unwrap());
+        self.recorded()
+    }
 }
 
 #[async_trait]
@@ -229,12 +237,7 @@ impl BudgetStore for FakeStore {
         budget_id: &str,
         values: BTreeMap<String, JsonData>,
     ) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        self.state
-            .lock()
-            .unwrap()
-            .updated
-            .push((budget_id.to_owned(), values));
-        Ok(self.recorded())
+        Ok(self.recorded_after(|state| state.updated.push((budget_id.to_owned(), values))))
     }
 
     async fn find_one(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
@@ -265,12 +268,7 @@ impl BudgetStore for FakeStore {
     }
 
     async fn delete(&self, budget_id: &str) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        self.state
-            .lock()
-            .unwrap()
-            .deleted
-            .push(budget_id.to_owned());
-        Ok(self.recorded())
+        Ok(self.recorded_after(|state| state.deleted.push(budget_id.to_owned())))
     }
 }
 

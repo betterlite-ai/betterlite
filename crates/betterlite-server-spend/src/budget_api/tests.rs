@@ -12,6 +12,7 @@ use crate::budget_api::input::validate_amounts;
 use crate::budget_api::postgres::PostgresBudgetStore;
 use crate::budget_api::service::BudgetContext;
 use crate::budget_api::store::{BudgetStore as _, BudgetStoreError};
+use crate::budget_api::values::ValuesMode;
 
 mod behaviors;
 mod support;
@@ -70,7 +71,7 @@ async fn postgres_budget_rows() {
     let clock = TestClock::new();
 
     let minimal = anonymous_context
-        .create(request("{}"), &clock.clock())
+        .write(ValuesMode::Create, request("{}"), &clock.clock())
         .await
         .unwrap();
     let generated = minimal.budget_id.clone().unwrap();
@@ -87,7 +88,7 @@ async fn postgres_budget_rows() {
     assert!(minimal.created_at.ends_with('Z'));
 
     let created = admin_context
-        .create(
+        .write(ValuesMode::Create,
             request(
                 r#"{"budget_id":"budget-rows","max_budget":12.5,"soft_budget":0,"max_parallel_requests":4,"tpm_limit":100,"rpm_limit":60,"tpd_limit":1000,"model_max_budget":{"gpt-4o":{"max_budget":5,"budget_duration":"1d"}},"budget_duration":"1d"}"#,
             ),
@@ -120,7 +121,8 @@ async fn postgres_budget_rows() {
     );
 
     let updated = admin_context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"budget-rows","soft_budget":null,"budget_duration":"1h"}"#),
             &clock.clock(),
         )
@@ -145,7 +147,8 @@ async fn postgres_budget_rows() {
     );
 
     let other = admin_context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"budget-other","max_budget":0.5}"#),
             &clock.clock(),
         )
@@ -201,7 +204,8 @@ async fn postgres_budget_failures() {
 
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"rejected","max_budget":-1}"#),
                 &clock.clock(),
             )
@@ -217,7 +221,8 @@ async fn postgres_budget_failures() {
     assert!(store.find_one("rejected").await.unwrap().is_none());
 
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"kept","max_budget":1}"#),
             &clock.clock(),
         )
@@ -225,7 +230,8 @@ async fn postgres_budget_failures() {
         .unwrap();
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"kept","max_budget":9}"#),
                 &clock.clock(),
             )
@@ -253,7 +259,8 @@ async fn postgres_budget_failures() {
     );
 
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"linked","max_budget":2}"#),
             &clock.clock(),
         )

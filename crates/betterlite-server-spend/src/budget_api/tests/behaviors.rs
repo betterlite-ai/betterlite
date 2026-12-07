@@ -7,6 +7,7 @@ use crate::budget_api::caller::{Caller, PROXY_ADMIN_ROLE};
 use crate::budget_api::error::{DB_NOT_CONNECTED, NO_DB_CONNECTED, NOT_ALLOWED_ACCESS};
 use crate::budget_api::row::BudgetRow;
 use crate::budget_api::service::BudgetContext;
+use crate::budget_api::values::ValuesMode;
 
 use super::support::{
     ADMIN_VIEWER_ROLE, CreateFailure, FakeStore, INTERNAL_USER_ROLE, TestClock, caller,
@@ -34,7 +35,8 @@ async fn create_writes_only_the_set_fields() {
     };
     let clock = TestClock::new();
     let created = context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"b1","max_budget":12.5,"budget_duration":"1h"}"#),
             &clock.clock(),
         )
@@ -59,7 +61,8 @@ async fn create_derives_a_hourly_reset() {
     };
     let clock = TestClock::new();
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"b1","budget_duration":"1h"}"#),
             &clock.clock(),
         )
@@ -81,7 +84,8 @@ async fn create_derives_the_reset_for_an_explicit_null() {
     };
     let clock = TestClock::new();
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"b1","budget_duration":"1h","budget_reset_at":null}"#),
             &clock.clock(),
         )
@@ -103,7 +107,8 @@ async fn create_derives_the_next_midnight_for_a_day_duration() {
     };
     let clock = TestClock::new();
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"b1","budget_duration":"1d"}"#),
             &clock.clock(),
         )
@@ -125,7 +130,7 @@ async fn create_keeps_an_explicit_reset_time() {
     };
     let clock = TestClock::new();
     context
-        .create(
+        .write(ValuesMode::Create,
             request(r#"{"budget_id":"b1","budget_duration":"1h","budget_reset_at":"2031-05-06T07:08:09Z"}"#),
             &clock.clock(),
         )
@@ -147,7 +152,8 @@ async fn create_keeps_zero_and_an_empty_model_budget() {
     };
     let clock = TestClock::new();
     context
-        .create(
+        .write(
+            ValuesMode::Create,
             request(r#"{"budget_id":"b1","max_budget":0,"soft_budget":0,"model_max_budget":{}}"#),
             &clock.clock(),
         )
@@ -175,7 +181,11 @@ async fn create_falls_back_to_the_admin_name_for_an_anonymous_actor() {
     };
     let clock = TestClock::new();
     context
-        .create(request(r#"{"budget_id":"b1"}"#), &clock.clock())
+        .write(
+            ValuesMode::Create,
+            request(r#"{"budget_id":"b1"}"#),
+            &clock.clock(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -199,7 +209,11 @@ async fn create_rejects_a_duplicate_id() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .create(request(r#"{"budget_id":"taken"}"#), &clock.clock())
+            .write(
+                ValuesMode::Create,
+                request(r#"{"budget_id":"taken"}"#),
+                &clock.clock(),
+            )
             .await
             .unwrap_err(),
     )
@@ -224,7 +238,7 @@ async fn create_rejects_a_duplicate_without_an_id() {
     let clock = TestClock::new();
     let (_, body) = failure(
         context
-            .create(request("{}"), &clock.clock())
+            .write(ValuesMode::Create, request("{}"), &clock.clock())
             .await
             .unwrap_err(),
     )
@@ -245,7 +259,8 @@ async fn create_requires_a_database_before_validation() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"b1","max_budget":-1}"#),
                 &clock.clock(),
             )
@@ -268,7 +283,8 @@ async fn create_rejects_a_negative_max_budget() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"b1","max_budget":-1}"#),
                 &clock.clock(),
             )
@@ -295,7 +311,8 @@ async fn create_rejects_an_invalid_duration() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"b1","budget_duration":"abc"}"#),
                 &clock.clock(),
             )
@@ -322,7 +339,8 @@ async fn create_rejects_an_invalid_model_budget() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .create(
+            .write(
+                ValuesMode::Create,
                 request(r#"{"budget_id":"b1","model_max_budget":{"gpt-4o":{"tpm_limit":"many"}}}"#),
                 &clock.clock(),
             )
@@ -349,7 +367,11 @@ async fn update_requires_a_budget_id() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .update(request(r#"{"max_budget":1}"#), &clock.clock())
+            .write(
+                ValuesMode::Update,
+                request(r#"{"max_budget":1}"#),
+                &clock.clock(),
+            )
             .await
             .unwrap_err(),
     )
@@ -369,7 +391,8 @@ async fn update_writes_only_the_supplied_fields() {
     };
     let clock = TestClock::new();
     let updated = context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","max_budget":5}"#),
             &clock.clock(),
         )
@@ -395,7 +418,8 @@ async fn update_writes_explicit_nulls_and_zeros() {
     };
     let clock = TestClock::new();
     context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","max_budget":null,"soft_budget":0}"#),
             &clock.clock(),
         )
@@ -422,7 +446,8 @@ async fn update_recomputes_the_reset_for_a_new_duration() {
     };
     let clock = TestClock::new();
     context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","budget_duration":"1h"}"#),
             &clock.clock(),
         )
@@ -444,7 +469,8 @@ async fn update_clears_the_reset_when_the_duration_is_cleared() {
     };
     let clock = TestClock::new();
     context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","budget_duration":null}"#),
             &clock.clock(),
         )
@@ -470,7 +496,8 @@ async fn update_keeps_an_explicit_reset_null() {
     };
     let clock = TestClock::new();
     context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","budget_duration":"1h","budget_reset_at":null}"#),
             &clock.clock(),
         )
@@ -492,7 +519,8 @@ async fn update_keeps_an_explicit_reset_time() {
     };
     let clock = TestClock::new();
     context
-        .update(
+        .write(
+            ValuesMode::Update,
             request(r#"{"budget_id":"b1","budget_reset_at":"2031-05-06T07:08:09Z"}"#),
             &clock.clock(),
         )
@@ -515,7 +543,8 @@ async fn update_rejects_a_negative_soft_budget() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .update(
+            .write(
+                ValuesMode::Update,
                 request(r#"{"budget_id":"b1","soft_budget":-2.5}"#),
                 &clock.clock(),
             )
@@ -542,7 +571,8 @@ async fn update_reports_a_missing_row_as_an_internal_error() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .update(
+            .write(
+                ValuesMode::Update,
                 request(r#"{"budget_id":"b1","max_budget":1}"#),
                 &clock.clock(),
             )
@@ -564,7 +594,11 @@ async fn update_requires_a_database_first() {
     let clock = TestClock::new();
     let (status, body) = failure(
         context
-            .update(request(r#"{"max_budget":1}"#), &clock.clock())
+            .write(
+                ValuesMode::Update,
+                request(r#"{"max_budget":1}"#),
+                &clock.clock(),
+            )
             .await
             .unwrap_err(),
     )

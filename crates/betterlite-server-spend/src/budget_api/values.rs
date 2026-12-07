@@ -87,49 +87,57 @@ fn reset_value(duration: &str, clock: &BudgetResetClock<'_>) -> Result<JsonData,
     ))))
 }
 
-// create stores only set fields, zeros and empty maps included; model_max_budget lands as a mapping.
-pub fn create_values(
-    request: &BudgetNewRequest,
-    clock: &BudgetResetClock<'_>,
-    actor: &str,
-) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
-    let mut values: BTreeMap<String, JsonData> = BUDGET_FIELDS
-        .into_iter()
-        .filter_map(|field| present_value(field, request).map(|value| (field.to_owned(), value)))
-        .collect();
-    if request.budget_reset_at.is_none()
-        && let Some(duration) = request.budget_duration.as_deref()
-    {
-        values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
-    }
-    let actor_value = JsonData::String(actor.to_owned());
-    values.insert(String::from("created_by"), actor_value.clone());
-    values.insert(String::from("updated_by"), actor_value);
-    Ok(values)
+#[derive(Clone, Copy)]
+pub enum ValuesMode {
+    Create,
+    Update,
 }
 
-// update writes every key the body carried, null included, and only the reset rules differ from create.
-pub fn update_values(
+// create stores the set fields, update the supplied ones; only the reset and actor rules differ.
+pub fn values_for(
+    mode: ValuesMode,
     request: &BudgetNewRequest,
     clock: &BudgetResetClock<'_>,
     actor: &str,
 ) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
     let mut values = BTreeMap::new();
-    for field in BUDGET_FIELDS {
-        if request.supplied.contains(field) {
-            let value = present_value(field, request).unwrap_or(JsonData::Null);
-            values.insert(field.to_owned(), value);
-        }
-    }
-    if !request.supplied.contains(BUDGET_RESET_AT) {
-        match request.budget_duration.as_deref() {
-            Some(duration) => {
+    match mode {
+        ValuesMode::Create => {
+            for field in BUDGET_FIELDS {
+                if let Some(value) = present_value(field, request) {
+                    values.insert(field.to_owned(), value);
+                }
+            }
+            if request.budget_reset_at.is_none()
+                && let Some(duration) = request.budget_duration.as_deref()
+            {
                 values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
             }
-            None if request.supplied.contains("budget_duration") => {
-                values.insert(BUDGET_RESET_AT.to_owned(), JsonData::Null);
+            values.insert(
+                String::from("created_by"),
+                JsonData::String(actor.to_owned()),
+            );
+        }
+        ValuesMode::Update => {
+            for field in BUDGET_FIELDS {
+                if request.supplied.contains(field) {
+                    values.insert(
+                        field.to_owned(),
+                        present_value(field, request).unwrap_or(JsonData::Null),
+                    );
+                }
             }
-            None => {}
+            if !request.supplied.contains(BUDGET_RESET_AT) {
+                match request.budget_duration.as_deref() {
+                    Some(duration) => {
+                        values.insert(BUDGET_RESET_AT.to_owned(), reset_value(duration, clock)?);
+                    }
+                    None if request.supplied.contains("budget_duration") => {
+                        values.insert(BUDGET_RESET_AT.to_owned(), JsonData::Null);
+                    }
+                    None => {}
+                }
+            }
         }
     }
     values.insert(

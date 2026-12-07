@@ -10,6 +10,7 @@ use crate::state::ServerState;
 
 mod http;
 mod state;
+mod tests;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {

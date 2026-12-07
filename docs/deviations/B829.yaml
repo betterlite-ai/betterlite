@@ -1,17 +1,6 @@
 task: B829
 deviations:
   - what: >-
-      All six /budget routes answer 404 on the production router. betterlite's route admission does
-      not list /budget/new, /budget/update, /budget/info, /budget/delete, /budget/settings or
-      /budget/list, so the route-match gate refuses each request before authentication. The handlers
-      are mounted through routes/budget_api.rs, and the native tests call them through that router.
-    why: >-
-      crates/betterlite-server/src/auth/route_match.rs and
-      crates/betterlite-auth/src/management_routes.rs are outside this task's scope; they belong to
-      the tasks that own route admission. The six paths cannot be listed there from here, and no
-      oracle case can compare a 404 with LiteLLM's answer.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L35-L362
-  - what: >-
       A body carrying the JSON literals NaN, Infinity or -Infinity is refused with 422 before the
       budget checks run. LiteLLM's json.loads accepts those literals, and the handler then answers
       400 "max_budget must be a non-negative finite number. Received: nan".

@@ -1,7 +1,4 @@
-use std::collections::BTreeMap;
-
 use axum::http::StatusCode;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_management::key_policy_fields::model_budget::validate_model_max_budget;
 use betterlite_server_management::proxy_request_contracts::budget::{
     BudgetDeleteRequest, BudgetNewRequest, BudgetRequest,
@@ -14,7 +11,7 @@ use crate::budget_api::error::{
 use crate::budget_api::input::{validate_contract_amounts, validate_duration};
 use crate::budget_api::row::{BudgetRow, ConfigList, settings_descriptors};
 use crate::budget_api::store::{BudgetStore, BudgetStoreError};
-use crate::budget_api::values::{BudgetResetClock, create_values, update_values};
+use crate::budget_api::values::{BudgetResetClock, ValuesMode, values_for};
 
 pub struct BudgetContext<'a> {
     pub store: Option<&'a dyn BudgetStore>,
@@ -58,24 +55,6 @@ fn guard_request(
     })
 }
 
-enum ValuesMode {
-    Create,
-    Update,
-}
-
-fn values_for(
-    mode: ValuesMode,
-    request: &BudgetNewRequest,
-    clock: &BudgetResetClock<'_>,
-    actor: &str,
-) -> Result<BTreeMap<String, JsonData>, BudgetApiError> {
-    guard_request(request, clock)?;
-    match mode {
-        ValuesMode::Create => create_values(request, clock, actor),
-        ValuesMode::Update => update_values(request, clock, actor),
-    }
-}
-
 impl BudgetContext<'_> {
     fn require_store(&self, status: StatusCode) -> Result<&dyn BudgetStore, BudgetApiError> {
         match self.store {
@@ -84,39 +63,42 @@ impl BudgetContext<'_> {
         }
     }
 
-    pub async fn create(
+    pub async fn write(
         &self,
+        mode: ValuesMode,
         request: BudgetNewRequest,
         clock: &BudgetResetClock<'_>,
     ) -> Result<BudgetRow, BudgetApiError> {
         let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
-        let values = values_for(ValuesMode::Create, &request, clock, self.caller.actor())?;
-        match store.create(values).await {
-            Ok(row) => Ok(row),
-            Err(BudgetStoreError::Duplicate) => {
-                let budget_id = request.budget_id.as_deref().unwrap_or("None").to_owned();
-                Err(BudgetApiError::Duplicate { budget_id })
+        let target = match mode {
+            ValuesMode::Create => None,
+            ValuesMode::Update => {
+                let Some(budget_id) = request.budget_id.as_deref() else {
+                    return Err(BudgetApiError::BadRequest {
+                        detail: String::from(BUDGET_ID_REQUIRED),
+                    });
+                };
+                Some(budget_id)
             }
-            Err(error) => Err(BudgetApiError::Store(error)),
-        }
-    }
-
-    pub async fn update(
-        &self,
-        request: BudgetNewRequest,
-        clock: &BudgetResetClock<'_>,
-    ) -> Result<BudgetRow, BudgetApiError> {
-        let store = self.require_store(StatusCode::INTERNAL_SERVER_ERROR)?;
-        let Some(budget_id) = request.budget_id.as_deref() else {
-            return Err(BudgetApiError::BadRequest {
-                detail: String::from(BUDGET_ID_REQUIRED),
-            });
         };
-        let values = values_for(ValuesMode::Update, &request, clock, self.caller.actor())?;
-        store
-            .update(budget_id, values)
-            .await?
-            .ok_or(BudgetApiError::MissingRow)
+        guard_request(&request, clock)?;
+        let values = values_for(mode, &request, clock, self.caller.actor())?;
+        match target {
+            Some(budget_id) => store
+                .update(budget_id, values)
+                .await?
+                .ok_or(BudgetApiError::MissingRow),
+            None => match store.create(values).await {
+                Ok(row) => Ok(row),
+                Err(BudgetStoreError::Duplicate) => {
+                    let existing = request.budget_id.as_deref().unwrap_or("None").to_owned();
+                    Err(BudgetApiError::Duplicate {
+                        budget_id: existing,
+                    })
+                }
+                Err(error) => Err(BudgetApiError::Store(error)),
+            },
+        }
     }
 
     pub async fn info(&self, request: BudgetRequest) -> Result<Vec<BudgetRow>, BudgetApiError> {

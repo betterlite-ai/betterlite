@@ -14,7 +14,7 @@ use betterlite_server_management::proxy_request_contracts::budget::{
 use betterlite_server_spend::budget_api::caller::Caller;
 use betterlite_server_spend::budget_api::error::BudgetApiError;
 use betterlite_server_spend::budget_api::service::BudgetContext;
-use betterlite_server_spend::budget_api::values::BudgetResetClock;
+use betterlite_server_spend::budget_api::values::{BudgetResetClock, ValuesMode};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
@@ -31,12 +31,12 @@ const LIST_BUDGET_PATH: &str = "/budget/list";
 
 pub(crate) fn mount(state: Arc<BudgetApiState>) -> Router {
     Router::new()
-        .route(NEW_BUDGET_PATH, post(write_budget))
-        .route(UPDATE_BUDGET_PATH, post(write_budget))
-        .route(INFO_BUDGET_PATH, post(write_budget))
-        .route(DELETE_BUDGET_PATH, post(write_budget))
-        .route(SETTINGS_BUDGET_PATH, get(read_budget))
-        .route(LIST_BUDGET_PATH, get(read_budget))
+        .route(NEW_BUDGET_PATH, post(budget_route))
+        .route(UPDATE_BUDGET_PATH, post(budget_route))
+        .route(INFO_BUDGET_PATH, post(budget_route))
+        .route(DELETE_BUDGET_PATH, post(budget_route))
+        .route(SETTINGS_BUDGET_PATH, get(budget_route))
+        .route(LIST_BUDGET_PATH, get(budget_route))
         .with_state(state)
 }
 
@@ -109,56 +109,64 @@ fn respond<T: Serialize>(result: Result<T, BudgetApiError>) -> Response {
     }
 }
 
-async fn write_budget(
+async fn budget_route(
     State(state): State<Arc<BudgetApiState>>,
     authenticated: Option<Extension<AuthContext>>,
     uri: Uri,
+    Query(query): Query<BudgetSettingsQuery>,
     body: Bytes,
 ) -> Response {
     let caller = match authenticated_caller(authenticated) {
         Ok(caller) => caller,
         Err(response) => return response,
     };
-    let value: JsonValue = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(error) => return validation_error(error),
-    };
-    let request = match decode_write(uri.path(), &value) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
     let context = BudgetContext {
         store: state.store.as_deref(),
         caller: &caller,
     };
-    let clock = reset_clock(&state);
-    match request {
-        WriteRequest::Create(new_budget) => respond(context.create(new_budget, &clock).await),
-        WriteRequest::Update(patch) => respond(context.update(patch, &clock).await),
-        WriteRequest::Info(ids) => respond(context.info(ids).await),
-        WriteRequest::Delete(removal) => respond(context.delete(removal).await),
+    if uri.path() == SETTINGS_BUDGET_PATH || uri.path() == LIST_BUDGET_PATH {
+        return read_budget(&context, uri.path(), query).await;
     }
+    write_budget(&context, &state, uri.path(), &body).await
 }
 
 async fn read_budget(
-    State(state): State<Arc<BudgetApiState>>,
-    authenticated: Option<Extension<AuthContext>>,
-    Query(query): Query<BudgetSettingsQuery>,
-    uri: Uri,
+    context: &BudgetContext<'_>,
+    path: &str,
+    query: BudgetSettingsQuery,
 ) -> Response {
-    let caller = match authenticated_caller(authenticated) {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let context = BudgetContext {
-        store: state.store.as_deref(),
-        caller: &caller,
-    };
-    if uri.path() == SETTINGS_BUDGET_PATH {
+    if path == SETTINGS_BUDGET_PATH {
         let Some(budget_id) = query.budget_id else {
             return validation_error("budget_id: field required");
         };
         return respond(context.settings(&budget_id).await);
     }
     respond(context.list().await)
+}
+
+async fn write_budget(
+    context: &BudgetContext<'_>,
+    state: &BudgetApiState,
+    path: &str,
+    body: &[u8],
+) -> Response {
+    let value: JsonValue = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(error) => return validation_error(error),
+    };
+    let request = match decode_write(path, &value) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let clock = reset_clock(state);
+    match request {
+        WriteRequest::Create(new_budget) => {
+            respond(context.write(ValuesMode::Create, new_budget, &clock).await)
+        }
+        WriteRequest::Update(patch) => {
+            respond(context.write(ValuesMode::Update, patch, &clock).await)
+        }
+        WriteRequest::Info(ids) => respond(context.info(ids).await),
+        WriteRequest::Delete(removal) => respond(context.delete(removal).await),
+    }
 }
