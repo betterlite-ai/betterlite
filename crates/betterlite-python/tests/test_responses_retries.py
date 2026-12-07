@@ -9,6 +9,7 @@ from responses_server import BAD_KEY, ResponsesServer
 
 from betterlite._completion.arguments import SessionLike
 from betterlite._endpoints.payload import CallValue
+from betterlite._responses import retries
 from betterlite._responses.results import ResponsesAnswer
 from betterlite._responses.retries import backoff_seconds
 from betterlite.exceptions import AuthenticationError
@@ -99,7 +100,7 @@ class RecordingSleep:
     def __init__(self) -> None:
         self.waits: list[float] = []
 
-    def sleep(self, seconds: float) -> None:
+    def __call__(self, seconds: float) -> None:
         self.waits.append(seconds)
 
 
@@ -107,8 +108,7 @@ class AsyncRecordingSleep:
     def __init__(self) -> None:
         self.waits: list[float] = []
 
-    async def sleep(self, seconds: float) -> None:
-        await asyncio.sleep(0)
+    async def __call__(self, seconds: float) -> None:
         self.waits.append(seconds)
 
 
@@ -155,7 +155,7 @@ def test_zero_retries_calls_once() -> None:
     assert ours_fake.calls == ONE_CALL
 
 
-def test_default_retries_reach_the_server() -> None:
+def test_defaults_reach_the_server() -> None:
     with ResponsesServer() as server:
         with pytest.raises(AuthenticationError) as ours_caught:
             responses_with_retries(
@@ -224,7 +224,7 @@ async def async_last_errors(
     return ours_caught.value, reference_caught.value
 
 
-def test_async_retries_raise_last_error() -> None:
+def test_async_retries_reraise() -> None:
     ours_error = RuntimeError(ERROR_TEXT)
     reference_error = RuntimeError(ERROR_TEXT)
     ours_fake = AsyncFailingCall(ATTEMPTS * FAILURES, ours_error)
@@ -242,19 +242,23 @@ def test_backoff_schedule() -> None:
     assert backoff_seconds(5) == WAIT_LIMIT
 
 
-def test_exponential_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exponential_backoff_waits() -> None:
     error = RuntimeError(ERROR_TEXT)
     fake = FailingCall(ATTEMPTS * FAILURES, error)
     clock = RecordingSleep()
-    monkeypatch.setattr("betterlite._responses.retries.time", clock)
-    with pytest.raises(RuntimeError):
-        responses_with_retries(
-            original_function=fake,
-            num_retries=ATTEMPTS,
-            retry_strategy="exponential_backoff_retry",
-            model=MODEL,
-            input=INPUT,
-        )
+    previous = retries.SLEEP
+    retries.SLEEP = clock
+    try:
+        with pytest.raises(RuntimeError):
+            responses_with_retries(
+                original_function=fake,
+                num_retries=ATTEMPTS,
+                retry_strategy="exponential_backoff_retry",
+                model=MODEL,
+                input=INPUT,
+            )
+    finally:
+        retries.SLEEP = previous
     assert clock.waits == [WAIT_FIRST, WAIT_SECOND]
 
 
@@ -269,10 +273,14 @@ async def async_failing_retry(fake: AsyncFailingCall) -> None:
         )
 
 
-def test_async_exponential_backoff_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_async_backoff_waits() -> None:
     error = RuntimeError(ERROR_TEXT)
     fake = AsyncFailingCall(ATTEMPTS * FAILURES, error)
     clock = AsyncRecordingSleep()
-    monkeypatch.setattr("betterlite._responses.retries.asyncio", clock)
-    asyncio.run(async_failing_retry(fake))
+    previous = retries.ASLEEP
+    retries.ASLEEP = clock
+    try:
+        asyncio.run(async_failing_retry(fake))
+    finally:
+        retries.ASLEEP = previous
     assert clock.waits == [WAIT_FIRST, WAIT_SECOND]

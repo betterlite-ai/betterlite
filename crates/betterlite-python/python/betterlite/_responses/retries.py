@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Final, Protocol
 
@@ -10,6 +10,9 @@ from betterlite._responses.results import ResponsesAnswer
 
 DEFAULT_RETRIES: Final = 3
 BACKOFF_LIMIT: Final = 10.0
+# the waits between attempts; a test hands in a recorder of its own
+SLEEP: Callable[[float], None] = time.sleep
+ASLEEP: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 class RetryCall(Protocol):
@@ -59,7 +62,7 @@ def responses_with_retries(
             return function(*args, **kwargs)
         except Exception:  # noqa: BLE001, PERF203  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
             if exponential:
-                time.sleep(backoff_seconds(attempt))
+                SLEEP(backoff_seconds(attempt))
     return function(*args, **kwargs)
 
 
@@ -81,6 +84,6 @@ async def aresponses_with_retries(
             return await function(*args, **kwargs)
         except Exception:  # noqa: BLE001, PERF203  # tenacity retries every exception the call raises  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6139-L6192
             if exponential:
-                await asyncio.sleep(backoff_seconds(attempts - remaining))
+                await ASLEEP(backoff_seconds(attempts - remaining))
             remaining -= 1
     return await function(*args, **kwargs)

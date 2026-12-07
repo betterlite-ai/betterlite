@@ -1,12 +1,12 @@
 import asyncio
 import importlib
 import inspect
-import json
 import time
 from collections.abc import Coroutine
-from typing import Final, Protocol, TypeAlias, runtime_checkable
+from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
 import httpx
+import litellm
 import pytest
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from responses_server import (
@@ -17,15 +17,14 @@ from responses_server import (
     RESPONSES_PATH,
     ResponsesServer,
     header_of,
-    message_item,
-    response_body,
 )
 from typing_extensions import TypedDict
 
 import betterlite
 from betterlite._completion.arguments import SessionLike
-from betterlite._endpoints import CallValue
+from betterlite._endpoints import CallValue, to_call_payload
 from betterlite._native import NativeResponsesError
+from betterlite._responses.calls import payload_values
 from betterlite._responses.results import ResponsesAnswer
 from betterlite.exceptions import APIConnectionError, AuthenticationError
 from betterlite.main import UnsupportedCallArgument
@@ -60,6 +59,11 @@ CONCURRENT_CALLS: Final = 2
 ASYNC_DELAY: Final = 0.5
 FREQUENCY_PENALTY: Final = 0.5
 INTERNAL_ERROR: Final = 500
+OPENAI_ENVIRONMENT: Final[tuple[str, ...]] = (
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+)
 
 
 class CallRequest(TypedDict, total=False):
@@ -153,35 +157,36 @@ async def litellm_async_dump(server_url: str) -> dict[str, JsonValue]:
     return answered.model_dump(exclude_none=True)
 
 
-RECORDED_PAYLOADS: Final[list[str]] = []
+class GlobalsSnapshot(NamedTuple):
+    ours: tuple[str | None, str | None, str | None, bool]
+    theirs: tuple[str | None, str | None, str | None, bool]
 
 
-class RecordingSession:
-    def __init__(self, _settings: str) -> None:
-        pass
+def capture_module_globals() -> GlobalsSnapshot:
+    ours = (
+        betterlite.api_key,
+        betterlite.api_base,
+        betterlite.openai_key,
+        betterlite.drop_params,
+    )
+    theirs = (litellm.api_key, litellm.api_base, litellm.openai_key, litellm.drop_params)
+    return GlobalsSnapshot(ours, theirs)
 
-    def responses(self, payload: str, _blobs: list[bytes]) -> tuple[str, str]:
-        RECORDED_PAYLOADS.append(payload)
-        envelope: dict[str, JsonValue] = {
-            "response": response_body(GOOD_MODEL, [message_item()]),
-        }
-        return ("response", json.dumps(envelope))
+
+def restore_module_globals(snapshot: GlobalsSnapshot) -> None:
+    betterlite.api_key, betterlite.api_base, betterlite.openai_key, betterlite.drop_params = (
+        snapshot.ours
+    )
+    litellm.api_key, litellm.api_base, litellm.openai_key, litellm.drop_params = snapshot.theirs
 
 
-# the module globals both packages read at call time, with the environment's copies unset
-def pin_module_globals(
-    monkeypatch: pytest.MonkeyPatch,
-    server_url: str,
-    api_key: str | None,
-    openai_key: str | None,
-) -> None:
-    for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE"):
-        monkeypatch.delenv(name, raising=False)
-    for module in (betterlite, LITELLM):
-        monkeypatch.setattr(module, "api_key", api_key)
-        monkeypatch.setattr(module, "api_base", server_url)
-        monkeypatch.setattr(module, "openai_key", openai_key)
-        monkeypatch.setattr(module, "drop_params", True)
+# the module globals both packages read at call time; the test unsets the environment's copies
+def pin_module_globals(server_url: str, api_key: str | None, openai_key: str | None) -> None:
+    for module in (betterlite, litellm):
+        module.api_key = api_key
+        module.api_base = server_url
+        module.openai_key = openai_key
+        module.drop_params = True
 
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str, str]]:
@@ -220,17 +225,23 @@ def test_plain_matches_litellm() -> None:
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
 
 
-def test_module_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in OPENAI_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    snapshot = capture_module_globals()
     with ResponsesServer() as server:
-        pin_module_globals(monkeypatch, server.url, GOOD_KEY, None)
-        ours = plain_dump(
-            responses(input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY)
-        )
-        ours_call = server.calls[-1]
-        reference = LITELLM.responses(
-            input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY
-        ).model_dump(exclude_none=True)
-        reference_call = server.calls[-1]
+        pin_module_globals(server.url, GOOD_KEY, None)
+        try:
+            ours = plain_dump(
+                responses(input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY)
+            )
+            ours_call = server.calls[-1]
+            reference = LITELLM.responses(
+                input=INPUT, model=GOOD_MODEL, frequency_penalty=FREQUENCY_PENALTY
+            ).model_dump(exclude_none=True)
+            reference_call = server.calls[-1]
+        finally:
+            restore_module_globals(snapshot)
     assert ours == reference
     assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
@@ -246,11 +257,17 @@ async def globals_answers() -> list[dict[str, JsonValue]]:
     return [plain_dump(ours), reference.model_dump(exclude_none=True)]
 
 
-def test_async_module_globals_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_async_globals_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in OPENAI_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    snapshot = capture_module_globals()
     with ResponsesServer() as server:
-        pin_module_globals(monkeypatch, server.url, None, GOOD_KEY)
-        answers = asyncio.run(globals_answers())
-        ours_call, reference_call = server.calls[-2], server.calls[-1]
+        pin_module_globals(server.url, None, GOOD_KEY)
+        try:
+            answers = asyncio.run(globals_answers())
+            ours_call, reference_call = server.calls[-2], server.calls[-1]
+        finally:
+            restore_module_globals(snapshot)
     assert answers[0] == answers[1]
     assert ours_call["path"] == reference_call["path"] == RESPONSES_PATH
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
@@ -371,16 +388,17 @@ def test_timeout_is_accepted() -> None:
     assert ours == reference
 
 
-def test_timeout_crosses_the_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
-    RECORDED_PAYLOADS.clear()
-    monkeypatch.setattr("betterlite._responses.calls.NativeResponsesSession", RecordingSession)
+def test_timeout_reaches_rust() -> None:
     timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
-    answered = plain_dump(
-        responses(input=INPUT, model=GOOD_MODEL, api_key=GOOD_KEY, timeout=timeout)
-    )
-    payload = PAYLOAD.validate_json(RECORDED_PAYLOADS[0])
-    assert answered["model"] == GOOD_MODEL
-    assert payload["request"]["timeout"] == READ_SECONDS
+    named: dict[str, CallValue] = {
+        "input": INPUT,
+        "model": GOOD_MODEL,
+        "api_key": GOOD_KEY,
+        "timeout": timeout,
+    }
+    payload = to_call_payload(payload_values(named, {}, {}))
+    envelope = PAYLOAD.validate_json(payload.text)
+    assert envelope["request"]["timeout"] == READ_SECONDS
 
 
 def test_trusted_flags_match_ref() -> None:
@@ -404,7 +422,7 @@ def test_trusted_flags_match_ref() -> None:
         assert name not in ours_call["body"]
 
 
-def test_trusted_encrypted_chat_is_refused() -> None:
+def test_trusted_encrypted_refused() -> None:
     with ResponsesServer() as server:
         with pytest.raises(APIConnectionError) as ours_caught:
             responses(

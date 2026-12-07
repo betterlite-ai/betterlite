@@ -97,12 +97,8 @@ def closing_of(stream: StreamOf) -> Closing:
             raise AssertionError("the stream has no close methods")
 
 
-def event_dump(event: Dumpable) -> dict[str, JsonValue]:
-    return event.model_dump(exclude_none=True)
-
-
 def event_row(event: Dumpable) -> EventRow:
-    view = EVENT_VIEW.validate_python(event_dump(event))
+    view = EVENT_VIEW.validate_python(event.model_dump(exclude_none=True))
     event_type = view["type"]
     if event_type == TEXT_DELTA:
         return (event_type, view.get("delta"), None)
@@ -111,10 +107,6 @@ def event_row(event: Dumpable) -> EventRow:
     if response is not None:
         output = response.get("output")
     return (event_type, None, output)
-
-
-def event_dumps(events: list[Dumpable]) -> list[dict[str, JsonValue]]:
-    return [event_dump(event) for event in events]
 
 
 def our_stream(server_url: str) -> StreamOf:
@@ -136,7 +128,9 @@ def test_stream_matches_litellm() -> None:
     ours = [event_row(event) for event in ours_events]
     reference = [event_row(event) for event in reference_events]
     assert len(ours) == EVENT_COUNT
-    assert event_dumps(ours_events) == event_dumps(reference_events)
+    assert [event.model_dump(exclude_none=True) for event in ours_events] == [
+        event.model_dump(exclude_none=True) for event in reference_events
+    ]
     assert ours == reference
     assert ours[0][0] == "response.created"
     assert ours[0][2] == []
@@ -176,7 +170,9 @@ async def async_answers(server_url: str) -> list[EventRow]:
     ours_events = [event async for event in stream]
     with pytest.raises(StopAsyncIteration):
         await stream.__anext__()
-    assert event_dumps(ours_events) == event_dumps(reference_events)
+    assert [event.model_dump(exclude_none=True) for event in ours_events] == [
+        event.model_dump(exclude_none=True) for event in reference_events
+    ]
     reference = [event_row(event) for event in reference_events]
     ours = [event_row(event) for event in ours_events]
     assert reference == ours
