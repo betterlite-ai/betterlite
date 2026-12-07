@@ -1,3 +1,4 @@
+pub mod copilot;
 pub mod failure;
 pub mod host;
 pub mod request;
