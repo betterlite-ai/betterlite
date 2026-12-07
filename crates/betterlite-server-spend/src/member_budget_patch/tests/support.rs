@@ -172,23 +172,28 @@ impl FakeBudget {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // One membership write: a connect records the id, a disconnect records the absence.
-    fn record_membership(&self, user_id: &str, team_id: &str, budget_id: Option<&str>) {
+    // One membership write: a connect records the id, a disconnect clears it and must find the row.
+    fn write_membership(
+        &self,
+        user_id: &str,
+        team_id: &str,
+        budget_id: Option<&str>,
+    ) -> Result<(), MemberBudgetError> {
+        let key = (user_id.to_owned(), team_id.to_owned());
         let mut state = self.state();
         if let Some(linked_id) = budget_id {
             state.events.push(Event::Connect(linked_id.to_owned()));
-            state.memberships.insert(
-                (user_id.to_owned(), team_id.to_owned()),
-                Some(linked_id.to_owned()),
-            );
+            state.memberships.insert(key, Some(linked_id.to_owned()));
         } else {
             state.events.push(Event::Disconnect);
             state
                 .memberships
-                .insert((user_id.to_owned(), team_id.to_owned()), None);
+                .remove(&key)
+                .ok_or(MemberBudgetError::MissingRow)?;
         }
         // significant_drop_tightening cannot see that both branches hold the guard
         drop(state);
+        Ok(())
     }
 }
 
@@ -236,8 +241,7 @@ impl BudgetWriteTx for FakeBudget {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        self.record_membership(user_id, team_id, None);
-        Ok(())
+        self.write_membership(user_id, team_id, None)
     }
 
     async fn connect_membership(
@@ -246,8 +250,7 @@ impl BudgetWriteTx for FakeBudget {
         team_id: &str,
         budget_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        self.record_membership(user_id, team_id, Some(budget_id));
-        Ok(())
+        self.write_membership(user_id, team_id, Some(budget_id))
     }
 }
 

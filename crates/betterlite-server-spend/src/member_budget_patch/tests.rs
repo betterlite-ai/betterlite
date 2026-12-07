@@ -130,6 +130,26 @@ async fn disconnect_keeps_budget() {
     assert_eq!(fake.membership(), None);
 }
 
+// The transaction's disconnect clears a link that exists; a member with no row fails the patch.
+#[tokio::test]
+async fn disconnect_without_membership_fails() {
+    let fake = FakeBudget::new();
+    fake.seed_budget(record(r#"{"budget_id":"private","tpm_limit":5}"#));
+    let reset_clock = TestClock::new();
+    let shared = BTreeSet::new();
+    let target = member_target(Some("private"), None, &shared);
+    let data = patch(r#"{"tpm_limit":null}"#);
+    let error = upsert_budget_and_membership(&fake, &target, "member", &data, &reset_clock.clock())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MemberBudgetError::MissingRow));
+    assert_eq!(
+        fake.events(),
+        vec![Event::Find(String::from("private")), Event::Disconnect,]
+    );
+    assert!(fake.budget("private").is_some());
+}
+
 #[tokio::test]
 async fn shared_row_never_updated() {
     let fake = FakeBudget::new();
