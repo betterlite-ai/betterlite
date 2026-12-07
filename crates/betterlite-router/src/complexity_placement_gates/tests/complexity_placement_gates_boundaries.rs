@@ -451,6 +451,9 @@ async fn declares_vision_support() {
         &world.deployments,
         "fallback-empty"
     ));
+    assert_eq!(Verdict::from(Some(true)), Verdict::Supported);
+    assert_eq!(Verdict::from(Some(false)), Verdict::Disabled);
+    assert_eq!(Verdict::from(None), Verdict::Unknown);
 }
 
 async fn health_without_decision() {

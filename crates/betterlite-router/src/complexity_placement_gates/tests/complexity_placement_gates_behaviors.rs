@@ -36,6 +36,7 @@ enum Case {
     DisplacedDefaultMarker,
     RewriteKeepsPriorFacts,
     HealthPeerNeedsVision,
+    DefaultDisplacedByModality,
 }
 
 #[rstest]
@@ -62,6 +63,7 @@ enum Case {
 #[case::displaced_default_marker(Case::DisplacedDefaultMarker)]
 #[case::rewrite_keeps_prior_facts(Case::RewriteKeepsPriorFacts)]
 #[case::health_peer_needs_vision(Case::HealthPeerNeedsVision)]
+#[case::default_displaced_by_modality(Case::DefaultDisplacedByModality)]
 fn complexity_placement_gates_behaviors(#[case] case: Case) {
     runtime().block_on(run(case));
 }
@@ -93,6 +95,7 @@ async fn run(case: Case) {
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
+        Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
     }
 }
 
@@ -813,4 +816,32 @@ async fn health_peer_needs_vision() {
         .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
     let response = run.health().await.unwrap();
     assert_eq!(response.model, "text-peer");
+}
+
+async fn default_displaced_by_modality() {
+    let mut world = World::new();
+    world
+        .modality()
+        .tier("SIMPLE", &["vision-simple"])
+        .deployment("vision-simple", Some(true))
+        .deployment("text-default", Some(false))
+        .default_model("text-default");
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model("vision-simple")]);
+    let answers = Answers::new(&[]);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("text-default")
+        .decision(decision("text-default", None, "default_model_fallback"))
+        .resolved(vec![user_image()]);
+    let response = run.modality().await.unwrap();
+    assert_eq!(response.model, "vision-simple");
+    assert_eq!(decision_tier(&response).as_deref(), Some("SIMPLE"));
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("modality_escalation")
+    );
+    assert_eq!(
+        decision_signals(&response),
+        vec!["modality:image", "modality_displaced_default_model"]
+    );
 }
