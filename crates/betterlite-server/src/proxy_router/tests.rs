@@ -8,13 +8,18 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use serde_json::Number;
 use uuid::Uuid;
 
 use super::handle::RouterHandle;
 use super::router::ProxyRouter;
+use super::source::{self, ProxyRouterModelInfo};
+use crate::model_info_search::enrich::{ModelInfoCatalog as _, RouterSource as _};
 
 const OPENAI_KEY: &str = "OPENAI_KEY";
 
@@ -54,6 +59,24 @@ router_settings:
         - chat
       routing_strategy: simple-shuffle
 "#;
+
+// An openai deployment the bundled cost map does not know; B10259 still registers its backend key.
+const UNCATALOGED_CONFIG: &str = "
+model_list:
+  - model_name: uncataloged
+    litellm_params:
+      model: openai/not-in-the-cost-map
+";
+
+// An openai deployment the bundled cost map knows, with its own model_info id.
+const MAPPED_CONFIG: &str = "
+model_list:
+  - model_name: mapped
+    litellm_params:
+      model: openai/gpt-4o-mini
+    model_info:
+      id: mapped-id
+";
 
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
@@ -117,6 +140,78 @@ fn team_deployment(public_name: &str) -> DeploymentSpec {
         || Uuid::new_v4().to_string(),
     )
     .expect("the team deployment builds")
+}
+
+#[tokio::test]
+async fn model_info_ports_answer() {
+    let config = load_config();
+    let router = Arc::new(router_from_config(&config, false));
+    let ports = ProxyRouterModelInfo {
+        router: Arc::clone(&router),
+    };
+    let port = ports.model_info("gpt-4o", Some("openai")).await;
+    let direct = router.model_info("gpt-4o", Some("openai"));
+    assert_eq!(port, direct);
+    assert!(direct.is_some());
+    let snapshot = router.catalog_snapshot();
+    let id = model_id_of(&router, "openai/gpt-4o");
+    let index = *snapshot
+        .id_index
+        .get(&id)
+        .expect("the deployment is indexed by its id");
+    router.discovery.store(
+        &id,
+        DiscoveredDeploymentModelInfo {
+            catalog: Arc::clone(&snapshot),
+            index,
+            limits: TokenLimits {
+                max_input_tokens: Some(1234),
+                ..TokenLimits::default()
+            },
+        },
+    );
+    let discovered = ports.discovered_model_info(Some(&id));
+    assert_eq!(
+        discovered.get("max_input_tokens"),
+        Some(&Json::Number(Number::from(1234_u64)))
+    );
+    assert!(ports.discovered_model_info(Some("no-such-id")).is_empty());
+    assert!(ports.async_client_name(Some(&id)).is_none());
+}
+
+#[test]
+fn group_info_lists_parameters() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(UNCATALOGED_CONFIG)
+    .expect("the uncataloged config loads");
+    let router = Arc::new(router_from_config(&config, false));
+    let info = source::model_group_info(&router, "uncataloged")
+        .expect("the group info read succeeds")
+        .expect("the group resolves");
+    let names = info
+        .supported_openai_params
+        .expect("the unmapped openai deployment lists parameters");
+    assert!(names.contains(&"frequency_penalty".to_owned()));
+    assert!(names.contains(&"reasoning_effort".to_owned()));
+}
+
+#[test]
+fn group_info_lists_parameters_for_a_mapped_deployment() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(MAPPED_CONFIG)
+    .expect("the mapped config loads");
+    let router = Arc::new(router_from_config(&config, false));
+    let info = source::model_group_info(&router, "mapped")
+        .expect("the group info read succeeds")
+        .expect("the group resolves");
+    let names = info
+        .supported_openai_params
+        .expect("the mapped deployment row lists parameters");
+    assert!(names.contains(&"frequency_penalty".to_owned()));
 }
 
 #[test]
