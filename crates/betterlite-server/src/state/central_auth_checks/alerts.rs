@@ -50,3 +50,6 @@ fn call_info(alert: &ProxyBudgetAlert) -> CallInfo {
         max_budget_alert_emails: None,
     }
 }
+
+#[cfg(test)]
+mod tests;

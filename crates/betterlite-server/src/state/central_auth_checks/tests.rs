@@ -6,6 +6,8 @@ use std::sync::Arc;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
 use betterlite_auth::central_auth_checks::input::{EndUserFetch, PreAuthMetadata as _, UserFetch};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -14,6 +16,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use http::{HeaderMap, HeaderValue};
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
@@ -116,6 +119,17 @@ fn header_tags_keep_the_first_repeated_value() {
     assert_eq!(body, expected);
 }
 
+// pre_call_utils seeds litellm_metadata on the routes it lists, keeping the request's own model
+#[test]
+fn pre_seed_fills_the_litellm_metadata_slot() {
+    let metadata = CoreMetadata;
+    let mut body: JsonObject = serde_json::from_str(r#"{"model": "m"}"#).expect("a request body");
+    metadata.pre_seed(&mut body, "/v1/messages");
+    let expected: JsonObject =
+        serde_json::from_str(r#"{"litellm_metadata": {}, "model": "m"}"#).expect("the seeded body");
+    assert_eq!(body, expected);
+}
+
 #[tokio::test]
 async fn fetch_failure_keeps_each_slot_variant() {
     let swallowed = failure("lookup failed".to_owned(), None, None);
@@ -153,6 +167,14 @@ struct Environment {
     url: Option<String>,
 }
 
+fn budget_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  max_budget: 100.0\n")
+    .expect("the budget config loads")
+}
+
 async fn database() -> (PostgresFixture, Pool) {
     let url = Environment::parse_from(["central-auth-checks-tests"])
         .url
@@ -186,7 +208,7 @@ async fn fetches_read_seeded_rows() {
     let store = Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     });
-    let state = state_for(&empty_config());
+    let state = state_for(&budget_config());
     let tasks = TaskTracker::new();
     let ports = state
         .virtual_key_auth
@@ -207,7 +229,11 @@ async fn seed_rows(pool: &Pool) {
             r#"
         INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('team-1', 'Team One');
         INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email") VALUES ('user-1', 'user@example.com');
+        INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "spend") VALUES ('litellm-proxy-budget', 'proxy@example.com', 12.5);
         INSERT INTO "LiteLLM_EndUserTable" ("user_id", "alias", "blocked") VALUES ('end-user-1', 'End One', TRUE);
+        INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by") VALUES ('budget-1', 5.0, 'seed', 'seed');
+        INSERT INTO "LiteLLM_ProjectTable" ("project_id", "project_alias", "team_id", "created_by", "updated_by") VALUES ('project-1', 'Project One', 'team-1', 'seed', 'seed');
+        INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "spend") VALUES ('user-1', 'team-1', 2.5);
     "#,
         )
         .await
@@ -215,6 +241,14 @@ async fn seed_rows(pool: &Pool) {
 }
 
 async fn assert_seeded_rows(ports: &CentralPorts) {
+    assert_team_user_and_end_user(ports).await;
+    assert_project(ports).await;
+    assert_default_budget(ports).await;
+    assert_membership(ports).await;
+    assert_proxy_spend(ports).await;
+}
+
+async fn assert_team_user_and_end_user(ports: &CentralPorts) {
     let team = ports
         .fetches
         .team("team-1")
@@ -245,4 +279,55 @@ async fn assert_seeded_rows(ports: &CentralPorts) {
         .expect("the end user reads")
         .expect("the seeded end user exists");
     assert_eq!(end_user.user_id, "end-user-1");
+}
+
+async fn assert_project(ports: &CentralPorts) {
+    let project = ports
+        .fetches
+        .project("project-1")
+        .await
+        .expect("the project reads")
+        .expect("the seeded project exists");
+    assert_eq!(project.project.project_id, "project-1");
+    assert!(
+        project
+            .last_refreshed_at
+            .is_some_and(|refreshed| refreshed > 1.0e9_f64),
+        "the project cache stamp is the read clock, not zero or one"
+    );
+}
+
+async fn assert_default_budget(ports: &CentralPorts) {
+    let default_budget = ports
+        .default_budget
+        .key_default_budget("budget-1")
+        .await
+        .expect("the default budget reads")
+        .expect("the seeded budget row exists");
+    assert_eq!(default_budget.budget_id.as_deref(), Some("budget-1"));
+    assert_eq!(default_budget.max_budget, Some(Decimal::new(5, 0)));
+}
+
+async fn assert_membership(ports: &CentralPorts) {
+    let memberships = ports
+        .member_checks
+        .memberships
+        .as_deref()
+        .expect("the member rows source is built over the fixture store");
+    let membership = memberships
+        .team_membership("user-1", "team-1")
+        .await
+        .expect("the membership reads")
+        .expect("the seeded membership exists");
+    assert_eq!(membership.team_id, "team-1");
+}
+
+async fn assert_proxy_spend(ports: &CentralPorts) {
+    let proxy_spend = ports
+        .fetches
+        .global_spend("sk-token")
+        .await
+        .expect("the proxy spend reads")
+        .expect("the seeded proxy budget row exists");
+    assert_eq!(proxy_spend, Decimal::new(125, 1));
 }
