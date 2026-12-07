@@ -29,6 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+use crate::auth::route_match::{RouteMatchError, admit};
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::fixtures::harness::{Harness, actor_auth, call, parent_span};
 use crate::management_effects::fixtures::journal::Effect;
@@ -113,6 +114,20 @@ async fn routes_serve_the_metadata_schema() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"fields":[]}"#);
+}
+
+// the members/me route is self-managed in LiteLLM, so the gate admits it past the route tables
+#[test]
+fn member_me_path_passes_the_route_gate() {
+    admit("/team/team-a/members/me", "GET").unwrap();
+    assert!(matches!(
+        admit("/team/team-a/members/other", "GET"),
+        Err(RouteMatchError::Unrecognized)
+    ));
+    assert!(matches!(
+        admit("/team/team-a/members/me/extra", "GET"),
+        Err(RouteMatchError::Unrecognized)
+    ));
 }
 
 #[tokio::test]
