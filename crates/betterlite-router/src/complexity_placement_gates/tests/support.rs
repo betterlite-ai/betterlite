@@ -620,7 +620,7 @@ impl<'run> Run<'run> {
 
     pub(super) async fn pick(&self, tier: &Tier, allowed: &[String]) -> Result<String, PickError> {
         let context = self.context();
-        let placement = self.placement(&context);
+        let placement = placement::tier_placement(self, &context);
         let picker = PlacementTierPicker {
             placement: &placement,
         };
@@ -664,7 +664,7 @@ impl<'run> Run<'run> {
         kwargs: &mut JsonMap,
     ) -> Result<PreRoutingResponse, GateError> {
         let context = self.context();
-        let placement = self.placement(&context);
+        let placement = placement::tier_placement(self, &context);
         let scoring = ScoringConfig::resolve(&scoring_section::Config::default()).unwrap();
         let gates = self.gates(&scoring, &placement);
         let request = GateRequest {
