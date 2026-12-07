@@ -516,7 +516,7 @@ def test_trusted_chat_route() -> None:
     assert ours_path == reference_path
 
 
-def test_copilot_responses_path(
+def test_plain_copilot_responses_path(  # ast-grep-ignore: no-long-names
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     token_dir = tmp_path / "copilot"
