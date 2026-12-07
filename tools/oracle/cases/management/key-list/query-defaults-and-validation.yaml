@@ -1,0 +1,91 @@
+# The /key/list and /key/aliases defaults, the 422 body LiteLLM's public_validation_errors
+# returns, and the route-local 400 an invalid status or expires raises after the database check.
+name: key-list-query-defaults-and-validation
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-defaults
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-alice-token, user_id: alice}
+      - {token: sk-bob-token, user_id: bob}
+steps:
+  - request:
+      method: GET
+      path: /key/list
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?page=0
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?size=101
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?page=abc
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?status=bogus
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM turns the HTTPException detail dict into a Python repr string through str(), and docs/compatibility.md leaves repr text out of parity.
+  - request:
+      method: GET
+      path: /key/list?expires=bogus
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM turns the HTTPException detail dict into a Python repr string through str(), and docs/compatibility.md leaves repr text out of parity.
+  - request:
+      method: GET
+      path: /key/aliases
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?size=101
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?page=0
+      headers:
+        authorization: Bearer oracle-master-key-list-defaults
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

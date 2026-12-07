@@ -23,7 +23,7 @@ use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 #[path = "run/polling.rs"]
 mod polling;
 #[path = "run/redis.rs"]
-mod redis;
+pub(crate) mod redis;
 #[path = "run/tests.rs"]
 mod tests;
 
