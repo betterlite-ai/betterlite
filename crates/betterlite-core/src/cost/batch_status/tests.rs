@@ -4,11 +4,11 @@ use rstest::rstest;
 
 use super::{BatchCostStatus, RequestCounts, batch_cost_is_final};
 
-fn status<'a>(
-    value: &'a str,
-    output_file_id: Option<&'a str>,
+fn status<'batch>(
+    value: &'batch str,
+    output_file_id: Option<&'batch str>,
     counts: Option<(i64, i64)>,
-) -> BatchCostStatus<'a> {
+) -> BatchCostStatus<'batch> {
     BatchCostStatus {
         status: value,
         output_file_id,

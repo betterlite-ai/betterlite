@@ -44,19 +44,19 @@ pub struct SpendTrackerParts {
     pub cache_configured: bool,
 }
 
-pub struct SpendStartup<'a> {
+pub struct SpendStartup<'settings> {
     pub database: Option<Arc<PostgresStore>>,
     pub settlement: Arc<dyn ReservationSettlement>,
     // B118's ShadowEvalLogger reads this pair; until then no logger is registered from it.
     pub shadow_spend: ShadowSpend,
     pub parts: Option<SpendTrackerParts>,
-    pub picker: SpendSettings<'a>,
+    pub picker: SpendSettings<'settings>,
 }
 
 // The config values the callback reads; the polling flag loads from the environment inside start.
-pub struct SpendSettings<'a> {
-    pub registry: &'a mut CallbackRegistry,
-    pub environment: &'a BTreeMap<String, String>,
+pub struct SpendSettings<'settings> {
+    pub registry: &'settings mut CallbackRegistry,
+    pub environment: &'settings BTreeMap<String, String>,
     pub spend_updates: SpendUpdates,
     pub store_bodies: bool,
     pub end_user: EndUserCostTrackingSettings,

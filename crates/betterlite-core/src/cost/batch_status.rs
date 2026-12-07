@@ -7,9 +7,9 @@ pub struct RequestCounts {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct BatchCostStatus<'a> {
-    pub status: &'a str,
-    pub output_file_id: Option<&'a str>,
+pub struct BatchCostStatus<'batch> {
+    pub status: &'batch str,
+    pub output_file_id: Option<&'batch str>,
     pub request_counts: Option<RequestCounts>,
 }
 
