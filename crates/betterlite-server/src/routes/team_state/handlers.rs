@@ -30,39 +30,35 @@ pub(crate) async fn team_state_get(
     caller: Option<Extension<AuthContext>>,
     path: Option<Path<String>>,
 ) -> Result<Response, TeamStateError> {
-    match path {
-        Some(Path(team_id)) => {
-            let identity = caller_identity(caller.as_ref())?;
-            let live = Arc::clone(&routes.live);
-            let response = Box::pin(manage(
-                caller,
-                "team_member_me",
-                None,
-                move |_auth| async move {
-                    read_own_membership(
-                        live.as_ref(),
-                        MemberMeRequest {
-                            team_id: &team_id,
-                            caller_user_id: identity.user_id.as_deref(),
-                            caller_user_email: identity.user_email.as_deref(),
-                        },
-                    )
-                    .await
+    let Some(Path(team_id)) = path else {
+        let user_id = caller_identity(caller.as_ref())?.user_id;
+        let request = AvailableTeamsRequest {
+            available_teams: &routes.available_teams,
+            caller_user_id: user_id.as_deref(),
+        };
+        let teams = list_available_teams(routes.live.as_ref(), request).await?;
+        return Ok(Json(teams).into_response());
+    };
+    let identity = caller_identity(caller.as_ref())?;
+    let live = Arc::clone(&routes.live);
+    let response = Box::pin(manage(
+        caller,
+        "team_member_me",
+        None,
+        move |_auth| async move {
+            read_own_membership(
+                live.as_ref(),
+                MemberMeRequest {
+                    team_id: &team_id,
+                    caller_user_id: identity.user_id.as_deref(),
+                    caller_user_email: identity.user_email.as_deref(),
                 },
-            ))
-            .await?;
-            Ok(Json(response).into_response())
-        }
-        None => {
-            let user_id = caller_identity(caller.as_ref())?.user_id;
-            let request = AvailableTeamsRequest {
-                available_teams: &routes.available_teams,
-                caller_user_id: user_id.as_deref(),
-            };
-            let teams = list_available_teams(routes.live.as_ref(), request).await?;
-            Ok(Json(teams).into_response())
-        }
-    }
+            )
+            .await
+        },
+    ))
+    .await?;
+    Ok(Json(response).into_response())
 }
 
 // POST /team/block and /team/unblock: the path picks the value LiteLLM writes
