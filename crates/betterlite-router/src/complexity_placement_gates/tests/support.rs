@@ -805,9 +805,8 @@ fn decision_text(
     response: &crate::cache_cost_routing::PreRoutingResponse,
     key: &str,
 ) -> Option<String> {
-    let decision = response.routing_decision.as_ref()?;
-    match decision.get(key) {
-        Some(Json::Text(found)) => Some(found.clone()),
+    match decision_field(response, key) {
+        Some(Json::Text(found)) => Some(found),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
     }

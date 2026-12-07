@@ -93,13 +93,17 @@ async fn run(case: Case) {
         }
         Case::NativeInputHealthRecovery => native_input_health_recovery().await,
         Case::ModalityGatesOff => modality_gates_off().await,
-        Case::DefaultFallbackPluginPolicy => default_fallback_plugin_policy().await,
-        Case::DefaultFallbackSameModel => default_fallback_same_model().await,
-        Case::DefaultFallbackFitRejected => default_fallback_fit_rejected().await,
-        Case::DefaultFallbackIneligibleModel => default_fallback_ineligible_model().await,
-        Case::DefaultFallbackUnliveModel => default_fallback_unlive_model().await,
-        Case::ImageModelAcceptedNoop => image_model_accepted_noop().await,
-        Case::NoImageNoop => no_image_noop().await,
+        Case::DefaultFallbackPluginPolicy => {
+            default_fallback_case(FallbackCase::PluginPolicy).await
+        }
+        Case::DefaultFallbackSameModel => default_fallback_case(FallbackCase::SameModel).await,
+        Case::DefaultFallbackFitRejected => default_fallback_case(FallbackCase::FitRejected).await,
+        Case::DefaultFallbackIneligibleModel => {
+            default_fallback_case(FallbackCase::Ineligible).await
+        }
+        Case::DefaultFallbackUnliveModel => default_fallback_case(FallbackCase::Unlive).await,
+        Case::ImageModelAcceptedNoop => modality_noop_case(NoopCase::AcceptedModel).await,
+        Case::NoImageNoop => modality_noop_case(NoopCase::NoImage).await,
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
         Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
@@ -519,167 +523,187 @@ fn indexmap_object(session: &str) -> indexmap::IndexMap<String, Json> {
     metadata
 }
 
-async fn default_fallback_plugin_policy() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down"])
-        .deployment("down", None)
-        .deployment("backup", None)
-        .default_model("backup")
-        .plugins();
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
+#[derive(Clone, Copy)]
+enum FallbackCase {
+    PluginPolicy,
+    SameModel,
+    FitRejected,
+    Ineligible,
+    Unlive,
 }
 
-async fn default_fallback_same_model() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down"])
-        .deployment("down", None)
-        .default_model("down");
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[("down", Answer::NoHealthyOnce)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-    assert_eq!(answers.calls().len(), 1);
+async fn default_fallback_case(case: FallbackCase) {
+    match case {
+        FallbackCase::PluginPolicy => {
+            let mut world = World::new();
+            world
+                .tier("SIMPLE", &["down"])
+                .deployment("down", None)
+                .deployment("backup", None)
+                .default_model("backup")
+                .plugins();
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers = Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::Live)]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("down")
+                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+            let response = run.health().await.unwrap();
+            assert_eq!(response.model, "down");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+        }
+        FallbackCase::SameModel => {
+            let mut world = World::new();
+            world
+                .tier("SIMPLE", &["down"])
+                .deployment("down", None)
+                .default_model("down");
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers = Answers::new(&[("down", Answer::NoHealthyOnce)]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("down")
+                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+            let response = run.health().await.unwrap();
+            assert_eq!(response.model, "down");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+            assert_eq!(answers.calls().len(), 1);
+        }
+        FallbackCase::FitRejected => {
+            let mut world = World::new();
+            world
+                .tier("SIMPLE", &["down"])
+                .deployment("down", None)
+                .deployment("narrow", None)
+                .default_model("narrow");
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers = Answers::new(&[("down", Answer::NoHealthy), ("narrow", Answer::Live)]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("down")
+                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+                .fit(fit(&[("narrow", Some(105), false)], 100));
+            let response = run.health().await.unwrap();
+            assert_eq!(response.model, "down");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+        }
+        FallbackCase::Ineligible => {
+            let mut world = World::new();
+            world
+                .modality()
+                .tier("SIMPLE", &["down"])
+                .deployment("down", Some(true))
+                .deployment("text-backup", Some(false))
+                .default_model("text-backup");
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers =
+                Answers::new(&[("down", Answer::NoHealthy), ("text-backup", Answer::Live)]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("down")
+                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+                .resolved(vec![user_image()]);
+            let response = run.health().await.unwrap();
+            assert_eq!(response.model, "down");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+        }
+        FallbackCase::Unlive => {
+            let mut world = World::new();
+            world
+                .tier("SIMPLE", &["down"])
+                .deployment("down", None)
+                .deployment("backup", None)
+                .default_model("backup");
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers =
+                Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::NoHealthy)]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("down")
+                .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+            let response = run.health().await.unwrap();
+            assert_eq!(response.model, "down");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+        }
+    }
 }
 
-async fn default_fallback_fit_rejected() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down"])
-        .deployment("down", None)
-        .deployment("narrow", None)
-        .default_model("narrow");
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("narrow", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .fit(fit(&[("narrow", Some(105), false)], 100));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
+#[derive(Clone, Copy)]
+enum NoopCase {
+    AcceptedModel,
+    NoImage,
 }
 
-async fn default_fallback_ineligible_model() {
-    let mut world = World::new();
-    world
-        .modality()
-        .tier("SIMPLE", &["down"])
-        .deployment("down", Some(true))
-        .deployment("text-backup", Some(false))
-        .default_model("text-backup");
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("text-backup", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .resolved(vec![user_image()]);
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-}
-
-async fn default_fallback_unlive_model() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down"])
-        .deployment("down", None)
-        .deployment("backup", None)
-        .default_model("backup");
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("backup", Answer::NoHealthy)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-}
-
-async fn image_model_accepted_noop() {
-    let mut world = World::new();
-    world
-        .modality()
-        .tier("SIMPLE", &["vision-simple"])
-        .tier("MEDIUM", &["text-medium"])
-        .deployment("vision-simple", Some(true))
-        .deployment("text-medium", Some(false));
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![]);
-    let answers = Answers::new(&[]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("vision-simple")
-        .decision(decision(
-            "vision-simple",
-            Some("SIMPLE"),
-            "heuristic_scorer",
-        ))
-        .resolved(vec![user_image()]);
-    let response = run.modality().await.unwrap();
-    assert_eq!(response.model, "vision-simple");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-    assert!(picker.calls().is_empty());
-}
-
-async fn no_image_noop() {
-    let mut world = World::new();
-    world
-        .modality()
-        .tier("SIMPLE", &["vision-simple"])
-        .tier("MEDIUM", &["text-medium"])
-        .tier("REASONING", &["vision-reasoning"])
-        .deployment("vision-simple", Some(true))
-        .deployment("text-medium", Some(false))
-        .deployment("vision-reasoning", Some(true));
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
-    let answers = Answers::new(&[]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("text-medium")
-        .decision(decision("text-medium", Some("MEDIUM"), "heuristic_scorer"))
-        .resolved(vec![user_text("hello")]);
-    let response = run.modality().await.unwrap();
-    assert_eq!(response.model, "text-medium");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-    assert!(picker.calls().is_empty());
+async fn modality_noop_case(case: NoopCase) {
+    match case {
+        NoopCase::AcceptedModel => {
+            let mut world = World::new();
+            world
+                .modality()
+                .tier("SIMPLE", &["vision-simple"])
+                .tier("MEDIUM", &["text-medium"])
+                .deployment("vision-simple", Some(true))
+                .deployment("text-medium", Some(false));
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![]);
+            let answers = Answers::new(&[]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("vision-simple")
+                .decision(decision(
+                    "vision-simple",
+                    Some("SIMPLE"),
+                    "heuristic_scorer",
+                ))
+                .resolved(vec![user_image()]);
+            let response = run.modality().await.unwrap();
+            assert_eq!(response.model, "vision-simple");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+            assert!(picker.calls().is_empty());
+        }
+        NoopCase::NoImage => {
+            let mut world = World::new();
+            world
+                .modality()
+                .tier("SIMPLE", &["vision-simple"])
+                .tier("MEDIUM", &["text-medium"])
+                .tier("REASONING", &["vision-reasoning"])
+                .deployment("vision-simple", Some(true))
+                .deployment("text-medium", Some(false))
+                .deployment("vision-reasoning", Some(true));
+            let vision = MapVision::new(&[]);
+            let picker = ScriptedPicker::new(vec![Scripted::Model("vision-reasoning")]);
+            let answers = Answers::new(&[]);
+            let mut run = Run::new(&world, &picker, &answers, &vision)
+                .model("text-medium")
+                .decision(decision("text-medium", Some("MEDIUM"), "heuristic_scorer"))
+                .resolved(vec![user_text("hello")]);
+            let response = run.modality().await.unwrap();
+            assert_eq!(response.model, "text-medium");
+            assert_eq!(
+                decision_cause(&response).as_deref(),
+                Some("heuristic_scorer")
+            );
+            assert!(picker.calls().is_empty());
+        }
+    }
 }
 
 async fn displaced_default_marker() {
