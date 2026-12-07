@@ -483,7 +483,7 @@ async fn apply_team_move_case(db: &Database, case: MoveOrKeepCase) {
     let grants: Vec<String> = case
         .target_grants
         .iter()
-        .map(|grant| String::from(*grant))
+        .map(|value| String::from(*value))
         .collect();
     let world = UpdateWorld::new(
         db,
@@ -510,7 +510,7 @@ async fn apply_team_move_case(db: &Database, case: MoveOrKeepCase) {
         Some(updated.model_name.as_str())
     );
     let expected: Vec<Vec<String>> = match case.expected_grant {
-        Some(grant) => vec![vec![grant.to_owned()]],
+        Some(name) => vec![vec![name.to_owned()]],
         None => Vec::new(),
     };
     assert_eq!(world.assignment.store.appended(), expected);
@@ -601,14 +601,14 @@ async fn apply_existing_rename_case(db: &Database, case: RenameCase) {
     let grants: Vec<String> = case
         .grants
         .iter()
-        .map(|grant| String::from(*grant))
+        .map(|value| String::from(*value))
         .collect();
     let world = AssignmentWorld::new(db, FakeStore::present(case.team_id, Some(grants)));
     update_existing_assignment(case.team_id, case.new_name, &before, &world.teams(None))
         .await
         .expect("the grant update succeeds");
     let expected: Vec<Vec<String>> = match case.expected_grant {
-        Some(grant) => vec![vec![grant.to_owned()]],
+        Some(name) => vec![vec![name.to_owned()]],
         None => Vec::new(),
     };
     assert_eq!(world.store.appended(), expected);
