@@ -445,6 +445,9 @@ async fn deleted_page_projection() {
     assert!(text.contains("\"deleted_at\""));
     assert!(!text.contains("members_count"));
     assert!(!text.contains("keys_count"));
+    assert!(!text.contains("access_group_models"));
+    assert!(!text.contains("access_group_mcp_server_ids"));
+    assert!(!text.contains("access_group_agent_ids"));
     // the deleted table has no model-table relation, and the declared field still dumps as null
     assert!(row.team.fields.litellm_model_table.is_none());
     assert!(text.contains("\"litellm_model_table\":null"));
