@@ -1,0 +1,36 @@
+task: B8198
+deviations:
+  - what: >-
+      A failing virtual proxy tool call always records the failure row with error_type
+      "HTTPException"; LiteLLM passes the live exception to failure_handler, which records the
+      exception's own class name (an MCPToolResultError, a ValueError and an HTTPException all
+      differ there).
+    why: >-
+      The search handlers return a typed SearchHandlerError, not a Python exception object, so
+      there is no class name to copy; the HTTPException the Python proxy raises for these
+      handler failures is the case a working setup sees.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L336
+  - what: >-
+      The post_call_failure_hook request_data for a failing virtual proxy call carries only
+      "name" and "arguments"; LiteLLM also puts the live litellm_logging_obj in it.
+    why: >-
+      The logging object is a Python instance with no JSON form, and betterlite sends its
+      failure-hook payload as standard JSON (docs/compatibility.md).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L343
+  - what: >-
+      A virtual proxy tool call with no authenticated key fails with a typed MissingAuth error;
+      LiteLLM hits an assert on the same input.
+    why: >-
+      An assertion is not a declared contract; a typed error names the missing precondition and
+      cannot be compiled out in release builds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L303
+  - what: >-
+      A query or top_k of the wrong JSON type is read leniently: a non-string query becomes "",
+      and top_k falls back to the default when int() would reject it. LiteLLM validates the
+      mcp_tool_search query with TypeAdapter(str) and stringifies the agent and skill queries
+      with str().
+    why: >-
+      docs/compatibility.md rules out porting str() and repr text; betterlite keeps the
+      declared-type behavior and defaults instead of raising on a wrong-typed optional field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L385
+kept_bugs: []
