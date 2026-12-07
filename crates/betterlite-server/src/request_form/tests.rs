@@ -27,7 +27,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
-use crate::api::ocr_request::multipart_form::raw_split::split_items;
+use crate::multipart_parts::raw_split::split_items;
 
 use super::{RequestFormBody, RequestFormError, decode_request_form, get_request_body};
 

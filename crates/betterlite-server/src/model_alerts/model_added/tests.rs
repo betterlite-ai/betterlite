@@ -13,7 +13,7 @@ use serde_json::Number;
 
 use super::render_model_added_message;
 use super::{ModelAddedAlertError, ModelAddedAlerts, ModelInfoRenderError, RawModelInfoSource};
-use crate::alerting::model_alerts::tests::support::FakeSender;
+use crate::model_alerts::tests::support::FakeSender;
 
 struct FakeCatalog(IndexMap<String, JsonObject>);
 

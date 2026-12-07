@@ -1,7 +1,7 @@
 #![no_main]
 
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_server::api::request_form::decode_request_form;
+use betterlite_server::request_form::decode_request_form;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

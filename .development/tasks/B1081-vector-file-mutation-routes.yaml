@@ -81,7 +81,7 @@ checks:
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/vector-file-mutation-routes)"
   - id: body-corpus
     why: id replacement and nullable attributes lack new request decoder input
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/vector-file-mutation-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::replays_corpus$/)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/vector-file-mutation-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::replays_corpus$/)'
 oracle_cases:
 - tools/oracle/cases/api/vector-file-mutation-routes/attach-file-aliases.yaml
 - tools/oracle/cases/api/vector-file-mutation-routes/update-and-delete-path-ids.yaml

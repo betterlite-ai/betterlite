@@ -7,7 +7,7 @@ use betterlite_core::api::request_body::{
     classify_media_type, is_opaque_audio_request, normalize_media_type, parse_binary_body,
     rewrite_request_model,
 };
-use betterlite_server::api::request_body::read_request_body;
+use betterlite_server::request_body::read_request_body;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

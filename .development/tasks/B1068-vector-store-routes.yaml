@@ -71,7 +71,7 @@ checks:
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/vector-store-routes)"
   - id: body-corpus
     why: conditional update id insertion has no decoded input regression
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/vector-store-routes-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::replays_corpus$/)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/vector-store-routes-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::replays_corpus$/)'
 oracle_cases:
 - tools/oracle/cases/api/vector-store-routes/retrieve-and-delete-use-path.yaml
 - tools/oracle/cases/api/vector-store-routes/list-query-defaults.yaml

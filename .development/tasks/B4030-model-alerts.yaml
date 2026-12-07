@@ -2,7 +2,7 @@ id: B4030
 title: Model deprecation, management and fallback alerts
 description: >-
   Build the four alert producers that LiteLLM's SlackAlerting class has for model events, in
-  `crates/betterlite-server/src/alerting/model_alerts.rs` with one submodule per producer:
+  `crates/betterlite-server/src/model_alerts.rs` with one submodule per producer:
   `model_added`, `model_deprecation`, `fallback_stats` and `key_event`, each with an adjacent
   `tests.rs`. Every producer builds a message and calls B4024's `send_alert` entry point. This
   task never formats the final Slack payload, never filters by alert type and never delivers
@@ -81,8 +81,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/alerting/model_alerts.rs
-    - crates/betterlite-server/src/alerting/model_alerts/**
+    - crates/betterlite-server/src/model_alerts.rs
+    - crates/betterlite-server/src/model_alerts/**
     - tools/oracle/cases/helpers/model-alerts/**
     - "tools/oracle/fuzz/corpus/helper_case/model_alerts-*"
     - tools/oracle/helpers/b4030.py
@@ -154,17 +154,17 @@ checks:
       why: model-added message template, cost formatting, base model branch or sender behavior is missing
       run: >-
         cargo nextest run --locked -p betterlite-server --no-tests=fail
-        -E 'test(/^alerting::model_alerts::model_added::tests::/)'
+        -E 'test(/^model_alerts::model_added::tests::/)'
     - id: deprecation-tests
       why: deprecation claim, level, stamp, pass or scheduled loop behavior is missing
       run: >-
         cargo nextest run --locked -p betterlite-server --no-tests=fail
-        -E 'test(/^alerting::model_alerts::model_deprecation::tests::/)'
+        -E 'test(/^model_alerts::model_deprecation::tests::/)'
     - id: fallback-and-key-event-tests
       why: fallback statistics or virtual key event message and error swallowing is missing
       run: >-
         cargo nextest run --locked -p betterlite-server --no-tests=fail
-        -E 'test(/^alerting::model_alerts::(fallback_stats|key_event)::tests::/)'
+        -E 'test(/^model_alerts::(fallback_stats|key_event)::tests::/)'
     - id: helper-python
       why: strict oracle adapter lint or type checks fail
       run: >-

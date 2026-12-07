@@ -23,7 +23,7 @@ use super::{
     ModelDeprecationAlertError, ModelDeprecationAlerts, deprecation_alert_level,
     deprecation_alert_metadata,
 };
-use crate::alerting::model_alerts::tests::support::{
+use crate::model_alerts::tests::support::{
     CacheWrite, FakeCache, FakeSender, Journal, LogCapture, SentAlert,
 };
 use crate::model_deprecation::alert::format_alert_message;

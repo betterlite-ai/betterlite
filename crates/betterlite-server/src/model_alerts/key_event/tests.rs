@@ -9,7 +9,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::{KeyEventAlerts, VirtualKeyEvent, render_key_event_message};
-use crate::alerting::model_alerts::tests::support::{FakeSender, LogCapture};
+use crate::model_alerts::tests::support::{FakeSender, LogCapture};
 
 fn kwargs(entries: Vec<(&str, Json)>) -> JsonObject {
     let mut kwargs = IndexMap::new();

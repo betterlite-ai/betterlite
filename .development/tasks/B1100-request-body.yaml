@@ -6,7 +6,7 @@ description: >-
   reuse the same parsed body after it.
 
 
-  Implement crates/betterlite-server/src/api/request_body.rs, crates/betterlite-core/src/api/request_body.rs. Use
+  Implement crates/betterlite-server/src/request_body.rs, crates/betterlite-core/src/api/request_body.rs. Use
   RequestBodyInput and RequestBodyResult with typed nested records; inject only the clock, repositories, transports
   and resolved settings this slice uses through constructors. Reuse ApiLimits from B1087; do not introduce ambient
   environment or duplicate credential resolution.
@@ -36,7 +36,7 @@ description: >-
 
   The production external-byte decoder is betterlite-server::api::request_body::decode_request_body(bytes: &[u8],
   limits: &ApiLimits), for Content-Type plus bounded request body bytes, using the shared parsed-body cache. Place
-  its implementation in crates/betterlite-server/src/api/request_body.rs and call it from the actual boundary. The
+  its implementation in crates/betterlite-server/src/request_body.rs and call it from the actual boundary. The
   cargo-fuzz target crates/betterlite-server/fuzz/fuzz_targets/request_body.rs passes arbitrary bounded bytes to
   that exact decoder; api::request_body::tests::replays_corpus replays newly committed seeds through the same function.
   Transform-only helpers reuse the already decoded records.
@@ -94,8 +94,8 @@ description: >-
 scope:
   paths:
   - crates/betterlite-server/Cargo.toml
-  - crates/betterlite-server/src/api/request_body.rs
-  - crates/betterlite-server/src/api/request_body/**
+  - crates/betterlite-server/src/request_body.rs
+  - crates/betterlite-server/src/request_body/**
   - crates/betterlite-server/src/api.rs
   - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes.rs
@@ -191,25 +191,25 @@ checks:
   - id: behavior-tests
     why: the production domain behavior is absent in the scoped crates or only corpus replay exists
     run: cargo nextest run --locked -p betterlite-server -p betterlite-core -p betterlite-config --no-tests=fail
-      -E 'test(/^api::request_body::/) - test(/::replays_corpus$/)'
+      -E 'test(/^request_body::/) - test(/::replays_corpus$/)'
   - id: case-cached-body-single-read
     why: the cached-body-single-read behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::cached_body_single_read($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::cached_body_single_read($|::)/)'
   - id: case-repair-small-json
     why: the repair-small-json behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::repair_small_json($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::repair_small_json($|::)/)'
   - id: case-repair-over-threshold
     why: the repair-over-threshold behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::repair_over_threshold($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::repair_over_threshold($|::)/)'
   - id: case-opaque-audio-body
     why: the opaque-audio-body behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::opaque_audio_body($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::opaque_audio_body($|::)/)'
   - id: case-otlp-body-preserved
     why: the otlp-body-preserved behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::otlp_body_preserved($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::otlp_body_preserved($|::)/)'
   - id: case-invalid-json-body
     why: the invalid-json-body behavior or its assertions are absent
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::invalid_json_body($|::)/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::invalid_json_body($|::)/)'
   - id: config-tests
     why: a listed setting is unrecognized, unused, incorrectly defaulted, or lacks a loader test
     run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::request_body::tests::loads_settings($|::)/)'
@@ -221,7 +221,7 @@ checks:
     why: the named production decoder has no fuzz target/new seed, or its replay fails
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body)"
       && test -f crates/betterlite-server/fuzz/fuzz_targets/request_body.rs && grep -qF "decode_request_body" crates/betterlite-server/fuzz/fuzz_targets/request_body.rs
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::replays_corpus$/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::replays_corpus$/)'
   - id: helper-python
     why: the operation adapter is missing or fails strict Python checks
     run: test -f tools/oracle/helpers/request_body.py && uv run --locked --project tools/oracle/litellm ruff check

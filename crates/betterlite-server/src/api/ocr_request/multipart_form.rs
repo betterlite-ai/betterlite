@@ -11,9 +11,7 @@ use charset::decode_part;
 use disposition::disposition_param_bytes;
 use raw_split::{RawItem, split_items};
 
-pub(crate) mod charset;
-pub(crate) mod disposition;
-pub(crate) mod raw_split;
+pub(crate) use crate::multipart_parts::{charset, disposition, raw_split};
 mod tests;
 
 const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;

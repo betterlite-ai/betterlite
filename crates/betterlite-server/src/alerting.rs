@@ -1,7 +1,7 @@
 pub mod bindings;
 pub mod budget_alerts;
 pub mod deployment_reports;
-pub mod model_alerts;
+pub(crate) use crate::model_alerts;
 pub mod parity;
 pub mod runtime;
 pub mod spend_report_jobs;

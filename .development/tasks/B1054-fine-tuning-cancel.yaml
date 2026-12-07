@@ -75,7 +75,7 @@ checks:
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/fine-tuning-cancel)"
   - id: body-corpus
     why: malformed versus non-object cancellation bodies have no decoder regression input
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/fine-tuning-cancel-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::replays_corpus$/)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/fine-tuning-cancel-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^request_body::tests::replays_corpus$/)'
 oracle_cases:
 - tools/oracle/cases/api/fine-tuning-cancel/cancel-aliases-and-body-provider.yaml
 - tools/oracle/cases/api/fine-tuning-cancel/cancel-body-fallback-and-config-errors.yaml

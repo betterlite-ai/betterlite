@@ -14,8 +14,8 @@ use tempfile::NamedTempFile;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 
-use crate::alerting::model_alerts::ModelAlertSender;
-use crate::alerting::model_alerts::model_deprecation::DeprecationAlertCache;
+use crate::model_alerts::ModelAlertSender;
+use crate::model_alerts::model_deprecation::DeprecationAlertCache;
 
 #[derive(Clone)]
 pub(crate) struct Journal<T>(Arc<Mutex<Vec<T>>>);
