@@ -12,6 +12,7 @@ use crate::dashboard::DashboardFixtureError;
 use crate::dashboard_governance::DashboardGovernanceError;
 use crate::discovery_skills::DiscoveryError;
 use crate::finops::FinOpsFixtureError;
+use crate::pinned_schema::PinnedSchemaError;
 use crate::scim::ScimFixtureError;
 use crate::search_tools::SearchSeedError;
 
@@ -88,6 +89,8 @@ pub enum FixtureError {
     },
     #[error("user {user_id} has conflicting roles")]
     ConflictingUserRole { user_id: String },
+    #[error("pinned schema failed: {0}")]
+    PinnedSchema(#[from] PinnedSchemaError),
     #[error("daily usage fixture seed failed: {0}")]
     DailyUsage(#[from] DailyUsageError),
     #[error("finops fixture seed failed: {0}")]
