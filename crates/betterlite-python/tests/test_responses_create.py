@@ -3,7 +3,7 @@ import importlib
 import inspect
 import json
 import time
-from collections.abc import Coroutine, Iterator
+from collections.abc import Coroutine, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
@@ -544,7 +544,7 @@ def test_plain_copilot_responses_path(  # ast-grep-ignore: no-long-names
 @contextmanager
 def pinned_globals(
     monkeypatch: pytest.MonkeyPatch, api_key: str | None, openai_key: str | None
-) -> Iterator[ResponsesServer]:
+) -> Generator[ResponsesServer, None, None]:
     for name in OPENAI_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     snapshot = capture_module_globals()
