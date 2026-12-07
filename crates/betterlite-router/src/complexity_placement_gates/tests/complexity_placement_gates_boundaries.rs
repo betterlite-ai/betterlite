@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futures_util::future::poll_immediate;
 use rstest::rstest;
 use tokio::time::Instant;
 
@@ -69,6 +70,27 @@ fn complexity_placement_gates_boundaries(#[case] case: Case) {
 }
 
 async fn run(case: Case) {
+    if matches!(
+        case,
+        Case::NoVisionCandidateExact
+            | Case::UnknownCause
+            | Case::PickerFailuresContinueToDefault
+            | Case::PickerDrawFails
+            | Case::PlacementPickerDelegates
+            | Case::ExpiredDeadlineReadsAsCapacity
+            | Case::CancelledGateDropsProbe
+            | Case::SemaphoreBoundsFanOut
+            | Case::KnownFitAtBoundary
+            | Case::KnownFitJustPastBoundary
+            | Case::MixedGroupDisqualified
+    ) {
+        run_recovery(case).await;
+    } else {
+        run_health(case).await;
+    }
+}
+
+async fn run_recovery(case: Case) {
     match case {
         Case::NoVisionCandidateExact => no_vision_candidate_exact().await,
         Case::UnknownCause => unknown_cause().await,
@@ -81,21 +103,48 @@ async fn run(case: Case) {
         Case::KnownFitAtBoundary => known_fit_at_boundary().await,
         Case::KnownFitJustPastBoundary => known_fit_just_past_boundary().await,
         Case::MixedGroupDisqualified => mixed_group_disqualified().await,
+        Case::DeclarationOverridesMap
+        | Case::DeclaresVisionSupport
+        | Case::HealthWithoutDecision
+        | Case::UnknownDecidedTier
+        | Case::EmptyCandidatePool
+        | Case::EligibleFilterSkipsTextPeer
+        | Case::HealthPlanFloorRejectsDefault
+        | Case::PlanOffDefaultUsed
+        | Case::ProbeErrorMatrix
+        | Case::HealthStartAtDecidedTier
+        | Case::ContextOnlyPeerFilter => (),
+    }
+}
+
+async fn run_health(case: Case) {
+    match case {
         Case::DeclarationOverridesMap => declaration_overrides_map().await,
         Case::DeclaresVisionSupport => vision_catalog::declares_vision_support(),
         Case::HealthWithoutDecision => health_without_decision().await,
         Case::UnknownDecidedTier => health_boundary_case(HealthBoundaryCase::UnknownTier).await,
         Case::EmptyCandidatePool => empty_candidate_pool().await,
         Case::EligibleFilterSkipsTextPeer => {
-            health_boundary_case(HealthBoundaryCase::EligibleFilter).await
+            health_boundary_case(HealthBoundaryCase::EligibleFilter).await;
         }
         Case::HealthPlanFloorRejectsDefault => health_plan_floor_rejects_default().await,
         Case::PlanOffDefaultUsed => plan_off_default_used().await,
         Case::ProbeErrorMatrix => probe_error_matrix().await,
         Case::HealthStartAtDecidedTier => {
-            health_boundary_case(HealthBoundaryCase::StartAtDecided).await
+            health_boundary_case(HealthBoundaryCase::StartAtDecided).await;
         }
         Case::ContextOnlyPeerFilter => health_boundary_case(HealthBoundaryCase::ContextOnly).await,
+        Case::NoVisionCandidateExact
+        | Case::UnknownCause
+        | Case::PickerFailuresContinueToDefault
+        | Case::PickerDrawFails
+        | Case::PlacementPickerDelegates
+        | Case::ExpiredDeadlineReadsAsCapacity
+        | Case::CancelledGateDropsProbe
+        | Case::SemaphoreBoundsFanOut
+        | Case::KnownFitAtBoundary
+        | Case::KnownFitJustPastBoundary
+        | Case::MixedGroupDisqualified => (),
     }
 }
 
@@ -247,7 +296,7 @@ async fn expired_deadline_reads_as_capacity() {
     let vision = MapVision::new(&[]);
     let picker = ScriptedPicker::new(vec![Scripted::Model("other")]);
     let answers = Answers::new(&[("slow", Answer::Pending), ("other", Answer::Live)]);
-    let deadline = Instant::now() - Duration::from_secs(1);
+    let deadline = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("slow")
         .decision(decision("slow", Some("SIMPLE"), "heuristic_scorer"))
@@ -274,12 +323,8 @@ async fn cancelled_gate_drops_probe() {
         .model("slow")
         .decision(decision("slow", Some("SIMPLE"), "heuristic_scorer"));
     {
-        let gate = run.health();
-        tokio::pin!(gate);
-        tokio::select! {
-            _ = &mut gate => panic!("the gate completed after its caller cancelled"),
-            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
-        }
+        let mut gate = Box::pin(run.health());
+        assert!(poll_immediate(gate.as_mut()).await.is_none());
     }
     assert!(answers.was_dropped());
 }
@@ -488,8 +533,8 @@ async fn image_peer_recovery(context_only: bool) {
         .model("down")
         .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
         .resolved(vec![user_image()]);
-    if let Some(window) = window {
-        run = run.fit(fit(&[(peer, Some(window), true)], 100));
+    if let Some(peer_window) = window {
+        run = run.fit(fit(&[(peer, Some(peer_window), true)], 100));
     }
     let response = run.health().await.unwrap();
     assert_eq!(response.model, peer);

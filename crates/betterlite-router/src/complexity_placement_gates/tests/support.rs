@@ -17,6 +17,7 @@ use betterlite_prompts::message_content::Message;
 use indexmap::IndexMap;
 use rand::TryRng;
 use tokio::runtime::{Builder, Runtime};
+use tokio::task::yield_now;
 use tokio::time::Instant;
 
 use crate::affinity_claims::AffinityClaims;
@@ -191,7 +192,7 @@ pub(super) struct AnswerCall {
 }
 
 pub(super) struct Answers {
-    answers: BTreeMap<String, Answer>,
+    replies: BTreeMap<String, Answer>,
     calls: Mutex<Vec<AnswerCall>>,
     seen: Mutex<BTreeSet<String>>,
     pop_bookkeeping: bool,
@@ -203,7 +204,7 @@ pub(super) struct Answers {
 impl Answers {
     fn build(answers: &[(&str, Answer)], pop_bookkeeping: bool) -> Self {
         Self {
-            answers: answers
+            replies: answers
                 .iter()
                 .map(|(group, answer)| ((*group).to_owned(), *answer))
                 .collect(),
@@ -238,7 +239,7 @@ impl Answers {
     }
 
     // the probe's bookkeeping is the caller's copy, so the retry keys may leave it before the call is logged
-    fn record(&self, probe: EligibilityProbe<'_>) -> String {
+    fn record(&self, probe: &mut EligibilityProbe<'_>) -> String {
         if self.pop_bookkeeping {
             for key in BOOKKEEPING {
                 probe.request_kwargs.shift_remove(key);
@@ -299,9 +300,9 @@ fn answer_error(answer: Answer, group: &str) -> Result<bool, EligibilityError> {
 
 #[async_trait]
 impl GroupEligibility for Answers {
-    async fn can_serve(&self, probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
-        let group = self.record(probe);
-        match self.answers.get(&group) {
+    async fn can_serve(&self, mut probe: EligibilityProbe<'_>) -> Result<bool, EligibilityError> {
+        let group = self.record(&mut probe);
+        match self.replies.get(&group) {
             Some(Answer::Pending) => {
                 let _guard = CancelGuard(Arc::clone(&self.dropped));
                 pending::<()>().await;
@@ -310,7 +311,7 @@ impl GroupEligibility for Answers {
             Some(Answer::SlowLive) => {
                 let current = self.active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
                 self.max_active.fetch_max(current, Ordering::SeqCst);
-                tokio::task::yield_now().await;
+                yield_now().await;
                 self.active.fetch_sub(1, Ordering::SeqCst);
                 Ok(true)
             }
@@ -579,11 +580,6 @@ impl<'run> Run<'run> {
         self
     }
 
-    pub(super) fn turn(mut self, turn: TurnSettings) -> Self {
-        self.turn = turn;
-        self
-    }
-
     pub(super) fn plan_floor(mut self, tier: &str) -> Self {
         self.turn.plan_mode_min_tier = Some(tier.to_owned());
         self
@@ -725,8 +721,8 @@ pub(super) fn decision(model: &str, tier: Option<&str>, cause: &str) -> RoutingD
     decision.insert("routed_model".to_owned(), Json::Text(model.to_owned()));
     decision.insert("cause".to_owned(), Json::Text(cause.to_owned()));
     decision.insert("conversation_continuing".to_owned(), Json::Bool(true));
-    if let Some(tier) = tier {
-        decision.insert("tier".to_owned(), Json::Text(tier.to_owned()));
+    if let Some(chosen) = tier {
+        decision.insert("tier".to_owned(), Json::Text(chosen.to_owned()));
     }
     decision
 }
