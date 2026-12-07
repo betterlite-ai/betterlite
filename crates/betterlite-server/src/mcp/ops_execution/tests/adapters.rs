@@ -68,7 +68,7 @@ fn live_registry() -> LiveRegistry {
 }
 
 #[test]
-fn registry_routing_reads_the_live_registry() {
+fn registry_routing_lists_the_registry_and_prefixes() {
     let live = live_registry();
     let routing = RegistryRouting {
         registry: &live.registry,
@@ -89,6 +89,17 @@ fn registry_routing_reads_the_live_registry() {
             .iter()
             .any(|prefix| prefix.as_str() == "srv")
     );
+}
+
+#[test]
+fn registry_routing_resolves_tool_names() {
+    let live = live_registry();
+    let routing = RegistryRouting {
+        registry: &live.registry,
+        owners: &live.owners,
+        prefixes: &live.policy,
+        stdio: &live.stdio,
+    };
     assert_eq!(
         routing
             .server_for_tool_name("probe")
