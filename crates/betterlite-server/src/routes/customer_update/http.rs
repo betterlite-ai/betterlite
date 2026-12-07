@@ -67,12 +67,12 @@ async fn handle(
                 Err(response) => return *response,
             };
             let Some(store) = state.store.as_deref() else {
-                return failure_response(&state, operation, missing_store(operation));
+                return failure_response(&state, operation, &missing_store(operation));
             };
             let actor = caller_user_id(&context);
             match update_customer(&request, store, state.cache.as_ref(), actor.as_deref()).await {
                 Ok(response) => Json(response).into_response(),
-                Err(error) => failure_response(&state, operation, RouteFailure::from(&error)),
+                Err(error) => failure_response(&state, operation, &RouteFailure::from(&error)),
             }
         }
         CustomerOperation::Delete => {
@@ -81,11 +81,11 @@ async fn handle(
                 Err(response) => return *response,
             };
             let Some(store) = state.store.as_deref() else {
-                return failure_response(&state, operation, missing_store(operation));
+                return failure_response(&state, operation, &missing_store(operation));
             };
             match delete_customers(&request, store, state.cache.as_ref()).await {
                 Ok(response) => Json(response).into_response(),
-                Err(error) => failure_response(&state, operation, RouteFailure::from(&error)),
+                Err(error) => failure_response(&state, operation, &RouteFailure::from(&error)),
             }
         }
     }
@@ -106,7 +106,7 @@ fn decode_contract<T>(
     parse(&value).map_err(|error| {
         Box::new(validation_error(
             VALUE_ERROR,
-            format!("Value error, {}", contract_message(error)),
+            &format!("Value error, {}", contract_message(error)),
         ))
     })
 }
@@ -114,11 +114,11 @@ fn decode_contract<T>(
 // FastAPI answers a body that is not JSON with the json_invalid issue before any model sees it.
 fn decode_json(body: &[u8]) -> Result<JsonValue, Box<Response>> {
     serde_json::from_slice(body)
-        .map_err(|_error| Box::new(validation_error(JSON_INVALID, INVALID_BODY.to_owned())))
+        .map_err(|_error| Box::new(validation_error(JSON_INVALID, INVALID_BODY)))
 }
 
 // FastAPI's RequestValidationError body: one issue under the body location.
-fn validation_error(kind: &'static str, message: String) -> Response {
+fn validation_error(kind: &'static str, message: &str) -> Response {
     let body = serde_json::json!({
         "detail": [{"type": kind, "loc": ["body"], "msg": message}],
     });

@@ -187,7 +187,7 @@ impl CustomerUpdateStore for FakeStore {
 
     async fn apply_object_permission(
         &self,
-        data: &mut BTreeMap<String, JsonData>,
+        non_default_values: &mut BTreeMap<String, JsonData>,
         _existing_object_permission_id: Option<&str>,
         _customer_data: &mut BTreeMap<String, JsonData>,
     ) -> Result<(), ObjectPermissionError> {
@@ -198,7 +198,7 @@ impl CustomerUpdateStore for FakeStore {
                 },
             ));
         }
-        data.remove("object_permission");
+        non_default_values.remove("object_permission");
         Ok(())
     }
 
@@ -501,7 +501,7 @@ async fn successful_update_evicts_the_end_user_key() {
     let cache = Arc::new(RecordingCache::default());
     let application = http::mount(Arc::new(state(
         Some(Arc::new(FakeStore::new(Some(linked), "evict-customer"))),
-        cache.clone(),
+        Arc::clone(&cache),
     )));
     let (status, _body) = post(
         application,
@@ -554,7 +554,7 @@ async fn update_passes_the_caller_as_the_budget_actor() {
 async fn successful_delete_evicts_every_requested_key() {
     let store = FakeStore::new(None, "u").with_existing_ids(&["first", "second"]);
     let cache = Arc::new(RecordingCache::default());
-    let application = http::mount(Arc::new(state(Some(Arc::new(store)), cache.clone())));
+    let application = http::mount(Arc::new(state(Some(Arc::new(store)), Arc::clone(&cache))));
     let (status, _body) = post(
         application,
         "/customer/delete",

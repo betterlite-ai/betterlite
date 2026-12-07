@@ -39,9 +39,9 @@ pub(crate) enum RouteFailure {
 impl RouteFailure {
     fn message(&self) -> &str {
         match self {
-            RouteFailure::NotFound { message, .. }
-            | RouteFailure::BadRequest { message }
-            | RouteFailure::Internal { message } => message,
+            Self::NotFound { message, .. }
+            | Self::BadRequest { message }
+            | Self::Internal { message } => message,
         }
     }
 }
@@ -51,20 +51,20 @@ impl From<&CustomerUpdateError> for RouteFailure {
     fn from(error: &CustomerUpdateError) -> Self {
         let message = error.to_string();
         match error {
-            CustomerUpdateError::MissingCustomer { .. } => RouteFailure::NotFound {
+            CustomerUpdateError::MissingCustomer { .. } => Self::NotFound {
                 message,
                 param: USER_ID,
             },
             CustomerUpdateError::Permission(permission) => match permission.status_code() {
-                Some(StatusCode::BAD_REQUEST) => RouteFailure::BadRequest { message },
-                Some(_) | None => RouteFailure::Internal { message },
+                Some(StatusCode::BAD_REQUEST) => Self::BadRequest { message },
+                Some(_) | None => Self::Internal { message },
             },
             CustomerUpdateError::DbNotConnected
             | CustomerUpdateError::EmptyUserId { .. }
             | CustomerUpdateError::MissingUpdateResult { .. }
             | CustomerUpdateError::Store(_)
             | CustomerUpdateError::Cache(_)
-            | CustomerUpdateError::Encoding(_) => RouteFailure::Internal { message },
+            | CustomerUpdateError::Encoding(_) => Self::Internal { message },
         }
     }
 }
@@ -74,12 +74,12 @@ impl From<&CustomerDeleteError> for RouteFailure {
     fn from(error: &CustomerDeleteError) -> Self {
         let message = error.to_string();
         if matches!(error, CustomerDeleteError::MissingCustomers { .. }) {
-            return RouteFailure::NotFound {
+            return Self::NotFound {
                 message,
                 param: USER_IDS,
             };
         }
-        RouteFailure::Internal { message }
+        Self::Internal { message }
     }
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn missing_store(operation: CustomerOperation) -> RouteFailure {
 pub(crate) fn failure_response(
     state: &CustomerUpdateRouteState,
     operation: CustomerOperation,
-    failure: RouteFailure,
+    failure: &RouteFailure,
 ) -> Response {
     let function = match operation {
         CustomerOperation::Update => "update_end_user",
@@ -105,7 +105,7 @@ pub(crate) fn failure_response(
     tracing::error!(
         "litellm.proxy.management_endpoints.customer_endpoints.{function}(): Exception occured - {detail}"
     );
-    let exception = match &failure {
+    let exception = match failure {
         RouteFailure::NotFound { param, .. } => handle_exception_on_proxy(
             CaughtException::Proxy(not_found_exception(detail.to_owned(), param)),
             None,
