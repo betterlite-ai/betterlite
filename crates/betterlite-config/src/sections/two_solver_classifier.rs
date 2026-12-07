@@ -38,6 +38,7 @@ struct RawRouterConfig {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawLlmV2 {
     efficient_tier: Option<String>,
     capable_tier: Option<String>,
@@ -54,6 +55,7 @@ struct RawLlmV2 {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawCalibration {
     version: String,
     prompt_version: String,
@@ -62,6 +64,7 @@ struct RawCalibration {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawProbabilityCalibration {
     slope: RawNumber,
     intercept: RawNumber,

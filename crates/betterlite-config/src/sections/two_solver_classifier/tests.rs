@@ -226,21 +226,25 @@ fn calibration_values_are_required_when_calibration_is_present() {
     assert!(matches!(error, ConfigError::Yaml { .. }));
 }
 
-#[test]
-fn an_unknown_llm_v2_key_is_an_unsupported_path() {
-    let error = load(
-        &[],
-        "          max_quality_gap: 0.1\n          calibration_mode: ordinal\n",
-    )
-    .unwrap_err();
-    let ConfigError::Unsupported { paths } = error else {
-        panic!("an unknown nested key is unsupported, got {error:?}");
+// sibling sections keep extra keys under complexity_router_config, so the loader can't flag this one; LLMV2Config forbids extras
+#[rstest]
+#[case::config_key(
+    "          max_quality_gap: 0.1\n          calibration_mode: ordinal\n",
+    "calibration_mode"
+)]
+#[case::calibration_key(
+    "          max_quality_gap: 0.1\n          calibration:\n            version: v2\n            prompt_version: llm-v2-1\n            efficient:\n              slope: 1\n              intercept: 0\n              offset: 1\n            capable:\n              slope: 1\n              intercept: 0\n",
+    "offset"
+)]
+fn an_unknown_llm_v2_key_is_refused(#[case] body: &str, #[case] field: &str) {
+    let error = load(&[], body).unwrap_err();
+    let ConfigError::Yaml { source } = error else {
+        panic!("an unknown nested key is refused, got {error:?}");
     };
+    let message = source.to_string();
     assert!(
-        paths
-            .iter()
-            .any(|path| path.ends_with("llm_v2_config.calibration_mode")),
-        "the unsupported path names the nested key: {paths:?}"
+        message.contains(&format!("unknown field `{field}`")),
+        "the error names the unknown key {field}: {message}"
     );
 }
 
