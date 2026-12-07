@@ -253,7 +253,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") == f"Bearer {GOOD_KEY}":
             return True
         denied: dict[str, JsonValue] = {
-            "message": "invalid api key", "type": "invalid_request_error",
+            "message": "Incorrect API key provided: bad-key",
+            "type": "invalid_request_error",
         }
         self.reply(UNAUTHORIZED, {"error": denied})
         return False
