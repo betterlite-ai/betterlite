@@ -1,3 +1,4 @@
+GET /agent/daily/activity
 # Management endpoints deliberately not covered by a Terraform resource or data source.
 #
 # Format: one "METHOD /path" per line, matching the proxy OpenAPI schema exactly;
@@ -9,9 +10,8 @@
 # Every entry needs a reason. Endpoints that are analytics, UI helpers, or
 # imperative one-shot operations never get a resource. Entries marked "known gap"
 # are real coverage gaps awaiting a resource; remove them when the resource lands.
-
+#
 # Read-only analytics and spend reporting; observability, not Terraform-managed state
-GET /agent/daily/activity
 GET /agent/daily/activity/aggregated
 GET /agent/daily/activity/aggregated/keys
 GET /agent/daily/activity/aggregated/model_top_keys

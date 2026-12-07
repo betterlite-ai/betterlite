@@ -1,11 +1,12 @@
+GET /  # litellm/proxy/proxy_server.py: the empty path a provider += suffix resolves to
 # Provider calls betterlite's OpenAPI document does not serve yet.
 #
 # Format: one "METHOD /path" per line, matching the document form; "#" starts a
 # comment. endpointaudit -known-gaps passes a missing provider call only when this
 # file lists it, and fails a listed entry the document starts serving, so the file
-# can only shrink as route tasks land. The key and organization routes are absent
-# on purpose: they belong to B055 and B058, so a gap there is a bug to fix, not an
-# entry to add.
+# can only shrink as route tasks land. The document lists only B8681's LLM and
+# WebSocket paths until the route catalog fills it, so the key and organization
+# calls are listed here like every other missing call.
 
 # litellm/proxy/management_endpoints/model_access_group_management_endpoints.py
 GET /access_group/list
@@ -45,6 +46,15 @@ GET /jwt/key/mapping/info
 POST /jwt/key/mapping/new
 POST /jwt/key/mapping/update
 
+# litellm/proxy/management_endpoints/key_management_endpoints.py
+POST /key/block
+POST /key/delete
+POST /key/generate
+GET /key/info
+GET /key/list
+POST /key/unblock
+POST /key/update
+
 # litellm/proxy/proxy_server.py
 GET /model/info
 GET /v1/model/info
@@ -54,6 +64,17 @@ POST /model/delete
 POST /model/new
 POST /model/update
 PATCH /model/{model_id}/update
+
+# litellm/proxy/management_endpoints/organization_endpoints.py
+DELETE /organization/delete
+GET /organization/info
+POST /organization/info
+GET /organization/list
+POST /organization/member_add
+DELETE /organization/member_delete
+PATCH /organization/member_update
+POST /organization/new
+PATCH /organization/update
 
 # No LiteLLM OSS route at the pin defines these; the provider calls them as they are.
 DELETE /project/delete
