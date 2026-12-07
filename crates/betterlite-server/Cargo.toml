@@ -10,10 +10,9 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
+testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
-aes = "0.9.3"
 aho-corasick = "1.1.5"
 async-stream = "0.3.6"
 async-trait = "0.1.92"
@@ -75,7 +74,6 @@ betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 caseless = "0.2.2"
-cbc = { version = "0.2.1", features = ["alloc"] }
 chrono = { workspace = true, features = ["clock"] }
 deadpool-postgres.workspace = true
 encoding_rs = "0.8.42"
@@ -83,9 +81,7 @@ form_urlencoded = "1.2.2"
 futures-channel = { version = "0.3.34", features = ["sink"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 garde = { version = "0.23.0", default-features = false, features = ["derive", "regex", "rust_decimal"] }
-getrandom = "0.4.3"
 hex.workspace = true
-hmac = "0.13.0"
 http = "1.5.0"
 http-body = "1.1.0"
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
@@ -102,7 +98,6 @@ percent-encoding.workspace = true
 phf.workspace = true
 pkcs8 = { version = "0.11.0", default-features = false }
 pyo3 = { version = "0.30.1", default-features = false }
-quick-xml.workspace = true
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 redis.workspace = true
 regex.workspace = true
@@ -163,10 +158,6 @@ path = "tests/logging_integration.rs"
 [[test]]
 name = "ptu_job"
 path = "tests/ptu_job.rs"
-
-[[test]]
-name = "public_endpoints_resource_hubs"
-path = "src/public_endpoints/resource_hubs/routes.rs"
 
 [lints]
 workspace = true

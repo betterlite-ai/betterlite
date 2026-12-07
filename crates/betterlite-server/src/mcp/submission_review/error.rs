@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::error_handlers::request::failure_facts;
 use crate::mcp::server_admin::error::{Issue, error_object};
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use super::{CatalogFetchError, ReviewError};
 

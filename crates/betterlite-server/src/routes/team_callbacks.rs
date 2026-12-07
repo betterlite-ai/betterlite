@@ -39,9 +39,9 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use crate::search_tool_routes::body::decode_body;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
+use betterlite_server_base::json_body::decode_body;
 
 use self::ports::{
     DenyAllOrgRoles, PostgresTeamCallbackStore, UnwiredTeamCache, failure_response, path_capture,

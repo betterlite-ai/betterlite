@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -106,6 +107,8 @@ fn direct_executor(
 ) -> Result<DirectEmbeddingExecutor, SdkHttpError> {
     Ok(DirectEmbeddingExecutor {
         executor: ChatExecutor {
+            vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: client.clone(),
             deployments: Vec::new(),
             catalog: CatalogCapabilities {

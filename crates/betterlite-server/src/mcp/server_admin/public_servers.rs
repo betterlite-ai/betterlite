@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::auth_identity::AuthContext;
 use crate::proxy_config_state::error::ConfigStateError;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::AdminError;
 use super::ServerAdmin;
