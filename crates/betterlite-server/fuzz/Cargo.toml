@@ -390,6 +390,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "capture_query"
+path = "fuzz_targets/capture_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "global_report_query"
 path = "fuzz_targets/global_report_query.rs"
 test = false
