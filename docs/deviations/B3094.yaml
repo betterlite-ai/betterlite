@@ -1,0 +1,12 @@
+task: B3094
+deviations:
+  - what: ResolvedScope.entity_metadata is Option<EntityMetadata> (BTreeMap<String, IndexMap<String, Json>> from B815's rollups) where the task text names Option<BTreeMap<String, serde_json::Map<String, Value>>>.
+    why: clippy.toml disallows serde_json::Map and serde_json::Value outside passthrough fields, this task's max_new_expects is 0, and B815's resolve_team_activity_scope already returns that typed map, so the resolver copies it across unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L38
+  - what: build_scope takes (resolver, query, ScopeSelection) instead of the six positional arguments the task text lists; ScopeSelection carries entity_ids, exclude_entity_ids, api_key_filter and entity_metadata.
+    why: six parameters trip clippy's too_many_arguments with this task's zero expect budget, and the bundle keeps each resolver's four selection fields named at the call site. The scope it builds is unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L69-L100
+  - what: resolve_user treats an empty entity_ids list as no requested id; LiteLLM indexes query.entity_ids[0] whenever the list is present, so an empty tuple raises IndexError and the proxy answers 500.
+    why: An empty list cannot come from the routes, since user_entity_query always builds exactly one id, so no working setup can rely on the crash; betterlite reads the first id as absent instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L106-L107
+kept_bugs: []
