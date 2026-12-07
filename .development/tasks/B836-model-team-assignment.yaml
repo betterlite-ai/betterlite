@@ -128,6 +128,20 @@ scope:
     - crates/betterlite-db/src/model_secrets.rs
     - crates/betterlite-db/src/model_secrets/**
     - crates/betterlite-server/src/credentials/rotation.rs
+    - crates/betterlite-server/src/credentials.rs
+    - crates/betterlite-server/src/credentials/store.rs
+    - crates/betterlite-server/src/lib.rs
+    - crates/betterlite-server/src/model_effective_fields.rs
+    - crates/betterlite-server/src/model_effective_fields/**
+    - crates/betterlite-server/src/model_ptu_pricing.rs
+    - crates/betterlite-server/src/model_ptu_pricing/**
+    - crates/betterlite-server-management/src/lib.rs
+    - crates/betterlite-server-management/src/credential_store.rs
+    - crates/betterlite-server-management/src/model_effective_fields.rs
+    - crates/betterlite-server-management/src/model_effective_fields/**
+    - crates/betterlite-server-management/src/model_ptu_pricing.rs
+    - crates/betterlite-server-management/src/model_ptu_pricing/**
+    - crates/betterlite-models/src/request_pricing/fields.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L975-L1085
@@ -264,6 +278,6 @@ pitfalls:
   - _update_existing_team_model_assignment looks only at DB siblings, unlike B1230's broader cleanup path.
   - LiteLLM's _add_model_to_db writes the sealed params back into the caller's deployment, but nothing reads them afterwards (add_new_model L2486-L2497 reads only model_name and model_info), so prepare_encrypted_model's borrowed input is enough and needs no write-back.
 budget:
-  max_changed_lines: 1900
+  max_changed_lines: 3100
   max_new_expects: 0
 review_level: security
