@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -12,6 +12,8 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
+use betterlite_models::capture_rate::settings::SpendCaptureProvider;
+use betterlite_models::decisions::Json;
 use betterlite_provider::billing::{
     BillingHttpGet, BillingHttpRequest, BillingHttpResponse, BillingTransportError,
 };
@@ -155,22 +157,19 @@ fn non_admin() -> Principal {
 }
 
 struct Harness {
-    spend: Option<std::sync::Arc<FakeSpend>>,
-    billing: std::sync::Arc<FakeBilling>,
-    credentials: std::sync::Arc<FakeCredentials>,
+    spend: Option<Arc<FakeSpend>>,
+    billing: Arc<FakeBilling>,
+    credentials: Arc<FakeCredentials>,
 }
 
 fn handle(harness: &Harness) -> CaptureRateHandle {
     let spend = harness
         .spend
         .as_ref()
-        .map(|fake| -> std::sync::Arc<dyn CapturedSpendSource> {
-            std::sync::Arc::<FakeSpend>::clone(fake)
-        });
-    let http_get: std::sync::Arc<dyn BillingHttpGet> =
-        std::sync::Arc::<FakeBilling>::clone(&harness.billing);
-    let credentials: std::sync::Arc<dyn BillingCredentials> =
-        std::sync::Arc::<FakeCredentials>::clone(&harness.credentials);
+        .map(|fake| -> Arc<dyn CapturedSpendSource> { Arc::<FakeSpend>::clone(fake) });
+    let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeBilling>::clone(&harness.billing);
+    let credentials: Arc<dyn BillingCredentials> =
+        Arc::<FakeCredentials>::clone(&harness.credentials);
     CaptureRateHandle {
         spend,
         http_get,
@@ -232,9 +231,9 @@ fn decimal(text: &str) -> Decimal {
 
 fn empty_harness(billing: FakeBilling, credentials: FakeCredentials) -> Harness {
     Harness {
-        spend: Some(std::sync::Arc::new(FakeSpend::new(BTreeMap::new()))),
-        billing: std::sync::Arc::new(billing),
-        credentials: std::sync::Arc::new(credentials),
+        spend: Some(Arc::new(FakeSpend::new(BTreeMap::new()))),
+        billing: Arc::new(billing),
+        credentials: Arc::new(credentials),
     }
 }
 
@@ -361,8 +360,8 @@ async fn the_threshold_is_strictly_positive_and_at_most_one() {
 async fn a_non_admin_answers_403_before_the_database_check() {
     let harness = Harness {
         spend: None,
-        billing: std::sync::Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
-        credentials: std::sync::Arc::new(FakeCredentials::with_key("admin")),
+        billing: Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
+        credentials: Arc::new(FakeCredentials::with_key("admin")),
     };
     let reply = call(
         &harness,
@@ -381,8 +380,8 @@ async fn a_non_admin_answers_403_before_the_database_check() {
 async fn an_admin_without_a_database_answers_500() {
     let harness = Harness {
         spend: None,
-        billing: std::sync::Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
-        credentials: std::sync::Arc::new(FakeCredentials::with_key("admin")),
+        billing: Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
+        credentials: Arc::new(FakeCredentials::with_key("admin")),
     };
     let reply = call(&harness, Some(admin()), &window("2026-09-17", "2026-09-18")).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -465,14 +464,35 @@ async fn a_failed_bill_answers_502_with_the_provider_detail() {
 }
 
 fn assert_report(body_text: &str) {
-    let body: serde_json::Value = serde_json::from_str(body_text).unwrap();
-    assert_eq!(body["provider"], "openai");
-    assert_eq!(body["start_date"], "2026-09-17");
-    assert_eq!(body["end_date"], "2026-09-18");
-    assert_eq!(body["captured_spend"].as_f64(), Some(13.0));
-    assert_eq!(body["provider_spend"].as_f64(), Some(15.0));
-    assert_eq!(body["below_threshold"], true);
-    assert_eq!(body["days"].as_array().unwrap().len(), 2);
+    let body: Json = serde_json::from_str(body_text).unwrap();
+    let Json::Object(fields) = body else {
+        panic!("the report is a JSON object");
+    };
+    assert_eq!(
+        fields.get("provider"),
+        Some(&Json::Text("openai".to_owned()))
+    );
+    assert_eq!(
+        fields.get("start_date"),
+        Some(&Json::Text("2026-09-17".to_owned()))
+    );
+    assert_eq!(
+        fields.get("end_date"),
+        Some(&Json::Text("2026-09-18".to_owned()))
+    );
+    let Some(Json::Number(captured)) = fields.get("captured_spend") else {
+        panic!("captured_spend is a number");
+    };
+    assert_eq!(captured.as_f64(), Some(13.0));
+    let Some(Json::Number(provider)) = fields.get("provider_spend") else {
+        panic!("provider_spend is a number");
+    };
+    assert_eq!(provider.as_f64(), Some(15.0));
+    assert_eq!(fields.get("below_threshold"), Some(&Json::Bool(true)));
+    let Some(Json::List(days)) = fields.get("days") else {
+        panic!("the report lists its days");
+    };
+    assert_eq!(days.len(), 2);
 }
 
 fn assert_billing_request(harness: &Harness) {
@@ -506,12 +526,12 @@ async fn the_report_compares_captured_against_provider_spend() {
     days.insert("2026-09-17".to_owned(), decimal("8.0"));
     days.insert("2026-09-18".to_owned(), decimal("5.0"));
     let harness = Harness {
-        spend: Some(std::sync::Arc::new(FakeSpend::new(days))),
-        billing: std::sync::Arc::new(FakeBilling::ok(billing_page(&[
+        spend: Some(Arc::new(FakeSpend::new(days))),
+        billing: Arc::new(FakeBilling::ok(billing_page(&[
             ("2026-09-17", "10.0"),
             ("2026-09-18", "5.0"),
         ]))),
-        credentials: std::sync::Arc::new(FakeCredentials::with_key("admin")),
+        credentials: Arc::new(FakeCredentials::with_key("admin")),
     };
     let reply = call(
         &harness,
@@ -531,9 +551,9 @@ async fn the_report_compares_captured_against_provider_spend() {
 #[tokio::test]
 async fn a_lookup_failure_answers_500() {
     let harness = Harness {
-        spend: Some(std::sync::Arc::new(FakeSpend::new(BTreeMap::new()))),
-        billing: std::sync::Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
-        credentials: std::sync::Arc::new(FakeCredentials {
+        spend: Some(Arc::new(FakeSpend::new(BTreeMap::new()))),
+        billing: Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
+        credentials: Arc::new(FakeCredentials {
             key: None,
             failures: true,
         }),
@@ -545,10 +565,7 @@ async fn a_lookup_failure_answers_500() {
 #[tokio::test]
 async fn the_query_decoder_defaults_provider_and_threshold() {
     let query = decode_capture_query(b"start_date=2026-09-17&end_date=2026-09-18").unwrap();
-    assert_eq!(
-        query.provider,
-        betterlite_models::capture_rate::settings::SpendCaptureProvider::Openai
-    );
+    assert_eq!(query.provider, SpendCaptureProvider::Openai);
     assert_eq!(query.threshold, decimal("0.9"));
     assert!(query.project_ids.is_empty());
 }

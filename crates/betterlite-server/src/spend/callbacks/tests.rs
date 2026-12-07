@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
 use betterlite_auth::reservation_settlement::counters::ScopeHold;
 use betterlite_auth::reservation_settlement::error::SettlementError;
@@ -13,6 +15,7 @@ use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
@@ -41,6 +44,7 @@ use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::UpdateInput;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
+use betterlite_redis::request_batch::lock;
 
 type Journal = Arc<Mutex<Vec<String>>>;
 
@@ -263,10 +267,10 @@ fn settings() -> CallbackSettings {
         spend_updates: SpendUpdates::Allowed,
         store_bodies: false,
         cache_configured: false,
-        polling: betterlite_interactions::poll_settings::PollSettings {
-            initial_interval: std::time::Duration::from_secs(5),
-            max_interval: std::time::Duration::from_secs(60),
-            timeout: std::time::Duration::from_secs(3600),
+        polling: PollSettings {
+            initial_interval: Duration::from_secs(5),
+            max_interval: Duration::from_secs(60),
+            timeout: Duration::from_secs(3600),
             enabled: true,
         },
         end_user: EndUserCostTrackingSettings::default(),
@@ -570,4 +574,75 @@ fn only_absent_and_mapping_responses_can_leave_the_process() {
         request_counts: None,
     });
     assert!(!batch.is_offloadable());
+}
+
+#[test]
+fn every_reservation_entity_kind_parses_from_its_name() {
+    let kinds = [
+        ("key", CounterEntityType::Key),
+        ("team", CounterEntityType::Team),
+        ("team_member", CounterEntityType::TeamMember),
+        ("user", CounterEntityType::User),
+        ("end_user", CounterEntityType::EndUser),
+        ("tag", CounterEntityType::Tag),
+        ("model_access_group", CounterEntityType::ModelAccessGroup),
+        ("organization", CounterEntityType::Organization),
+        ("project", CounterEntityType::Project),
+    ];
+    let entries: Vec<Json> = kinds
+        .iter()
+        .map(|(name, _kind)| {
+            let mut entry = JsonObject::new();
+            entry.insert("entity_type".to_owned(), Json::Text((*name).to_owned()));
+            entry.insert("entity_id".to_owned(), Json::Text("e1".to_owned()));
+            Json::Object(entry)
+        })
+        .collect();
+    let mut payload = JsonObject::new();
+    payload.insert("reserved_cost".to_owned(), cost(0.5));
+    payload.insert("entries".to_owned(), Json::List(entries));
+    let mut metadata = JsonObject::new();
+    metadata.insert(
+        "user_api_key_budget_reservation".to_owned(),
+        Json::Object(payload),
+    );
+    let handle = super::reservation::handle_from_metadata(&metadata).unwrap();
+    let state = lock(&handle.0);
+    let parsed: Vec<CounterEntityType> = state
+        .entries
+        .iter()
+        .map(|entry| entry.entity_type.clone())
+        .collect();
+    let expected: Vec<CounterEntityType> = kinds.iter().map(|(_name, kind)| kind.clone()).collect();
+    assert_eq!(parsed, expected);
+    assert_eq!(state.reserved_cost, Decimal::new(5, 1));
+}
+
+#[test]
+fn json_helpers_read_only_the_declared_shapes() {
+    let number = Json::Number(Number::from(5_u64));
+    assert_eq!(
+        super::json::decimal_of(Some(&number)),
+        Some(Decimal::new(5, 0))
+    );
+    assert_eq!(
+        super::json::decimal_of(Some(&Json::Text("5".to_owned()))),
+        None
+    );
+    assert_eq!(super::json::decimal_of(None), None);
+    let tags = vec![Json::Text("a".to_owned()), Json::Text("b".to_owned())];
+    assert_eq!(
+        super::json::tag_slice(Some(&Json::List(tags.clone()))).map(|items| items.len()),
+        Some(2)
+    );
+    assert_eq!(
+        super::json::tag_slice(Some(&Json::Text("a".to_owned()))),
+        None
+    );
+    assert_eq!(super::json::tag_slice(None), None);
+    assert_eq!(super::json::data_values(&tags).unwrap().len(), 2);
+    assert_eq!(
+        super::json::json_text(&Json::Text("a".to_owned())).unwrap(),
+        "\"a\""
+    );
 }
