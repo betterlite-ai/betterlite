@@ -296,8 +296,8 @@ impl ExecutionLog for FakeLog {
 
 fn weather_executor(port: &Arc<FakePort>, log: &Arc<FakeLog>) -> OwnedMcpExecute {
     OwnedMcpExecute {
-        port: Arc::clone(port),
-        logging: Arc::clone(log),
+        port: Arc::<FakePort>::clone(port),
+        logging: Arc::<FakeLog>::clone(log),
         settings: Settings {
             traceback_lines: 100,
         },
