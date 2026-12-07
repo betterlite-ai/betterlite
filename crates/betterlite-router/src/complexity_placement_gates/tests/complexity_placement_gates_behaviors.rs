@@ -3,12 +3,10 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::health_gate_cases::{
-    FallbackCase, context_upward_known_fit_only, empty_default_model_not_used, fallback,
-    health_default_fallback, health_does_not_reprobe_routed_model,
-    health_modality_off_ignores_image, health_peer_needs_vision,
-    health_probe_keeps_retry_bookkeeping, health_skips_unfit_peer, health_stays_in_decided_tier,
-    health_unfit_pool_widens_window, native_input_health_recovery, same_tier_health_recovery,
-    unknown_fault_reads_live,
+    FallbackCase, PeerCase, StayCase, WindowCase, context_upward_known_fit_only,
+    empty_default_model_not_used, fallback, health_default_fallback, health_peer,
+    health_probe_keeps_retry_bookkeeping, health_stays, health_window,
+    native_input_health_recovery, same_tier_health_recovery, unknown_fault_reads_live,
 };
 use super::support::{
     Answers, MapVision, Run, Scripted, ScriptedPicker, World, decision, decision_cause,
@@ -117,13 +115,15 @@ async fn run(case: Case) {
         Case::NoImageNoop => noop(Noop::Text).await,
         Case::DisplacedDefaultMarker => displaced_default_marker().await,
         Case::RewriteKeepsPriorFacts => rewrite_keeps_prior_facts().await,
-        Case::HealthPeerNeedsVision => health_peer_needs_vision().await,
+        Case::HealthPeerNeedsVision => health_peer(PeerCase::TextPeer).await,
         Case::DefaultDisplacedByModality => default_displaced_by_modality().await,
-        Case::HealthStaysInDecidedTier => health_stays_in_decided_tier().await,
-        Case::HealthSkipsUnfitPeer => health_skips_unfit_peer().await,
-        Case::HealthDoesNotReprobeRoutedModel => health_does_not_reprobe_routed_model().await,
-        Case::HealthUnfitPoolWidensWindow => health_unfit_pool_widens_window().await,
-        Case::HealthModalityOffIgnoresImage => health_modality_off_ignores_image().await,
+        Case::HealthStaysInDecidedTier => health_stays(StayCase::DecidedTierOnly).await,
+        Case::HealthSkipsUnfitPeer => health_window(WindowCase::SkipsUnfitPeer).await,
+        Case::HealthDoesNotReprobeRoutedModel => {
+            health_stays(StayCase::RoutedModelNotReprobed).await
+        }
+        Case::HealthUnfitPoolWidensWindow => health_window(WindowCase::WidensWindow).await,
+        Case::HealthModalityOffIgnoresImage => health_peer(PeerCase::ImageIgnored).await,
         Case::EmptyDefaultModelNotUsed => empty_default_model_not_used().await,
         Case::EmptyCauseReadsAsAbsent => empty_cause_reads_as_absent().await,
         Case::ModalityWithoutMessagesIsNoop => modality_without_messages_is_noop().await,

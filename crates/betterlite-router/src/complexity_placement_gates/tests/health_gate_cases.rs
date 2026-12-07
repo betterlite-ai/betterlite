@@ -356,118 +356,13 @@ pub(super) async fn fallback(case: FallbackCase) {
     assert_eq!(answers.calls().len(), setup.calls);
 }
 
-pub(super) async fn health_peer_needs_vision() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down", "text-peer"])
-        .deployment("down", Some(false))
-        .deployment("text-peer", Some(false));
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("text-peer")]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("text-peer", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "text-peer");
+#[derive(Clone, Copy)]
+pub(super) enum PeerCase {
+    TextPeer,
+    ImageIgnored,
 }
 
-pub(super) async fn health_stays_in_decided_tier() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down"])
-        .tier("MEDIUM", &["mid"])
-        .deployment("down", None)
-        .deployment("mid", None);
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("mid")]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-    assert!(picker.calls().is_empty());
-    let calls = answers.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].group, "down");
-}
-
-pub(super) async fn health_skips_unfit_peer() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down", "narrow"])
-        .deployment("down", None)
-        .deployment("narrow", None);
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("narrow")]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("narrow", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .fit(fit(&[("narrow", Some(105), false)], 100));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert!(picker.calls().is_empty());
-    let calls = answers.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].group, "down");
-}
-
-pub(super) async fn health_unfit_pool_widens_window() {
-    let mut world = World::new();
-    world
-        .tier("SIMPLE", &["down", "narrow"])
-        .tier("MEDIUM", &["mid"])
-        .deployment("down", None)
-        .deployment("narrow", None)
-        .deployment("mid", None);
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("mid")]);
-    let answers = Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .fit(fit(
-            &[("narrow", Some(105), false), ("mid", Some(200), false)],
-            100,
-        ));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "mid");
-    assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("health_failover")
-    );
-    assert_eq!(decision_signals(&response), vec!["health_displaced:down"]);
-}
-
-pub(super) async fn health_does_not_reprobe_routed_model() {
-    let mut world = World::new();
-    world.tier("SIMPLE", &["down"]).deployment("down", None);
-    let vision = MapVision::new(&[]);
-    let picker = ScriptedPicker::new(vec![Scripted::Model("down")]);
-    let answers = Answers::new(&[("down", Answer::NoHealthyOnce)]);
-    let mut run = Run::new(&world, &picker, &answers, &vision)
-        .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
-    let response = run.health().await.unwrap();
-    assert_eq!(response.model, "down");
-    assert_eq!(
-        decision_cause(&response).as_deref(),
-        Some("heuristic_scorer")
-    );
-    assert!(picker.calls().is_empty());
-    let calls = answers.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].group, "down");
-}
-
-pub(super) async fn health_modality_off_ignores_image() {
+pub(super) async fn health_peer(case: PeerCase) {
     let world = world_with(
         &[("SIMPLE", &["down", "text-peer"])],
         &[("down", Some(false)), ("text-peer", Some(false))],
@@ -477,14 +372,119 @@ pub(super) async fn health_modality_off_ignores_image() {
     let answers = Answers::new(&[("down", Answer::NoHealthy), ("text-peer", Answer::Live)]);
     let mut run = Run::new(&world, &picker, &answers, &vision)
         .model("down")
-        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
-        .resolved(vec![user_image()]);
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    if matches!(case, PeerCase::ImageIgnored) {
+        run = run.resolved(vec![user_image()]);
+    }
     let response = run.health().await.unwrap();
     assert_eq!(response.model, "text-peer");
     assert_eq!(
         decision_cause(&response).as_deref(),
         Some("health_failover")
     );
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StayCase {
+    DecidedTierOnly,
+    RoutedModelNotReprobed,
+}
+
+pub(super) async fn health_stays(case: StayCase) {
+    let mut world = World::new();
+    world.tier("SIMPLE", &["down"]).deployment("down", None);
+    if matches!(case, StayCase::DecidedTierOnly) {
+        world.tier("MEDIUM", &["mid"]).deployment("mid", None);
+    }
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model(match case {
+        StayCase::DecidedTierOnly => "mid",
+        StayCase::RoutedModelNotReprobed => "down",
+    })]);
+    let answers = match case {
+        StayCase::DecidedTierOnly => {
+            Answers::new(&[("down", Answer::NoHealthy), ("mid", Answer::Live)])
+        }
+        StayCase::RoutedModelNotReprobed => Answers::new(&[("down", Answer::NoHealthyOnce)]),
+    };
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"));
+    let response = run.health().await.unwrap();
+    assert_eq!(response.model, "down");
+    assert_eq!(
+        decision_cause(&response).as_deref(),
+        Some("heuristic_scorer")
+    );
+    assert!(picker.calls().is_empty());
+    let calls = answers.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].group, "down");
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WindowCase {
+    SkipsUnfitPeer,
+    WidensWindow,
+}
+
+struct WindowSetup {
+    tiers: &'static [(&'static str, &'static [&'static str])],
+    deployments: &'static [(&'static str, Option<bool>)],
+    answers: &'static [(&'static str, Answer)],
+    fit: &'static [(&'static str, Option<u64>, bool)],
+    script: &'static str,
+}
+
+static SKIPS_UNFIT_SETUP: WindowSetup = WindowSetup {
+    tiers: &[("SIMPLE", &["down", "narrow"])],
+    deployments: &[("down", None), ("narrow", None)],
+    answers: &[("down", Answer::NoHealthy), ("narrow", Answer::Live)],
+    fit: &[("narrow", Some(105), false)],
+    script: "narrow",
+};
+
+static WIDENS_WINDOW_SETUP: WindowSetup = WindowSetup {
+    tiers: &[("SIMPLE", &["down", "narrow"]), ("MEDIUM", &["mid"])],
+    deployments: &[("down", None), ("narrow", None), ("mid", None)],
+    answers: &[("down", Answer::NoHealthy), ("mid", Answer::Live)],
+    fit: &[("narrow", Some(105), false), ("mid", Some(200), false)],
+    script: "mid",
+};
+
+fn window_setup(case: WindowCase) -> &'static WindowSetup {
+    match case {
+        WindowCase::SkipsUnfitPeer => &SKIPS_UNFIT_SETUP,
+        WindowCase::WidensWindow => &WIDENS_WINDOW_SETUP,
+    }
+}
+
+pub(super) async fn health_window(case: WindowCase) {
+    let setup = window_setup(case);
+    let world = world_with(setup.tiers, setup.deployments);
+    let vision = MapVision::new(&[]);
+    let picker = ScriptedPicker::new(vec![Scripted::Model(setup.script)]);
+    let answers = Answers::new(setup.answers);
+    let mut run = Run::new(&world, &picker, &answers, &vision)
+        .model("down")
+        .decision(decision("down", Some("SIMPLE"), "heuristic_scorer"))
+        .fit(fit(setup.fit, 100));
+    let response = run.health().await.unwrap();
+    if matches!(case, WindowCase::SkipsUnfitPeer) {
+        assert_eq!(response.model, "down");
+        assert!(picker.calls().is_empty());
+        let calls = answers.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].group, "down");
+    } else {
+        assert_eq!(response.model, "mid");
+        assert_eq!(decision_tier(&response).as_deref(), Some("MEDIUM"));
+        assert_eq!(
+            decision_cause(&response).as_deref(),
+            Some("health_failover")
+        );
+        assert_eq!(decision_signals(&response), vec!["health_displaced:down"]);
+    }
 }
 
 pub(super) async fn empty_default_model_not_used() {
