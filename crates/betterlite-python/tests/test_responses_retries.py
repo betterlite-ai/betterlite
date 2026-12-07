@@ -246,8 +246,8 @@ def test_exponential_backoff_waits() -> None:
     error = RuntimeError(ERROR_TEXT)
     fake = FailingCall(ATTEMPTS * FAILURES, error)
     clock = RecordingSleep()
-    previous = retries.SLEEP
-    retries.SLEEP = clock
+    previous = retries.sleep
+    retries.sleep = clock
     try:
         with pytest.raises(RuntimeError):
             responses_with_retries(
@@ -258,7 +258,7 @@ def test_exponential_backoff_waits() -> None:
                 input=INPUT,
             )
     finally:
-        retries.SLEEP = previous
+        retries.sleep = previous
     assert clock.waits == [WAIT_FIRST, WAIT_SECOND]
 
 
@@ -277,10 +277,10 @@ def test_async_backoff_waits() -> None:
     error = RuntimeError(ERROR_TEXT)
     fake = AsyncFailingCall(ATTEMPTS * FAILURES, error)
     clock = AsyncRecordingSleep()
-    previous = retries.ASLEEP
-    retries.ASLEEP = clock
+    previous = retries.asleep
+    retries.asleep = clock
     try:
         asyncio.run(async_failing_retry(fake))
     finally:
-        retries.ASLEEP = previous
+        retries.asleep = previous
     assert clock.waits == [WAIT_FIRST, WAIT_SECOND]

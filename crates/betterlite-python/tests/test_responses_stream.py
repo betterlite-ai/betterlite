@@ -99,7 +99,9 @@ def closing_of(stream: StreamOf) -> Closing:
 
 def event_row(event: Dumpable) -> EventRow:
     view = EVENT_VIEW.validate_python(event.model_dump(exclude_none=True))
-    event_type = view["type"]
+    event_type = view.get("type")
+    if event_type is None:
+        raise AssertionError("the event carries no type")
     if event_type == TEXT_DELTA:
         return (event_type, view.get("delta"), None)
     response = view.get("response")

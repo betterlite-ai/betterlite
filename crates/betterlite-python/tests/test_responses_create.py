@@ -66,7 +66,7 @@ OPENAI_ENVIRONMENT: Final[tuple[str, ...]] = (
 )
 
 
-class CallRequest(TypedDict, total=False):
+class CallRequest(TypedDict):
     timeout: float
 
 
@@ -562,12 +562,15 @@ def chat_tool_names(body: dict[str, JsonValue]) -> list[str]:
 
 
 def item_row(item: OutputItemView) -> tuple[str, JsonValue]:
+    item_type = item.get("type")
+    if item_type is None:
+        raise AssertionError("the output item carries no type")
     content = item.get("content")
-    if item["type"] == "file_search_call":
-        return (item["type"], item.get("queries"))
+    if item_type == "file_search_call":
+        return (item_type, item.get("queries"))
     if content is None or not content:
-        return (item["type"], None)
-    return (item["type"], content[0].get("text"))
+        return (item_type, None)
+    return (item_type, content[0].get("text"))
 
 
 def output_rows(dump: dict[str, JsonValue]) -> list[tuple[str, JsonValue]]:
