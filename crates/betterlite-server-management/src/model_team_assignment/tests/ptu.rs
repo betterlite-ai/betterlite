@@ -251,6 +251,27 @@ async fn a_non_ptu_deployment_may_be_priced() {
 }
 
 #[tokio::test]
+async fn null_ptu_terms_do_not_bill() {
+    let model_info = object(vec![
+        ("ptu_count", Json::Null),
+        ("cost_per_ptu_per_hour", Json::Null),
+        ("team_id", text("team-1")),
+    ]);
+    let supplied = object(vec![("input_cost_per_token", half())]);
+    check_ptu_unpriced(&model_info, &supplied, &Flag { enabled: true })
+        .await
+        .unwrap();
+    let written = ptu_zeroed_pricing(
+        pricing_blobs(&model_info, &object(vec![])),
+        &object(vec![]),
+        &Flag { enabled: true },
+    )
+    .await
+    .expect("absent PTU terms zero nothing");
+    assert!(written.entries.is_empty());
+}
+
+#[tokio::test]
 async fn disabled_attribution_ignores_ptu_pricing() {
     let model_info = ptu_model_info();
     let supplied = object(vec![("input_cost_per_token", half())]);

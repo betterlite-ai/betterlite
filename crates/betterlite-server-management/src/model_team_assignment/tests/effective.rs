@@ -134,6 +134,23 @@ fn null_base_matches_an_absent_stored_base() {
 }
 
 #[test]
+fn a_null_base_matches_a_stored_null_base() {
+    let supplied = config(jev_transport(vec![
+        ("api_base", Json::Null),
+        ("model", text("new")),
+    ]));
+    let stored = config(jev_transport(vec![
+        ("api_base", Json::Null),
+        ("api_key", text("secret")),
+        ("model", text("old")),
+    ]));
+    let merged =
+        effective_complexity_config(Some(&supplied), Some(&stored)).expect("the jev config merges");
+    let transport = merged_transport(&merged);
+    assert_eq!(transport.get("api_key"), Some(&text("secret")));
+}
+
+#[test]
 fn a_config_without_a_jev_transport_is_taken_as_sent() {
     let supplied = config(jev(None, None, "new"));
     let stored = config(Json::Object(object(vec![

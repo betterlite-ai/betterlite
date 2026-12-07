@@ -701,6 +701,27 @@ async fn an_unchanged_name_does_nothing() {
     assert_eq!(store.models(), Some(vec![String::from("public")]));
 }
 
+#[tokio::test]
+async fn an_empty_new_public_name_adds_nothing() {
+    let store = FakeStore::present("team-1", Some(vec![]));
+    let deployments = FakeDeployments::of(vec![]);
+    let cache = FakeCache::default();
+    let team_access = access();
+    let caller = proxy_admin();
+    let db_model = stored(
+        "model-1",
+        "model_name_team-1_old",
+        object(vec![]),
+        object(vec![("team_public_model_name", text(""))]),
+    );
+    let teams = team_world(&store, &deployments, &cache, &team_access, &caller);
+    update_existing_assignment("team-1", "", &db_model, &teams)
+        .await
+        .expect("an empty public name is not a grant");
+    assert!(store.appended().is_empty());
+    assert!(store.writes.lock().expect("the writes open").is_empty());
+}
+
 fn public_row(model_name: &str, public: &str) -> DeploymentRow {
     deployment_row(
         model_name,
