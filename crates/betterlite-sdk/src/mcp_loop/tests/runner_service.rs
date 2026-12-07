@@ -456,7 +456,7 @@ fn runner_plain_teardown_finishes_delayed_cleanup() {
     let service = runner.service.clone();
     drop(runner);
     caller_runtime.block_on(service.tracker.wait());
-    assert!(cleanup.is_finished());
+    caller_runtime.block_on(cleanup).unwrap();
     assert!(finished.load(Ordering::SeqCst));
     assert!(service.cancelled.is_cancelled());
     assert!(service.tracker.is_closed());
@@ -495,7 +495,7 @@ fn runner_plain_teardown_yields_on_current_thread_runtime() {
             release.notify_one();
         });
     });
-    assert!(cleanup.is_finished());
+    caller_runtime.block_on(cleanup).unwrap();
     assert!(finished.load(Ordering::SeqCst));
     assert!(service.cancelled.is_cancelled());
     assert!(service.tracker.is_closed());
