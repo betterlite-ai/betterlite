@@ -125,7 +125,7 @@ fn integer_text(text: &str) -> Option<String> {
         Some(digits) => (true, digits),
         None => (false, text),
     };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let trimmed = digits.trim_start_matches('0');

@@ -314,6 +314,7 @@ fn cleanup_count_bool_and_negative(#[case] response: &str, #[case] expected: i64
 #[case::exponent_collapse(r#"{"failed_tokens": [100, 1e2]}"#, 2)]
 #[case::negative_zero_collapse(r#"{"failed_tokens": [0, -0.0, false]}"#, 2)]
 #[case::fractional_stays_distinct(r#"{"failed_tokens": [1.5, 1]}"#, 1)]
+#[case::fractional_does_not_round_to_an_integer(r#"{"failed_tokens": [1.5, 2]}"#, 1)]
 #[case::huge_int_and_float_collapse(r#"{"failed_tokens": [10000000000000000000, 1e19]}"#, 2)]
 #[case::huge_ints_stay_distinct(
     r#"{"failed_tokens": [10000000000000000000, 10000000000000000001]}"#,
