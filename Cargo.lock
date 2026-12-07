@@ -1604,6 +1604,7 @@ dependencies = [
  "betterlite-postgres-fixture",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-reporting",
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-sigv4",
