@@ -1,0 +1,76 @@
+kind: probe
+name: jev-classifier-negative-and-nonfinite-cost
+compare:
+  expected_difference:
+    - pointer: /output/jev_classifier/outcomes/1/signals
+      reference:
+        - jev-classifier:cheap
+        - jev-confidence=0.900000
+        - tier-probability:cheap=0.900000
+        - tier-probability:deep=0.100000
+      rust:
+        - classifier-fallback:cheap
+      why: LiteLLM parses the non-finite classifier_cost because Python's json.loads accepts the Infinity literal; betterlite reads standard JSON only, so it falls back to the configured tier
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L184
+    - pointer: /output/jev_classifier/outcomes/1/cause
+      reference: jev_classifier
+      rust: classifier_fallback
+      why: the same rejected body takes the classifier fallback path
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L184
+    - pointer: /output/jev_classifier/outcomes/1/cost
+      reference: "0.004200"
+      rust: null
+      why: LiteLLM still computes the registry cost from the usage of the body it accepted; the fallback outcome carries no classifier cost
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L290-L304
+    - pointer: /output/jev_classifier/outcomes/1/verdict
+      reference:
+        label: cheap
+        probabilities: {cheap: "0.900000", deep: "0.100000"}
+        confidence: "0.900000"
+        model: jev-preview
+        cost: "0.004200"
+        provider: typesafe
+      rust: null
+      why: the non-finite literal is not standard JSON, so betterlite reports no verdict for that call
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L73-L76
+    - pointer: /output/jev_classifier/logs
+      reference:
+        - &jev_log
+          model: typesafe/jev-latest
+          message_content: "\nClassify this message:\napi"
+          call_type: pass_through_endpoint
+          function_id: jev_classifier
+          trace_id: null
+          session_id: null
+          turn_off_message_logging: null
+          metadata: {internal_call_origin: autorouter_classifier}
+          user: null
+          request_body_model: jev-latest
+          url_route: https://typesafe.test/v1/systemone
+          custom_llm_provider: typesafe
+          response_model: jev-preview
+          status: 200
+        - *jev_log
+      rust:
+        - *jev_log
+      why: LiteLLM logs the response object before validating it, so only the accepted first body logs in betterlite
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L187-L205
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://typesafe.test
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        steps:
+          - {}
+          - {}
+        replies:
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}},"model":"jev-preview","usage":{"input_tokens":100000,"output_tokens":0},"classifier_cost":-0.5}'
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}},"model":"jev-preview","usage":{"input_tokens":100000,"output_tokens":0},"classifier_cost":Infinity}'
