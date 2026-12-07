@@ -9,10 +9,10 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError, RequestBodyInput};
 
-use crate::api::request_body::read_request_body;
 use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_factory::read_request_body as read_stream_body;
+use crate::request_body::read_request_body;
 use crate::state::ServerState;
 
 use super::forward::exception_response;

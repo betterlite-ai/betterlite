@@ -8,8 +8,8 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_models::model_registration::JsonObject;
 use serde::Deserialize;
 
-use crate::alerting::model_alerts::ModelAlertSender;
-use crate::alerting::model_alerts::key_event::{KeyEventAlerts, VirtualKeyEvent};
+use crate::model_alerts::ModelAlertSender;
+use crate::model_alerts::key_event::{KeyEventAlerts, VirtualKeyEvent};
 
 // LiteLLM's fallback for a key with no acting user or role
 const UNKNOWN_ACTOR: &str = "Unknown";
