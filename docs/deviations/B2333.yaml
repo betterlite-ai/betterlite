@@ -9,6 +9,9 @@ deviations:
   - what: The hook sees a falsy non-object response other than null (false, 0, an empty string, an empty list) unchanged, where Python's response or {} replaces every falsy response with an empty object.
     why: delete_verification_tokens declares its response as dict | None, so those values fall outside the declared type, and docs/compatibility.md keeps Python truthiness out of the port. The null response still reaches the hook as {} on both sides.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/expired_ui_session_key_cleanup_manager.py#L90-L96
+  - what: A batch size outside the i64 range fails configuration loading with an error naming LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_BATCH_SIZE, where LiteLLM's int() keeps the value and passes it to the repository take.
+    why: The setting and the take are i64 in betterlite, so an integer no working setup writes has no representation; the named startup error beats a query that cannot run.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1725-L1727
 kept_bugs:
   - what: A malformed failed_tokens value, one that is not iterable or holds an unhashable element, aborts the count, and the worker returns 0 even though the deletion and the hook already ran.
     why: The count is computed after the delete and the hook, so this is LiteLLM's own ordering. A working delete_verification_tokens answer always carries a list of hashable strings, so no working setup reaches it, and B2333's count rules copy the raise-into-the-worker-catch behavior deliberately.
