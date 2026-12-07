@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -12,11 +11,11 @@ use betterlite_server_management::customer_update::records::{
 };
 use betterlite_server_management::customer_update::service::{delete_customers, update_customer};
 use betterlite_server_management::proxy_request_contracts::ContractError;
-use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::organization_create::caller::OrgCaller;
+use crate::routes::customer_validation::{contract_message, decode_json, validation_error};
 
 use super::error::{RouteFailure, failure_response, missing_store};
 use super::state::{CustomerOperation, CustomerUpdateRouteState};
@@ -26,9 +25,7 @@ pub(crate) const END_USER_UPDATE_PATH: &str = "/end_user/update";
 pub(crate) const CUSTOMER_DELETE_PATH: &str = "/customer/delete";
 pub(crate) const END_USER_DELETE_PATH: &str = "/end_user/delete";
 
-const INVALID_BODY: &str = "JSON decode error";
 const VALUE_ERROR: &str = "value_error";
-const JSON_INVALID: &str = "json_invalid";
 
 pub(crate) fn mount(state: Arc<CustomerUpdateRouteState>) -> Router {
     Router::new()
@@ -108,7 +105,7 @@ fn decode_contract<T>(
     parse(&value).map_err(|error| {
         Box::new(validation_error(
             VALUE_ERROR,
-            &format!("Value error, {}", contract_message(error)),
+            format!("Value error, {}", contract_message(error)),
         ))
     })
 }
@@ -119,47 +116,7 @@ fn decode_delete(body: &[u8]) -> Result<DeleteCustomerRequest, Box<Response>> {
     DeleteCustomerRequest::try_from(&value).map_err(|error| {
         Box::new(validation_error(
             VALUE_ERROR,
-            &format!("Value error, {}", contract_message(error)),
+            format!("Value error, {}", contract_message(error)),
         ))
     })
-}
-
-// FastAPI answers a body that is not JSON with the json_invalid issue before any model sees it.
-fn decode_json(body: &[u8]) -> Result<JsonValue, Box<Response>> {
-    serde_json::from_slice(body)
-        .map_err(|_error| Box::new(validation_error(JSON_INVALID, INVALID_BODY)))
-}
-
-#[derive(Serialize)]
-struct ValidationBody<'message> {
-    detail: [ValidationIssue<'message>; 1],
-}
-
-#[derive(Serialize)]
-struct ValidationIssue<'message> {
-    #[serde(rename = "type")]
-    issue_type: &'static str,
-    loc: [&'static str; 1],
-    msg: &'message str,
-}
-
-// FastAPI's RequestValidationError body: one issue under the body location.
-fn validation_error(kind: &'static str, message: &str) -> Response {
-    let issue = ValidationIssue {
-        issue_type: kind,
-        loc: ["body"],
-        msg: message,
-    };
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: [issue] }),
-    )
-        .into_response()
-}
-
-fn contract_message(error: ContractError) -> String {
-    match error {
-        ContractError::Validation { message } => message,
-        ContractError::Decode { source } => source.to_string(),
-    }
 }
