@@ -206,6 +206,11 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         }
         "genai-count-tokens-total.yaml" => replay_genai_seed(result, Counted::Total(41)).await,
         "genai-count-tokens-no-reply.yaml" => replay_genai_seed(result, Counted::None).await,
+        "coordination-redis-settings-save.yaml" => {
+            let case = result.expect("the coordination Redis seed decodes");
+            assert_eq!(case.request.method, "POST");
+            assert_eq!(case.request.path, "/coordination_redis/settings");
+        }
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
 }
