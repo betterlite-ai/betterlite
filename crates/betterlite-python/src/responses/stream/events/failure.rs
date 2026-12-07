@@ -62,7 +62,7 @@ impl StreamState {
     pub(super) fn transport_failure(&self, message: &str) -> ErrorPayload {
         let class = ErrorClass::ApiConnection(Box::new(self.context(message.to_owned())));
         if self.progress.output_started {
-            return Err(ErrorPayload::from_class(&class, &self.setup));
+            return ErrorPayload::from_class(&class, &self.setup);
         }
         let fallback = self.fallback(&class, 503, String::new());
         ErrorPayload::from_class(&fallback, &self.setup)
