@@ -1,0 +1,68 @@
+kind: helper
+name: organization-read-list-scoped
+call:
+  b1212:
+    scenarios:
+      - route: list
+        database: true
+        role: proxy_admin_viewer
+        user_id: null
+        query: null
+        body: null
+        memberships: []
+        organizations:
+          - {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", litellm_budget_table: {budget_id: b1, max_budget: 10.5}, members: [{user_id: u1, organization_id: o1, user_role: org_admin, spend: 0.5, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", user: null}], teams: []}
+          - {organization_id: o2, organization_alias: Beta Works, budget_id: b2, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        organization: null
+        caller_user: null
+      - route: list
+        database: true
+        role: internal_user
+        user_id: u1
+        query: org_alias=beta
+        body: null
+        memberships: [o1]
+        organizations:
+          - {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", litellm_budget_table: {budget_id: b1, max_budget: 10.5}, members: [{user_id: u1, organization_id: o1, user_role: org_admin, spend: 0.5, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", user: null}], teams: []}
+          - {organization_id: o2, organization_alias: Beta Works, budget_id: b2, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        organization: null
+        caller_user: null
+      - route: list
+        database: true
+        role: internal_user
+        user_id: u1
+        query: org_alias=acme
+        body: null
+        memberships: [o1, o2]
+        organizations:
+          - {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", litellm_budget_table: {budget_id: b1, max_budget: 10.5}, members: [{user_id: u1, organization_id: o1, user_role: org_admin, spend: 0.5, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", user: null}], teams: []}
+          - {organization_id: o2, organization_alias: Beta Works, budget_id: b2, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        organization: null
+        caller_user: null
+      - route: list
+        database: true
+        role: internal_user
+        user_id: u1
+        query: org_id=o1
+        body: null
+        memberships: [o1]
+        organizations:
+          - {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", litellm_budget_table: {budget_id: b1, max_budget: 10.5}, members: [{user_id: u1, organization_id: o1, user_role: org_admin, spend: 0.5, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", user: null}], teams: []}
+          - {organization_id: o2, organization_alias: Beta Works, budget_id: b2, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        organization: null
+        caller_user: null
+      - route: list
+        database: true
+        role: proxy_admin
+        user_id: null
+        query: org_id=o2
+        body: null
+        memberships: []
+        organizations:
+          - {organization_id: o1, organization_alias: Acme Labs, budget_id: b1, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", litellm_budget_table: {budget_id: b1, max_budget: 10.5}, members: [{user_id: u1, organization_id: o1, user_role: org_admin, spend: 0.5, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00", user: null}], teams: []}
+          - {organization_id: o2, organization_alias: Beta Works, budget_id: b2, spend: 0.5, created_by: system, updated_by: system, created_at: "2026-01-01T00:00:00", updated_at: "2026-01-01T00:00:00"}
+        organization: null
+        caller_user: null
+env: {}
+compare:
+  ignore: []

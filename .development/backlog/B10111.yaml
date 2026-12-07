@@ -2,7 +2,7 @@ id: B10111
 milestone: M4 keys, spend and management
 title: Seeded keys and teams prove the tool and guardrail policy over HTTP
 status: todo
-depends_on: [B052, B888, B10109, B10249, B10250]
+depends_on: [B052, B888, B10109, B10249, B10250, B10265]
 file: tasks/B10111-seeded-key-tool-guardrail-policy.yaml
 covers: []
 parent: null

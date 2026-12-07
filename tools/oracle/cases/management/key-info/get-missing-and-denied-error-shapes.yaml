@@ -1,0 +1,30 @@
+kind: helper
+name: key-info-missing-and-denied-error-shapes
+call:
+  b778:
+    route: get
+    caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+    key: hash-missing
+    keys: null
+    key_aliases: null
+    live: null
+    deleted: null
+    rows: []
+    alias_rows: []
+    windows: {}
+    model_spend: {}
+calls:
+  - b778:
+      route: get
+      caller: {role: internal_user, api_key: hash-stranger, user_id: stranger}
+      key: hash-owned
+      keys: null
+      key_aliases: null
+      live: {token: hash-owned, user_id: owner-1}
+      deleted: null
+      rows: []
+      alias_rows: []
+      windows: {}
+      model_spend: {}
+env: {}
+compare: {ignore: []}
