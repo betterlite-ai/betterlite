@@ -17,6 +17,7 @@ use betterlite_mcp::wire_compat::result_conversion::complete_call_tool_result;
 use betterlite_mcp::wire_compat::tool_outcome::{ToolOutcome, WireCompat};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
+use futures_util::FutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
@@ -141,6 +142,7 @@ async fn resolve_access<P, L>(
 ) -> Result<AllowedForCall, RestAccessError>
 where
     P: AccessContexts,
+    L: ToolCallLogs,
 {
     let contexts = state.ports.contexts(auth).await?;
     let mut allowed = Vec::new();
@@ -149,8 +151,10 @@ where
     }
     let replay = ResolvedPorts(contexts, allowed);
     let registry = state.registry.read().await;
-    // ast-grep-ignore: no-long-names - the shared allowed-server entry point from B4727
-    resolve_allowed_servers_with_ip_filter(&registry, &replay, auth, server_id, client_ip).await
+    // ast-grep-ignore: no-long-names - B4727's shared entry point, polled once because its only awaits are the ready ports above
+    resolve_allowed_servers_with_ip_filter(&registry, &replay, auth, server_id, client_ip)
+        .now_or_never()
+        .unwrap_or_else(|| Err(RestAccessError::Port("the resolution suspended".to_owned())))
 }
 
 // LiteLLM prefers the per-user OAuth token for the resolved server and falls back to the caller's own header
