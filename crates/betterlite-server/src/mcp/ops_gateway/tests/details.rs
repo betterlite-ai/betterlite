@@ -25,7 +25,7 @@ async fn prompt_and_resource_operations_reject_proxy_mode_with_method_not_found(
     #[case] operation: GatewayOperation,
 ) {
     let fake = Fake::new(Script::default());
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let mut context = fake::context();
     context.mcp_proxy_mode = true;
     let error = operations.execute(operation, &context).await.unwrap_err();
@@ -148,7 +148,7 @@ async fn get_prompt_rejects_a_name_whose_prefix_names_no_allowed_server(#[case] 
         ..fake::script()
     };
     let fake = Fake::new(script);
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let params = GetPromptRequestParams {
         name: name.to_owned(),
         arguments: None,

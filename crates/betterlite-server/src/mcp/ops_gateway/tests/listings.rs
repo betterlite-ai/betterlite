@@ -184,7 +184,7 @@ async fn list_tools_with_tool_search_enabled_lists_the_virtual_definitions() {
 #[tokio::test]
 async fn list_tools_needs_the_tool_search_flag_true_on_the_key(#[case] fields: &str) {
     let fake = Fake::new(fake::script());
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let mut context = fake::context();
     context.user_api_key_auth = Some(fake::auth(fields));
     context.mcp_servers = Some(vec!["srv".to_owned()]);

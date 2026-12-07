@@ -282,7 +282,7 @@ async fn call_tool_refuses_an_unscoped_key_without_a_requested_name_list(
     #[case] requested: Option<Vec<String>>,
 ) {
     let fake = Fake::new(Script::default());
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let mut context = fake::context();
     context.mcp_servers = requested;
     let result = operations
@@ -663,7 +663,7 @@ async fn authorized_reads_the_requested_server_id_only_from_non_empty_text(
     #[case] expected: Option<&str>,
 ) {
     let fake = Fake::new(Script::default());
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let logging_data: Object = serde_json::from_str(logging).unwrap();
     let wire = AuthorizedToolCall::<Progress> {
         name: "echo".to_owned(),

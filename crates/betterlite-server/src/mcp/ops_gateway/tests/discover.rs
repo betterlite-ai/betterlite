@@ -162,7 +162,7 @@ async fn discover_takes_an_absent_revision_from_the_latest_handshake_version() {
 #[tokio::test]
 async fn discover_uses_an_explicit_revision_as_given(#[case] protocol_version: &str) {
     let fake = Fake::new(one_tool_script());
-    let operations = fake.operations(&fake);
+    let operations = fake::operations(&fake);
     let mut context = fake::context();
     context.protocol_version = Some(protocol_version.to_owned());
     let result = operations
