@@ -1,0 +1,17 @@
+name: user-activity-query-defaults-bounds
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-activity-query-defaults-bounds}
+request:
+  method: GET
+  path: /user/daily/activity?page=0&page_size=1001
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
