@@ -1,0 +1,144 @@
+id: B10259
+title: The proxy router builds its catalog through set_model_list, so it registers deployment pricing and skips a provider LiteLLM can't resolve
+description: >-
+  LiteLLM's proxy builds its Router with ignore_invalid_deployments=True (proxy_server.py L6992-L7003), and set_model_list (router.py L9519-L9609) runs _create_deployment (L8942-L9076) for every model_list entry: the PTU and access window checks, the LiteLLM_Params build, the credential mismatch warning, the deployment's pricing registered in litellm.model_cost under its model id and its backend keys (L9022-L9028, _register_deployment_in_model_cost L10084-L10155), the environment gate, the tag_regex check, and then _add_deployment (L9611-L9739), whose provider check (L9623-L9656) resolves the provider with get_llm_provider and raises "Unsupported provider - X" for a provider outside litellm.provider_list, the JSON provider registry and custom_provider_map. The except branch logs "Error creating deployment: ..., ignoring and continuing with other deployments." and skips the entry, and when the error is a BadRequestError (get_llm_provider could not resolve a provider) it also queues the entry in _provider_unresolved_deployments for the next cost map reload. betterlite's ProxyRouter::build in crates/betterlite-router-ports/src/proxy_router/router.rs seeds its catalog through seed_catalog in build.rs instead, a stripped copy of that loop with no registration, no policy checks and no provider check. So a deployment named oracle/first-backend lists in betterlite while LiteLLM drops it, and litellm.get_model_info for an unmapped deployment model finds nothing in betterlite where LiteLLM finds the registered entry. B8611 wrote the first down as row 3 of docs/deviations/B8611.yaml, pointing at B016's CatalogEffects::admit, which nothing implements. It is a gap, not a choice, and B851's /model/info cases can't pass with it, so this task closes it.
+
+
+  B016 already composes the whole loop. CatalogUpdater::set_model_list in crates/betterlite-router/src/catalog_updates/updater.rs runs B401's create_deployment (crates/betterlite-router/src/deployment_identity/construct.rs, which registers through B9710's deployment_pricing in LiteLLM's order) and then the add step (normalize, CatalogEffects::admit, index_patterns), queues provider_unresolved inputs and sets model_names from every entry. Nothing in production implements its ports, which is why B8611 wrote seed_catalog. Make ProxyRouter::build run set_model_list once over production ports, and delete seed_catalog, spec_for and log_skipped from build.rs. Keep `ProxyRouter::build(parts: RouterParts) -> Result<Self, ProxyRouterError>` as it is: the file content catalog, the test supports and B6022's native router call it. build stays synchronous. Every port below answers a ready future, so poll set_model_list with `now_or_never` the way crates/betterlite-server/src/proxy_router/source.rs polls its reads, and turn a None into a new ProxyRouterError variant, never a skip. set_model_list stores into a CatalogHandle (an ArcSwap in catalog_updates/catalog.rs) while the router keeps `RwLock<Arc<DeploymentCatalog>>`, so build makes a local handle, runs the update and moves `load_full()` into the lock. The registry the update writes into is the router's own: build it with seeded_registry first, lend it to the Construction, then put it in the Mutex. log_initialized_models stays as it is.
+
+
+  The ports go in crates/betterlite-router-ports/src/proxy_router/construction.rs, declared in crates/betterlite-router-ports/src/proxy_router.rs together with model_info.rs below. ConfigPolicy implements ConstructionPolicy over functions that are already on main: check_access_windows answers InvalidDeployment::Rejected with access_windows_config_error's message (crates/betterlite-router/src/access_windows/window.rs) over a TimeZoneDatabase::from_env() the policy holds, warn_credential_mismatch logs credential_mismatch_warning (crates/betterlite-router/src/deployment_clients/mismatch.rs) at warning level with the provider the router's resolution context gives the model, and is_active_for_environment calls active_in_environment (crates/betterlite-router/src/static_eligibility/environment.rs) with LITELLM_ENVIRONMENT and turns an EnvironmentError into InvalidDeployment::Rejected with its text. RouterEffects implements CatalogEffects: admit calls the provider check below, and registered, released, finalize_adaptive and invalidated do nothing while participates_in_adaptive answers false, because this router keeps no deployment budgets and no strategy routers and is built once. NoFetch implements CostMapFetcher with an error of its own, since registering a deployment passes ModelCostSource::Entries and never fetches. PricingInputs takes ptu_cost_attribution from RouterParts and is_strategy_router from classify_strategy_router_model(model).is_some(). new_id is a fresh UUID, as spec_for uses today; deployment_inputs already fills generate_model_id for an entry without an id, so it only runs for an id-less input that skipped that step.
+
+
+  RouterModelInfo implements ModelInfoLookup, the litellm.get_model_info that the _inherit_builtin_* steps of the registration call. Put it in crates/betterlite-router-ports/src/proxy_router/model_info.rs, because B10260 gives it the real supported-parameter source and reads it for /model/info. It answers through B2225's get_model_info (crates/betterlite-models/src/full_model_metadata.rs) with the helper sources source.rs builds: a MetadataEnvironment over the router's cost map and resolution context, NoDynamicMetadata, the router's hf client, NoParameters for now, and the router's ModelInfoCache; clear_caches clears that cache. MetadataEnvironment reads an IndexMap of raw JSON values while the trait hands over the registry as a JsonObject. During construction read the bundled cost map: what an earlier deployment adds under a shared backend key is shared_backend_model_info, which drops every custom pricing field, so the backend entry the inherit steps price from stays the bundled one. When set_model_list has finished, serialize the registry's model_cost once into the entries of the router's cost_map, so every later read (source.rs and B10260's model info) sees the deployments registered under their ids and backend keys, as litellm.model_cost does after LiteLLM's boot.
+
+
+  The provider check. Add `pub fn admit_provider` to crates/betterlite-router/src/catalog_updates/admission.rs, B016's file beside normalize, for the start of _add_deployment (router.py L9611-L9656). A litellm_params.model whose text before the first "/" is in KNOWN_CALLBACKS (crates/betterlite-router/src/prompt_dispatch/known_callbacks.rs, litellm._known_custom_logger_compatible_callbacks) is a prompt management model and skips the check. Otherwise resolve the provider with B174's resolve (crates/betterlite-models/src/resolution.rs) from the model, custom_llm_provider and api_base. A resolve error is InvalidDeployment::ProviderUnresolved carrying the text LiteLLM logs for its BadRequestError, so set_model_list queues the input in provider_unresolved. ProviderIdentity::Known passes. Anyscale and Custom(name) pass only when the resolution context's JSONProviderRegistry::exists(name) or the name is one of the custom provider names the caller passes, and otherwise fail with InvalidDeployment::Rejected whose message is "Unsupported provider - {name}", which is logged and skipped but not queued. custom_provider_map can't be configured yet (crates/betterlite-config/src/sections/proxy_custom_dispatch.rs: the loader refuses the key until B10006 reads it), so RouterEffects passes an empty set.
+
+
+  Settings. LITELLM_ENVIRONMENT (no default) and LITELLM_ENABLE_PTU_COST_ATTRIBUTION (read with get_secret_bool and default False, litellm_core_utils/ptu_pricing.py L19-L26, constant PTU_COST_ATTRIBUTION_ENV_VAR in crates/betterlite-models/src/ptu_pricing.rs) are read nowhere on the router's path today. Add a config section deployment_construction (crates/betterlite-config/src/sections/deployment_construction.rs) that reads both at load through the loader's environment lookup, the way agent_host_settings reads its variables. Declare it in crates/betterlite-config/src/sections.rs with its `pub mod` line and its entry in the sections! list. The flag already has a reader, load_ptu_cost_flag in crates/betterlite-config/src/ptu_pricing.rs (get_secret_bool with default false, off when the read fails); call it with SecretLookup::environment_only() over the variables the loader sees, as EnvironmentAttribution in crates/betterlite-server-management/src/jobs/ptu/attribution.rs does, instead of parsing the text a second time. Give RouterParts a `construction` field holding both, which from_config fills from config.sections.deployment_construction, and add it to the RouterParts literals in crates/betterlite-router-ports/src/proxy_router/tests.rs, crates/betterlite-router-ports/src/router_source/tests.rs, crates/betterlite-server/src/shared_ports/tests/support.rs and crates/betterlite/src/model_read_through/tests/support.rs. classify_strategy_router_model lives in crates/betterlite-server-base/src/router_dependencies.rs, which router-ports can't depend on without pulling in server-base's database and guardrail crates. Move AUTO_ROUTER_MODEL_PREFIX, StrategyRouterKind and classify_strategy_router_model into a new betterlite-router module, crates/betterlite-router/src/strategy_router_kind.rs (the plan already declares `pub mod strategy_router_kind;` in crates/betterlite-router/src/lib.rs over an empty file), and re-export them from router_dependencies.rs with `pub use` so their callers don't change.
+
+
+  Ordering. model_cost_lookup in build.rs reads catalog.model_names, which set_model_list fills only at the end. Both are every entry's model_name, so build the lookup from parts.entries before the update and hand its resolution context to RouterModelInfo, ConfigPolicy and admit_provider. The routing group index and DiscoveryCache::for_deployments still take the finished catalog.
+
+
+  Deviations and tests. Delete rows 3 and 4 of docs/deviations/B8611.yaml (the unresolvable provider that stays in the catalog, and the deployments build never registers): source.rs's cached_deployment_model_info and group info read router.cost_map, which now holds the registered entries. Row 5 (supported_openai_params in the group info) is B10260's. In crates/betterlite-router-ports/src/proxy_router/tests.rs, build_keeps_a_deployment_of_an_unknown_provider becomes build_skips_a_deployment_of_an_unknown_provider: the catalog is empty, provider_unresolved holds the input, and model_names still lists the name. New tests in proxy_router::tests::construction (crates/betterlite-router-ports/src/proxy_router/tests/construction.rs, since tests.rs has 841 lines): unknown_provider_is_queued, prompt_management_model_skips_the_check, deployment_pricing_registered_by_id (a deployment with model_info.id and input_cost_per_token: the registry holds the entry under the id and the shared entry under its backend key, and the router's cost map has both), mapped_model_keeps_the_bundled_prices, inactive_environment_is_skipped (supported_environments [production] with LITELLM_ENVIRONMENT development is left out with LiteLLM's warning), invalid_tag_regex_is_skipped, and the_skip_log_line (the exact "Error creating deployment: " line for both provider failures). In catalog_updates::tests::admission (crates/betterlite-router/src/catalog_updates/tests/admission.rs): known_provider_passes, unresolvable_provider_is_provider_unresolved, unsupported_provider_names_it, prompt_management_prefix_skips. Section tests in sections::deployment_construction::tests cover both variables set and unset, and a flag value get_secret_bool reads as false.
+
+
+  The helper cases compare the deployments a Router keeps. The b10259 operation takes a model_list and answers four things: the kept deployments in list order as [model_name, model_info.id], model_names sorted, the model_name of every input queued as provider unresolved, and for every input model_info.id the entry litellm.model_cost holds under it with null fields dropped. The Python side builds `litellm.Router(model_list=..., ignore_invalid_deployments=True)` and reads get_model_list(), model_names, _provider_unresolved_deployments (each partial's _model_name keyword) and litellm.model_cost; the Rust side builds a ProxyRouter from the same entries and reads its catalog and registry. The Rust side is tools/oracle/src/helpers/server/b10259.rs in the betterlite-oracle-server group, which replaces the plan's not_built stub; add betterlite-router-ports to tools/oracle/src/helpers/server/Cargo.toml for it (betterlite-server already depends on it, so nothing new builds, and cargo shear refuses the line until the helper uses it). The Python side is tools/oracle/helpers/b10259.py.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/build.rs
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+    - crates/betterlite-router-ports/src/proxy_router/error.rs
+    - crates/betterlite-router-ports/src/proxy_router/parts.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction/**
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info/**
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+    - crates/betterlite-router-ports/src/router_source/tests.rs
+    - crates/betterlite-router-ports/Cargo.toml
+    - crates/betterlite-router/src/catalog_updates/admission.rs
+    - crates/betterlite-router/src/catalog_updates/tests.rs
+    - crates/betterlite-router/src/catalog_updates/tests/**
+    - crates/betterlite-router/src/strategy_router_kind.rs
+    - crates/betterlite-router/src/strategy_router_kind/**
+    - crates/betterlite-server-base/src/router_dependencies.rs
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/deployment_construction.rs
+    - crates/betterlite-config/src/sections/deployment_construction/**
+    - crates/betterlite-server/src/shared_ports/tests/support.rs
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - docs/deviations/B8611.yaml
+    - tools/oracle/cases/helpers/proxy-router-construction/**
+    - tools/oracle/src/helpers/server/b10259.rs
+    - tools/oracle/src/helpers/server/b10259/**
+    - tools/oracle/helpers/b10259.py
+    - tools/oracle/helpers/b10259/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8942-L9076
+    why: _create_deployment, its order of checks, the registration and the except branch that logs, skips and queues.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9519-L9609
+    why: set_model_list, which this router now runs; model_names keeps every entry's name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9611-L9656
+    why: The prompt management skip and the provider check at the start of _add_deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10084-L10155
+    why: _register_deployment_in_model_cost, the by-id and shared backend entries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9504-L9517
+    why: deployment_is_active_for_environment and LITELLM_ENVIRONMENT.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7003
+    why: The proxy always builds its Router with ignore_invalid_deployments=True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L565-L566
+    why: is_registered_custom_provider reads litellm.custom_provider_map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/ptu_pricing.py#L19-L26
+    why: LITELLM_ENABLE_PTU_COST_ATTRIBUTION and its default.
+dod:
+  - text: ProxyRouter::build runs B016's set_model_list over production ports and seed_catalog is gone, so a config deployment goes through B401's checks, B9710's registration and the add step in LiteLLM's order, with build's signature unchanged.
+    proof: [construction-tests, router-regressions]
+  - text: A deployment whose provider can't be resolved is logged, skipped and queued as provider unresolved, an unsupported provider is logged and skipped without queuing, a prompt management model skips the check, and model_names still lists every entry.
+    proof: [construction-tests, admission-tests, oracle, helper-python]
+  - text: Every kept deployment's pricing is registered under its model id and its backend keys, and the router's cost map holds those entries once build returns.
+    proof: [construction-tests, oracle, helper-python]
+  - text: LITELLM_ENVIRONMENT and LITELLM_ENABLE_PTU_COST_ATTRIBUTION load through the deployment_construction section and reach the construction through RouterParts.
+    proof: [section-tests]
+  - text: classify_strategy_router_model has one home in betterlite-router, and server-base's callers still compile through the re-export.
+    proof: [strategy-kind-moved, router-regressions]
+  - text: Rows 3 and 4 of docs/deviations/B8611.yaml are gone, and every module that builds a ProxyRouter still passes its tests.
+    proof: [deviation-row, router-regressions]
+checks:
+  optional:
+    - mutants
+  commands:
+    - id: construction-tests
+      why: The router still seeds through its own loop, keeps an unresolvable provider, or registers no deployment pricing.
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::construction::/) | test(/^proxy_router::tests::build_skips_a_deployment_of_an_unknown_provider$/)'
+    - id: admission-tests
+      why: admit_provider is missing or answers a provider differently from _add_deployment.
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^catalog_updates::tests::admission::/)'
+    - id: section-tests
+      why: The construction settings don't load from the environment, or the flag skips load_ptu_cost_flag.
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_construction::tests::/)'
+    - id: strategy-kind-moved
+      why: classify_strategy_router_model still lives only in server-base, or a second copy remains there.
+      run: test -f crates/betterlite-router/src/strategy_router_kind.rs && grep -q 'pub fn classify_strategy_router_model' crates/betterlite-router/src/strategy_router_kind.rs && test -z "$(grep -n 'fn classify_strategy_router_model' crates/betterlite-server-base/src/router_dependencies.rs)"
+    - id: router-regressions
+      why: The new construction path broke a module whose tests build a ProxyRouter.
+      run: test -z "$(grep -n 'fn seed_catalog' crates/betterlite-router-ports/src/proxy_router/build.rs)" && cargo nextest run --locked -p betterlite-router-ports -p betterlite-server -p betterlite -p betterlite-router -p betterlite-server-base --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/) | test(/^router_views::/) | test(/^passthrough_route_helpers::/) | test(/^shared_ports::/) | test(/^api::file_content_route::/) | test(/^model_read_through::/) | test(/^catalog_updates::/) | test(/^router_dependencies::/)'
+    - id: deviation-row
+      why: B8611's rows still say betterlite keeps an unresolvable provider or never registers a deployment.
+      run: test -z "$(grep -n -e 'router.py#L9651-L9656' -e 'router.py#L9022-L9028' docs/deviations/B8611.yaml)"
+    - id: helper-python
+      why: The oracle adapter is untouched or fails strict Python checks.
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10259.py tools/oracle/helpers/b10259)" && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+oracle_cases:
+  - tools/oracle/cases/helpers/proxy-router-construction/unknown-provider-skipped.yaml
+  - tools/oracle/cases/helpers/proxy-router-construction/prompt-management-prefix-kept.yaml
+  - tools/oracle/cases/helpers/proxy-router-construction/anyscale-api-base.yaml
+  - tools/oracle/cases/helpers/proxy-router-construction/unmapped-deployment-registered.yaml
+  - tools/oracle/cases/helpers/proxy-router-construction/mapped-deployment-registered.yaml
+  - tools/oracle/cases/helpers/proxy-router-construction/invalid-tag-regex-skipped.yaml
+deviations: []
+out_of_scope:
+  - "Strategy initialisation in _add_deployment (auto, complexity, quality and adaptive routers): B400, B362 and B021. RouterEffects answers no adaptive participation until they compose it."
+  - "The deployment budget sync behind CatalogEffects::registered and released: its owner composes it when the proxy router keeps budgets; this router keeps none and is built once."
+  - "custom_provider_map: B10006 makes the loader read it; until then admit_provider gets an empty set of custom names."
+  - "Reading the registered pricing when a request is priced: ModelCostLookup is built from the bundled bytes and stays as it is here."
+  - "ProxyRouter::model_info, the supported-parameter source behind it and the group info, B849's ports over the router, and row 5 of docs/deviations/B8611.yaml: B10260."
+  - "Model_info and litellm_params keys outside the typed config still never reach an entry (row 7 of docs/deviations/B8611.yaml); B851 lays its own keys over the entries for its route."
+pitfalls:
+  - "Every port must answer a ready future; one real await makes now_or_never answer None, and build has to report that as an error, not drop the deployments."
+  - "cached_group_info in source.rs answers Ok(None) with a debug line when its read doesn't finish at once; don't copy that into build, since a None there means a port awaited something real and the fix belongs in that port, and keep a mapped model in mapped_model_keeps_the_bundled_prices so the registration lookup's metadata path runs under now_or_never."
+  - "LiteLLM builds no provider client while it adds a deployment (the set_client call in _add_deployment is commented out, router.py L9707), so a helper case deployment needs no api_key."
+  - "LiteLLM registers pricing before the environment gate and the provider check, so a deployment that is skipped afterwards still leaves its entries in litellm.model_cost; B401's create_deployment already keeps that order, so don't move the registration after admit."
+  - "A BadRequestError from get_llm_provider is the only failure queued in _provider_unresolved_deployments; \"Unsupported provider - X\" is a plain Exception and only logged."
+  - "The prompt management check compares only the text before the first \"/\" with the callback names, so langfuse/support-prompt skips the provider check and langfuse alone does not."
+  - "The Python helper registers into the process-wide litellm.model_cost, so every case uses its own model_info ids and backend model names."
+  - "router.rs has 176 lines and build.rs 199; with the 300-line file limit the ports go in construction.rs and model_info.rs, not in either."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
