@@ -82,10 +82,10 @@ impl MemberBudgetField {
 
     #[must_use]
     pub fn from_request_name(name: &str) -> Option<Self> {
-        MEMBER_BUDGET_PATCH_FIELDS
+        let index = MEMBER_BUDGET_PATCH_FIELDS
             .iter()
-            .position(|(request, _)| *request == name)
-            .and_then(|index| Self::ALL.get(index).copied())
+            .position(|(request, _)| *request == name)?;
+        Self::ALL.get(index).copied()
     }
 }
 
@@ -230,7 +230,7 @@ pub enum PrismaValue {
 pub fn prisma_value(value: PrismaValue) -> PrismaValue {
     match value {
         PrismaValue::Tuple { items } | PrismaValue::List { items } => PrismaValue::List { items },
-        PrismaValue::Scalar { value } => PrismaValue::Scalar { value },
+        PrismaValue::Scalar { value: scalar } => PrismaValue::Scalar { value: scalar },
     }
 }
 
@@ -242,11 +242,9 @@ pub trait BudgetLimitValue {
 impl BudgetLimitValue for JsonData {
     fn is_set_budget_value(&self) -> bool {
         match self {
-            JsonData::Null => false,
-            JsonData::Array(items) => !items.is_empty(),
-            JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_) => {
-                true
-            }
+            Self::Null => false,
+            Self::Array(items) => !items.is_empty(),
+            Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Object(_) => true,
         }
     }
 }
@@ -254,9 +252,9 @@ impl BudgetLimitValue for JsonData {
 impl BudgetLimitValue for PrismaValue {
     fn is_set_budget_value(&self) -> bool {
         match self {
-            PrismaValue::Scalar { value } => value.is_set_budget_value(),
-            PrismaValue::List { items } => !items.is_empty(),
-            PrismaValue::Tuple { .. } => true,
+            Self::Scalar { value } => value.is_set_budget_value(),
+            Self::List { items } => !items.is_empty(),
+            Self::Tuple { .. } => true,
         }
     }
 }
@@ -270,6 +268,6 @@ where
     BUDGET_LIMIT_FIELDS.iter().any(|field| {
         values
             .get(*field)
-            .is_some_and(|value| value.is_set_budget_value())
+            .is_some_and(BudgetLimitValue::is_set_budget_value)
     })
 }

@@ -149,7 +149,7 @@ fn member_values(budget: &LiteLLMBudgetTable) -> BTreeMap<String, JsonData> {
         ),
     ]
     .into_iter()
-    .filter_map(|(name, value)| value.map(|value| (name.to_owned(), value)))
+    .filter_map(|(name, column)| column.map(|value| (name.to_owned(), value)))
     .collect()
 }
 
@@ -228,8 +228,8 @@ pub async fn handle_budget_for_entity(
         fields.insert("budget_duration".to_owned(), JsonData::Null);
     }
     match existing_budget_id {
-        Some(existing_budget_id) => {
-            update_entity_budget(&fields, data.budget_id.clone(), existing_budget_id, context).await
+        Some(linked_id) => {
+            update_entity_budget(&fields, data.budget_id.clone(), linked_id, context).await
         }
         None => create_entity_budget(&fields, data.budget_id.clone(), context).await,
     }

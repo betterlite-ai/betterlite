@@ -8,7 +8,7 @@ use crate::member_budget_patch::clone::clone_default_budget;
 use crate::member_budget_patch::entity::EntityBudgetData;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{
-    BudgetLimitValue, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
+    BudgetLimitValue as _, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
     member_budget_patch, prisma_value,
 };
 use crate::member_budget_patch::ports::BudgetWriteTx;

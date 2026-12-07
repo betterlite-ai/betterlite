@@ -8,11 +8,11 @@ use crate::member_budget_patch::patch::{BUDGET_RESET_AT, BudgetPatch, money_valu
 use crate::member_budget_patch::ports::{BudgetTable, BudgetWriteTx, budget_table};
 
 // The member-creation values that decide which budget a new team member is linked to.
-pub struct NewMemberBudgetRequest<'a> {
+pub struct NewMemberBudgetRequest<'request> {
     pub max_budget_in_team: Option<Amount>,
-    pub allowed_models: Option<&'a [String]>,
-    pub budget_duration: Option<&'a str>,
-    pub default_team_budget_id: Option<&'a str>,
+    pub allowed_models: Option<&'request [String]>,
+    pub budget_duration: Option<&'request str>,
+    pub default_team_budget_id: Option<&'request str>,
 }
 
 fn created_budget_data(

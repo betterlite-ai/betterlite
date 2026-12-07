@@ -8,7 +8,7 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::{Client, Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
@@ -236,7 +236,7 @@ async fn assert_disconnect_requires_membership(database: &Database) {
     transaction.rollback().await.unwrap();
 }
 
-async fn run_patch(client: &mut tokio_postgres::Client, target: &MembershipTarget<'_>, body: &str) {
+async fn run_patch(client: &mut Client, target: &MembershipTarget<'_>, body: &str) {
     let reset_clock = TestClock::new();
     let transaction = client.transaction().await.unwrap();
     let tx = PostgresBudgetTx {
@@ -254,7 +254,7 @@ async fn run_patch(client: &mut tokio_postgres::Client, target: &MembershipTarge
     transaction.commit().await.unwrap();
 }
 
-async fn linked_budget(client: &tokio_postgres::Client) -> Option<String> {
+async fn linked_budget(client: &Client) -> Option<String> {
     client.query_one(LINKED_BUDGET, &[]).await.unwrap().get(0)
 }
 
@@ -408,7 +408,7 @@ pub(crate) async fn failure_effects() {
     partial_update_survives_failed_relink().await;
 }
 
-async fn assert_linked_budget(client: &tokio_postgres::Client, expected: f64) {
+async fn assert_linked_budget(client: &Client, expected: f64) {
     let linked: String = client
         .query_one(
             "SELECT \"budget_id\" FROM \"LiteLLM_TeamMembership\" WHERE \"user_id\" = 'member' AND \"team_id\" = 'team'",

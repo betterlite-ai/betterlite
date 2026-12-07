@@ -24,6 +24,7 @@ fn quoted_columns(data: &BTreeMap<String, JsonData>) -> Vec<String> {
 }
 
 // Which statement a write takes: a create fills only the named columns, an update also stamps updated_at.
+#[derive(Clone, Copy)]
 enum WriteMode {
     Insert,
     Update,
@@ -151,10 +152,10 @@ impl BudgetTable for PostgresBudgetTx<'_, '_> {
             .query_opt(FIND_SQL, &[&budget_id])
             .await
             .map_err(MemberBudgetError::Query)?;
-        let Some(row) = row else {
+        let Some(stored) = row else {
             return Ok(None);
         };
-        let text: String = row.try_get(0).map_err(MemberBudgetError::Query)?;
+        let text: String = stored.try_get(0).map_err(MemberBudgetError::Query)?;
         serde_json::from_str(&text)
             .map(Some)
             .map_err(MemberBudgetError::Decode)

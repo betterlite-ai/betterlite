@@ -43,12 +43,9 @@ pub trait BudgetWriteTx: BudgetTable {
 
 // _budget_table: the caller's transaction when it has one, the repository otherwise.
 #[must_use]
-pub fn budget_table<'a>(
-    repository: &'a dyn BudgetTable,
-    session: Option<&'a dyn BudgetWriteTx>,
-) -> &'a dyn BudgetTable {
-    match session {
-        Some(session) => session,
-        None => repository,
-    }
+pub fn budget_table<'table>(
+    repository: &'table dyn BudgetTable,
+    session: Option<&'table dyn BudgetWriteTx>,
+) -> &'table dyn BudgetTable {
+    session.map_or(repository, |transaction| transaction)
 }

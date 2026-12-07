@@ -5,19 +5,19 @@ use betterlite_db::budget_permission_rows::JsonData;
 use crate::budget_api::values::BudgetResetClock;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{
-    BUDGET_LIMIT_FIELDS, BUDGET_RESET_AT, BudgetLimitValue, BudgetPatch, TEMP_BUDGET_FIELDS,
+    BUDGET_LIMIT_FIELDS, BUDGET_RESET_AT, BudgetLimitValue as _, BudgetPatch, TEMP_BUDGET_FIELDS,
     has_meaningful_budget_limit, reset_value,
 };
 use crate::member_budget_patch::ports::BudgetWriteTx;
 use crate::member_budget_patch::record::BudgetRecord;
 
 // The membership row a patch lands on and the shared rows it must not mutate.
-pub struct MembershipTarget<'a> {
-    pub team_id: &'a str,
-    pub user_id: &'a str,
-    pub existing_budget_id: Option<&'a str>,
-    pub team_default_budget_id: Option<&'a str>,
-    pub shared_budget_ids: &'a BTreeSet<String>,
+pub struct MembershipTarget<'target> {
+    pub team_id: &'target str,
+    pub user_id: &'target str,
+    pub existing_budget_id: Option<&'target str>,
+    pub team_default_budget_id: Option<&'target str>,
+    pub shared_budget_ids: &'target BTreeSet<String>,
 }
 
 impl MembershipTarget<'_> {
@@ -96,8 +96,8 @@ fn create_values(
     let mut create_data = BudgetPatch::new();
     create_data.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
     create_data.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
-    if let Some(source) = source {
-        let values = source.values();
+    if let Some(source_row) = source {
+        let values = source_row.values();
         for field in BUDGET_LIMIT_FIELDS {
             if let Some(value) = values.get(field)
                 && value.is_set_budget_value()

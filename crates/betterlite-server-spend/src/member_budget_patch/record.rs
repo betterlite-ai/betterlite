@@ -50,6 +50,12 @@ impl BudgetRecord {
     // model_dump(): every column the budget helpers read, an absent one written as null.
     #[must_use]
     pub fn values(&self) -> BTreeMap<String, JsonData> {
+        let mut values = self.limit_values();
+        values.extend(self.member_values());
+        values
+    }
+
+    fn limit_values(&self) -> BTreeMap<String, JsonData> {
         [
             ("budget_id", JsonData::String(self.budget_id.clone())),
             (
@@ -84,6 +90,14 @@ impl BudgetRecord {
                     JsonData::Number(Number::from(limit))
                 }),
             ),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+    }
+
+    fn member_values(&self) -> BTreeMap<String, JsonData> {
+        [
             (
                 "model_max_budget",
                 self.model_max_budget.clone().unwrap_or(JsonData::Null),

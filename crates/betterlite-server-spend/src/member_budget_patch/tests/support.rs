@@ -81,11 +81,11 @@ pub(crate) fn amount(text: &str) -> Amount {
     Amount(text.parse().unwrap())
 }
 
-pub(crate) fn member_target<'a>(
-    existing_budget_id: Option<&'a str>,
-    team_default_budget_id: Option<&'a str>,
-    shared_budget_ids: &'a BTreeSet<String>,
-) -> MembershipTarget<'a> {
+pub(crate) fn member_target<'budget>(
+    existing_budget_id: Option<&'budget str>,
+    team_default_budget_id: Option<&'budget str>,
+    shared_budget_ids: &'budget BTreeSet<String>,
+) -> MembershipTarget<'budget> {
     MembershipTarget {
         team_id: "team",
         user_id: "member",
@@ -181,11 +181,11 @@ impl FakeBudget {
     ) -> Result<(), MemberBudgetError> {
         let mut state = self.state();
         match budget_id {
-            Some(budget_id) => {
-                state.events.push(Event::Connect(budget_id.to_owned()));
+            Some(linked_id) => {
+                state.events.push(Event::Connect(linked_id.to_owned()));
                 state.memberships.insert(
                     (user_id.to_owned(), team_id.to_owned()),
-                    Some(budget_id.to_owned()),
+                    Some(linked_id.to_owned()),
                 );
             }
             None => {

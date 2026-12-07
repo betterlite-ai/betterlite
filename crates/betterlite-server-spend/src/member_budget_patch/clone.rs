@@ -3,7 +3,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use crate::budget_api::values::BudgetResetClock;
 use crate::member_budget_patch::error::MemberBudgetError;
 use crate::member_budget_patch::patch::{
-    BUDGET_RESET_AT, BudgetLimitValue, BudgetPatch, reset_value,
+    BUDGET_RESET_AT, BudgetLimitValue as _, BudgetPatch, reset_value,
 };
 use crate::member_budget_patch::ports::BudgetTable;
 
