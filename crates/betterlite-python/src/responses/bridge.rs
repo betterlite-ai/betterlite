@@ -33,7 +33,6 @@ use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
-use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;

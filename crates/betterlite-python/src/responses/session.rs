@@ -32,7 +32,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -66,11 +66,11 @@ pub(crate) struct SessionState {
 struct SearchSession<'wire> {
     environment: &'wire BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    api_key: Option<&'wire SecretString>,
+    api_key: Option<&'wire str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_base: Option<&'wire str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    openai_key: Option<&'wire SecretString>,
+    openai_key: Option<&'wire str>,
 }
 
 impl SessionState {
@@ -107,9 +107,9 @@ impl SessionState {
         let mcp = ResponsesMcpPorts::new(wire.mcp_servers, &transports, || Utc::now().timestamp())?;
         let search_text = serde_json::to_string(&SearchSession {
             environment: &environment,
-            api_key: api_key.as_ref(),
+            api_key: api_key.as_ref().map(ExposeSecret::expose_secret),
             api_base: api_base.as_deref(),
-            openai_key: wire.openai_key.as_ref(),
+            openai_key: wire.openai_key.as_ref().map(ExposeSecret::expose_secret),
         })
         .map_err(|source| SessionError::Json { source })?;
         let searches = RagSearcher {

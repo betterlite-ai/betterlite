@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::convert::{CallPayload, RawAnswer, ResponseAnswer};
 use super::error::{Failure, native_error};
 use super::session::SessionState;
-use super::stream::{NativeResponsesStream, live_stream, synthetic_stream};
+use super::stream::{live_stream, synthetic_stream};
 
 // One Python responses session: the environment, the clients and the MCP ports every call of it owns.
 #[pyclass(module = "betterlite._native")]
@@ -117,7 +117,10 @@ fn answer_tuple(py: Python<'_>, created: Created<()>, redactor: &Redactor) -> Py
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn response_tuple<T: Serialize>(py: Python<'_>, answer: &T) -> PyResult<Py<PyAny>> {
+fn response_tuple<T>(py: Python<'_>, answer: &T) -> PyResult<Py<PyAny>>
+where
+    T: Serialize,
+{
     let text = serde_json::to_string(answer)
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(("response", text).into_pyobject(py)?.into_any().unbind())

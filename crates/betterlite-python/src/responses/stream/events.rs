@@ -69,10 +69,8 @@ impl StreamState {
             };
             let payload = match item {
                 Ok(payload) => payload,
+                Err(SourceFailure::Transport(_)) if self.terminal => return Ok(None),
                 Err(SourceFailure::Transport(failure)) => {
-                    if self.terminal {
-                        return Ok(None);
-                    }
                     return Err(self.transport_failure(&failure.message));
                 }
                 Err(SourceFailure::Decode(message)) => {
@@ -96,12 +94,11 @@ impl StreamState {
             }
             let kind = event_kind(&value);
             self.rewrite(&mut value, &kind)?;
-            if kind == "response.output_text.delta" {
-                if let Json::Object(fields) = &value {
-                    if let Some(Json::Text(delta)) = fields.get("delta") {
-                        self.generated.push_str(delta);
-                    }
-                }
+            if kind == "response.output_text.delta"
+                && let Json::Object(fields) = &value
+                && let Some(Json::Text(delta)) = fields.get("delta")
+            {
+                self.generated.push_str(delta);
             }
             let failed = matches!(kind.as_str(), "error" | "response.failed");
             if matches!(
