@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
 use betterlite_router::capability_classifier::call::CapabilityCall;
-use betterlite_router::capability_classifier::outcome::{Classification, boundary_name, rule_name};
+use betterlite_router::capability_classifier::outcome::{Classification, verdict_names};
 use betterlite_router::capability_forecast::forecast::Forecast;
 use betterlite_router::classifier_verdict::call::RequestKwargs;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
@@ -42,14 +42,12 @@ pub(super) fn outcome_of(classification: &Classification) -> Json {
 
 fn forecast_json(forecast: &Forecast) -> Json {
     let mut fields = IndexMap::new();
+    let (rule, boundary) = verdict_names(&forecast.verdict);
     fields.insert("crux".to_owned(), Json::Text(forecast.verdict.crux.clone()));
-    fields.insert(
-        "primary_rule".to_owned(),
-        Json::Text(rule_name(forecast.verdict.primary_rule).to_owned()),
-    );
+    fields.insert("primary_rule".to_owned(), Json::Text(rule.to_owned()));
     fields.insert(
         "capability_boundary".to_owned(),
-        Json::Text(boundary_name(forecast.verdict.capability_boundary).to_owned()),
+        Json::Text(boundary.to_owned()),
     );
     fields.insert(
         "p_solve".to_owned(),

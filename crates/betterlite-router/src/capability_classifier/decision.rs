@@ -11,7 +11,7 @@ use crate::capability_forecast::forecast::Forecast;
 use crate::classifier_verdict::call::RequestKwargs;
 use crate::complexity_scoring::decision::RoutingDecision;
 
-use super::outcome::{boundary_name, rule_name};
+use super::outcome::verdict_names;
 
 // LLM_V2_PROMPT_VERSION: the prompt version every llm_v2 decision records
 pub const LLM_V2_PROMPT_VERSION: &str = "llm-v2-1";
@@ -129,17 +129,18 @@ fn with_capability_forecast(
     forecast: &Forecast,
 ) -> Result<RoutingDecision, DecisionError> {
     let verdict = &forecast.verdict;
+    let (rule, boundary) = verdict_names(verdict);
     decision.insert(
         "classifier_crux".to_owned(),
         Json::Text(verdict.crux.clone()),
     );
     decision.insert(
         "classifier_primary_rule".to_owned(),
-        Json::Text(rule_name(verdict.primary_rule).to_owned()),
+        Json::Text(rule.to_owned()),
     );
     decision.insert(
         "classifier_capability_boundary".to_owned(),
-        Json::Text(boundary_name(verdict.capability_boundary).to_owned()),
+        Json::Text(boundary.to_owned()),
     );
     decision.insert(
         "classifier_p_solve".to_owned(),

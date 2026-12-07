@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 
 use crate::capability_forecast::forecast::Forecast;
-use crate::capability_forecast::verdict::{Boundary, Rule};
+use crate::capability_forecast::verdict::{Boundary, Rule, Verdict};
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::complexity_scoring::tier::Tier;
 
@@ -25,15 +25,10 @@ impl Classification {
         forecast: Forecast,
         classifier_cost: Option<Decimal>,
     ) -> Self {
+        let (rule, boundary) = verdict_names(&forecast.verdict);
         let signals = vec![
-            format!(
-                "capability-boundary:{}",
-                boundary_name(forecast.verdict.capability_boundary)
-            ),
-            format!(
-                "capability-rule:{}",
-                rule_name(forecast.verdict.primary_rule)
-            ),
+            format!("capability-boundary:{boundary}"),
+            format!("capability-rule:{rule}"),
         ];
         Self {
             tier,
@@ -60,10 +55,10 @@ impl Classification {
     }
 }
 
-// the wire spelling of the rule, as the signal and the routing decision carry it
+// the wire spelling of the verdict: its rule, then the boundary the rule belongs to
 #[must_use]
-pub const fn rule_name(rule: Rule) -> &'static str {
-    match rule {
+pub const fn verdict_names(verdict: &Verdict) -> (&'static str, &'static str) {
+    let rule = match verdict.primary_rule {
         Rule::Sup1 => "SUP-1",
         Rule::Sup2 => "SUP-2",
         Rule::Sup3 => "SUP-3",
@@ -74,16 +69,12 @@ pub const fn rule_name(rule: Rule) -> &'static str {
         Rule::Lim1 => "LIM-1",
         Rule::Lim2 => "LIM-2",
         Rule::None => "none",
-    }
-}
-
-// the wire spelling of the boundary, as the signal and the routing decision carry it
-#[must_use]
-pub const fn boundary_name(boundary: Boundary) -> &'static str {
-    match boundary {
+    };
+    let boundary = match verdict.capability_boundary {
         Boundary::Supported => "supported",
         Boundary::Uncertain => "uncertain",
         Boundary::Unsupported => "unsupported",
         Boundary::Unmatched => "unmatched",
-    }
+    };
+    (rule, boundary)
 }
