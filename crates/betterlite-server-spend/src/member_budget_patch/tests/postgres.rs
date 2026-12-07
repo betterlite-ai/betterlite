@@ -11,6 +11,7 @@ use clap::Parser;
 use deadpool_postgres::{Client, Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::support::{TestClock, caller, json, member_target, patch, values};
@@ -124,8 +125,8 @@ async fn assert_cloned_row(database: &Database) {
     let updated_by: String = row.get(6);
     let model_type: String = row.get(7);
     let linked: String = row.get(8);
-    assert_eq!(max_budget, 12.5);
-    assert_eq!(soft_budget, 2.0);
+    assert!(max_budget.total_cmp(&12.5_f64).is_eq());
+    assert!(soft_budget.total_cmp(&2.0_f64).is_eq());
     assert_eq!(duration, "1d");
     assert_eq!(reset, "2030-06-01T00:00:00");
     assert_eq!(allowed, vec![String::from("gpt-4o")]);
@@ -141,7 +142,7 @@ async fn assert_cloned_row(database: &Database) {
         .await
         .unwrap();
     let default_max: f64 = unchanged.get(0);
-    assert_eq!(default_max, 10.0);
+    assert!(default_max.total_cmp(&10.0_f64).is_eq());
 }
 
 async fn create_entity_budget(table: &dyn BudgetTable, data: &EntityBudgetData) -> Option<String> {
@@ -186,7 +187,7 @@ async fn assert_entity_create_stores_jsonified_model(database: &Database) {
     let max_budget: f64 = row.get(0);
     let stored_type: String = row.get(1);
     let stored_text: String = row.get(2);
-    assert_eq!(max_budget, 5.0);
+    assert!(max_budget.total_cmp(&5.0_f64).is_eq());
     assert_eq!(stored_type, "string");
     assert_eq!(json(&stored_text), json(r#"{"gpt-4o":2}"#));
 }
@@ -275,7 +276,7 @@ async fn assert_private_update_and_disconnect(database: &Database) {
         .unwrap();
     let max_budget: f64 = row.get(0);
     let updated_by: String = row.get(1);
-    assert_eq!(max_budget, 10.0);
+    assert!(max_budget.total_cmp(&10.0_f64).is_eq());
     assert_eq!(updated_by, "member-user");
     assert_eq!(linked_budget(&client).await.as_deref(), Some("old-budget"));
     run_patch(&mut client, &target, r#"{"max_budget":null}"#).await;
@@ -386,7 +387,7 @@ async fn partial_update_survives_failed_relink() {
             &[],
         )
         .await;
-    assert!(relink.is_err());
+    relink.unwrap_err();
     let row = database
         .store
         .session()
@@ -399,7 +400,7 @@ async fn partial_update_survives_failed_relink() {
         .await
         .unwrap();
     let max_budget: f64 = row.get(0);
-    assert_eq!(max_budget, 7.5);
+    assert!(max_budget.total_cmp(&7.5_f64).is_eq());
     database.close().await;
 }
 
@@ -426,7 +427,7 @@ async fn assert_linked_budget(client: &Client, expected: f64) {
         .await
         .unwrap();
     let max_budget: f64 = row.get(0);
-    assert_eq!(max_budget, expected);
+    assert!(max_budget.total_cmp(&expected).is_eq());
 }
 
 #[tokio::test]
@@ -441,7 +442,7 @@ async fn transaction_reused() {
     let tx = PostgresBudgetTx {
         session: &transaction,
     };
-    let outcome = tokio::time::timeout(
+    let outcome = timeout(
         Duration::from_secs(5),
         upsert_budget_and_membership(&tx, &target, "member-user", &data, &reset_clock.clock()),
     )

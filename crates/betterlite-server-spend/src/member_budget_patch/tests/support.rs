@@ -173,29 +173,22 @@ impl FakeBudget {
     }
 
     // One membership write: a connect records the id, a disconnect records the absence.
-    fn record_membership(
-        &self,
-        user_id: &str,
-        team_id: &str,
-        budget_id: Option<&str>,
-    ) -> Result<(), MemberBudgetError> {
+    fn record_membership(&self, user_id: &str, team_id: &str, budget_id: Option<&str>) {
         let mut state = self.state();
-        match budget_id {
-            Some(linked_id) => {
-                state.events.push(Event::Connect(linked_id.to_owned()));
-                state.memberships.insert(
-                    (user_id.to_owned(), team_id.to_owned()),
-                    Some(linked_id.to_owned()),
-                );
-            }
-            None => {
-                state.events.push(Event::Disconnect);
-                state
-                    .memberships
-                    .insert((user_id.to_owned(), team_id.to_owned()), None);
-            }
+        if let Some(linked_id) = budget_id {
+            state.events.push(Event::Connect(linked_id.to_owned()));
+            state.memberships.insert(
+                (user_id.to_owned(), team_id.to_owned()),
+                Some(linked_id.to_owned()),
+            );
+        } else {
+            state.events.push(Event::Disconnect);
+            state
+                .memberships
+                .insert((user_id.to_owned(), team_id.to_owned()), None);
         }
-        Ok(())
+        // significant_drop_tightening cannot see that both branches hold the guard
+        drop(state);
     }
 }
 
@@ -220,6 +213,7 @@ impl BudgetTable for FakeBudget {
         };
         let row = budget_row(&budget_id);
         state.budgets.insert(budget_id, row.clone());
+        drop(state);
         Ok(row)
     }
 
@@ -230,6 +224,7 @@ impl BudgetTable for FakeBudget {
             return Err(MemberBudgetError::MissingRow);
         }
         state.updates.push((budget_id.to_owned(), data));
+        drop(state);
         Ok(())
     }
 }
@@ -241,7 +236,8 @@ impl BudgetWriteTx for FakeBudget {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        self.record_membership(user_id, team_id, None)
+        self.record_membership(user_id, team_id, None);
+        Ok(())
     }
 
     async fn connect_membership(
@@ -250,7 +246,8 @@ impl BudgetWriteTx for FakeBudget {
         team_id: &str,
         budget_id: &str,
     ) -> Result<(), MemberBudgetError> {
-        self.record_membership(user_id, team_id, Some(budget_id))
+        self.record_membership(user_id, team_id, Some(budget_id));
+        Ok(())
     }
 }
 
