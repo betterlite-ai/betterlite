@@ -294,5 +294,5 @@ pitfalls:
   - If a CommonChecksRule collaborator left at Default makes common_checks refuse an ordinary key request (the tenant reader answers 503 when a team or tag budget must be verified), report blocked with the failing check instead of writing a stub reader.
 review_level: security
 budget:
-  max_changed_lines: 2500
+  max_changed_lines: 2800
   max_new_expects: 0
