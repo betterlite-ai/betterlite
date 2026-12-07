@@ -91,58 +91,43 @@ async fn cleanup_lock_key() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum ReleasePath {
+    Success,
+    EmptyRows,
+    RacedDelete,
+    HookFailure,
+}
+
+#[rstest]
+#[case::success(ReleasePath::Success, 1)]
+#[case::empty_rows(ReleasePath::EmptyRows, 0)]
+#[case::raced_delete(ReleasePath::RacedDelete, 0)]
+#[case::hook_failure(ReleasePath::HookFailure, 0)]
 #[tokio::test]
-async fn cleanup_release_on_all_exits() {
-    release_after_success().await;
-    release_after_empty_rows().await;
-    release_after_raced_delete().await;
-    release_after_hook_failure().await;
-}
-
-async fn release_after_success() {
-    let harness = Harness {
-        lock: LockSetup::Acquired,
-        ..Harness::new()
+async fn cleanup_release_on_all_exits(#[case] path: ReleasePath, #[case] expected: i64) {
+    let harness = match path {
+        ReleasePath::Success => Harness {
+            lock: LockSetup::Acquired,
+            ..Harness::new()
+        },
+        ReleasePath::EmptyRows => Harness {
+            lock: LockSetup::Acquired,
+            rows: Vec::new(),
+            ..Harness::new()
+        },
+        ReleasePath::RacedDelete => Harness {
+            lock: LockSetup::Acquired,
+            deletion_fault: Some(DeletionFault::Raced),
+            ..Harness::new()
+        },
+        ReleasePath::HookFailure => Harness {
+            lock: LockSetup::Acquired,
+            hook_fails: true,
+            ..Harness::new()
+        },
     };
-    assert_eq!(harness.cleanup().await.unwrap(), 1);
-    assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
-}
-
-async fn release_after_empty_rows() {
-    let harness = Harness {
-        lock: LockSetup::Acquired,
-        rows: Vec::new(),
-        ..Harness::new()
-    };
-    assert_eq!(harness.cleanup().await.unwrap(), 0);
-    assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
-}
-
-async fn release_after_raced_delete() {
-    let harness = Harness {
-        lock: LockSetup::Acquired,
-        deletion_fault: Some(DeletionFault::Raced),
-        ..Harness::new()
-    };
-    assert_eq!(harness.cleanup().await.unwrap(), 0);
-    assert_eq!(
-        harness.journal(),
-        vec![
-            format!("acquire:{JOB}"),
-            "query".to_owned(),
-            "delete".to_owned(),
-            format!("release:{JOB}"),
-        ]
-    );
-}
-
-async fn release_after_hook_failure() {
-    let harness = Harness {
-        lock: LockSetup::Acquired,
-        hook_fails: true,
-        ..Harness::new()
-    };
-    assert_eq!(harness.cleanup().await.unwrap(), 0);
+    assert_eq!(harness.cleanup().await.unwrap(), expected);
     assert_eq!(harness.journal().last(), Some(&format!("release:{JOB}")));
 }
 

@@ -330,36 +330,37 @@ async fn effects_after_success() {
 }
 
 async fn effects_after_failures() {
-    effects_after_hook_failure().await;
-    effects_after_archive_failure().await;
-}
-
-async fn effects_after_hook_failure() {
-    let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
-    insert_expired_sessions(&pool).await;
-    let record = shared();
-    assert_eq!(run_cleanup(&store, true, &record).await.unwrap(), 0);
-    assert_eq!(live_count(&pool).await, 0);
-    assert_eq!(archived_count(&pool).await, 2);
+    let (hook_fixture, hook_pool, hook_store) = postgres_store(Some(FAILURES)).await;
+    insert_expired_sessions(&hook_pool).await;
+    let hook_record = shared();
     assert_eq!(
-        guard(&record).journal,
+        run_cleanup(&hook_store, true, &hook_record).await.unwrap(),
+        0
+    );
+    assert_eq!(live_count(&hook_pool).await, 0);
+    assert_eq!(archived_count(&hook_pool).await, 2);
+    assert_eq!(
+        guard(&hook_record).journal,
         vec!["query".to_owned(), "delete".to_owned(), "hook".to_owned()]
     );
-    pool.close();
-    fixture.close_async().await.unwrap();
-}
+    hook_pool.close();
+    hook_fixture.close_async().await.unwrap();
 
-async fn effects_after_archive_failure() {
-    let (fixture, pool, store) = postgres_store(Some(FAILURES)).await;
-    insert_expired_sessions(&pool).await;
-    set_failure(&pool, "archive").await;
-    let record = shared();
-    assert_eq!(run_cleanup(&store, false, &record).await.unwrap(), 0);
-    assert_eq!(live_count(&pool).await, 2);
-    assert_eq!(archived_count(&pool).await, 0);
-    assert!(guard(&record).hooks.is_empty());
-    pool.close();
-    fixture.close_async().await.unwrap();
+    let (archive_fixture, archive_pool, archive_store) = postgres_store(Some(FAILURES)).await;
+    insert_expired_sessions(&archive_pool).await;
+    set_failure(&archive_pool, "archive").await;
+    let archive_record = shared();
+    assert_eq!(
+        run_cleanup(&archive_store, false, &archive_record)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(live_count(&archive_pool).await, 2);
+    assert_eq!(archived_count(&archive_pool).await, 0);
+    assert!(guard(&archive_record).hooks.is_empty());
+    archive_pool.close();
+    archive_fixture.close_async().await.unwrap();
 }
 
 async fn insert_expired_sessions(pool: &Pool) {
