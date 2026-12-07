@@ -91,6 +91,14 @@ pub(crate) fn row(budget_id: &str) -> BudgetRow {
         created_by: String::from("seed"),
         updated_at: String::from("2030-01-01T00:00:00Z"),
         updated_by: String::from("seed"),
+        organization: None,
+        projects: None,
+        keys: None,
+        end_users: None,
+        tags: None,
+        model_access_groups: None,
+        team_membership: None,
+        organization_membership: None,
     }
 }
 

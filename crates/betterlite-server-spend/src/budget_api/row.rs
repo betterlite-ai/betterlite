@@ -29,6 +29,15 @@ pub struct BudgetRow {
     pub created_by: String,
     pub updated_at: String,
     pub updated_by: String,
+    // Prisma declares these eight relation edges on LiteLLM_BudgetTable, and FastAPI serializes an unloaded one as null.
+    pub organization: Option<JsonData>,
+    pub projects: Option<JsonData>,
+    pub keys: Option<JsonData>,
+    pub end_users: Option<JsonData>,
+    pub tags: Option<JsonData>,
+    pub model_access_groups: Option<JsonData>,
+    pub team_membership: Option<JsonData>,
+    pub organization_membership: Option<JsonData>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +106,14 @@ impl StoredRow {
             created_by: self.created_by,
             updated_at: zulu_datetime(microsecond_precision(self.updated_at.utc())),
             updated_by: self.updated_by,
+            organization: None,
+            projects: None,
+            keys: None,
+            end_users: None,
+            tags: None,
+            model_access_groups: None,
+            team_membership: None,
+            organization_membership: None,
         }
     }
 }

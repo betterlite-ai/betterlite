@@ -934,6 +934,23 @@ async fn delete_reports_a_missing_row_as_an_internal_error() {
     assert_eq!(body, internal_error_body());
 }
 
+#[test]
+fn a_serialized_row_carries_the_unloaded_relations_as_nulls() {
+    let fields = values(&serde_json::to_string(&row("b1")).unwrap());
+    for relation in [
+        "organization",
+        "projects",
+        "keys",
+        "end_users",
+        "tags",
+        "model_access_groups",
+        "team_membership",
+        "organization_membership",
+    ] {
+        assert_eq!(fields.get(relation), Some(&JsonData::Null));
+    }
+}
+
 #[tokio::test]
 async fn stored_row_keeps_the_model_budget_json() {
     let object = BudgetRow::decode_row(
