@@ -1,0 +1,647 @@
+use std::sync::Arc;
+
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::client::tools::result::{
+    CallToolResult, ContentBlock, TextContent, ToolCallResult,
+};
+use betterlite_mcp::wire_compat::contracts::AuthorizedToolCall;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
+use betterlite_models::decisions::Json;
+use betterlite_prompts::arguments::json::Object;
+use chrono::Utc;
+use secrecy::SecretString;
+
+use super::fake::{self, Call, Fake, Progress, Script};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::mcp::hook_payloads::ToolArguments;
+use crate::mcp::ops_execution::types::RequestData;
+use crate::mcp::ops_gateway::error::GatewayError;
+use crate::mcp::ops_gateway::operation::{AuthorizedCall, CallToolParams, GatewayOperation};
+use crate::mcp::ops_gateway::results::GatewayResult;
+
+fn tool_arguments(json: &str) -> ToolArguments {
+    serde_json::from_str(json).unwrap()
+}
+
+fn tool_text(result: &GatewayResult) -> (String, bool) {
+    match result {
+        GatewayResult::ToolCall(ToolCallResult::Complete(complete)) => {
+            let text = match complete.content.first() {
+                Some(ContentBlock::Text(block)) => block.text.clone(),
+                Some(
+                    ContentBlock::Image(_)
+                    | ContentBlock::Audio(_)
+                    | ContentBlock::ResourceLink(_)
+                    | ContentBlock::Resource(_),
+                )
+                | None => String::new(),
+            };
+            (text, complete.is_error)
+        }
+        GatewayResult::ToolCall(ToolCallResult::InputRequired(_)) => (String::new(), false),
+        GatewayResult::Discover(_)
+        | GatewayResult::ListTools(_)
+        | GatewayResult::ListPrompts(_)
+        | GatewayResult::GetPrompt(_)
+        | GatewayResult::ListResources(_)
+        | GatewayResult::ListResourceTemplates(_)
+        | GatewayResult::ReadResource(_) => (String::new(), false),
+    }
+}
+
+fn params(name: &str, arguments: Option<ToolArguments>) -> CallToolParams {
+    CallToolParams {
+        name: name.to_owned(),
+        arguments,
+    }
+}
+
+async fn call_failure(error: GatewayError) -> (String, bool) {
+    let script = Script {
+        call_tool: Err(error),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    tool_text(&result)
+}
+
+#[tokio::test]
+async fn call_tool_returns_the_backend_tool_result() {
+    let script = Script {
+        call_tool: Ok(fake::text_tool_result("hello")),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments(r#"{"x":1}"#)))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("hello".to_owned(), false));
+}
+
+#[tokio::test]
+async fn call_tool_returns_a_virtual_reply_before_resolving_servers() {
+    let reply = CallToolResult {
+        content: vec![ContentBlock::Text(TextContent {
+            text: "virtual".to_owned(),
+            extra: Object::new(),
+        })],
+        is_error: false,
+        structured_content: None,
+        meta: None,
+    };
+    let script = Script {
+        virtual_reply: Ok(Some(reply)),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments(r#"{"x":1}"#)))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("virtual".to_owned(), false));
+    assert_eq!(
+        fake.calls(),
+        vec![Call::Virtual {
+            name: "echo".to_owned(),
+            arguments: Some(tool_arguments(r#"{"x":1}"#)),
+            proxy_mode: false,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn call_tool_formats_a_virtual_dispatch_failure() {
+    let script = Script {
+        virtual_reply: Err(GatewayError::Http {
+            status: 403,
+            detail: JsonValue::String("proxy only".to_owned()),
+        }),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("Error: proxy only".to_owned(), true));
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
+    let script = Script {
+        call_tool: Err(GatewayError::Http {
+            status: 400,
+            detail: JsonValue::String("Request arguments are required".to_owned()),
+        }),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.mcp_servers = Some(vec!["srv".to_owned()]);
+    let result = operations
+        .execute(GatewayOperation::CallTool(params("echo", None)), &context)
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_text(&result),
+        ("Error: Request arguments are required".to_owned(), true)
+    );
+    assert_eq!(
+        fake.calls(),
+        vec![
+            Call::Virtual {
+                name: "echo".to_owned(),
+                arguments: None,
+                proxy_mode: false,
+            },
+            Call::CallTool {
+                name: "echo".to_owned(),
+                arguments: None,
+                servers: Vec::new(),
+                request_data: RequestData::new(),
+                wire_compat: WireCompat::Legacy,
+                progress: false,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn call_tool_asks_for_the_scoped_denial_when_requested_servers_resolve_to_none() {
+    let script = Script {
+        denial: GatewayError::Http {
+            status: 403,
+            detail: JsonValue::String(
+                "The key is not allowed to access the requested MCP servers: ghost".to_owned(),
+            ),
+        },
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.mcp_servers = Some(vec!["ghost".to_owned()]);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_text(&result),
+        (
+            "Error: The key is not allowed to access the requested MCP servers: ghost".to_owned(),
+            true
+        )
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        calls[1],
+        Call::CallScope {
+            names: Some(vec!["ghost".to_owned()]),
+        }
+    );
+    assert_eq!(
+        calls[2],
+        Call::Denial {
+            names: Some(vec!["ghost".to_owned()]),
+        }
+    );
+    assert_eq!(calls.len(), 3);
+}
+
+#[tokio::test]
+async fn call_tool_refuses_an_unscoped_key_without_a_requested_name_list() {
+    let fake = Fake::new(Script::default());
+    let operations = fake::operations(&fake);
+    for requested in [None, Some(Vec::new())] {
+        let mut context = fake::context();
+        context.mcp_servers = requested;
+        let result = operations
+            .execute(
+                GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tool_text(&result),
+            (
+                "Error: User not allowed to call this tool.".to_owned(),
+                true
+            )
+        );
+    }
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Denial { .. }))
+    );
+}
+
+#[tokio::test]
+async fn call_tool_formats_a_resolution_failure() {
+    let script = Script {
+        call_scope: Err(GatewayError::Http {
+            status: 500,
+            detail: JsonValue::String("lookup failed".to_owned()),
+        }),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_text(&result),
+        ("Error: lookup failed".to_owned(), true)
+    );
+}
+
+#[tokio::test]
+async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
+    let fake = Fake::new(Script::default());
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments(r#"{"x":1}"#)))),
+            &context,
+        )
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::CallTool {
+        request_data,
+        wire_compat,
+        ..
+    } = &calls[1]
+    else {
+        panic!("expected the backend tool call")
+    };
+    assert_eq!(
+        request_data.get("litellm_trace_id").and_then(Json::as_str),
+        Some("trace-9")
+    );
+    assert_eq!(
+        request_data
+            .get("litellm_session_id")
+            .and_then(Json::as_str),
+        Some("trace-9")
+    );
+    assert_eq!(request_data.len(), 2);
+    assert_eq!(*wire_compat, WireCompat::Legacy);
+    assert!(!calls.iter().any(|call| matches!(call, Call::Enrich { .. })));
+}
+
+#[tokio::test]
+async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
+    let mut enriched = RequestData::new();
+    enriched.insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    enriched.insert("name".to_owned(), Json::Text("spoofed".to_owned()));
+    let script = Script {
+        enriched: Some(enriched),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &context,
+        )
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::Enrich { body } = &calls[1] else {
+        panic!("expected the logging enrichment")
+    };
+    assert_eq!(body.get("name").and_then(Json::as_str), Some("echo"));
+    assert!(body.contains_key("arguments"));
+    assert_eq!(
+        body.get("litellm_trace_id").and_then(Json::as_str),
+        Some("trace-9")
+    );
+    let Call::CallTool { request_data, .. } = &calls[2] else {
+        panic!("expected the backend tool call")
+    };
+    assert_eq!(
+        request_data.get("team_id").and_then(Json::as_str),
+        Some("team-1")
+    );
+    assert_eq!(
+        request_data.get("litellm_trace_id").and_then(Json::as_str),
+        Some("trace-9")
+    );
+    assert!(!request_data.contains_key("name"));
+    assert!(!request_data.contains_key("arguments"));
+}
+
+#[tokio::test]
+async fn call_tool_formats_an_enrichment_failure() {
+    let script = Script {
+        enrich_error: Some(GatewayError::Other {
+            error_type: "MCPError".to_owned(),
+            message: "enrich failed".to_owned(),
+        }),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    let result = operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &context,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_text(&result),
+        ("Error: enrich failed".to_owned(), true)
+    );
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::CallTool { .. }))
+    );
+}
+
+#[tokio::test]
+async fn call_tool_forwards_the_gateway_host_progress_callback() {
+    let progress = Progress::default();
+    let fake = Fake::new(Script::default());
+    let operations =
+        fake::operations(&fake).with_host_progress_callback(Arc::new(progress.clone()));
+    operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &fake::context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(progress.seen(), vec![(0.5, Some(1.0))]);
+    let calls = fake.calls();
+    let Call::CallTool {
+        progress: heard, ..
+    } = &calls[1]
+    else {
+        panic!("expected the backend tool call")
+    };
+    assert!(*heard);
+}
+
+#[tokio::test]
+async fn call_tool_formats_each_failure_class_the_way_litellm_does() {
+    let pii = GatewayError::Guardrail(ProxyHookError::GuardrailRaised {
+        message: "Blocked entity detected: EMAIL".to_owned(),
+        guardrail_name: None,
+        status: 400,
+        blocked_content: false,
+    });
+    let violation = GatewayError::Guardrail(ProxyHookError::GuardrailRaised {
+        message: "no emails".to_owned(),
+        guardrail_name: None,
+        status: 400,
+        blocked_content: false,
+    });
+    let guard_http = GatewayError::Guardrail(ProxyHookError::Http {
+        status: 400,
+        detail: "blocked".to_owned(),
+    });
+    let guard_other = GatewayError::Guardrail(ProxyHookError::Other("guard failed".to_owned()));
+    let http_detail: JsonValue = serde_json::from_str(r#"{"error":"bad input"}"#).unwrap();
+    let cases = vec![
+        (
+            GatewayError::Other {
+                error_type: "MCPMissingUserEnvVarsError".to_owned(),
+                message: "missing env: TOKEN".to_owned(),
+            },
+            "missing env: TOKEN".to_owned(),
+        ),
+        (
+            pii,
+            "Error: Blocked PII entity detected - Blocked entity detected: EMAIL".to_owned(),
+        ),
+        (
+            violation,
+            "Error: Guardrail violation - no emails".to_owned(),
+        ),
+        (guard_http, "Error: blocked".to_owned()),
+        (guard_other, "Error: guard failed".to_owned()),
+        (
+            GatewayError::Http {
+                status: 403,
+                detail: JsonValue::String("denied".to_owned()),
+            },
+            "Error: denied".to_owned(),
+        ),
+        (
+            GatewayError::Http {
+                status: 400,
+                detail: http_detail,
+            },
+            "Error: bad input".to_owned(),
+        ),
+        (
+            GatewayError::UpstreamAuth { status: 401 },
+            "Error: upstream authentication required (HTTP 401)".to_owned(),
+        ),
+        (
+            GatewayError::Mcp {
+                code: -32600,
+                message: "invalid".to_owned(),
+            },
+            "Error: invalid".to_owned(),
+        ),
+        (
+            GatewayError::Other {
+                error_type: "MCPError".to_owned(),
+                message: "boom".to_owned(),
+            },
+            "Error: boom".to_owned(),
+        ),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(call_failure(error).await, (expected, true));
+    }
+}
+
+#[tokio::test]
+async fn authorized_executes_the_call_with_its_resolved_fields() {
+    let script = Script {
+        execute_tool: Ok(fake::text_tool_result("authorized")),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let host = Progress::default();
+    let operations = fake::operations(&fake).with_host_progress_callback(Arc::new(host.clone()));
+    let call_progress = Progress::default();
+    let start = Utc::now();
+    let arguments: Object = serde_json::from_str(r#"{"x":1}"#).unwrap();
+    let guardrail: Object = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let logging: Object = serde_json::from_str(r#"{"requested_server_id":"srv-1"}"#).unwrap();
+    let wire = AuthorizedToolCall::<Progress> {
+        name: "echo".to_owned(),
+        arguments,
+        allowed_mcp_servers: vec![fake::server("srv-1")],
+        start_time: start,
+        host_progress_callback: Some(call_progress.clone()),
+        guardrail_context: Some(guardrail),
+        logging_data: logging,
+    };
+    let call = AuthorizedCall::from_wire(wire).unwrap();
+    let mut context = fake::context();
+    context.wire_compat = WireCompat::Modern;
+    context.mcp_auth_header = Some(SecretString::from("token"));
+    let result = operations
+        .execute(GatewayOperation::Authorized(call), &context)
+        .await
+        .unwrap();
+    assert_eq!(tool_text(&result), ("authorized".to_owned(), false));
+    let calls = fake.calls();
+    let Call::ExecuteTool {
+        name,
+        servers,
+        requested_server_id,
+        guardrail,
+        request_data,
+        wire_compat,
+        start_time,
+        progress,
+    } = &calls[0]
+    else {
+        panic!("expected the backend execution")
+    };
+    assert_eq!(name, "echo");
+    assert_eq!(servers, &vec!["srv-1".to_owned()]);
+    assert_eq!(requested_server_id.as_deref(), Some("srv-1"));
+    assert!(*guardrail);
+    assert_eq!(
+        request_data
+            .get("requested_server_id")
+            .and_then(Json::as_str),
+        Some("srv-1")
+    );
+    assert_eq!(*wire_compat, WireCompat::Modern);
+    assert_eq!(*start_time, start.fixed_offset());
+    assert!(*progress);
+    assert_eq!(call_progress.seen(), vec![(0.25, None)]);
+    assert!(host.seen().is_empty());
+}
+
+#[tokio::test]
+async fn authorized_passes_a_backend_failure_on_instead_of_formatting_it() {
+    let script = Script {
+        execute_tool: Err(GatewayError::Http {
+            status: 400,
+            detail: JsonValue::String("bad request".to_owned()),
+        }),
+        ..Script::default()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let wire = AuthorizedToolCall::<Progress> {
+        name: "echo".to_owned(),
+        arguments: Object::new(),
+        allowed_mcp_servers: Vec::new(),
+        start_time: Utc::now(),
+        host_progress_callback: None,
+        guardrail_context: None,
+        logging_data: Object::new(),
+    };
+    let call = AuthorizedCall::from_wire(wire).unwrap();
+    let error = operations
+        .execute(GatewayOperation::Authorized(call), &fake::context())
+        .await
+        .unwrap_err();
+    let GatewayError::Http { status, detail } = error else {
+        panic!("expected an HTTP error")
+    };
+    assert_eq!(status, 400);
+    assert_eq!(detail, JsonValue::String("bad request".to_owned()));
+}
+
+#[tokio::test]
+async fn authorized_reads_the_requested_server_id_only_from_non_empty_text() {
+    let cases = [
+        ("{}", None),
+        (r#"{"requested_server_id":null}"#, None),
+        (r#"{"requested_server_id":true}"#, None),
+        (r#"{"requested_server_id":2}"#, None),
+        (r#"{"requested_server_id":""}"#, None),
+        (r#"{"requested_server_id":[]}"#, None),
+        (r#"{"requested_server_id":{}}"#, None),
+        (r#"{"requested_server_id":"srv-1"}"#, Some("srv-1")),
+    ];
+    for (logging, expected) in cases {
+        let fake = Fake::new(Script::default());
+        let operations = fake::operations(&fake);
+        let logging_data: Object = serde_json::from_str(logging).unwrap();
+        let wire = AuthorizedToolCall::<Progress> {
+            name: "echo".to_owned(),
+            arguments: Object::new(),
+            allowed_mcp_servers: Vec::new(),
+            start_time: Utc::now(),
+            host_progress_callback: None,
+            guardrail_context: None,
+            logging_data,
+        };
+        let call = AuthorizedCall::from_wire(wire).unwrap();
+        operations
+            .execute(GatewayOperation::Authorized(call), &fake::context())
+            .await
+            .unwrap();
+        let calls = fake.calls();
+        let Call::ExecuteTool {
+            requested_server_id,
+            ..
+        } = &calls[0]
+        else {
+            panic!("expected the backend execution")
+        };
+        assert_eq!(requested_server_id.as_deref(), expected);
+    }
+}
