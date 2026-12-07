@@ -83,12 +83,12 @@ impl Helper for Op {
         let store = Script::new(input);
         let activity = Recorder::new();
         let (info, list) = read_answers(&runtime, &store, input);
-        let activity_answers = activity_answers(&runtime, &store, &activity, &input.activity)?;
+        let activity_rows = activity_answers(&runtime, &store, &activity, &input.activity)?;
         Ok(json!({
             "routes": routes_view(),
             "info": info,
             "list": list,
-            "activity": activity_answers,
+            "activity": activity_rows,
         }))
     }
 }
@@ -163,15 +163,9 @@ fn list_answer(answer: Result<Vec<CustomerResponse>, CustomerReadError>) -> Valu
 
 fn read_status(error: &CustomerReadError) -> u16 {
     match error.caught() {
-        CustomerCaught::Http {
-            status_code,
-            detail: _,
-        } => status_code,
+        CustomerCaught::Http { status_code, .. } => status_code,
         CustomerCaught::Proxy(proxy) => proxy.code.parse::<u16>().unwrap_or(500),
-        CustomerCaught::Failure {
-            message: _,
-            status_code,
-        } => status_code.unwrap_or(500),
+        CustomerCaught::Failure { status_code, .. } => status_code.unwrap_or(500),
     }
 }
 
@@ -181,9 +175,9 @@ fn activity_answer(
     events: &[String],
 ) -> Result<Value, Box<HelperError>> {
     match (answer, request) {
-        (Ok(_page), Some(request)) => Ok(json!({
+        (Ok(_page), Some(recorded)) => Ok(json!({
             "status": 200,
-            "call": call_view(&request),
+            "call": call_view(&recorded),
             "events": events,
         })),
         (Ok(_page), None) => {

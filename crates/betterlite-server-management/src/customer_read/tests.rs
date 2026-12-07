@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::future::{Future, ready};
+use std::mem::take;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
@@ -103,7 +104,7 @@ impl ScriptStore {
         if let Some(error) = self.next_failure() {
             return Err(error);
         }
-        Ok(std::mem::take(
+        Ok(take(
             &mut *self.listed.lock().unwrap_or_else(PoisonError::into_inner),
         ))
     }
@@ -113,8 +114,7 @@ impl ScriptStore {
         if let Some(error) = self.next_failure() {
             return Err(error);
         }
-        let rows =
-            std::mem::take(&mut *self.aliases.lock().unwrap_or_else(PoisonError::into_inner));
+        let rows = take(&mut *self.aliases.lock().unwrap_or_else(PoisonError::into_inner));
         let Some(requested) = ids else {
             return Ok(rows);
         };

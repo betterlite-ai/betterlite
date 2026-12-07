@@ -100,7 +100,7 @@ async fn info_response(state: &CustomerReadState, raw_query: Option<&str>) -> Re
 async fn list_response(state: &CustomerReadState, context: &AuthContext) -> Response {
     let role = match caller_role(context, "the customer read caller could not be read") {
         Ok(role) => role,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let database = state.database.as_deref();
     let store = database.map(|store| PostgresCustomerReadStore { store });
@@ -108,22 +108,25 @@ async fn list_response(state: &CustomerReadState, context: &AuthContext) -> Resp
     read_json(state, outcome)
 }
 
-fn read_json<T: Serialize>(
-    state: &CustomerReadState,
-    outcome: Result<T, CustomerReadError>,
-) -> Response {
+fn read_json<T>(state: &CustomerReadState, outcome: Result<T, CustomerReadError>) -> Response
+where
+    T: Serialize,
+{
     match outcome {
         Ok(body) => Json(body).into_response(),
         Err(error) => info_list_error(state, &error),
     }
 }
 
-fn caller_role(context: &AuthContext, message: &'static str) -> Result<Option<String>, Response> {
+fn caller_role(
+    context: &AuthContext,
+    message: &'static str,
+) -> Result<Option<String>, Box<Response>> {
     match caller_identity(&context.principal) {
         Ok(identity) => Ok(identity.user_role),
         Err(error) => {
             tracing::warn!(error = %error, "{message}");
-            Err(internal_error())
+            Err(Box::new(internal_error()))
         }
     }
 }
@@ -135,7 +138,7 @@ async fn daily_activity_response(
 ) -> Response {
     let role = match caller_role(context, "the customer activity caller could not be read") {
         Ok(role) => role,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let requested = match decode_activity(raw_query) {
         Ok(query) => query,
@@ -217,11 +220,11 @@ async fn spend_customer_page(
     };
     get_daily_activity(repository, &page_request)
         .await
-        .map_err(pages_failure)
+        .map_err(|error| pages_failure(&error))
 }
 
-fn pages_failure(error: PagesError) -> DailyActivityFailure {
-    match &error {
+fn pages_failure(error: &PagesError) -> DailyActivityFailure {
+    match error {
         PagesError::DateRange(range) => DailyActivityFailure::InvalidDate {
             reason: range.reason.clone(),
         },
