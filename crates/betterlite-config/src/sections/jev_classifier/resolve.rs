@@ -54,9 +54,9 @@ struct Safeguards {
 }
 
 // the section prefix and the environment lookup every field resolution needs
-struct Resolver<'a, L> {
-    prefix: &'a str,
-    lookup: &'a L,
+struct Resolver<'source, L> {
+    prefix: &'source str,
+    lookup: &'source L,
 }
 
 impl<L> Resolver<'_, L>
