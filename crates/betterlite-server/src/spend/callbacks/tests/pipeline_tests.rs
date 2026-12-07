@@ -22,7 +22,8 @@ use super::super::response::{BatchFields, CallbackResponse, classify};
 use super::super::tracker::track_success;
 use super::{
     FakeDeployments, FakeIdentity, Recorder, call, call_with_metadata, cost, failed_messages,
-    harness, harness_with, interaction, internal_metadata, set_debug_info, settings,
+    harness, harness_with, interaction, internal_metadata, realtime_call, set_debug_info, settings,
+    tool_calling_response,
 };
 use crate::spend_cache_update::alerts::SpendBudgetAlerts;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
@@ -156,6 +157,72 @@ async fn a_present_user_id_skips_the_identity_lookup() {
     )
     .await;
     assert!(fake.recorder.names().is_empty());
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn the_success_callback_hands_the_invoked_tool_names_to_the_writer() {
+    let harness = harness(true);
+    let mut success = call(cost(2.5), "acompletion", tool_calling_response());
+    success.kwargs.insert(
+        "realtime_tool_calls".to_owned(),
+        Json::List(vec![realtime_call("speak")]),
+    );
+    track_success(&harness.tracker, success).await;
+    let written = harness
+        .names
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("one write");
+    assert_eq!(written.0, vec!["lookup".to_owned()]);
+    assert_eq!(written.1, vec!["speak".to_owned()]);
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn a_malformed_realtime_entry_is_skipped_and_the_valid_call_is_named() {
+    let harness = harness(true);
+    let mut success = call(cost(2.5), "acompletion", CallbackResponse::Absent);
+    success.kwargs.insert(
+        "realtime_tool_calls".to_owned(),
+        Json::List(vec![
+            Json::Number(Number::from(1_u64)),
+            realtime_call("speak"),
+        ]),
+    );
+    track_success(&harness.tracker, success).await;
+    let written = harness
+        .names
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("one write");
+    assert!(written.0.is_empty());
+    assert_eq!(written.1, vec!["speak".to_owned()]);
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn an_absent_response_and_a_non_list_realtime_value_send_no_names() {
+    let harness = harness(true);
+    let mut success = call(cost(2.5), "acompletion", CallbackResponse::Absent);
+    success.kwargs.insert(
+        "realtime_tool_calls".to_owned(),
+        Json::Text("none".to_owned()),
+    );
+    track_success(&harness.tracker, success).await;
+    let written = harness
+        .names
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("one write");
+    assert!(written.0.is_empty());
+    assert!(written.1.is_empty());
     harness.tasks.close();
     harness.tasks.wait().await;
 }

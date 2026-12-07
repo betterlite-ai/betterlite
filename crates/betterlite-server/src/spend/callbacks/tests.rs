@@ -53,6 +53,7 @@ mod logger_tests;
 mod pipeline_tests;
 
 type Journal = Arc<Mutex<Vec<String>>>;
+type WrittenNames = Arc<Mutex<Option<(Vec<String>, Vec<String>)>>>;
 
 #[derive(Clone, Default)]
 struct Recorder {
@@ -159,6 +160,7 @@ impl SpendCache for FakeCache {
 struct FakeWrite {
     charged: bool,
     recorder: Recorder,
+    names: WrittenNames,
 }
 
 #[async_trait]
@@ -166,6 +168,8 @@ impl CallbackSpendWrite for FakeWrite {
     async fn write(&self, spend: &CallbackSpend<'_>) -> bool {
         self.recorder.push("write");
         assert_eq!(spend.response_cost, Decimal::new(25, 1));
+        let written = (spend.response_names.to_vec(), spend.realtime_names.to_vec());
+        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
         self.charged
     }
 }
@@ -257,6 +261,7 @@ struct Harness {
     recorder: Recorder,
     updates: Arc<FakeUpdates>,
     alerts: Arc<FakeAlerts>,
+    names: WrittenNames,
     tracker: Arc<CostTracker>,
     _tracebacks: watch::Sender<TracebackPolicy>,
     tasks: TaskTracker,
@@ -312,6 +317,7 @@ fn harness_with(
     let updates_port: Arc<dyn SpendCacheUpdates> = Arc::<FakeUpdates>::clone(&parts.updates);
     let alerts_port: Arc<dyn CallbackAlerts> = Arc::<FakeAlerts>::clone(&parts.alerts);
     let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let names: WrittenNames = Arc::default();
     let tracker = Arc::new(CostTracker {
         settings,
         reservations: Arc::<FakeReservations>::clone(&parts.reservations),
@@ -323,6 +329,7 @@ fn harness_with(
         write: Arc::new(FakeWrite {
             charged,
             recorder: parts.recorder.clone(),
+            names: Arc::clone(&names),
         }),
         updates: Some(updates_port),
         alerts: alerts_port,
@@ -337,6 +344,7 @@ fn harness_with(
         recorder: parts.recorder,
         updates: parts.updates,
         alerts: parts.alerts,
+        names,
         tracker,
         _tracebacks: sender,
         tasks,
@@ -440,6 +448,21 @@ fn reservation_payload() -> JsonObject {
 
 fn cost(value: f64) -> Json {
     Json::Number(Number::from_f64(value).unwrap())
+}
+
+fn tool_calling_response() -> CallbackResponse {
+    let body: JsonObject = serde_json::from_str(
+        r#"{"id":"resp-1","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+    )
+    .expect("the tool-calling body");
+    CallbackResponse::Mapping(body)
+}
+
+fn realtime_call(name: &str) -> Json {
+    let text = format!(
+        r#"{{"id":"call-2","type":"function","function":{{"name":"{name}","arguments":"{{}}"}}}}"#
+    );
+    serde_json::from_str(&text).expect("the realtime tool call")
 }
 
 fn call(cost_value: Json, call_type: &str, response: CallbackResponse) -> SuccessCall {
@@ -628,6 +651,28 @@ async fn serialized_event_reaches_the_same_write_path() {
     let line = serialize_event(&harness.tracker, &success).unwrap();
     run_spend_event(&harness.tracker, &line).await;
     assert!(harness.recorder.names().iter().any(|name| name == "write"));
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn an_offloaded_tool_calling_event_keeps_its_invoked_names() {
+    let harness = harness(true);
+    let mut success = call(cost(2.5), "acompletion", tool_calling_response());
+    success.kwargs.insert(
+        "realtime_tool_calls".to_owned(),
+        Json::List(vec![realtime_call("speak")]),
+    );
+    let line = serialize_event(&harness.tracker, &success).unwrap();
+    run_spend_event(&harness.tracker, &line).await;
+    let written = harness
+        .names
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("one write");
+    assert_eq!(written.0, vec!["lookup".to_owned()]);
+    assert_eq!(written.1, vec!["speak".to_owned()]);
     harness.tasks.close();
     harness.tasks.wait().await;
 }

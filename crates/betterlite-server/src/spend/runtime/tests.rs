@@ -36,6 +36,7 @@ use betterlite_logging::spend_bodies::SpendStoragePolicy;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -53,6 +54,8 @@ use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
 use crate::server::shared_state::shared;
 use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite as _};
+use crate::spend::callbacks::response::classify;
+use crate::spend::callbacks::settle::invoked_realtime_names;
 use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::payload::SpendPayloadSettings;
 use crate::state::spend_runtime::Slot;
@@ -425,6 +428,70 @@ async fn writes_the_request_tool_usage_and_discovery_from_the_runtime_queues() {
 }
 
 #[tokio::test]
+async fn the_success_callback_charges_the_invoked_tool_names_to_the_usage_and_discovery_queues() {
+    let tool_usage = Arc::new(UsageQueue::new(10).expect("the tool usage queue"));
+    let source = support::pricing();
+    let mut parts = support::parts_with(Arc::clone(&source));
+    parts.usage = SpendUsageQueues {
+        tool_usage: Some(Arc::clone(&tool_usage)),
+        model_usage: None,
+    };
+    let runtime = Arc::new(SpendRuntime::new(settings(), parts).expect("the runtime"));
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000003".to_owned(),
+        tracebacks,
+    };
+    let mut kwargs: JsonObject =
+        serde_json::from_str(r#"{"model": "gpt-4o"}"#).expect("the callback kwargs");
+    let realtime: Json = serde_json::from_str(
+        r#"[{"id":"call-2","type":"function","function":{"name":"speak","arguments":"{}"}}]"#,
+    )
+    .expect("the realtime tool calls");
+    kwargs.insert("realtime_tool_calls".to_owned(), realtime);
+    let response: Json = serde_json::from_str(
+        r#"{"id":"resp-1","model":"gpt-4o","choices":[{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+    )
+    .expect("the tool-calling response");
+    let response_names = classify("acompletion", Some(&response)).tool_call_names();
+    let realtime_names = invoked_realtime_names(&kwargs);
+    let spend = CallbackSpend {
+        kwargs: &kwargs,
+        response: Some(&response),
+        response_names: &response_names,
+        realtime_names: &realtime_names,
+        response_cost: Decimal::new(25, 2),
+        token: Some("hashed-key"),
+        user_id: Some("u1"),
+        end_user_id: None,
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        start_time: moment(),
+        end_time: moment(),
+    };
+    assert!(write.write(&spend).await);
+    let drained = tool_usage.drain(10);
+    let transaction = drained.first().expect("one tool usage transaction");
+    assert_eq!(
+        transaction.tool_names,
+        vec!["lookup".to_owned(), "speak".to_owned()]
+    );
+    let tools: Vec<Option<String>> = runtime
+        .discovery
+        .flush()
+        .into_iter()
+        .map(|item| item.tool_name)
+        .collect();
+    assert_eq!(tools, vec![Some("lookup".to_owned())]);
+    runtime.shutdown(&service()).await.expect("the shutdown");
+}
+
+#[tokio::test]
 async fn charges_every_runtime_daily_queue_and_records_the_endpoint() {
     let source = support::pricing();
     let runtime = SpendRuntime::new(settings(), support::parts_with(Arc::clone(&source)))
@@ -513,6 +580,8 @@ fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
     CallbackSpend {
         kwargs,
         response: None,
+        response_names: &[],
+        realtime_names: &[],
         response_cost: Decimal::new(25, 2),
         token: Some("hashed-key"),
         user_id: Some("u1"),
