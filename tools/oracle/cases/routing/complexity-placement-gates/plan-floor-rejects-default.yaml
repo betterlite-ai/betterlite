@@ -38,5 +38,5 @@ probes:
         answers: {}
 compare:
   ignore:
-    - pointer: /error/message
+    - pointer: /output/complexity_placement_gates/error/message
       why: betterlite words the 400 itself, the status and type are the parity point
