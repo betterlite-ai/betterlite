@@ -35,9 +35,10 @@ def run(input_value: Input) -> Answer:
         request_path=input_value["request_path"],
     )
     rejected = Rejection.model_validate(exception, from_attributes=True)
-    headers = rejected.headers or {}
+    headers = rejected.headers
+    www_authenticate = headers.get("www-authenticate") if headers is not None else None
     return {
         "status": rejected.status_code,
         "detail": rejected.detail,
-        "www_authenticate": headers.get("www-authenticate"),
+        "www_authenticate": www_authenticate,
     }
