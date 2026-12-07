@@ -7,9 +7,6 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_management::customer_update::error::{
-    CustomerDeleteError, CustomerUpdateError,
-};
 use betterlite_server_management::customer_update::records::{
     DeleteCustomerRequest, UpdateCustomerRequest,
 };
@@ -20,8 +17,8 @@ use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::organization_create::caller::OrgCaller;
 
-use super::error::{delete_error, update_error};
-use super::state::CustomerUpdateRouteState;
+use super::error::{RouteFailure, failure_response, missing_store};
+use super::state::{CustomerOperation, CustomerUpdateRouteState};
 
 pub(crate) const CUSTOMER_UPDATE_PATH: &str = "/customer/update";
 pub(crate) const END_USER_UPDATE_PATH: &str = "/end_user/update";
@@ -34,57 +31,71 @@ const JSON_INVALID: &str = "json_invalid";
 
 pub(crate) fn mount(state: Arc<CustomerUpdateRouteState>) -> Router {
     Router::new()
-        .route(CUSTOMER_UPDATE_PATH, post(update))
-        .route(END_USER_UPDATE_PATH, post(update))
-        .route(CUSTOMER_DELETE_PATH, post(delete))
-        .route(END_USER_DELETE_PATH, post(delete))
+        .route(
+            CUSTOMER_UPDATE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Update)),
+        )
+        .route(
+            END_USER_UPDATE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Update)),
+        )
+        .route(
+            CUSTOMER_DELETE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Delete)),
+        )
+        .route(
+            END_USER_DELETE_PATH,
+            post(handle).layer(Extension(CustomerOperation::Delete)),
+        )
         .with_state(state)
 }
 
-async fn update(
+// One body for both endpoints: the per-route extension picks the request model, service and error type.
+async fn handle(
     State(state): State<Arc<CustomerUpdateRouteState>>,
+    Extension(operation): Extension<CustomerOperation>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    let request = match decode_contract(&body, UpdateCustomerRequest::from_value) {
-        Ok(request) => request,
-        Err(response) => return *response,
-    };
-    let Some(store) = state.store.as_deref() else {
-        return update_error(&state, &CustomerUpdateError::DbNotConnected);
-    };
-    // the principal already decoded; only its key record could fail to reserialize, and then there is no caller id
-    let caller_id = OrgCaller::from_principal(&context.principal)
-        .ok()
-        .and_then(|org_caller| org_caller.user_id);
-    match update_customer(&request, store, state.cache.as_ref(), caller_id.as_deref()).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => update_error(&state, &error),
+    match operation {
+        CustomerOperation::Update => {
+            let request = match decode_contract(&body, UpdateCustomerRequest::from_value) {
+                Ok(request) => request,
+                Err(response) => return *response,
+            };
+            let Some(store) = state.store.as_deref() else {
+                return failure_response(&state, operation, missing_store(operation));
+            };
+            let actor = caller_user_id(&context);
+            match update_customer(&request, store, state.cache.as_ref(), actor.as_deref()).await {
+                Ok(response) => Json(response).into_response(),
+                Err(error) => failure_response(&state, operation, RouteFailure::from(&error)),
+            }
+        }
+        CustomerOperation::Delete => {
+            let request = match decode_contract(&body, DeleteCustomerRequest::try_from) {
+                Ok(request) => request,
+                Err(response) => return *response,
+            };
+            let Some(store) = state.store.as_deref() else {
+                return failure_response(&state, operation, missing_store(operation));
+            };
+            match delete_customers(&request, store, state.cache.as_ref()).await {
+                Ok(response) => Json(response).into_response(),
+                Err(error) => failure_response(&state, operation, RouteFailure::from(&error)),
+            }
+        }
     }
 }
 
-async fn delete(
-    State(state): State<Arc<CustomerUpdateRouteState>>,
-    caller: Option<Extension<AuthContext>>,
-    body: Bytes,
-) -> Response {
-    let Some(Extension(_context)) = caller else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    let request = match decode_contract(&body, DeleteCustomerRequest::from_value) {
-        Ok(request) => request,
-        Err(response) => return *response,
-    };
-    let Some(store) = state.store.as_deref() else {
-        return delete_error(&state, &CustomerDeleteError::DbNotConnected);
-    };
-    match delete_customers(&request, store, state.cache.as_ref()).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => delete_error(&state, &error),
-    }
+// Only the update path reads the caller id: the principal already decoded, so a failed reserialize just leaves it null.
+fn caller_user_id(context: &AuthContext) -> Option<String> {
+    OrgCaller::from_principal(&context.principal)
+        .ok()
+        .and_then(|org_caller| org_caller.user_id)
 }
 
 fn decode_contract<T>(

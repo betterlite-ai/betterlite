@@ -23,6 +23,7 @@ use betterlite_server_management::customer_create::rows::CustomerResponse;
 use betterlite_server_management::customer_update::store::{CustomerUpdateStore, ExistingCustomer};
 use betterlite_server_management::object_permissions::ambiguity::AmbiguityError;
 use betterlite_server_management::object_permissions::error::ObjectPermissionError;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
@@ -230,73 +231,60 @@ impl CustomerUpdateStore for FakeStore {
     }
 }
 
+#[rstest]
+#[case::customer("/customer/update")]
+#[case::end_user("/end_user/update")]
 #[tokio::test]
-async fn update_and_delete_answer_on_both_aliases() {
+async fn update_answers_on_both_aliases(#[case] path: &str) {
     let linked = ExistingCustomer {
         budget_id: None,
         object_permission_id: None,
     };
-    for path in ["/customer/update", "/end_user/update"] {
-        let (status, body) = post(
-            app(Some(Arc::new(FakeStore::new(
-                Some(linked.clone()),
-                "alias-customer",
-            )))),
-            path,
-            r#"{"user_id": "alias-customer"}"#,
-            Some(caller()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["user_id"], "alias-customer");
-        assert_eq!(body["blocked"], false);
-    }
-    for path in ["/customer/delete", "/end_user/delete"] {
-        let store = FakeStore::new(None, "alias-customer").with_existing_ids(&["alias-customer"]);
-        let (status, body) = post(
-            app(Some(Arc::new(store))),
-            path,
-            r#"{"user_ids": ["alias-customer"]}"#,
-            Some(caller()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["deleted_customers"], 1);
-        assert_eq!(
-            body["message"],
-            "Successfully deleted customers with ids: ['alias-customer']"
-        );
-    }
+    let (status, body) = post(
+        app(Some(Arc::new(FakeStore::new(
+            Some(linked),
+            "alias-customer",
+        )))),
+        path,
+        r#"{"user_id": "alias-customer"}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body["user_id"], "alias-customer", "{path}");
+    assert_eq!(body["blocked"], false, "{path}");
 }
 
+#[rstest]
+#[case::customer("/customer/delete")]
+#[case::end_user("/end_user/delete")]
 #[tokio::test]
-async fn missing_caller_is_401_on_every_alias() {
-    let linked = ExistingCustomer {
-        budget_id: None,
-        object_permission_id: None,
-    };
-    for path in ["/customer/update", "/end_user/update"] {
-        let (status, _body) = post(
-            app(Some(Arc::new(FakeStore::new(Some(linked.clone()), "u")))),
-            path,
-            r#"{"user_id": "u"}"#,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-    for path in ["/customer/delete", "/end_user/delete"] {
-        let (status, _body) = post(
-            app(Some(Arc::new(
-                FakeStore::new(None, "u").with_existing_ids(&["u"]),
-            ))),
-            path,
-            r#"{"user_ids": ["u"]}"#,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
+async fn delete_answers_on_both_aliases(#[case] path: &str) {
+    let store = FakeStore::new(None, "alias-customer").with_existing_ids(&["alias-customer"]);
+    let (status, body) = post(
+        app(Some(Arc::new(store))),
+        path,
+        r#"{"user_ids": ["alias-customer"]}"#,
+        Some(caller()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body["deleted_customers"], 1, "{path}");
+    assert_eq!(
+        body["message"], "Successfully deleted customers with ids: ['alias-customer']",
+        "{path}"
+    );
+}
+
+#[rstest]
+#[case::customer_update("/customer/update", r#"{"user_id": "u"}"#)]
+#[case::end_user_update("/end_user/update", r#"{"user_id": "u"}"#)]
+#[case::customer_delete("/customer/delete", r#"{"user_ids": ["u"]}"#)]
+#[case::end_user_delete("/end_user/delete", r#"{"user_ids": ["u"]}"#)]
+#[tokio::test]
+async fn missing_caller_is_401_on_every_alias(#[case] path: &str, #[case] body: &str) {
+    let (status, _body) = post(app(None), path, body, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
 }
 
 #[tokio::test]
