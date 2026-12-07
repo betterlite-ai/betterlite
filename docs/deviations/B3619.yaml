@@ -1,0 +1,45 @@
+task: B3619
+deviations:
+  - what: The six shared provider routes hand their work to B3615's create_pass_through_route through B3628's PassThroughRoutePort with RouteParams and RouteCall, and the Gemini route through a separate QueryRoutePort whose params add query_params. LiteLLM builds one endpoint function per route with create_pass_through_route and calls it with the request, the FastAPI response and the key.
+    why: betterlite-server depends on betterlite-server-passthrough, so this crate cannot name B3615's factory or B3613's handler without a dependency cycle. B3628's RouteParams has no query_params field, and Gemini is the only common route that passes them, so the Gemini call gets its own port instead of widening B3628's record.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1983-L1999
+  - what: The target URL comes from a ProviderTargetUrl port. The production adapter is B3618's provider_target_url, which joins the base and the endpoint path the same way the httpx copy_with calls in these routes do.
+    why: B3618's target builder lives in betterlite-server, which this crate cannot depend on. The port keeps one join implementation instead of copying B3618's path rules here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L338-L343
+  - what: Mistral and Anthropic take the streaming flag from a RequestStreaming port, which returns B3618's failure response unchanged when the body cannot be read.
+    why: B3618's request_is_streaming lives in betterlite-server, which this crate cannot depend on. The port adapter calls the same body read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L807
+  - what: The Gemini route authenticates through a KeyAuthPort that takes the `Bearer {key}` string and returns either the authenticated key or the response to send, where LiteLLM calls user_api_key_auth as a FastAPI dependency.
+    why: B052's key authentication is not reachable from this crate. The port adapter calls it, and the route returns its error response unchanged, so a rejected caller sees the same body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3433
+  - what: The routes take their seams from a task-local CommonRoutesDeps value rather than the HandlerDeps B3613 declares.
+    why: B3613's HandlerDeps lives in betterlite-server, which depends on this crate, so naming it here would be a dependency cycle. The record carries the same handler, credentials, auth and request hooks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L318-L322
+  - what: The Anthropic filter inputs, the master key, the auth-mode flags, the custom-auth flag, the configured key header name and the endpoint headers, arrive as CallerHeaderSettings in the deps and are passed to B3603's FilterSettings.
+    why: LiteLLM reads these from proxy globals and request state inside _caller_headers_without_litellm_secrets. betterlite wires dependencies through constructors, and B3603's filter keeps the same rules.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2553
+  - what: The Cursor credential list is read from the loaded config through B1601's registry instead of the litellm.credential_list module global.
+    why: betterlite wires dependencies through constructors. The entry order, the first-cursor-entry rule and the api_base replacement are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3350-L3362
+  - what: A Cursor credential api_key or api_base whose config value is not a string counts as unset, so a non-string api_key leads to the 401, where LiteLLM formats any value into the Basic string.
+    why: betterlite's credential values are typed JSON, and docs/compatibility.md says a value of the wrong type is an error rather than duck-typed into a header. The declared string case behaves the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3380
+  - what: The TypeSafe and OpenRouter bases are read from the environment variable through betterlite-config's EnvironmentLookup, not through get_secret_str and its secret manager.
+    why: LiteLLM's get_secret_str would ask a configured secret manager first. No secret-manager lookup has an owner for these two names yet; the environment value is what a default deployment sees.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L615
+  - what: The Gemini missing-credential failure answers betterlite's common JSON 500 envelope with LiteLLM's message text, where LiteLLM raises a bare Exception that FastAPI's unhandled-error path renders.
+    why: betterlite has one error mapper. The status and the message text are what a client sees.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L350-L353
+  - what: A base URL that is not a URL answers betterlite's JSON 500 naming the provider base, where LiteLLM lets httpx.InvalidURL reach FastAPI as an unhandled 500.
+    why: betterlite names the bad setting instead of raising an untyped error; the status is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L340
+  - what: A credential that is not a valid HTTP header value, such as a key holding a newline, answers betterlite's JSON 500 naming the credential header, where LiteLLM hands the raw string to httpx and the encoding error reaches FastAPI as an unhandled 500.
+    why: betterlite validates the header before the request leaves the proxy. The status is the same and the message names the bad credential.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L420-L424
+  - what: A request that reaches one of the six authenticated routes without an authenticated key answers betterlite's JSON 500 `the request was not authenticated`, where FastAPI's user_api_key_auth dependency rejects it before the handler.
+    why: These routes read the key from request extensions. B8606 mounts them behind B052's auth, so this arm guards a misconfigured mount, as on B3628's OpenAI router.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3433
+  - what: The /openai_passthrough alias is exposed as openai_alias_route and the router serves only POST, PUT, DELETE and PATCH; B8606 adds the GET handler that dispatches a WebSocket upgrade and mounts the whole thing. LiteLLM registers one handler for every method on the same path, ahead of the native files and batches routes.
+    why: The task splits the mount. B8606 owns the composition and the WebSocket GET. Once mounted, every method reaches the same OpenAI pass-through handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/openai_passthrough_endpoints.py#L15-L19
+kept_bugs: []
