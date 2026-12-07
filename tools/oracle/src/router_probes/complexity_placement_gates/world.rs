@@ -164,7 +164,7 @@ pub(super) const fn world_gates<'gates>(
     }
 }
 
-pub(super) fn world_request<'request>(
+pub(super) const fn world_request<'request>(
     input: &'request Input,
     world: &'request World,
     kwargs: &'request mut JsonMap,
@@ -172,7 +172,7 @@ pub(super) fn world_request<'request>(
     const NO_MESSAGES: &[Message] = &[];
     GateRequest {
         messages: Some(NO_MESSAGES),
-        input: input.native_input.as_ref(),
+        input: input.native.as_ref(),
         resolved_messages: Some(&input.resolved),
         request_kwargs: kwargs,
         context_fit: &world.fit,

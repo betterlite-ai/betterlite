@@ -67,7 +67,8 @@ pub(super) struct Input {
     pub deployments: Vec<DeploymentInput>,
     pub vision: BTreeMap<String, bool>,
     pub resolved: Vec<ChatMessage>,
-    pub native_input: Option<Json>,
+    #[serde(rename = "native_input")]
+    pub native: Option<Json>,
     pub request_kwargs: JsonMap,
     pub fit: FitInput,
     pub response: ResponseInput,
