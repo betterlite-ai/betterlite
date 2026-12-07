@@ -6,6 +6,8 @@ use std::{process, time::Duration};
 
 use clap::Parser;
 use rstest::rstest;
+use rust_decimal::Decimal;
+use tokio::runtime::{Builder, Runtime};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::{Client, NoTls, types::FromSqlOwned};
@@ -14,7 +16,8 @@ use crate::connection::{
     DatabaseNameGenerator, PostgresFixture, RandomDatabaseName, configured_options,
 };
 use crate::error::FixtureError;
-use crate::seed::{CallerRole, FixtureSeed, KeyRow, Membership, TeamRow, UserRow};
+use crate::fixtures::http_scenarios::{ScenarioSetup, apply_setup};
+use crate::seed::{BudgetRow, CallerRole, FixtureSeed, KeyRow, Membership, TeamRow, UserRow};
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn url(value: &str) -> SecretString {
@@ -314,7 +317,7 @@ async fn configured_fixture(admin_url: &SecretString, seed: &FixtureSeed) -> Pos
         .await
         .unwrap()
 }
-async fn fixture_scalar<T>(fixture: &PostgresFixture, statement: &str) -> T
+pub(crate) async fn fixture_scalar<T>(fixture: &PostgresFixture, statement: &str) -> T
 where
     T: FromSqlOwned,
 {
@@ -373,4 +376,73 @@ fn duplicate_identity_fails_before_connection(#[case] kind: &str) {
         seed.validate(),
         Err(FixtureError::DuplicateIdentity { .. })
     ));
+}
+
+const BUDGET_ROWS: &str = "SELECT string_agg(concat_ws('|', \"budget_id\", \"max_budget\"::text, coalesce(\"soft_budget\"::text, '<null>')), ',' ORDER BY \"budget_id\") FROM \"LiteLLM_BudgetTable\"";
+
+fn budget_row(budget_id: &str, user_id: &str, soft_budget: Option<Decimal>) -> BudgetRow {
+    BudgetRow {
+        budget_id: budget_id.to_owned(),
+        user_id: user_id.to_owned(),
+        max_budget: Some(Decimal::new(6, 0)),
+        soft_budget,
+    }
+}
+
+fn seeded_budget_fixture(runtime: &Runtime, admin_url: &SecretString) -> PostgresFixture {
+    let mut seed = fixture_seed("budget-user", "budget-token");
+    seed.budgets.push(budget_row(
+        "budget-with",
+        "budget-user",
+        Some(Decimal::new(3, 0)),
+    ));
+    seed.budgets
+        .push(budget_row("budget-without", "budget-user", None));
+    runtime
+        .block_on(async {
+            PostgresFixture::provision_with_name_generator(
+                Some(admin_url),
+                &seed,
+                &mut RandomDatabaseName,
+            )
+            .resolve()
+            .await
+        })
+        .unwrap()
+}
+
+fn budget_rows(runtime: &Runtime, fixture: &PostgresFixture) -> String {
+    runtime.block_on(fixture_scalar::<String>(fixture, BUDGET_ROWS))
+}
+
+#[test]
+fn budget_rows_write_soft_budget() {
+    let admin_url = postgres_url();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let seeded = seeded_budget_fixture(&runtime, &admin_url);
+    assert_eq!(
+        budget_rows(&runtime, &seeded),
+        "budget-with|6|3,budget-without|6|<null>"
+    );
+    seeded.close().unwrap();
+    let setup_fixture = runtime
+        .block_on(async {
+            PostgresFixture::provision_with_statements(Some(&admin_url), Vec::new())
+                .resolve()
+                .await
+        })
+        .unwrap();
+    let mut setup = ScenarioSetup::default();
+    setup.users.push(UserRow {
+        user_id: "setup-user".to_owned(),
+        user_email: None,
+    });
+    setup.budgets.push(budget_row(
+        "budget-setup",
+        "setup-user",
+        Some(Decimal::new(3, 0)),
+    ));
+    apply_setup(&setup_fixture.options, &setup).unwrap();
+    assert_eq!(budget_rows(&runtime, &setup_fixture), "budget-setup|6|3");
+    setup_fixture.close().unwrap();
 }

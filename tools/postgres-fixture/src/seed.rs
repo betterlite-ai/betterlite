@@ -109,6 +109,8 @@ pub struct BudgetRow {
     pub user_id: String,
     #[serde(default)]
     pub max_budget: Option<Decimal>,
+    #[serde(default)]
+    pub soft_budget: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
