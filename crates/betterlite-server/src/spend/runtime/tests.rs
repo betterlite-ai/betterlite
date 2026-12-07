@@ -5,6 +5,7 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::spend_queue::SpendQueueSettings;
@@ -29,17 +30,26 @@ use betterlite_db::spend_writer::accounting::{
 };
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::payload::deps::SystemPayloadClock;
+use betterlite_logging::spend_bodies::SpendStoragePolicy;
+use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use rust_decimal::Decimal;
+use tokio::sync::watch;
 
 use super::parts::SpendUsageQueues;
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
 use crate::server::shared_state::shared;
+use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite};
+use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
+use crate::spend::payload::SpendPayloadSettings;
 use crate::state::spend_runtime::Slot;
 
 mod support;
@@ -423,5 +433,75 @@ fn delegates_model_identity_through_the_pricing_view() {
             model: "gpt-4o".to_owned(),
             provider: "openai".to_owned(),
         })
+    );
+}
+
+fn moment() -> SpendTimestamp {
+    SpendTimestamp::Naive(
+        NaiveDateTime::parse_from_str("2026-01-02T03:04:05", "%Y-%m-%dT%H:%M:%S")
+            .expect("the timestamp"),
+    )
+}
+
+fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
+    CallbackSpend {
+        kwargs,
+        response: None,
+        response_cost: Decimal::new(25, 2),
+        token: Some("hashed-key"),
+        user_id: Some("u1"),
+        end_user_id: None,
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        start_time: moment(),
+        end_time: moment(),
+    }
+}
+
+fn callback_payload_settings() -> SpendPayloadSettings {
+    SpendPayloadSettings {
+        storage: SpendStoragePolicy {
+            sanitize: SpendSanitizePolicy {
+                store_bodies: false,
+                max_string_length: 2048,
+            },
+            turn_off_message_logging: false,
+        },
+        missing_session_id: None,
+        end_user: EndUserCostTrackingSettings::default(),
+    }
+}
+
+#[tokio::test]
+async fn the_callback_write_admits_the_success_row_and_answers_true() {
+    let runtime = Arc::new(
+        SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+            .expect("the runtime"),
+    );
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000001".to_owned(),
+        tracebacks,
+    };
+    let kwargs: JsonObject =
+        serde_json::from_str(r#"{"model": "gpt-4o"}"#).expect("the callback kwargs");
+    let spend = callback_spend(&kwargs);
+    assert!(write.write(&spend).await);
+    runtime
+        .shutdown(&service())
+        .await
+        .expect("the shutdown drains the accounting worker");
+    let charged = runtime
+        .entity
+        .flush_aggregated_transactions()
+        .expect("the entity queue flushes");
+    assert_eq!(
+        charged.user_list_transactions.get("u1"),
+        Some(&SpendAmount(Decimal::new(25, 2)))
     );
 }

@@ -43,6 +43,8 @@ pub struct SpendRouteHandles<S> {
 }
 
 // proxy_server.py includes spend_management_router once: B1721 to B1727, B1729 to B1732, then capture.
+// B8662 mounts the composed router and proves each spend route over HTTP; no test here can build all twelve leaf states.
+#[cfg_attr(test, mutants::skip)]
 pub fn routes<S>(handles: SpendRouteHandles<S>) -> Router
 where
     S: DailySpendSource + 'static,

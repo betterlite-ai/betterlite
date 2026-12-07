@@ -435,6 +435,16 @@ async fn one_hundred_eighty_days_are_refused_and_one_less_is_read() {
 }
 
 #[tokio::test]
+async fn a_single_day_range_is_read() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let reply = call(&harness, Some(admin()), &window("2026-09-17", "2026-09-17")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_missing_admin_key_answers_503_without_reading_the_bill() {
     let harness = empty_harness(
         FakeBilling::ok(String::from(r#"{"data":[]}"#)),

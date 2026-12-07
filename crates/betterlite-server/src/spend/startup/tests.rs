@@ -16,6 +16,7 @@ use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
@@ -23,6 +24,7 @@ use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::shadow::{ShadowReadFuture, ShadowSpend, ShadowWriteFuture};
@@ -284,6 +286,14 @@ async fn an_enabled_collector_returns_a_handle_that_drains_and_keeps_the_registr
         vec![CALLBACK_NAME.to_owned()]
     );
     handle.drain().await;
+    let outcome = handle
+        .producer
+        .lock()
+        .await
+        .publish(b"{}".to_vec(), &CancellationToken::new())
+        .await
+        .expect("a publish after the drain is answered");
+    assert_ne!(outcome, PublishOutcome::Queued);
     finish(harness).await;
 }
 

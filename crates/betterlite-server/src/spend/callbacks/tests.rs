@@ -15,6 +15,7 @@ use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
@@ -37,6 +38,7 @@ use super::response::CallbackResponse;
 use super::tracker::{CostTracker, track_success};
 use crate::alerting::budget_alerts::CustomerSpend;
 use crate::spend::estimates::ports::SystemClock;
+use crate::spend::failure::enrich::{FailureIdentityLookup, IdentityLookupError, KeyFacts};
 use crate::spend::settlement::ports::{
     CounterBatchScope, ReservationSettlement, SpendCounterIncrement,
 };
@@ -45,6 +47,9 @@ use crate::spend_cache_update::UpdateInput;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
 use betterlite_redis::request_batch::lock;
+
+mod logger_tests;
+mod pipeline_tests;
 
 type Journal = Arc<Mutex<Vec<String>>>;
 
@@ -177,17 +182,22 @@ impl SpendCounterIncrement for FakeCounters {
 
 struct FakeUpdates {
     recorder: Recorder,
+    inputs: Arc<Mutex<Vec<UpdateInput>>>,
 }
 
 impl SpendCacheUpdates for FakeUpdates {
     fn submit(&self, input: UpdateInput) {
-        assert_eq!(input.user_id.as_deref(), Some("u1"));
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(input);
         self.recorder.push("cache_update");
     }
 }
 
 struct FakeAlerts {
     recorder: Recorder,
+    failed: Journal,
 }
 
 #[async_trait]
@@ -197,48 +207,89 @@ impl CallbackAlerts for FakeAlerts {
         self.recorder.push("alert");
     }
 
-    async fn failed_tracking(&self, _error_message: &str, _failing_model: &str) {
+    async fn failed_tracking(&self, error_message: &str, _failing_model: &str) {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(error_message.to_owned());
         self.recorder.push("failed_alert");
+    }
+}
+
+struct FakeIdentity {
+    recorder: Recorder,
+}
+
+#[async_trait]
+impl FailureIdentityLookup for FakeIdentity {
+    async fn key_facts(&self, hashed_token: &str) -> Result<KeyFacts, IdentityLookupError> {
+        self.recorder.push(&format!("key_facts:{hashed_token}"));
+        Ok(KeyFacts {
+            key_alias: Some("alias-1".to_owned()),
+            user_id: Some("owner-1".to_owned()),
+            ..KeyFacts::default()
+        })
+    }
+
+    async fn team_alias(&self, team_id: &str) -> Result<Option<String>, IdentityLookupError> {
+        self.recorder.push(&format!("team_alias:{team_id}"));
+        Ok(Some("team-alias-1".to_owned()))
+    }
+}
+
+struct FakeDeployments {
+    model_info: JsonObject,
+}
+
+impl ServedDeployments for FakeDeployments {
+    fn model_info(&self, _deployment_id: &str) -> Option<&JsonObject> {
+        Some(&self.model_info)
     }
 }
 
 struct Harness {
     recorder: Recorder,
-    reservations: Arc<FakeReservations>,
+    updates: Arc<FakeUpdates>,
+    alerts: Arc<FakeAlerts>,
     tracker: Arc<CostTracker>,
     _tracebacks: watch::Sender<TracebackPolicy>,
     tasks: TaskTracker,
 }
 
 fn harness(charged: bool) -> Harness {
+    harness_with(charged, settings(), None, None)
+}
+
+fn harness_with(
+    charged: bool,
+    settings: CallbackSettings,
+    identity: Option<Arc<FakeIdentity>>,
+    deployments: Option<Arc<dyn ServedDeployments>>,
+) -> Harness {
     let recorder = Recorder::default();
     let reservations = Arc::new(FakeReservations {
         recorder: recorder.clone(),
     });
-    let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
-    let tracker = Arc::new(tracker(&recorder, &reservations, charged, tracebacks));
-    let tasks = tracker.tasks.clone();
-    Harness {
-        recorder,
-        reservations,
-        tracker,
-        _tracebacks: sender,
-        tasks,
-    }
-}
-
-fn tracker(
-    recorder: &Recorder,
-    reservations: &Arc<FakeReservations>,
-    charged: bool,
-    tracebacks: watch::Receiver<TracebackPolicy>,
-) -> CostTracker {
+    let updates = Arc::new(FakeUpdates {
+        recorder: recorder.clone(),
+        inputs: Arc::default(),
+    });
+    let alerts = Arc::new(FakeAlerts {
+        recorder: recorder.clone(),
+        failed: Journal::default(),
+    });
+    let updates_port: Arc<dyn SpendCacheUpdates> = Arc::clone(&updates);
+    let alerts_port: Arc<dyn CallbackAlerts> = Arc::clone(&alerts);
     let counters: Arc<dyn CallbackCounters> = Arc::new(FakeCounters {
         recorder: recorder.clone(),
     });
-    let settlement: Arc<dyn ReservationSettlement> = Arc::clone(reservations);
-    CostTracker {
-        settings: settings(),
+    let settlement: Arc<dyn ReservationSettlement> = Arc::clone(&reservations);
+    let identity_port = identity
+        .as_ref()
+        .map(|fake| -> Arc<dyn FailureIdentityLookup> { Arc::clone(fake) });
+    let (sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let tracker = Arc::new(CostTracker {
+        settings,
         reservations: settlement,
         batch: Arc::new(FakeBatch {
             recorder: recorder.clone(),
@@ -249,17 +300,22 @@ fn tracker(
             charged,
             recorder: recorder.clone(),
         }),
-        updates: Some(Arc::new(FakeUpdates {
-            recorder: recorder.clone(),
-        })),
-        alerts: Arc::new(FakeAlerts {
-            recorder: recorder.clone(),
-        }),
-        identity: None,
-        deployments: None,
+        updates: Some(updates_port),
+        alerts: alerts_port,
+        identity: identity_port,
+        deployments,
         clock: Arc::new(SystemClock),
         tracebacks,
         tasks: TaskTracker::new(),
+    });
+    let tasks = tracker.tasks.clone();
+    Harness {
+        recorder,
+        updates,
+        alerts,
+        tracker,
+        _tracebacks: sender,
+        tasks,
     }
 }
 
@@ -278,7 +334,7 @@ fn settings() -> CallbackSettings {
     }
 }
 
-fn metadata() -> JsonObject {
+fn internal_metadata() -> JsonObject {
     let mut internal = JsonObject::new();
     internal.insert(
         "user_api_key".to_owned(),
@@ -300,10 +356,47 @@ fn metadata() -> JsonObject {
         "user_api_key_budget_reservation".to_owned(),
         Json::Object(reservation_payload()),
     );
+    internal
+}
+
+fn metadata() -> JsonObject {
     let mut params = JsonObject::new();
-    params.insert("litellm_metadata".to_owned(), Json::Object(internal));
+    params.insert(
+        "litellm_metadata".to_owned(),
+        Json::Object(internal_metadata()),
+    );
     params.insert("metadata".to_owned(), Json::Object(JsonObject::new()));
     params
+}
+
+fn call_with_metadata(
+    internal: JsonObject,
+    cost_value: Json,
+    call_type: &str,
+    response: CallbackResponse,
+) -> SuccessCall {
+    let mut success = call(cost_value, call_type, response);
+    let Some(Json::Object(params)) = success.kwargs.get_mut("litellm_params") else {
+        panic!("litellm_params is an object");
+    };
+    params.insert("litellm_metadata".to_owned(), Json::Object(internal));
+    success
+}
+
+fn set_debug_info(success: &mut SuccessCall, value: Json) {
+    let Some(Json::Object(standard)) = success.kwargs.get_mut("standard_logging_object") else {
+        panic!("standard_logging_object is an object");
+    };
+    standard.insert("response_cost_failure_debug_info".to_owned(), value);
+}
+
+fn failed_messages(harness: &Harness) -> Vec<String> {
+    harness
+        .alerts
+        .failed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 fn reservation_payload() -> JsonObject {
@@ -378,6 +471,18 @@ async fn settles_write_counters_cache_update_and_alert_in_order() {
             "alert"
         ]
     );
+    let inputs = harness
+        .updates
+        .inputs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let input = inputs.first().expect("one cache update");
+    assert_eq!(input.token.as_deref(), Some("hashed-key"));
+    assert_eq!(input.user_id.as_deref(), Some("u1"));
+    assert_eq!(input.team_id.as_deref(), Some("t1"));
+    assert_eq!(input.end_user_id.as_deref(), Some("eu1"));
+    assert_eq!(input.response_cost, Some(Decimal::new(25, 1)));
+    drop(inputs);
     harness.tasks.close();
     harness.tasks.wait().await;
 }
