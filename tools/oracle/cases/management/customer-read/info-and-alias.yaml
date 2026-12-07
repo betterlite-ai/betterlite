@@ -14,7 +14,7 @@ call:
         end_user_id: cust-alice
       - database: true
         end_user_id: ghost
-    list:
+    list_steps:
       - database: true
         role: proxy_admin
     activity:

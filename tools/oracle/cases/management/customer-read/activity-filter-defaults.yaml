@@ -10,7 +10,7 @@ call:
         blocked: false
         alias: null
     info: []
-    list: []
+    list_steps: []
     activity:
       # the FastAPI defaults, and no ids meaning the whole end-user table
       - database: true

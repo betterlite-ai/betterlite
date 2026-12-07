@@ -7,7 +7,7 @@ call:
         blocked: false
         alias: Self
     info: []
-    list: []
+    list_steps: []
     activity:
       - database: true
         role: proxy_admin

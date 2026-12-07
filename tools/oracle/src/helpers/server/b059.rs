@@ -66,7 +66,7 @@ pub(crate) struct ActivityStep {
 pub(crate) struct Input {
     rows: Vec<RowInput>,
     info: Vec<InfoStep>,
-    list: Vec<ListStep>,
+    list_steps: Vec<ListStep>,
     activity: Vec<ActivityStep>,
 }
 
@@ -82,8 +82,7 @@ impl Helper for Op {
             .or_value_error()?;
         let store = Script::new(input);
         let activity = Recorder::new();
-        let info = info_answers(&runtime, &store, &input.info);
-        let list = list_answers(&runtime, &store, &input.list);
+        let (info, list) = read_answers(&runtime, &store, input);
         let activity_answers = activity_answers(&runtime, &store, &activity, &input.activity)?;
         Ok(json!({
             "routes": routes_view(),
@@ -94,24 +93,24 @@ impl Helper for Op {
     }
 }
 
-fn info_answers(runtime: &Runtime, store: &Script, steps: &[InfoStep]) -> Vec<Value> {
-    steps
+fn read_answers(runtime: &Runtime, store: &Script, input: &Input) -> (Vec<Value>, Vec<Value>) {
+    let info: Vec<Value> = input
+        .info
         .iter()
         .map(|step| {
             let database = step.database.then_some(store);
             info_answer(runtime.block_on(end_user_info(database, &step.end_user_id)))
         })
-        .collect()
-}
-
-fn list_answers(runtime: &Runtime, store: &Script, steps: &[ListStep]) -> Vec<Value> {
-    steps
+        .collect();
+    let listed: Vec<Value> = input
+        .list_steps
         .iter()
         .map(|step| {
             let database = step.database.then_some(store);
             list_answer(runtime.block_on(list_end_users(database, step.role.as_deref())))
         })
-        .collect()
+        .collect();
+    (info, listed)
 }
 
 fn activity_answers(

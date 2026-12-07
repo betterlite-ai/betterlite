@@ -18,7 +18,7 @@ deviations:
     why: >-
       The LiteLLM body would put the database driver's exception text into the client's response.
       betterlite logs the failure and returns its shared 500 body instead; the 401 refusal, the 500 for
-      a missing database and the 400 for an unparseable date range keep LiteLLM's detail shape.
+      a missing database and the 400 for an unparsable date range keep LiteLLM's detail shape.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L966-L970
   - what: >-
       Info and list failures that LiteLLM raises as an HTTPException keep their status, type, param and

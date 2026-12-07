@@ -7,7 +7,7 @@ call:
       # info catches its own 500 and maps it through the proxy exception
       - database: false
         end_user_id: cust-a
-    list:
+    list_steps:
       # list checks the role first, then answers 400 for the missing database
       - database: false
         role: proxy_admin

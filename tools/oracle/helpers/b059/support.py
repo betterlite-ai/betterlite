@@ -51,7 +51,7 @@ class ActivityStep(TypedDict):
 class Input(TypedDict):
     rows: list[RowInput]
     info: list[InfoStep]
-    list: list[ListStep]
+    list_steps: list[ListStep]
     activity: list[ActivityStep]
 
 
@@ -193,7 +193,7 @@ def metadata_view(fields: Mapping[str, Mapping[str, JsonValue]] | None) -> JsonV
         return None
     converted: dict[str, JsonValue] = {}
     for end_user_id, values in fields.items():
-        converted[end_user_id] = JSON.validate_python(dict(values))
+        converted[end_user_id] = JSON.validate_python(dict(values))  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L511
     return converted
 
 
