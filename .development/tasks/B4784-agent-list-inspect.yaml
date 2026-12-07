@@ -23,14 +23,14 @@ description: >-
   4. Model list helpers, in agent_endpoints/agent_models.rs. `agent_model_groups(access: &AgentAccessResolver<..>, registry, caller) -> Vec<AgentModelGroup>` and `agent_model_infos(..) -> Vec<AgentModelInfo>` are LiteLLM's append_agents_to_model_group and append_agents_to_model_info, except that they return only the rows to add; B060 and B850 own the lists and are built without agent rows, and this task adds the two calls to their handlers afterwards. In B060's /model_group/info the agent_model_groups rows go after the model_group filter, even when it matched no model, and before the callback filtering step. In B850's /v2/model/info the agent_model_infos rows go right after B849's sort and before its auto-router, access-group and wildcard filters, the count, B851's team public names and the pagination. Each handler takes the access resolver and the registry as new inputs. Both call `resolve_agent_access(Some(caller), false)` (non-strict). Unrestricted adds nothing, which means an unrestricted key or a proxy admin sees no agent rows in the model lists. Restricted(ids) walks the ids in string order; for each id `registry.get_agent_by_id(id)` (legacy ids resolve too) and an id with no agent is skipped. `AgentModelGroup { model_group: "a2a/<agent_name>", mode: "chat", providers: ["a2a"] }`. `AgentModelInfo { model_name: "a2a/<agent_name>", litellm_params: { model: "a2a/<agent_name>", custom_llm_provider: "a2a" }, model_info: { id: agent_id, mode: "chat", db_model: true, created_by, created_at, updated_at } }`, with created_at and updated_at written the way B4770 writes AgentResponse timestamps. If a legacy id and its stable id are both granted, the agent appears twice, as in LiteLLM. Any `AgentAccessError` is logged at debug as `Error appending agents to model_group/info: <error>` (the text says model_group/info for the group helper and `v2/model/info` for the info helper; copy both exactly from the references) and the helper returns an empty list, so the caller's rows stay as they were. Nothing here fails the request.
 scope:
   paths:
-    - crates/betterlite-server/src/agent_endpoints/agent_reads.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_reads/**
-    - crates/betterlite-server/src/agent_endpoints/agent_listing.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_listing/**
-    - crates/betterlite-server/src/agent_endpoints/agent_lookup.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_lookup/**
-    - crates/betterlite-server/src/agent_endpoints/agent_models.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_models/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_reads.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_reads/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_models.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_models/**
     - crates/betterlite-server-management/src/model_management.rs
     - crates/betterlite-server-management/src/model_management/**
     - crates/betterlite-server/src/routes/model_management.rs
@@ -99,22 +99,22 @@ checks:
   commands:
     - id: route-tests
       why: the two routes are missing, carry the wrong tag or auth, or the query parameter bounds are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::route_/)'
     - id: flow-tests
       why: the list route runs its steps in another order, loses an error status or builds the body from another source than the redaction JSON
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::flow_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::flow_/)'
     - id: join-tests
       why: the spend sum, the keys attach or the is_public flag differ from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::joins::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::joins::tests::/)'
     - id: lookup-tests
       why: the by-id route differs in its check order, its error details, its registry-or-database lookup or its spend refresh
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_lookup::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_lookup::/)'
     - id: models-tests
       why: the model group and model info rows for agents are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_models::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_models::/)'
     - id: reads-tests
       why: the agent reads select other columns, run SQL for empty input or miss the object permission and identity joins
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_reads::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_reads::/)'
     - id: model-list-tests
       why: the two model list handlers do not append the agent rows at LiteLLM's positions or lose rows when the resolver fails
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(model_management|model_info_v2)::tests::agent/)'

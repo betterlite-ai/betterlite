@@ -5,7 +5,8 @@ use betterlite_openai::openai_base_config::Object;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::search_tool_routes::body::{BodyError, decode_body};
+use betterlite_server_base::json_body::BodyError;
+use betterlite_server_base::json_body::decode_body;
 
 // LiteLLM's EnrichTemplateRequest: competitors carries pydantic's max_length, checked after decoding
 #[derive(Clone, Debug, Deserialize)]

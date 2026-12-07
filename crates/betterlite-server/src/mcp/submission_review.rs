@@ -31,7 +31,7 @@ use crate::failure_hook::ports::Clock;
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::server_writes::{CreatedServer, ServerWriteError};
 use crate::proxy_helpers::checks::ProxyCheckError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use self::error::{
     ALREADY_ACTIVE, ALREADY_REJECTED, APPROVE_FORBIDDEN, PIN_FORBIDDEN, REGISTER_ADMIN_FORBIDDEN,

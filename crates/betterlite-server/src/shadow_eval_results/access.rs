@@ -1,7 +1,7 @@
-use crate::plugin_routes::routes::Identity;
 use crate::shadow_eval_lifecycle::access::require_admin;
 use crate::shadow_eval_validation::access::AdminRole;
 use crate::shadow_result_aggregation::repository::ShadowResultsRepository;
+use betterlite_server_base::caller_identity::Identity;
 
 use super::error::ShadowResultsRouteError;
 use super::store::ShadowLegReads;

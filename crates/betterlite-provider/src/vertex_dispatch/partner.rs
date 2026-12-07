@@ -1,0 +1,119 @@
+use std::collections::BTreeMap;
+
+use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::chat::deployment::vertex::{
+    VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection,
+};
+use betterlite_vertex::model_policy::error::VertexAiError;
+use http::HeaderMap;
+
+use crate::vertex_partner_dispatch::error::{
+    VertexPartnerCompletionError, VertexPartnerPrepareError,
+};
+use crate::vertex_partner_dispatch::{
+    VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
+};
+
+use super::convert::credential_json;
+use super::error::warn_rejection;
+use super::frames;
+use super::gemini::provider_failure;
+use super::runtime::VertexChatRuntime;
+
+// B032's partner, Gemma and Model Garden operations, given the deployment's resolved project and credentials
+pub(crate) async fn dispatch<Fetch>(
+    runtime: &VertexChatRuntime<Fetch>,
+    request: &VertexChatRequest,
+    resolution: Resolution,
+    client: &ProxiedClient,
+) -> Result<VertexChatAnswer, VertexChatFailure>
+where
+    Fetch: Send + Sync,
+{
+    let input = VertexPartnerInput {
+        route: route(resolution.route)?,
+        model: request.model.clone(),
+        messages: request.request.messages.clone(),
+        optional_params: serde_json::from_value(serde_json::to_value(
+            &resolution.optional_params,
+        )?)?,
+        litellm_params: serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?,
+        vertex_credentials: resolution.credentials.as_ref().map(credential_json),
+        vertex_project: resolution.project.clone(),
+        vertex_location: resolution.location.clone(),
+        api_base: resolution.api_base.clone(),
+        extra_headers: BTreeMap::new(),
+        timeout: Some(request.timeout),
+    };
+    let pending = completion(input, &runtime.catalog, &runtime.partner, client);
+    match Box::pin(pending).await {
+        Ok(VertexPartnerResult::Chat(response)) => Ok(VertexChatAnswer::Complete {
+            body: serde_json::to_vec(&response)?,
+            headers: HeaderMap::new(),
+        }),
+        Ok(VertexPartnerResult::Stream(stream)) => Ok(VertexChatAnswer::Stream {
+            frames: frames::bridge(stream),
+            headers: HeaderMap::new(),
+        }),
+        Ok(VertexPartnerResult::Text(_)) => Err(VertexChatFailure::Unsupported {
+            operation: "codestral text completion",
+        }),
+        Ok(VertexPartnerResult::Count(_)) => Err(VertexChatFailure::Unsupported {
+            operation: "count_tokens",
+        }),
+        Err(error) => Err(failure(error)),
+    }
+}
+
+// A completion's typed cause reaches the client with its kind; only the provider's own answer stays a provider failure
+pub(super) fn failure(error: VertexPartnerCompletionError) -> VertexChatFailure {
+    match error {
+        VertexPartnerCompletionError::Execute(vertex) => provider_failure(&vertex),
+        VertexPartnerCompletionError::Configured(source) => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
+        }
+        VertexPartnerCompletionError::Credentials(source) => {
+            warn_rejection(&source);
+            VertexChatFailure::Rejected {
+                status: 500,
+                kind: VertexRejection::Credentials,
+                message: source.to_string(),
+            }
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Flag(source)) => {
+            prepare_rejection(source, VertexRejection::Flag)
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Model(source)) => {
+            prepare_rejection(source, VertexRejection::Catalog)
+        }
+        VertexPartnerCompletionError::Prepare(VertexPartnerPrepareError::Target(source)) => {
+            prepare_rejection(source, VertexRejection::Target)
+        }
+    }
+}
+
+fn prepare_rejection(vertex: VertexAiError, kind: VertexRejection) -> VertexChatFailure {
+    warn_rejection(&vertex);
+    VertexChatFailure::Rejected {
+        status: vertex.status_code,
+        kind,
+        message: vertex.message,
+    }
+}
+
+const fn route(route: Route) -> Result<VertexPartnerRoute, VertexChatFailure> {
+    match route {
+        Route::Partner => Ok(VertexPartnerRoute::Partner),
+        Route::Gemma => Ok(VertexPartnerRoute::Gemma),
+        Route::ModelGarden => Ok(VertexPartnerRoute::ModelGarden),
+        Route::Gemini | Route::AgentEngine | Route::Legacy => Err(VertexChatFailure::Unsupported {
+            operation: "vertex_ai partner completion",
+        }),
+    }
+}

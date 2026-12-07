@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::io;
@@ -58,6 +59,8 @@ pub(crate) fn executor() -> Result<ChatExecutor, SdkHttpError> {
         ProxiedClient::outbound(&policy).map_err(|error| SdkHttpError::Client(Box::new(error)))?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
     Ok(ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client,
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
@@ -80,6 +83,16 @@ pub(crate) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError>
     let endpoint = Url::parse(&format!("{api_base}/chat/completions"))
         .map_err(|error| SdkHttpError::Url(Box::new(error)))?;
     Ok(ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: String::from("main-model"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {

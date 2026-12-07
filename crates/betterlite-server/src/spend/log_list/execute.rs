@@ -13,7 +13,7 @@ use super::order::order_clause;
 use super::page::{PageWindow, bounded_total, count_query, page_query, total_pages};
 use super::scope::LogListScope;
 use super::store::LogListStore;
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::spend::log_payload::metadata::hydrate_log_metadata;
 use crate::spend::log_query::prepare::SpendLogRoute;
 use crate::spend::log_query::validate::{SortColumn, SortDirection, SpendLogChoices};

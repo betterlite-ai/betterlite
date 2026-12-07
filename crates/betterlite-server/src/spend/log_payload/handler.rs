@@ -11,7 +11,7 @@ use super::content::{RequestResponsePayload, resolve_row_payload};
 use super::dates::{DetailDates, decode_detail_dates};
 use super::error::LogPayloadError;
 use crate::auth::auth_identity::AuthContext;
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::spend::log_query::decode_spend_log_query;
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::spend::visibility::service::SpendLogVisibility;

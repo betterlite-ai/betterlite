@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::auth::failures::body_too_large_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 // the causes a write can hit after the request passes validation; the source stays in the type
 #[derive(Debug, Error)]

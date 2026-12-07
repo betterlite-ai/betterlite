@@ -20,7 +20,8 @@ use betterlite_server_management::team_state::response::TeamBlockResponse;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::data::ManagementData;
-use crate::search_tool_routes::body::{BodyError, decode_body};
+use betterlite_server_base::json_body::BodyError;
+use betterlite_server_base::json_body::decode_body;
 
 use super::{TeamStateRoutes, manage};
 
