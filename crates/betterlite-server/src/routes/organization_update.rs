@@ -1,23 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::response::IntoResponse as _;
-use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::{
-    AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
-};
-use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::jwt::{DatabaseJwtMappings, JwtMappingSource};
-use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
-use betterlite_auth::auth_pubsub::publish::PublishTasks;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
@@ -46,11 +34,6 @@ use crate::organization_create::access::{DatabaseUserLookup, OrgAccessError, ver
 use crate::organization_create::budget::handle_nested_budget_structure_in_organization_update_request as flatten_budget;
 use crate::organization_create::caller::OrgCaller;
 use crate::state::ServerState;
-
-// betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
-
-type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -82,9 +65,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         }),
         tables: Arc::new(PostgresOrganizationTables),
         jwt,
-        key_cache: Arc::new(AuthKeyCache {
-            invalidation: local_invalidation(state),
-        }),
+        key_cache: Arc::new(AuthKeyCache),
     }))
 }
 
@@ -179,83 +160,16 @@ impl BudgetWrite for BudgetAdapter {
     }
 }
 
-// B734's delete_cache_key_objects and B878's evict_and_broadcast over the cache this server builds
-struct AuthKeyCache {
-    invalidation: Option<AuthInvalidation>,
-}
+// no shared auth cache yet (B8610, B734); docs/deviations/B827.yaml records the no-op
+struct AuthKeyCache;
 
 #[async_trait]
 impl KeyCache for AuthKeyCache {
     #[cfg_attr(test, mutants::skip)]
-    async fn delete_key_objects(&self, hashed_tokens: &[String]) {
-        if let Some(invalidation) = &self.invalidation {
-            invalidation.delete_cache_key_objects(hashed_tokens).await;
-        }
-    }
+    async fn delete_key_objects(&self, _hashed_tokens: &[String]) {}
 
     #[cfg_attr(test, mutants::skip)]
-    async fn evict_mapping_keys(&self, cache_keys: &[String]) {
-        if let Some(invalidation) = &self.invalidation {
-            invalidation
-                .transport
-                .evict_and_broadcast(cache_keys, invalidation)
-                .await;
-        }
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn cache_clock() -> CacheClock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-    })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn dual_settings(state: &Arc<ServerState>) -> DualCacheSettings {
-    let settings = &state.config.sections.auth_cache;
-    DualCacheSettings {
-        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
-        default_redis_ttl: settings.gateway_redis_ttl,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    }
-}
-
-// the server has no shared cache assembly yet, so the endpoint evicts the local tier it installs here
-#[cfg_attr(test, mutants::skip)]
-fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
-    let settings = &state.config.sections.auth_cache;
-    let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let dual = dual_settings(state);
-    let cache = gateway_cache(
-        Arc::new(ordinary),
-        Arc::new(key_objects),
-        None,
-        dual,
-        settings.management_object_ttl,
-    );
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::new(cache);
-    let counter_memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let counters = Arc::new(DualCache::new(Arc::new(counter_memory), None, dual));
-    let cloned_counters = Arc::clone(&counters);
-    let usage: Arc<dyn UsageInvalidationCache> = cloned_counters;
-    let spend: Arc<dyn SpendCounterCache> = counters;
-    Some(AuthInvalidation {
-        auth,
-        usage: Some(usage),
-        spend,
-        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
-            tasks: PublishTasks::default(),
-            endpoint: None,
-        }),
-        clock: Arc::new(InvalidationClock),
-        access_group_ttl: settings.management_object_ttl,
-    })
+    async fn evict_mapping_keys(&self, _cache_keys: &[String]) {}
 }
 
 mod tests;

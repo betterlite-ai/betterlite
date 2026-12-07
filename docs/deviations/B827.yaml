@@ -83,6 +83,19 @@ deviations:
       route-admission tasks, not by this one. The deletion behavior stays testable through the
       handler's mount and the shared PostgreSQL fixture.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1000-L1005
+  - what: >-
+      The legacy organization delete deletes its rows and answers 200, but its key-cache steps evict
+      nothing the auth path reads: the handler calls delete_cache_key_objects and evict_and_broadcast
+      through its KeyCache port, and the production adapter is a no-op because ServerState holds no
+      shared auth cache or invalidation transport. LiteLLM passes its user_api_key_cache and evicts
+      the deleted key objects and their JWT mapping keys from it.
+    why: >-
+      The shared auth cache is not wired yet: B10265's out_of_scope names B8610 for moving the auth
+      cache into Shared and B734 owns betterlite-auth's auth_invalidation module, both outside this
+      task's scope paths. A private cache built here would evict entries no authentication reads, so
+      the port answers the same rows with no eviction until the shared assembly lands; B814 and B824
+      record the same gap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1060-L1079
 kept_bugs:
   - what: >-
       The legacy update is not a transaction: the permission row is written, then the budget row,
