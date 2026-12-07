@@ -67,6 +67,7 @@ scope:
     - tools/oracle/helpers/b10259.py
     - tools/oracle/helpers/b10259/**
     - deny.toml
+    - crates/betterlite-server/src/router_views/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8942-L9076
