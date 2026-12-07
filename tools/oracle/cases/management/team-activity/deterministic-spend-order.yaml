@@ -1,0 +1,86 @@
+name: team-activity-deterministic-spend-order
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-deterministic-spend-order}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-blue,team-red&start_date=2024-01-10&end_date=2024-01-10"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}, {user_id: carol}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+    teams:
+      - {team_id: team-blue, team_alias: Blue}
+      - {team_id: team-red, team_alias: Red}
+    dashboard:
+      logs:
+        - request_id: req-blue-alice
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-blue
+          status: success
+          spend: 5.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-blue-carol
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: carol
+          team_id: team-blue
+          status: success
+          spend: 5.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-red-bob
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: bob
+          team_id: team-red
+          status: success
+          spend: 5.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-blue-bob
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: bob
+          team_id: team-blue
+          status: success
+          spend: 2.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+        - request_id: req-red-alice
+          call_type: acompletion
+          start_time: "2024-01-10 10:00:00"
+          end_time: "2024-01-10 10:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 1.0
+          prompt_tokens: 1
+          completion_tokens: 1
+          total_tokens: 2
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

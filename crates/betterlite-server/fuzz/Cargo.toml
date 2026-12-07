@@ -18,6 +18,7 @@ betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
 betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-base = { path = "../../betterlite-server-base" }
+betterlite-server-management = { path = "../../betterlite-server-management" }
 chrono.workspace = true
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
@@ -207,6 +208,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "team_models_request"
+path = "fuzz_targets/team_models_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "latest_release"
 path = "fuzz_targets/latest_release.rs"
 test = false
@@ -307,6 +315,13 @@ bench = false
 [[bin]]
 name = "legacy_spend_query"
 path = "fuzz_targets/legacy_spend_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "claude_plugin_access"
+path = "fuzz_targets/claude_plugin_access.rs"
 test = false
 doc = false
 bench = false
@@ -524,6 +539,13 @@ bench = false
 [[bin]]
 name = "activity_query"
 path = "fuzz_targets/activity_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_diagnostics"
+path = "fuzz_targets/spend_diagnostics.rs"
 test = false
 doc = false
 bench = false

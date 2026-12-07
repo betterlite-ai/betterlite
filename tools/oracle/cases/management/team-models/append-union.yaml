@@ -1,0 +1,34 @@
+kind: helper
+name: team-models-append-union
+call:
+  b814:
+    calls:
+      # the array is a set union, so a repeated grant is stored once
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [a, b]}
+        request: {team_id: team-1, models: [b, c]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [b, a]}
+        request: {team_id: team-1, models: [a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [a, a]}
+        request: {team_id: team-1, models: [a, a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      # an empty append keeps the grants it found
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [a]}
+        request: {team_id: team-1, models: []}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [b, c]}
+        request: {team_id: team-1, models: [x, "y"]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}
