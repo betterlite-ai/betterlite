@@ -8,12 +8,9 @@ from pydantic import JsonValue, TypeAdapter
 from responses_server import GOOD_KEY, GOOD_MODEL, ResponsesServer
 from typing_extensions import TypedDict
 
+from betterlite._responses import BaseResponsesAPIStreamingIterator as ResponsesStream
 from betterlite._responses.results import ResponsesAnswer
-from betterlite.responses.main import (
-    BaseResponsesAPIStreamingIterator as ResponsesStream,
-    aresponses,
-    responses,
-)
+from betterlite.responses.main import aresponses, responses
 
 INPUT: Final = "hi"
 EVENT_COUNT: Final = 4
