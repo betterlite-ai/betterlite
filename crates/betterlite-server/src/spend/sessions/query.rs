@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::spend::totals::query::ParsedInteger;
+use crate::spend::totals::query::parse_pydantic_integer;
+
 const SESSION_ID_PARAM: &str = "session_id";
 const PAGE_PARAM: &str = "page";
 const PAGE_SIZE_PARAM: &str = "page_size";
@@ -57,13 +60,6 @@ const PAGE_SIZE_BOUND: BoundedInteger = BoundedInteger {
     maximum: Some(MAX_PAGE_SIZE),
 };
 
-#[derive(Debug, Clone, Copy)]
-enum ParsedInteger {
-    Value(i64),
-    AboveSignedRange,
-    Invalid,
-}
-
 // FastAPI validates the endpoint's own query parameters in their declared order
 pub fn decode_session_query(
     raw_query: Option<&str>,
@@ -101,8 +97,9 @@ fn decode_bounded(
     let Some(text) = values.get(bound.name) else {
         return bound.fallback;
     };
-    let value = match parse_integer(text) {
+    let value = match parse_pydantic_integer(text) {
         ParsedInteger::Value(value) => value,
+        ParsedInteger::BelowSignedRange => i64::MIN,
         ParsedInteger::AboveSignedRange => {
             let issue = bound.maximum.map_or_else(
                 || parse_issue(bound.name),
@@ -146,42 +143,5 @@ fn above_issue(name: &'static str, maximum: i64) -> SessionQueryIssue {
         kind: "less_than_equal",
         loc: ["query", name],
         msg: format!("Input should be less than or equal to {maximum}"),
-    }
-}
-
-// pydantic reads an integer from text: surrounding space, a sign, digit groups joined by single underscores and a zeros-only fraction, while a magnitude past i64 keeps the sign it was written with and a positive one answers the declared bound
-fn parse_integer(text: &str) -> ParsedInteger {
-    let trimmed = text.trim();
-    let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
-        || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-        |rest| (true, rest),
-    );
-    let (whole, fraction) = match unsigned.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (unsigned, None),
-    };
-    if let Some(digits) = fraction
-        && (digits.is_empty() || !digits.bytes().all(|byte| byte == b'0'))
-    {
-        return ParsedInteger::Invalid;
-    }
-    let mut after_digit = false;
-    for byte in whole.bytes() {
-        if byte == b'_' && after_digit {
-            after_digit = false;
-        } else if byte.is_ascii_digit() {
-            after_digit = true;
-        } else {
-            return ParsedInteger::Invalid;
-        }
-    }
-    if !after_digit {
-        return ParsedInteger::Invalid;
-    }
-    match whole.replace('_', "").parse::<i64>() {
-        Ok(magnitude) if negative => ParsedInteger::Value(0_i64.saturating_sub(magnitude)),
-        Ok(magnitude) => ParsedInteger::Value(magnitude),
-        Err(_error) if negative => ParsedInteger::Value(i64::MIN),
-        Err(_error) => ParsedInteger::AboveSignedRange,
     }
 }

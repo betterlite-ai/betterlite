@@ -1,0 +1,35 @@
+kind: probe
+name: adaptive-persistence-ten-second-flush
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        rows:
+          - {request_type: general, model_name: fast, alpha: "1.0", beta: "0.0"}
+        steps:
+          - {kind: start, writer: 0}
+          - {kind: add_state, request_type: general, model_name: fast, delta_alpha: "0.5", delta_beta: "0.5"}
+          - kind: add_session
+            snapshot:
+              session_id: s1
+              router_name: probe
+              model_name: fast
+              classified_type: general
+              misalignment_count: 0
+              stagnation_count: 0
+              disengagement_count: 0
+              satisfaction_count: 1
+              failure_count: 0
+              loop_count: 0
+              exhaustion_count: 0
+              turn_count: 1
+              last_processed_turn: 0
+              clean_credit_awarded: true
+              terminal_status: 200
+          - {kind: advance, millis: 9999}
+          - {kind: advance, millis: 1}
+          - kind: dump
+compare: {ignore: []}

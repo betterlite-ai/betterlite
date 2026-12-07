@@ -119,6 +119,7 @@ fn embedding_router(executor: &Arc<ChatExecutor>, regional: &regional_runtime::S
             anthropic: None,
             regional: regional.runtime.as_ref().ok(),
             self_hosted: None,
+            subscription: None,
             azure: &Arc::new(Composition::default()),
         },
     )

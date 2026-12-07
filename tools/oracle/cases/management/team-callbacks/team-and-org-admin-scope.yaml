@@ -1,0 +1,48 @@
+kind: helper
+name: team-and-org-admin-scope
+call:
+  b057:
+    calls:
+      # a member of the team's admin roster may write
+      - operation: add
+        database: true
+        team_id: team-1
+        team: &team
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+            - {user_id: user-1, role: user}
+          metadata: {owner: ops}
+        caller: &team_admin {user_id: team-admin, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: &langfuse {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+        refresh_fails: false
+      # an org admin of the team's organization may write without being on the roster
+      - operation: add
+        database: true
+        team_id: team-1
+        team: *team
+        caller: &org_admin {user_id: org-admin, user_role: org_admin, org_admin: true}
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+      # an unrelated ordinary user is refused before the stored credentials are touched
+      - operation: add
+        database: true
+        team_id: team-1
+        team: *team
+        caller: &user {user_id: user-1, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: {callback_name: langsmith, callback_type: success, callback_vars: {langsmith_project: proj, langsmith_api_key: sk-ls}}
+        refresh_fails: false
+      - operation: delete
+        database: true
+        team_id: team-1
+        team: *team
+        caller: *user
+        litellm_changed_by: null
+        callback: *langfuse
+        refresh_fails: false
+env: {}
+compare: {ignore: []}

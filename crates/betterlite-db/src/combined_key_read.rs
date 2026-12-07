@@ -5,6 +5,7 @@ pub mod postgres;
 pub mod reader;
 pub mod request;
 pub mod sql;
+pub mod system;
 pub mod view;
 
 mod report;
