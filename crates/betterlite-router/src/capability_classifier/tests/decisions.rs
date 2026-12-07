@@ -8,7 +8,8 @@ use rstest::rstest;
 use serde_json::Number;
 
 use crate::capability_classifier::decision::{
-    Forecasts, JevForecast, LlmV2Forecast, redact_prompt_text, with_classifier_forecast,
+    DecisionError, Forecasts, JevForecast, LlmV2Forecast, redact_prompt_text,
+    with_classifier_forecast,
 };
 use crate::capability_forecast::forecast::Forecast;
 use crate::capability_forecast::verdict::{Boundary, Rule, Verdict};
@@ -20,7 +21,10 @@ enum DecisionCase {
     HeuristicForecastWinsPrecedence,
     JevForecastAddsProbabilities,
     LlmV2ForecastAddsRawAndCalibrated,
+    LlmV2WithoutCalibration,
     CapabilityForecastAddsVerdict,
+    CapabilityWithoutCalibration,
+    NonFiniteForecastRejected,
     NoForecastLeavesTheDecision,
     RedactionDropsPromptFields,
     RedactionOffKeepsTheDecision,
@@ -31,7 +35,10 @@ enum DecisionCase {
 #[case::heuristic_forecast_wins_precedence(DecisionCase::HeuristicForecastWinsPrecedence)]
 #[case::jev_forecast_adds_probabilities(DecisionCase::JevForecastAddsProbabilities)]
 #[case::llm_v2_forecast_adds_raw_and_calibrated(DecisionCase::LlmV2ForecastAddsRawAndCalibrated)]
+#[case::llm_v2_without_calibration(DecisionCase::LlmV2WithoutCalibration)]
 #[case::capability_forecast_adds_verdict(DecisionCase::CapabilityForecastAddsVerdict)]
+#[case::capability_without_calibration(DecisionCase::CapabilityWithoutCalibration)]
+#[case::non_finite_forecast_rejected(DecisionCase::NonFiniteForecastRejected)]
 #[case::no_forecast_leaves_the_decision(DecisionCase::NoForecastLeavesTheDecision)]
 #[case::redaction_drops_prompt_fields(DecisionCase::RedactionDropsPromptFields)]
 #[case::redaction_off_keeps_the_decision(DecisionCase::RedactionOffKeepsTheDecision)]
@@ -106,6 +113,17 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
             );
             assert!(!enriched.contains_key("classifier_crux"));
         }
+        DecisionCase::LlmV2WithoutCalibration => {
+            let mut forecasts = Forecasts::default();
+            forecasts.llm_v2_forecast = Some(llm_v2(None));
+            let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
+            assert_eq!(
+                enriched.get("classifier_efficient_p_solve"),
+                Some(&number(0.8_f64))
+            );
+            assert!(!enriched.contains_key("classifier_calibrated_efficient_p_solve"));
+            assert!(!enriched.contains_key("classifier_calibration_version"));
+        }
         DecisionCase::CapabilityForecastAddsVerdict => {
             let mut forecasts = Forecasts::default();
             forecasts.capability_forecast = Some(capability_forecast(Some("cap-v1")));
@@ -132,6 +150,28 @@ fn capability_classifier_decisions(#[case] case: DecisionCase) {
                 enriched.get("classifier_calibration_version"),
                 Some(&Json::Text("cap-v1".to_owned()))
             );
+        }
+        DecisionCase::CapabilityWithoutCalibration => {
+            let mut forecasts = Forecasts::default();
+            forecasts.capability_forecast = Some(capability_forecast(None));
+            let enriched = with_classifier_forecast(base_decision(), &forecasts).unwrap();
+            assert_eq!(enriched.get("classifier_p_solve"), Some(&number(0.9_f64)));
+            assert_eq!(enriched.get("classifier_threshold"), Some(&number(0.5_f64)));
+            assert!(!enriched.contains_key("classifier_calibrated_p_solve"));
+            assert!(!enriched.contains_key("classifier_calibration_version"));
+        }
+        DecisionCase::NonFiniteForecastRejected => {
+            let mut forecast = capability_forecast(None);
+            forecast.verdict.p_solve = f64::NAN;
+            let mut forecasts = Forecasts::default();
+            forecasts.capability_forecast = Some(forecast);
+            let error = with_classifier_forecast(base_decision(), &forecasts).unwrap_err();
+            assert!(matches!(
+                error,
+                DecisionError::NonFinite {
+                    field: "classifier_p_solve"
+                }
+            ));
         }
         DecisionCase::NoForecastLeavesTheDecision => {
             let decision = base_decision();
