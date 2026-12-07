@@ -26,6 +26,7 @@ CREATE TABLE "LiteLLM_BudgetTable" (
     budget_reset_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT now(),
     created_by TEXT,
+    updated_at TIMESTAMP NOT NULL DEFAULT now(),
     updated_by TEXT,
     CONSTRAINT "LiteLLM_BudgetTable_pkey" PRIMARY KEY ("budget_id")
 );
