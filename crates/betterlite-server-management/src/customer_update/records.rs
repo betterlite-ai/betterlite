@@ -54,7 +54,11 @@ impl UpdateCustomerRequest {
         if let Some(max_budget) = &self.max_budget
             && max_budget.0 != Decimal::ZERO
         {
-            retained.insert("max_budget".to_owned(), amount_value(max_budget)?);
+            let encoded = serde_json::to_value(max_budget).map_err(DecodeError::Document)?;
+            retained.insert(
+                "max_budget".to_owned(),
+                serde_json::from_value(encoded).map_err(DecodeError::Document)?,
+            );
         }
         if let Some(budget_id) = &self.budget_id {
             retained.insert("budget_id".to_owned(), JsonData::String(budget_id.clone()));
@@ -82,20 +86,16 @@ impl UpdateCustomerRequest {
     }
 }
 
-// The float the model dump carries, so Postgres receives the same number pydantic would hand Prisma.
-fn amount_value(amount: &Amount) -> Result<JsonData, DecodeError> {
-    let encoded = serde_json::to_value(amount).map_err(DecodeError::Document)?;
-    serde_json::from_value(encoded).map_err(DecodeError::Document)
-}
-
 // _types.py DeleteCustomerRequest: user_ids is required with no default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DeleteCustomerRequest {
     pub user_ids: Vec<String>,
 }
 
-impl DeleteCustomerRequest {
-    pub fn from_value(value: &JsonValue) -> Result<Self, ContractError> {
+impl TryFrom<&JsonValue> for DeleteCustomerRequest {
+    type Error = ContractError;
+
+    fn try_from(value: &JsonValue) -> Result<Self, ContractError> {
         let fields = require_object(value)?;
         decode(&fields)
     }

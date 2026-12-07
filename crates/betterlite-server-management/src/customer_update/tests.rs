@@ -33,7 +33,7 @@ fn update_requires_user_id() {
 #[test]
 fn delete_requires_user_ids() {
     let value: JsonValue = serde_json::from_str(r#"{"user_id": "u"}"#).expect("the body is JSON");
-    DeleteCustomerRequest::from_value(&value).expect_err("user_ids is required");
+    DeleteCustomerRequest::try_from(&value).expect_err("user_ids is required");
 }
 
 #[test]
