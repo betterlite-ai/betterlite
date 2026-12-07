@@ -4,8 +4,9 @@ use std::sync::Arc;
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_redact::secret::Redactor;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::Serialize;
 
@@ -13,9 +14,6 @@ use super::convert::{CallPayload, RawAnswer, ResponseAnswer};
 use super::error::{Failure, native_error};
 use super::session::SessionState;
 use super::stream::{NativeResponsesStream, live_stream, synthetic_stream};
-
-// A responses create has no place for the files B6040 passes beside the payload.
-const UNSUPPORTED_FILES: &str = "the responses call has no place for a file";
 
 // One Python responses session: the environment, the clients and the MCP ports every call of it owns.
 #[pyclass(module = "betterlite._native")]
@@ -39,11 +37,8 @@ impl NativeResponsesSession {
         &self,
         py: Python<'_>,
         payload: &str,
-        blobs: &Bound<'_, PyAny>,
+        _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Py<PyAny>> {
-        if !blobs.is_empty()? {
-            return Err(PyValueError::new_err(UNSUPPORTED_FILES));
-        }
         let call =
             parse_call(payload).map_err(|failure| native_error(&failure, &self.core.redactor))?;
         let state = Arc::clone(&self.core);
@@ -59,9 +54,9 @@ impl NativeResponsesSession {
         &self,
         py: Python<'py>,
         payload: &str,
-        blobs: &Bound<'_, PyAny>,
+        _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.awaited_create(py, payload, blobs)
+        self.awaited_create(py, payload)
     }
 
     // aresponses_api_with_mcp runs the same create over the same dispatch
@@ -70,22 +65,14 @@ impl NativeResponsesSession {
         &self,
         py: Python<'py>,
         payload: &str,
-        blobs: &Bound<'_, PyAny>,
+        _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.awaited_create(py, payload, blobs)
+        self.awaited_create(py, payload)
     }
 }
 
 impl NativeResponsesSession {
-    fn awaited_create<'py>(
-        &self,
-        py: Python<'py>,
-        payload: &str,
-        blobs: &Bound<'_, PyAny>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        if !blobs.is_empty()? {
-            return Err(PyValueError::new_err(UNSUPPORTED_FILES));
-        }
+    fn awaited_create<'py>(&self, py: Python<'py>, payload: &str) -> PyResult<Bound<'py, PyAny>> {
         let call =
             parse_call(payload).map_err(|failure| native_error(&failure, &self.core.redactor))?;
         future_into_py(py, answer(Arc::clone(&self.core), call))
