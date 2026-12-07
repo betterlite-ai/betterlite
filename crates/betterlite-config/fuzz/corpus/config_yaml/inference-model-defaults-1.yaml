@@ -1,0 +1,3 @@
+general_settings:
+  completion_model: gpt-4o
+  image_generation_model: dall-e-3

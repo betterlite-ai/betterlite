@@ -50,7 +50,7 @@ pub enum ModelSecretsError {
 pub fn prepare_encrypted_model(
     deployment: &JsonObject,
     cipher: &DbCipher,
-    new_master_key: &SecretString,
+    new_master_key: Option<&SecretString>,
     actor: Option<&str>,
 ) -> Result<PreparedModel, ModelSecretsError> {
     let params = object_field(deployment, LITELLM_PARAMS)?;
@@ -98,7 +98,7 @@ fn object_field<'json>(
 fn seal_params(
     params: &JsonObject,
     cipher: &DbCipher,
-    new_master_key: &SecretString,
+    new_master_key: Option<&SecretString>,
 ) -> Result<JsonObject, ModelSecretsError> {
     let mut sealed = JsonObject::new();
     for (name, value) in params {
@@ -118,11 +118,11 @@ fn sealed_text(
     name: &str,
     text: &str,
     cipher: &DbCipher,
-    new_master_key: &SecretString,
+    new_master_key: Option<&SecretString>,
 ) -> Result<Json, ModelSecretsError> {
     let stored = StoredValue::<Infallible>::Text(SecretString::from(text.to_owned()));
     let sealed = cipher
-        .encrypt_value(stored, Some(new_master_key))
+        .encrypt_value(stored, new_master_key)
         .map_err(|source| ModelSecretsError::Encryption {
             key: name.to_owned(),
             source,

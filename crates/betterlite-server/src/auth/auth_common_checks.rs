@@ -24,7 +24,7 @@ use crate::auth::{query_json, resolver_for};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
-mod ports;
+pub(crate) mod ports;
 pub mod rule;
 mod tests;
 mod wiring;

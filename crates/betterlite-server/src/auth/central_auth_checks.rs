@@ -1,12 +1,16 @@
 use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
-use axum::http::{Request, header};
+use axum::http::{HeaderMap, Request, header};
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
-use betterlite_auth::central_auth_checks::input::{CentralChecksDeps, CentralChecksInput};
+use betterlite_auth::central_auth_checks::input::{
+    CentralChecksDeps, CentralChecksInput, CheckSwitch,
+};
 use betterlite_auth::central_auth_checks::order::run_centralized_common_checks;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::central_auth_checks::Settings as CentralSettings;
+use betterlite_models::model_registration::JsonObject;
 
 use self::rule::{CentralAuthChecksRule, CentralAuthChecksStageInput};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
@@ -16,6 +20,9 @@ use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
+pub(crate) mod facts;
+pub mod gate;
+pub mod policy;
 pub mod rule;
 mod tests;
 
@@ -68,13 +75,23 @@ pub(crate) async fn prefetched(
     Ok(StageInput::CentralAuthChecks(stage))
 }
 
+pub(crate) struct ChecksFacts<'request> {
+    pub(crate) route: &'request str,
+    pub(crate) method: Option<&'request str>,
+    pub(crate) headers: &'request HeaderMap,
+    pub(crate) query: &'request JsonObject,
+    pub(crate) settings: &'request CentralSettings,
+    pub(crate) database: bool,
+    pub(crate) force_virtual_key_checks: bool,
+}
+
 // _run_centralized_common_checks over the rows the rule resolved and the collaborators the composition wired
-pub(crate) async fn prefetch(
-    stage: &mut CentralAuthChecksStageInput,
+pub(crate) async fn run_checks(
+    rule: &CentralAuthChecksRule,
+    token: &mut UserAPIKeyAuth,
+    body: &mut JsonObject,
+    facts: &ChecksFacts<'_>,
 ) -> Result<(), CentralChecksError> {
-    let Some(rule) = stage.rule.as_deref() else {
-        return Ok(());
-    };
     let deps = CentralChecksDeps {
         fetches: &*rule.fetches,
         end_users: &*rule.end_users,
@@ -86,24 +103,42 @@ pub(crate) async fn prefetch(
         counters: &*rule.counters,
         skip: &*rule.skip,
     };
-    let mut token = rule.auth.clone();
     let mut input = CentralChecksInput {
-        route: &stage.route,
-        method: stage.method.as_deref(),
-        headers: &stage.headers,
-        query: &stage.query,
-        request_data: &mut stage.body,
-        token: &mut token,
-        force_virtual_key_checks: rule.force_virtual_key_checks,
-        settings: &stage.settings,
-        database: stage.database,
+        route: facts.route,
+        method: facts.method,
+        headers: facts.headers,
+        query: facts.query,
+        request_data: body,
+        token,
+        force_virtual_key_checks: CheckSwitch(facts.force_virtual_key_checks),
+        settings: facts.settings,
+        database: facts.database,
         custom_auth_configured: rule.custom_auth_configured,
         no_auth_dev_mode: rule.no_auth_dev_mode,
         additional_public_route: rule.additional_public_route,
     };
     run_centralized_common_checks(&mut input, &deps).await?;
-    *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
+    *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
     Ok(())
+}
+
+pub(crate) async fn prefetch(
+    stage: &mut CentralAuthChecksStageInput,
+) -> Result<(), CentralChecksError> {
+    let Some(rule) = stage.rule.clone() else {
+        return Ok(());
+    };
+    let mut token = rule.auth.clone();
+    let facts = ChecksFacts {
+        route: &stage.route,
+        method: stage.method.as_deref(),
+        headers: &stage.headers,
+        query: &stage.query,
+        settings: &stage.settings,
+        database: stage.database,
+        force_virtual_key_checks: rule.force_virtual_key_checks.0,
+    };
+    run_checks(&rule, &mut token, &mut stage.body, &facts).await
 }
 
 // the checks run inside the protected block, so B757 renders their failure
