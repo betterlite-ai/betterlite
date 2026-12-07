@@ -4,6 +4,7 @@ use std::path::Path;
 
 use betterlite_postgres_fixture::connection::RandomDatabaseName;
 use rust_decimal::Decimal;
+use serde_json::Value;
 
 use crate::OracleError;
 use crate::case::HttpCase;
@@ -72,12 +73,12 @@ fn assert_budget_row(capture: &Response) {
     assert_eq!(rows.len(), 1, "the fixture seeds one budget");
     let row = rows.first().expect("the budget list has a row");
     assert_eq!(
-        row.get("soft_budget").and_then(serde_json::Value::as_f64),
+        row.get("soft_budget").and_then(Value::as_f64),
         Some(3.0),
         "soft_budget is listed: {row}"
     );
     assert_eq!(
-        row.get("max_budget").and_then(serde_json::Value::as_f64),
+        row.get("max_budget").and_then(Value::as_f64),
         Some(6.0),
         "max_budget is listed: {row}"
     );

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rust_decimal::Decimal;
 use secrecy::SecretString;
+use tokio::fs;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::connection::{PostgresFixture, RandomDatabaseName};
@@ -36,9 +37,7 @@ const EXTENSION_VALUES: &str = r#"SELECT concat_ws('|',
 #[tokio::test]
 async fn statements_follow_the_manifest() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(super::FIXTURES);
-    let manifest = tokio::fs::read_to_string(root.join("sql.sha256"))
-        .await
-        .unwrap();
+    let manifest = fs::read_to_string(root.join("sql.sha256")).await.unwrap();
     let statements = super::statements().await.unwrap();
     assert_eq!(statements.len(), manifest.lines().count());
     assert_eq!(statements.first().map(String::as_str), Some(BASELINE));

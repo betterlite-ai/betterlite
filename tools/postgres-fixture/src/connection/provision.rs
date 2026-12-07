@@ -75,7 +75,7 @@ pub(super) async fn provision_inner(
     );
     let fixture = create_resource(&admin, resource, &statement).await?;
     match seed {
-        Some(seed) => fill_resource(fixture, Work::Seed(&seed)).await,
+        Some(seed_value) => fill_resource(fixture, Work::Seed(&seed_value)).await,
         None => Ok(fixture),
     }
 }
