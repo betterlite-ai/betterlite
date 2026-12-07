@@ -6,7 +6,7 @@ deviations:
   - what: The audit reads the OpenAPI document betterlite serves at GET /openapi.json, written by a Rust test, instead of a file dumped from LiteLLM's Python app.
     why: dump_openapi.py imports LiteLLM's proxy app, which betterlite does not ship, and a stored LiteLLM document would not test betterlite's own document.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/tools/dump_openapi.py
-kept_bugs:
-  - what: The extractor resolves the right-hand side of an additive assignment such as endpoint += fmt.Sprintf("?model_id=%s", ...) as a separate path, so that call site also yields an empty path and the audit reports a GET that is never sent.
-    why: The task requires the unflagged tool to behave exactly as LiteLLM's, and a "METHOD /path" gap line cannot express an empty path; this run copies the bug rather than changing the extractor.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/tools/endpointaudit/main.go#L131-L151
+  - what: coverage_allowlist.txt keeps LiteLLM's entries and comments, but its first entry (GET /agent/daily/activity) sits above the header comment.
+    why: the repository's no-file-start-comments hook refuses a text file whose first non-blank line is a comment, so the copied allowlist cannot open with its header block.
+    link: ""
+kept_bugs: []
