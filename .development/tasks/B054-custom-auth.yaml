@@ -47,6 +47,8 @@ description: >-
   Install through B052's ports and that slot. Leave auth.rs and every other file under crates/betterlite-server/src/auth/ as it is: B10245 and the auth stage tasks own them, and this task's server code goes in crates/betterlite-server-ops/src/custom_auth.rs and custom_auth/**.
 scope:
   paths:
+    - crates/betterlite-config/src/sections/virtual_key_auth/tests.rs
+    - crates/betterlite-config/tests/config_tests/**
     - crates/betterlite-server-ops/src/custom_auth.rs
     - crates/betterlite-server-ops/src/custom_auth/**
     - crates/betterlite-server/Cargo.toml
@@ -100,7 +102,7 @@ checks:
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/custom-auth-*")" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
     - id: helper-python
       why: The independent MIT adapter is absent or fails strict checks.
-      run: test -f tools/oracle/helpers/custom_auth.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+      run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/custom_auth.py tools/oracle/helpers/custom_auth)" && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: helper-case-corpus
       why: No new shared helper seed exists or replay fails.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/custom-auth-*")" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
@@ -122,6 +124,6 @@ pitfalls:
   - Zero-price detection occurs after the immediate end-user hard-budget check on the no-common-checks path.
   - The two custom-check switches are independent and control different stages.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: security

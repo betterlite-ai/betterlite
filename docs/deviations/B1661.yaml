@@ -1,0 +1,53 @@
+task: B1661
+deviations:
+  - what: >-
+      SSO updates publish the sixteen mapped values through betterlite's runtime environment overlay instead of
+      writing os.environ, so an embedded Python callback that reads the process environment directly keeps the
+      boot values.
+    why: >-
+      B1646's overlay avoids unsafe process-environment mutation after asynchronous workers start, and the SSO
+      composition reads the same overlay through its per-request snapshot.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1247-L1255
+  - what: >-
+      The SSO settings row is stored as the JSON object itself, while LiteLLM writes json.dumps(settings) into
+      its JSON column; a direct query of the row sees an object here and a JSON string scalar there.
+    why: >-
+      Prisma's Json column is typed as a string but hands back the parsed value; betterlite binds the settings
+      document through ::TEXT::JSONB so both writes and reads speak the object form.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1260-L1271
+  - what: >-
+      A successful SSO configuration audit is submitted through B065's bounded queue, which can reject it with a
+      warning and a counter, where LiteLLM starts an unbounded detached asyncio task.
+    why: >-
+      A bounded audit queue is what keeps a failing audit sink from growing without limit.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1273-L1283
+  - what: >-
+      The cleanup's 500 names the failure in betterlite's own words when the environment_variables row is not
+      valid JSON or does not hold a JSON object, while LiteLLM embeds the repr of the Python exception its parse
+      or filter raised.
+    why: >-
+      Python's exception text for a malformed or non-mapping row is a language detail, not a contract; the
+      status and the detail.error shape are the same.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1312-L1316
+  - what: >-
+      A malformed PATCH body answers 422 with one detail entry of type value_error and location ["body"], not
+      pydantic's per-field error list.
+    why: >-
+      betterlite's record decoders report the first path and message rather than pydantic's field-level errors,
+      the same shape as every other management PATCH route.
+    link: ""
+  - what: >-
+      GET masks through betterlite-redact's exact-key walker. A value nested past its depth bound, or a
+      document past its work budget, is replaced with REDACTED, and a document over the whole-map budget
+      answers the internal 500, where LiteLLM copies every non-secret value unchanged.
+    why: >-
+      Reusing the shared walker keeps one masking implementation; it matches LiteLLM's top-level exact-key,
+      string-only masking for every SSO record inside the walker's bounds, and the bound fails closed rather
+      than leaking a secret.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/sensitive_data_masker.py#L225-L248
+kept_bugs: []

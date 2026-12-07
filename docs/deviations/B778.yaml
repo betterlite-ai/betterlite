@@ -1,0 +1,16 @@
+task: B778
+deviations:
+  - what: >-
+      A malformed POST /v2/key/info body reports the plain message "Malformed request. No keys passed in.";
+      the Python proxy carries the dict repr "{'message': 'Malformed request. No keys passed in.'}"
+      because its handler stringifies the HTTPException detail.
+    why: >-
+      docs/compatibility.md says betterlite emits standard JSON and does not port Python repr or str text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4286-L4289
+  - what: >-
+      A v2 body that fails KeyRequest validation answers 422 with {"detail": "<one message>"};
+      the Python proxy answers FastAPI's RequestValidationError body, whose detail is a list of loc/msg objects.
+    why: >-
+      B8411's KeyRequest decoder reports one message and betterlite's validation responses carry a single detail string.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1512-L1521
+kept_bugs: []

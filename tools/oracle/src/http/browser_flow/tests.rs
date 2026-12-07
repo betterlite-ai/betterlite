@@ -654,7 +654,7 @@ fn drops_the_fixture_databases_after_a_late_step_failure() {
     let secret = environment
         .postgres_test_url
         .expect("POSTGRES_TEST_URL is set for this test");
-    let foreign = PostgresFixture::provision_with_generator_sync(
+    let foreign = PostgresFixture::provision_pinned_sync(
         Some(&secret),
         &DatabaseFixture::default(),
         &mut RandomDatabaseName,

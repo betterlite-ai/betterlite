@@ -18,7 +18,7 @@ fn number(text: &str) -> Scalar {
 }
 
 fn selected_is<'tier>(selected: Option<&'tier Tier>, expected: &'tier Tier) -> bool {
-    selected.is_some_and(|tier| ptr::eq(tier, expected))
+    selected.is_some_and(|tier| ptr::addr_eq(tier, expected))
 }
 
 #[rstest]

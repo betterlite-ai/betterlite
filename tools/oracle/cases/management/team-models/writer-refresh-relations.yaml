@@ -1,0 +1,24 @@
+kind: helper
+name: team-models-writer-refresh-relations
+call:
+  b814:
+    calls:
+      # the writer row is re-read with the relations the auth cache consumes
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [a], litellm_model_table: true, object_permission: true}
+        request: {team_id: team-1, models: [b]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: [a, b], litellm_model_table: true, object_permission: true}
+        request: {team_id: team-1, models: [a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      # a team without the relations caches them as absent
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [a]}
+        request: {team_id: team-1, models: [b]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

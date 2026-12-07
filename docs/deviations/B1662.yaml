@@ -1,0 +1,86 @@
+task: B1662
+deviations:
+  - what: >-
+      Logo uploads are saved in an uploads directory beside the betterlite executable, and
+      file_path reports that absolute location instead of a path inside the installed litellm
+      package; the generated logo_<uuid-hex><extension> name and every response field are kept.
+    why: >-
+      The native binary has no installed litellm/proxy package directory to place the folder
+      beside, so the executable's own directory takes its role.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L2003-L2024
+  - what: >-
+      PATCH publishes the three owned names through B1646's RuntimeEnvironment instead of writing
+      os.environ, so native readers see the new runtime values while a Python callback that reads
+      os.environ directly keeps its boot value. The config audit goes to B065's bounded queue,
+      which can drop an entry for a saved theme with a warning and a counter.
+    why: >-
+      B1646 avoids unsafe live process-environment mutation and B065 bounds audit task ownership;
+      both replace LiteLLM's os.environ writes and unbounded create_task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1437-L1457
+  - what: >-
+      The invalid-file-type detail lists the allowed suffixes in a fixed order,
+      "Invalid file type. Allowed types: .png, .jpg, .jpeg, .svg"; LiteLLM joins a Python set, so
+      the order in its message changes with the process hash seed.
+    why: >-
+      A stable message is comparable and lets the route's error text be tested and matched;
+      every accepted suffix is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1986-L1994
+  - what: >-
+      A logo request whose content type carries no usable multipart boundary, whose body has no
+      file part, or whose file part is not found within the first 32 parts answers 400 with
+      detail "Invalid multipart form data."; FastAPI answers 422 for a body without the required
+      file field, and it parses that body before the handler's role check, so a malformed request
+      from a non-admin answers 422 there and 403 here.
+    why: >-
+      This crate decodes the multipart body itself (the oracle's B900 harness and betterlite-server's
+      request-form decoder are not reachable from betterlite-server-management), and a request
+      without a file part is a malformed request for this route, so it is answered as one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1964-L1971
+  - what: >-
+      The upload request body is read to at most 6 MiB before parsing, so a caller that sends a
+      body past that limit gets the 400 "File size too large. Maximum size is 5MB." answer without
+      the file part ever being buffered; the file content itself is still cut at 5 MiB plus one
+      byte, exactly as LiteLLM reads it. LiteLLM's multipart parser buffers the whole request
+      before file.read(5 MiB + 1).
+    why: >-
+      The body cap bounds the memory one request can take while leaving room for a 5 MiB file and
+      its multipart framing; the caller-visible rule (a file over 5 MiB is a 400) is unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1996-L2001
+  - what: >-
+      A PATCH body that is empty, is not JSON, is not an object, or carries a theme field that is
+      not a string or null answers 422 with betterlite's projection of FastAPI's validation body:
+      the pydantic type (missing, json_invalid, model_attributes_type or string_type) and the
+      message match, and the location names the body and, when a field was refused, its name,
+      while FastAPI also echoes the refused input value and, for a JSON syntax error, appends the
+      byte position to the location.
+    why: >-
+      betterlite's compatibility rules answer a wrong-typed or malformed value with a typed error
+      that names the field rather than echoing the caller's value back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1380-L1388
+kept_bugs:
+  - what: >-
+      The public GET answers a stored ui_theme_config value unchanged, so a deployment whose
+      stored block still holds a local path such as /srv/theme/logo.png discloses that path to an
+      unauthenticated caller; only a local path supplied solely by an environment variable is
+      hidden.
+    why: >-
+      A working deployment can have written that path before PATCH validated URLs, and the admin
+      UI resolves the stored value to render branding, so hiding it would change their branding
+      response. The write path refuses new non-http values, so only legacy stored data is exposed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L163-L167
+  - what: >-
+      PATCH publishes the new runtime values before the config save and the environment save, so a
+      failed save leaves the process environment on the new values while the database keeps the
+      old ones, and a failed environment save leaves the config saved.
+    why: >-
+      A working gateway's callers can observe the new branding from the environment immediately
+      after a successful PATCH; the partial state on a storage failure matches the source order
+      rather than inventing a rollback the stored data cannot perform.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1437-L1447
+  - what: >-
+      The upload handler validates only the lowercase final filename suffix, so bytes that are not
+      a PNG, JPEG or SVG image are stored and answered 200 when they carry an allowed extension.
+    why: >-
+      LiteLLM's upload is a byte store for branding, and a working deployment can hold an SVG that
+      an image parser would reject; a MIME or image-magic check would refuse those uploads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1986-L1994

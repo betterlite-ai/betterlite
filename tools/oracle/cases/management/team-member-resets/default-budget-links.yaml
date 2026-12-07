@@ -1,0 +1,30 @@
+kind: helper
+name: team-member-resets-default-budget-links
+call:
+  b809:
+    endpoint: budget
+    caller: {user_id: admin, user_role: proxy_admin}
+    team_id: t1
+    user_id: u1
+    team: {member_budget_id: b_def}
+    membership: {budget_id: b_old}
+    budgets: [b_def, b_old]
+calls:
+  - b809:
+      endpoint: budget
+      caller: {user_id: admin, user_role: proxy_admin}
+      team_id: t1
+      user_id: u1
+      team: {member_budget_id: b_gone}
+      membership: {budget_id: b_old}
+      budgets: [b_old]
+  - b809:
+      endpoint: budget
+      caller: {user_id: admin, user_role: proxy_admin}
+      team_id: t1
+      user_id: u1
+      team: {}
+      membership: {budget_id: b_old}
+      budgets: [b_old]
+env: {}
+compare: {ignore: []}
