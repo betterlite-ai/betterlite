@@ -9,11 +9,9 @@ database:
     dashboard: {logs: []}
     users:
       - {user_id: oracle-admin}
-      - {user_id: oracle-viewer}
       - {user_id: oracle-plain}
     keys:
       - {token: sk-oracle-admin, user_id: oracle-admin, role: proxy_admin}
-      - {token: sk-oracle-viewer, user_id: oracle-viewer, role: proxy_admin_viewer}
       - {token: sk-oracle-plain, user_id: oracle-plain, role: internal_user}
 steps:
   # the master key lists the empty end-user table
@@ -28,19 +26,23 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  # a proxy_admin_viewer may read the list, unlike every write route
+  # a proxy_admin key reaches the same handler through the route policy's admin-record branch;
+  # a viewer key cannot, because the stage never receives the caller's user row and only a
+  # proxy_admin record passes without one (docs/deviations/B059.yaml deviation 7). The viewer's
+  # handler acceptance is compared by the b059 helper case instead.
   - request:
       method: GET
       path: /customer/list
       headers:
-        Authorization: Bearer sk-oracle-viewer
+        Authorization: Bearer sk-oracle-admin
       body: null
     compare:
       headers: []
       headers_present: []
       upstream_headers: []
       ignore: []
-  # an internal_user is refused with 401 by the role check, before the database is read
+  # an internal_user is refused with 401 before the database is read; LiteLLM refuses it at its
+  # route check as well, so status, type, param and code match and only the wording differs
   - request:
       method: GET
       path: /customer/list

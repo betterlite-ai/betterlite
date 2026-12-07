@@ -17,6 +17,13 @@ call:
     list_steps:
       - database: true
         role: proxy_admin
+      # the handler admits PROXY_ADMIN_VIEW_ONLY and refuses every other role
+      - database: true
+        role: proxy_admin_viewer
+      - database: true
+        role: internal_user
+      - database: true
+        role: null
     activity:
       # the requested ids reach get_daily_activity unchanged, while the metadata and the member
       # query hold only the rows the end-user table has

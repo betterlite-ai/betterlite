@@ -49,6 +49,21 @@ deviations:
       advisories are reachable from untrusted request bodies, so this branch takes the security fix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L99-L119
   - what: >-
+      A GET /customer/list from a proxy_admin_viewer virtual key answers 401 auth_error in betterlite
+      before the customer handler runs, where LiteLLM admits the viewer's safe method and answers 200
+      with the list. The route policy stage reads an AuthRoutePolicyRule request extension that no
+      production code inserts (crates/betterlite-server/src/auth/auth_route_policy.rs:55-59), so it
+      evaluates with no user row; the viewer branch needs that row
+      (crates/betterlite-auth/src/auth_route_policy/admission.rs:52,121) and only a proxy_admin record
+      passes without one (crates/betterlite-server/src/auth/auth_route_policy.rs:99-101).
+    why: >-
+      The stage's key and user-row wiring belongs to the route-policy work (B052/B742), and every file
+      that would change it is outside B059's scope.paths. The handler itself admits PROXY_ADMIN_VIEW_ONLY,
+      which the b059 helper case compares against LiteLLM's handler, and the gateway case exercises the
+      master and proxy_admin keys the policy does admit plus the internal_user refusal LiteLLM also
+      makes at its route check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L321-L327
+  - what: >-
       crates/betterlite-server/src/routes/customer_read/http.rs keeps its own copy of four daily
       activity route helpers that B058's crates/betterlite-server/src/routes/organization_activity.rs
       already has: activity_repository (172-184) is identical to that file's 132-144;
