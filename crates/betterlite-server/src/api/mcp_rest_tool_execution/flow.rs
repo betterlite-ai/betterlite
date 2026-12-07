@@ -11,7 +11,7 @@ use crate::api::mcp_rest_tools::flow::ToolListRequest;
 use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
 
 use super::ToolCallState;
 use super::direct;

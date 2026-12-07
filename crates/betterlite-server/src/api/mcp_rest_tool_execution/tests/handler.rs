@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use axum::body::{Body, to_bytes};
 use axum::extract::OriginalUri;
 use axum::extract::connect_info::ConnectInfo;
-use axum::http::{Request, header};
+use axum::http::{Request, Uri, header};
 use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::CallToolResult;
@@ -115,7 +115,7 @@ async fn handler_passes_the_original_path_to_the_relay() {
     request.extensions_mut().insert(context());
     request
         .extensions_mut()
-        .insert(OriginalUri(axum::http::Uri::from_static("/alpha/mcp")));
+        .insert(OriginalUri(Uri::from_static("/alpha/mcp")));
     let (status, headers, _body) = send(state, request).await;
     assert_eq!(status, 401);
     assert_eq!(

@@ -19,6 +19,7 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use betterlite_mcp::client::tools::result::{
     CallToolResult, ContentBlock, InputRequiredResult, TextContent, ToolCallResult,
 };
@@ -71,7 +72,7 @@ pub(crate) fn text_result(text: &str) -> CallToolResult {
     CallToolResult {
         content: vec![ContentBlock::Text(TextContent {
             text: text.to_owned(),
-            extra: JsonMap::new(),
+            extra: IndexMap::new(),
         })],
         is_error: false,
         structured_content: None,
@@ -342,7 +343,10 @@ fn record_execute(call: ExecuteToolCall<'_>) -> RecordedExecute {
             .map(|server| server.fields.server_id.clone())
             .collect(),
         requested_server_id: call.requested_server_id.to_owned(),
-        auth_user: call.auth.and_then(|auth| auth.user_id.clone()),
+        auth_user: call
+            .auth
+            .and_then(|auth| McpAuth::from_auth(auth).ok())
+            .and_then(|record| record.user_id),
         server_auth_headers: call.server_auth_headers.clone(),
         headers: RecordedHeaders::read(
             call.mcp_auth_header,
@@ -527,7 +531,10 @@ impl ToolCallLog for FakeLog {
         route: &str,
     ) -> Result<(), LogError> {
         lock(&self.events).push(format!("{}:post_call_failure:{route}", self.origin));
-        lock(&self.failure_auth).push(auth.user_id.clone());
+        let user_id = McpAuth::from_auth(auth)
+            .ok()
+            .and_then(|record| record.user_id);
+        lock(&self.failure_auth).push(user_id);
         lock(&self.failure_data).push(request_data.clone());
         match self.failure_hook {
             FailureHookReply::Ok => Ok(()),

@@ -46,7 +46,7 @@ pub struct GuardrailBlock {
 }
 
 // The LiteLLM exception classes the endpoint's except block tells apart, plus the HTTP and internal shapes it builds
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolCallFailure {
     MissingUserEnvVars(Box<MissingEnvVars>),
     BlockedPii(PiiBlock),
@@ -114,8 +114,7 @@ impl ToolCallFailure {
         )
     }
 
-    #[must_use]
-    fn http_failure(status: u16, detail: JsonValue) -> Self {
+    const fn http_failure(status: u16, detail: JsonValue) -> Self {
         Self::Http {
             status,
             detail,
@@ -257,7 +256,6 @@ impl ToolCallFailure {
         }
     }
 
-    #[must_use]
     pub fn reply(&self, facts: Option<&RequestFacts>) -> ToolListReply {
         match self {
             Self::MissingUserEnvVars(error) => {

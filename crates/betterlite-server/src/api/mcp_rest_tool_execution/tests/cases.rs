@@ -14,7 +14,6 @@ use tokio::sync::RwLock;
 use tracing::subscriber::set_default;
 
 use crate::api::mcp_rest_tools::facts::RequestFacts;
-use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::logging::{LogError, LogWindow};

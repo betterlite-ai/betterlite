@@ -106,14 +106,8 @@ where
         facts.client_ip.as_deref(),
     )
     .await;
-    let allowed = logged(
-        log.as_ref(),
-        access.map_err(ToolCallFailure::from_access),
-        started,
-        Some(auth),
-        &request_data,
-    )
-    .await?;
+    let failed = access.map_err(ToolCallFailure::from_access);
+    let allowed = logged(log.as_ref(), failed, started, Some(auth), &request_data).await?;
     let oauth = resolve_oauth_headers(state.ports.as_ref(), auth, facts, &allowed).await;
     Ok(Prepared {
         started,
