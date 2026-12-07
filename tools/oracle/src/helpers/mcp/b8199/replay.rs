@@ -72,6 +72,8 @@ pub(super) struct CallInput {
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Text,
+    // snake_case would give http403, while the case files and the Python contract say http_403
+    #[serde(rename = "http_403")]
     Http403,
     UpstreamAuth,
     MissingEnv,
