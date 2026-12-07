@@ -174,6 +174,7 @@ pub mod default_user_teams;
 pub mod deployment_affinity;
 pub mod deployment_catalog;
 pub mod deployment_clients;
+pub mod deployment_construction;
 pub mod deployment_identity;
 pub mod detailed_timing;
 pub mod drop_params;
@@ -606,8 +607,9 @@ sections! {
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
     deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
-    deployment_clients, deployment_identity, detailed_timing, drop_params, dynamic_rate_limit_health,
-    dynamic_rate_limit_policy, dynamoai_moderation, embedding_host_settings,
+    deployment_clients, deployment_construction, deployment_identity, detailed_timing,
+    drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
+    embedding_host_settings,
     embedding_provider_settings, end_user_registry, enkryptai_detection, env_credential_login,
     error_body_call_id, executed_batch_runner, fallback_budget, fallback_plans,
     file_upload_options, file_upload_routing, file_upload_validation, fine_tuning_provider_config, focus_export_schedule,
