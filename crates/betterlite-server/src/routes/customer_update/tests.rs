@@ -315,6 +315,8 @@ async fn invalid_body_is_422() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "json_invalid");
+    assert_eq!(body["detail"][0]["loc"][0], "body");
+    assert_eq!(body["detail"][0]["msg"], "JSON decode error");
 }
 
 #[tokio::test]
@@ -332,6 +334,7 @@ async fn missing_user_id_is_422() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["detail"][0]["type"], "value_error");
+    assert_eq!(body["detail"][0]["loc"][0], "body");
     let message = body["detail"][0]["msg"]
         .as_str()
         .expect("the validation message");
