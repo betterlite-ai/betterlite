@@ -1,6 +1,6 @@
 use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills, error::FixtureError, finops,
-    scim, search_tools, seed::FixtureSeed, sql::BASELINE,
+    pinned_schema, scim, search_tools, seed::FixtureSeed, sql::BASELINE,
 };
 use secrecy::ExposeSecret as _;
 use tokio_postgres::{Client, types::ToSql};
@@ -16,6 +16,9 @@ macro_rules! insert_rows {
         }
     };
 }
+
+// both the fixture seed and the HTTP scenario setup insert budgets through this one statement
+pub(crate) const BUDGET_INSERT: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\",\"max_budget\",\"soft_budget\",\"created_by\",\"updated_by\") VALUES ($1,$2::numeric::float8,$3::numeric::float8,$4,$5)";
 
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(
@@ -42,9 +45,10 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(
         client,
         &seed.budgets,
-        "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\",\"max_budget\",\"created_by\",\"updated_by\") VALUES ($1,$2::numeric::float8,$3,$4)",
+        BUDGET_INSERT,
         budget_id,
         max_budget,
+        soft_budget,
         user_id,
         user_id
     );
@@ -54,7 +58,7 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
 
 pub(crate) async fn schema_statements(seed: &FixtureSeed) -> Result<Vec<String>, FixtureError> {
     if seed.dashboard.is_some() {
-        return Ok(dashboard::schema::verified_sql().await?);
+        return Ok(pinned_schema::statements().await?);
     }
     if seed.daily_usage.is_some() || seed.finops.is_some() {
         return Ok(vec![format!("{BASELINE}{}", daily_usage::SCHEMA)]);

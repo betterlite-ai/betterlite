@@ -1,0 +1,19 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-execution-local-missing",
+  "call": {
+    "b8198": {
+      "name": "probe",
+      "allowed": [],
+      "servers": [],
+      "owners": {},
+      "requested_server_id": null,
+      "local": null,
+      "upstream_auth": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

@@ -1,0 +1,42 @@
+kind: helper
+name: daily-activity-scopes-user-resolution
+call:
+  b3094:
+    function: resolve_user
+    caller: {user_id: null, user_role: proxy_admin}
+    query: {start_date: null, end_date: null, model: null, api_key: null, user_id: null, timezone: null, include_current_utc_day: false}
+calls:
+  - b3094:
+      function: resolve_user
+      caller: {user_id: null, user_role: proxy_admin}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: alice, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: admin, user_role: proxy_admin_viewer}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: alice, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: alice, user_role: internal_user}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: alice, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: alice, user_role: internal_user}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: bob, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: null, user_role: proxy_admin}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: "", timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: null, user_role: internal_user}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: null, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: team-member, user_role: team}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: null, timezone: null, include_current_utc_day: false}
+  - b3094:
+      function: resolve_user
+      caller: {user_id: alice, user_role: internal_user_viewer}
+      query: {start_date: null, end_date: null, model: null, api_key: null, user_id: "", timezone: null, include_current_utc_day: false}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,14 @@
+kind: helper
+name: team-logging-controls-missing-team-role-differences
+call:
+  b1211:
+    steps:
+      - {"function": "get", "team_id": "team-9", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "get", "team_id": "team-9", "caller": {"user_id": "user-1", "user_role": "internal_user", "api_key": "hashed-user"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "get", "team_id": "team-9", "caller": {"user_id": "org-admin", "user_role": "org_admin", "api_key": "hashed-org"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": true}
+      - {"function": "get", "team_id": "team-9", "caller": {"user_id": null, "user_role": null, "api_key": "hashed-anon"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-9", "caller": {"user_id": "user-1", "user_role": "internal_user", "api_key": "hashed-user"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-9", "caller": {"user_id": null, "user_role": null, "api_key": null}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-9", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": null, "database": true, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+env: {}
+compare: {ignore: []}

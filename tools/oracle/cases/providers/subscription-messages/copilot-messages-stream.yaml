@@ -1,0 +1,47 @@
+name: copilot-messages-stream
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: copilot-claude
+      litellm_params:
+        model: github_copilot/claude-sonnet-4-5
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_start","message":{"id":"msg_copilot_stream","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":0}}}'
+      - '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+      - '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}'
+      - '{"type":"content_block_stop","index":0}'
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}'
+      - '{"type":"message_stop"}'
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: oracle-master
+    anthropic-version: "2023-06-01"
+  body:
+    model: copilot-claude
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+    stream: true
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: [x-litellm-call-id]
+  # x-request-id is a fresh random uuid on every call, so it is not compared
+  upstream_headers: [authorization, anthropic-version, content-type, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, user-agent, x-github-api-version, x-interaction-type, x-vscode-user-agent-library-version]
+  ignore: []

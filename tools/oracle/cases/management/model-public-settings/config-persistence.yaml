@@ -1,0 +1,18 @@
+kind: helper
+name: config-persistence
+call:
+  b839:
+    calls:
+      # the first save keeps the unrelated litellm_settings entry
+      - route: public_groups
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: true
+        stored: {num_retries: 2}
+        model_groups: [gpt-4o]
+      # the second save reads the row back, so the groups the first one wrote survive
+      - route: useful_links
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: true
+        useful_links: {Docs: "https://docs.example.invalid"}
+env: {}
+compare: {ignore: []}

@@ -1,7 +1,7 @@
 id: B341
 milestone: M2 routing
 title: Adaptive learning persistence in the existing Postgres schema
-status: todo
+status: done
 depends_on: [B340, B339, B051, B301, B361]
 file: tasks/B341-adaptive-persistence.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/router_strategy/adaptive_router/adaptive_router.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3819

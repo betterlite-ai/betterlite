@@ -1,0 +1,35 @@
+name: customer-create-new-soft-budget-overrides-id
+config: |
+  general_settings:
+    master_key: oracle-master-soft-override
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-soft-override
+  body:
+    user_id: soft-override-customer
+    soft_budget: 1
+    budget_id: seeded-budget
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    budgets: [{budget_id: seeded-budget, user_id: alice, max_budget: 5}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /litellm_budget_table/soft_budget
+      absolute_tolerance: 0
+      why: the same amount, but PostgreSQL writes an integral float without a decimal point and pydantic writes 1.0
+  ignore:
+    - pointer: /budget_id
+      why: a new budget row is created, so both sides mint a fresh uuid instead of linking the passed id
+    - pointer: /litellm_budget_table/budget_id
+      why: a new budget row is created, so both sides mint a fresh uuid instead of linking the passed id
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run

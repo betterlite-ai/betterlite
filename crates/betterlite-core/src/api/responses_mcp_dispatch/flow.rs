@@ -1,5 +1,8 @@
+use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 
+use crate::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_file_search_loop::ports::{ResponsesFollowUp, VectorStoreSearches};
 use crate::api::responses_mcp_followup::output::append_mcp_output_items;
@@ -10,19 +13,19 @@ use crate::api::responses_mcp_input::{
     FollowUpInputError, create_follow_up_input, is_persistence_disabled,
 };
 use crate::api::responses_mcp_results::McpToolResult;
-use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 // ast-grep-ignore: no-long-names
 use crate::api::responses_mcp_tool_selection::extract_tool_calls_from_response as extract_calls;
 use crate::api::responses_mcp_tool_selection::should_auto_execute_tools;
 use crate::api::responses_provider_selection::ParameterMap;
 
 use super::GatewayCreate;
+use super::RefetchTools;
 use super::ResponsesMcpDispatch as Service;
 use super::error::DispatchError;
-use super::execute::{ExecuteOps as _, initial_diagnostic, refetched_tools};
+use super::execute::{ExecuteOps as _, initial_diagnostic};
 use super::file_search::FileSearchOps as _;
 use super::params::mcp_call_params;
-use super::prepare::{PreparedTools, create_call, file_search_runs, prepare_tools};
+use super::prepare::{PreparedTools, file_search_runs, prepare_tools};
 use super::records::{
     DispatchCall, DispatchDiagnostic, ResponsesMcpAnswer, ResponsesMcpDispatchInput,
     ResponsesMcpDispatchResult, ResponsesMcpHandled,
@@ -45,18 +48,21 @@ struct InitialRound<'call> {
     tool_results: &'call [McpToolResult],
 }
 
-impl<Create, Executor, FollowUp, Searches> Service<'_, Create, Executor, FollowUp, Searches>
+impl<Create, FollowUp, Searches, Refetch> Service<'_, Create, FollowUp, Searches, Refetch>
 where
     Create: GatewayCreate,
-    Executor: ToolExecutor,
     FollowUp: ResponsesFollowUp,
     Searches: VectorStoreSearches,
+    Refetch: RefetchTools,
 {
     // the two dispatch arms in LiteLLM's order, then the base call when neither applies (main.py:1003-L1008)
     pub async fn run(
         &self,
         input: &ResponsesMcpDispatchInput,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<Create::Error, FollowUp::Error, Refetch::Error>,
+    > {
         let tools = prepare_tools(input)?;
         if !input.skip_mcp_handler && tools.uses_gateway {
             let params = mcp_call_params(input);
@@ -76,7 +82,10 @@ where
     async fn gateway(
         &self,
         context: &RoundContext<'_>,
-    ) -> Result<ResponsesMcpDispatchResult, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<
+        ResponsesMcpDispatchResult,
+        DispatchError<Create::Error, FollowUp::Error, Refetch::Error>,
+    > {
         if context.input.call.stream.is_some_and(|flag| flag.0)
             && !context.tools.gateway_fields.is_empty()
         {
@@ -97,7 +106,7 @@ where
         &self,
         context: &RoundContext<'_>,
         diagnostics: &mut Vec<DispatchDiagnostic>,
-    ) -> Result<Created<()>, DispatchError<Create::Error, FollowUp::Error>> {
+    ) -> Result<Created<()>, DispatchError<Create::Error, FollowUp::Error, Refetch::Error>> {
         let input = context.input;
         let should_auto_execute = should_auto_execute_tools(&context.tools.gateway_refs);
         let initial = DispatchCall {
@@ -142,8 +151,11 @@ where
     async fn follow_up(
         &self,
         round: &InitialRound<'_>,
-    ) -> Result<Created<()>, DispatchError<Create::Error, FollowUp::Error>> {
-        let original = create_call(round.call).map_err(DispatchError::CreateCall)?;
+    ) -> Result<Created<()>, DispatchError<Create::Error, FollowUp::Error, Refetch::Error>> {
+        let original = round
+            .call
+            .create_call()
+            .map_err(DispatchError::CreateCall)?;
         let persistence_disabled = is_persistence_disabled(&original);
         let call = follow_up_request(round, persistence_disabled)?;
         let created = self
@@ -156,14 +168,28 @@ where
             Err(other) => return Ok(other),
         };
         let mut final_response = stamped;
+        let fetched = self
+            .refetch
+            .refetch(round.input)
+            .await
+            .map_err(DispatchError::Refetch)?;
         append_mcp_output_items(
             &mut final_response.response,
-            &refetched_tools(round.input)?,
+            &fetched_values(&fetched)?,
             round.tool_results,
             &self.ids,
         );
         Ok(Created::Responses(final_response))
     }
+}
+
+// the second listing hands its output items the same typed JSON the first listing produced (main.py:390-L401)
+fn fetched_values(tools: &[McpTool]) -> Result<Vec<Json>, ResponseRewriteError> {
+    let mut values: Vec<Json> = Vec::with_capacity(tools.len());
+    for tool in tools {
+        values.push(transcode(tool)?);
+    }
+    Ok(values)
 }
 
 // a create answer that is not a Responses response goes back unchanged (main.py:327, main.py:413)
