@@ -18,4 +18,10 @@ deviations:
   - what: "`litellm_logging_obj` is dropped instead of being updated and handed to LiteLLM's logging callbacks."
     why: "The Python package has no LiteLLM logging object to update and the handle cannot cross to Rust; the native side builds its own silent logging state."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1395-L1426
+  - what: "A terminal stream event whose response carries no usage is handed on as the provider sent it; LiteLLM estimates the usage from the request and the generated text before billing it."
+    why: "The native stream has no tokenizer or Responses-to-chat input transform to count the request and the generated text."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1476-L1560
+  - what: "`usage.cost` on a terminal stream event prices only the catalog's plain input and output token rates."
+    why: "The cost is stamped where the event is built, without the cost service, so cached-token rates, service tiers, custom registered pricing and configured discounts or margins do not reach it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1582-L1598
 kept_bugs: []
