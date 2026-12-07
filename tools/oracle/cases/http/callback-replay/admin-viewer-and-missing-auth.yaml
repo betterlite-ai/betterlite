@@ -1,7 +1,7 @@
 # The admin-viewer 403 lives in the native route test
 # an_admin_viewer_is_forbidden_with_the_admin_only_detail: the running betterlite has no
 # database-backed virtual key lookup, so a seeded viewer key answers 401 where LiteLLM with
-# a database answers 403. Only the missing-credential step is comparable over HTTP.
+# a database answers 403. admin-viewer-forbidden.yaml keeps that step for B10265.
 kind: http_scenario
 name: callback-replay-missing-auth
 config: |-
