@@ -14,7 +14,7 @@ use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::complexity_turn_overrides::error::TurnOverrideError;
 use crate::complexity_turn_overrides::settings::tier_severity;
 use crate::router_predicates::JsonMap;
-use crate::tier_definitions::model::{TierSet, label_for};
+use crate::tier_definitions::model::TierSet;
 
 use super::error::SessionError;
 
@@ -278,14 +278,4 @@ pub(super) async fn pinned_model_for_tier(
     };
     let pinned = pin_model_for_tier(placement, tier, &selection, request_kwargs, None).await?;
     Ok(pinned)
-}
-
-// _build_routing_decision's tier_label: only the built-in set carries display labels
-pub(super) fn tier_label<'set>(set: &'set TierSet, tier: Option<&Tier>) -> Option<&'set str> {
-    let named = tier?;
-    if set.definitions.is_some() {
-        return None;
-    }
-    let built_in = ComplexityTier::built_in(named.name())?;
-    Some(label_for(&set.labels, built_in))
 }
