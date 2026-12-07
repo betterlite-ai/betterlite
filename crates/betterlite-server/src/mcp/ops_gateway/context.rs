@@ -45,7 +45,9 @@ pub fn prepare_context(input: PrepareInput) -> OperationContext {
         mcp_servers: input.mcp_servers,
         mcp_server_auth_headers: input.mcp_server_auth_headers,
         oauth2_headers: input.oauth2_headers,
-        raw_headers: raw_header_pairs(input.raw_headers),
+        raw_headers: input
+            .raw_headers
+            .map_or_else(Vec::new, |values| values.into_iter().collect()),
         client_ip: input.client_ip,
         mcp_proxy_mode: input.mcp_proxy_mode,
         wire_compat: input.wire_compat,
@@ -82,10 +84,4 @@ impl OperationContext {
             .collect();
         get_chain_id_from_headers(&plain)
     }
-}
-
-fn raw_header_pairs(
-    headers: Option<BTreeMap<String, SecretString>>,
-) -> Vec<(String, SecretString)> {
-    headers.map_or_else(Vec::new, |values| values.into_iter().collect())
 }
