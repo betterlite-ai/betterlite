@@ -531,7 +531,8 @@ fn resolver_const_user_matches_litellm() {
         USER_RESOLVER.tags,
         ["Budget & Spend Tracking", "Internal User management"].as_slice()
     );
-    assert!(!USER_RESOLVER.include_entity_breakdown);
+    let include_entity_breakdown = USER_RESOLVER.include_entity_breakdown;
+    assert!(!include_entity_breakdown);
     let names = USER_RESOLVER.operation_names;
     assert_eq!(names.aggregated, "get_user_daily_activity_aggregated");
     assert_eq!(names.search, "get_user_daily_activity_aggregated_search");
@@ -555,7 +556,8 @@ fn resolver_const_team_matches_litellm() {
     assert_eq!(TEAM_RESOLVER.entity_id_field, "team_id");
     assert_eq!(TEAM_RESOLVER.route_prefixes, ["/team"].as_slice());
     assert_eq!(TEAM_RESOLVER.tags, ["team management"].as_slice());
-    assert!(TEAM_RESOLVER.include_entity_breakdown);
+    let include_entity_breakdown = TEAM_RESOLVER.include_entity_breakdown;
+    assert!(include_entity_breakdown);
     let names = TEAM_RESOLVER.operation_names;
     assert_eq!(names.aggregated, "get_team_daily_activity_aggregated");
     assert_eq!(names.search, "get_team_daily_activity_aggregated_search");
