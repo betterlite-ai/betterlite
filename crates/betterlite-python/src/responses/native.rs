@@ -26,8 +26,8 @@ impl NativeResponsesSession {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(py: Python<'_>, settings: &str) -> PyResult<Self> {
-        let settings = settings.to_owned();
-        let core = py.detach(move || SessionState::build(&settings))?;
+        let owned_settings = settings.to_owned();
+        let core = py.detach(move || SessionState::build(&owned_settings))?;
         Ok(Self {
             core: Arc::new(core),
         })

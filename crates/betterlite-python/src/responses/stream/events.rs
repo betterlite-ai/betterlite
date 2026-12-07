@@ -15,6 +15,7 @@ use indexmap::IndexMap;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
 
+use self::failure::{ended_early, event_failure, transport_failure};
 use super::super::convert::{ErrorPayload, event_kind};
 
 const DONE: &[u8] = b"[DONE]";
@@ -76,23 +77,23 @@ impl StreamState {
     pub(super) async fn next_event(&mut self) -> Result<Option<String>, ErrorPayload> {
         loop {
             let Some(item) = self.source.next_payload().await else {
-                return self.ended_early();
+                return ended_early(self);
             };
             let payload = match item {
                 Ok(payload) => payload,
                 Err(SourceFailure::Transport(_)) if self.terminal => return Ok(None),
                 Err(SourceFailure::Transport(failure)) => {
-                    return Err(self.transport_failure(&failure.message));
+                    return Err(transport_failure(self, &failure.message));
                 }
                 Err(SourceFailure::Decode(message)) => {
-                    return Err(self.transport_failure(&message));
+                    return Err(transport_failure(self, &message));
                 }
             };
             if payload.is_empty() {
                 continue;
             }
             if payload.as_slice() == DONE {
-                return self.ended_early();
+                return ended_early(self);
             }
             let Ok(text) = from_utf8(&payload) else {
                 continue;
@@ -125,7 +126,7 @@ impl StreamState {
             self.terminal = true;
         }
         if failed {
-            return Err(self.failure(&value, &kind));
+            return Err(event_failure(self, &value, &kind));
         }
         if matches!(kind.as_str(), "response.completed" | "response.incomplete") {
             self.stamp_cost(&mut value);
@@ -164,8 +165,12 @@ impl StreamState {
             clippy::float_arithmetic,
             reason = "LiteLLM bills the two float token products and the sum must round the same way"
         )]
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "LiteLLM rounds each product before adding them, and a fused multiply-add can round differently"
+        )]
         let cost = input_tokens * rates.input + output_tokens * rates.output;
-        if cost <= 0.0 {
+        if cost <= 0.0_f64 {
             return;
         }
         let Some(number) = Number::from_f64(cost) else {
