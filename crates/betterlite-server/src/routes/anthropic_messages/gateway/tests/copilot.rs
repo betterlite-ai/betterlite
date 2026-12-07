@@ -86,6 +86,8 @@ fn the_selector_answers_github_copilot_only_for_claude_models() {
         Some(GatewayMessagesConfig::GithubCopilot)
     ));
     assert!(selector.select("github_copilot", "gpt-4o").is_none());
+    // a provider with no native messages config keeps falling to the service tail, whatever its model is called
+    assert!(selector.select("openai", "claude-3-haiku").is_none());
     assert!(matches!(
         selector.select("bedrock_mantle", "anthropic.claude-3-haiku-20240307-v1:0"),
         Some(GatewayMessagesConfig::Unbuilt(
