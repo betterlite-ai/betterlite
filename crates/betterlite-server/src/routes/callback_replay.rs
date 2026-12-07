@@ -13,6 +13,7 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match::CALLBACK_LOGS_PATH;
 use crate::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
 use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use crate::state::ServerState;
@@ -21,7 +22,6 @@ use crate::tracing_routes::router::{DetailBody, unauthenticated};
 mod build;
 mod tests;
 
-const LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 const ADMIN_ONLY_DETAIL: &str =
     "/v1/rust_control_plane/logs is admin-only (proxy admin key required).";
 
@@ -40,7 +40,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         }
     };
     Router::new()
-        .route(LOGS_PATH, post(ingest))
+        .route(CALLBACK_LOGS_PATH, post(ingest))
         .with_state(replay)
 }
 

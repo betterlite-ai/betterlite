@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use super::{build, ingest};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
 use crate::routes::tests::empty_config;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 
@@ -107,6 +108,13 @@ where
     T: DeserializeOwned,
 {
     serde_json::from_slice(bytes).unwrap()
+}
+
+#[test]
+fn the_logs_path_passes_the_route_match_gate() {
+    admit(CALLBACK_LOGS_PATH, "POST").unwrap();
+    let rejected = admit("/not-recognized", "POST").unwrap_err();
+    assert_eq!(rejected.to_string(), "route not recognized");
 }
 
 #[tokio::test]

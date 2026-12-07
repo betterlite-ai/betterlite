@@ -22,6 +22,9 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+// B1709's callback-ingest path: the route and this gate must admit exactly the same string
+pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
+
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
@@ -89,6 +92,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
+        || route == CALLBACK_LOGS_PATH
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
