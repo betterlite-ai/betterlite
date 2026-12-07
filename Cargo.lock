@@ -8604,10 +8604,8 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "itoa",
- "jsonschema-macros",
  "jsonschema-regex",
  "jsonschema-value",
- "num-bigint",
  "num-cmp",
  "num-traits",
  "percent-encoding",
@@ -8618,35 +8616,6 @@ dependencies = [
  "strum",
  "unicode-general-category",
  "uuid-simd",
-]
-
-[[package]]
-name = "jsonschema-macros"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b70c94dc0ea54d4a8f4b42becc5356a33dc203a421f99fdc551f72b6b8b8457"
-dependencies = [
- "jsonschema-macros-core",
- "proc-macro2",
-]
-
-[[package]]
-name = "jsonschema-macros-core"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20fd89a50cb8da14c3a7be6bb6ba6b79e439723381008dece905b72412176b52"
-dependencies = [
- "fancy-regex 0.19.2",
- "indexmap 2.14.2",
- "jsonschema-regex",
- "percent-encoding",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "referencing",
- "regex",
- "serde_json",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -8669,7 +8638,6 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "memchr",
- "num-bigint",
  "num-cmp",
  "num-traits",
  "serde_json",
