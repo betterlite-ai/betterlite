@@ -9,6 +9,7 @@ use crate::member_budget_patch::patch::{
     BudgetLimitValue, MemberBudgetPatchSource, PrismaValue, has_meaningful_budget_limit,
     member_budget_patch, prisma_value,
 };
+use crate::member_budget_patch::ports::BudgetWriteTx;
 use crate::member_budget_patch::resolve::{NewMemberBudgetRequest, resolve_member_budget_id};
 use crate::member_budget_patch::upsert::upsert_budget_and_membership;
 
@@ -326,6 +327,50 @@ async fn missing_default_returns_none() {
         fake.events(),
         vec![Event::Find(String::from("team-default"))]
     );
+}
+
+#[tokio::test]
+async fn nothing_to_resolve_returns_none() {
+    let fake = FakeBudget::new();
+    let reset_clock = TestClock::new();
+    let request = NewMemberBudgetRequest {
+        max_budget_in_team: None,
+        allowed_models: None,
+        budget_duration: None,
+        default_team_budget_id: None,
+    };
+    let id = resolve_member_budget_id(&fake, None, &request, "member", &reset_clock.clock())
+        .await
+        .unwrap();
+    assert_eq!(id, None);
+    assert!(fake.events().is_empty());
+}
+
+#[tokio::test]
+async fn session_table_wins() {
+    let repository = FakeBudget::new();
+    let session = FakeBudget::new();
+    let session_ref: &dyn BudgetWriteTx = &session;
+    let reset_clock = TestClock::new();
+    let models = vec![String::from("gpt-4o")];
+    let request = NewMemberBudgetRequest {
+        max_budget_in_team: None,
+        allowed_models: Some(&models),
+        budget_duration: None,
+        default_team_budget_id: None,
+    };
+    let id = resolve_member_budget_id(
+        &repository,
+        Some(session_ref),
+        &request,
+        "member",
+        &reset_clock.clock(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(id, Some(String::from("created-budget")));
+    assert_eq!(session.events(), vec![Event::Create]);
+    assert!(repository.events().is_empty());
 }
 
 #[tokio::test]
