@@ -117,20 +117,50 @@ fn the_entry_provider_must_match_the_requested_one() {
     assert!(provider_matches(&unconstrained, Some("openai")));
 }
 
-// the ladder stops at the entry whose provider matches; the bare twin only fills what the match lacks
+// the ladder skips a candidate whose provider differs and takes the next one that resolves
 #[test]
 fn the_provider_check_keeps_the_matching_entry_over_a_mismatched_one() {
-    let openai_entry = RawValue::from_string(String::from(
-        r#"{"litellm_provider": "openai", "supports_function_calling": true}"#,
-    ))
-    .expect("the matching entry parses");
     let azure_entry = RawValue::from_string(String::from(
         r#"{"litellm_provider": "azure", "supports_function_calling": false}"#,
     ))
     .expect("the mismatched entry parses");
+    let openai_entry = RawValue::from_string(String::from(
+        r#"{"litellm_provider": "openai", "supports_function_calling": true}"#,
+    ))
+    .expect("the matching entry parses");
+    let mut entries: IndexMap<String, Box<RawValue>> = IndexMap::new();
+    entries.insert(String::from("openai/asked"), azure_entry);
+    entries.insert(String::from("bare"), openai_entry);
+    let names = PotentialModelNames {
+        split_model: String::from("bare"),
+        combined_model_name: String::from("openai/asked"),
+        stripped_model_name: String::from("absent-stripped"),
+        combined_stripped_model_name: String::from("openai/absent-stripped"),
+        provider_prefixed_model_name: String::from("openai/absent"),
+        custom_llm_provider: Some(String::from("openai")),
+    };
+    let (matched, bare) = capability_entries(
+        &entries,
+        "absent-model",
+        &names,
+        names.custom_llm_provider.as_deref(),
+    );
+    let capabilities = entry_capabilities(matched.as_ref(), bare.as_ref());
+    assert!(capabilities.contains(&OpenAiCapability::FunctionCalling));
+}
+
+// the bare twin fills a capability the matched entry leaves unset
+#[test]
+fn the_bare_twin_fills_the_function_calling_the_matched_entry_lacks() {
+    let openai_entry = RawValue::from_string(String::from(r#"{"litellm_provider": "openai"}"#))
+        .expect("the matching entry parses");
+    let bare_entry = RawValue::from_string(String::from(
+        r#"{"litellm_provider": "azure", "supports_function_calling": true}"#,
+    ))
+    .expect("the bare entry parses");
     let mut entries: IndexMap<String, Box<RawValue>> = IndexMap::new();
     entries.insert(String::from("openai/asked"), openai_entry);
-    entries.insert(String::from("bare"), azure_entry);
+    entries.insert(String::from("bare"), bare_entry);
     let names = PotentialModelNames {
         split_model: String::from("bare"),
         combined_model_name: String::from("openai/asked"),
