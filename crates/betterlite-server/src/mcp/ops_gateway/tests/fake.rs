@@ -12,6 +12,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::client::tools::result::{
     CallToolResult, ContentBlock, TextContent, ToolCallResult,
 };
+use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -20,6 +21,7 @@ use betterlite_mcp::wire_compat::contracts::ProgressCallback;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_prompts::arguments::json::Object;
 use chrono::{DateTime, FixedOffset};
+use secrecy::SecretString;
 use url::Url;
 
 use crate::mcp::catalog_guard::types::MCPTool;
@@ -34,6 +36,7 @@ use crate::mcp::ops_gateway::dispatch::GatewayOperations;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::ProgressSink;
 use crate::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
+use crate::mcp::upstream_auth::{Headers, RawHeaders};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Call {
@@ -42,32 +45,39 @@ pub(super) enum Call {
         names: Option<Vec<String>>,
         client_ip: Option<String>,
         proxy_mode: bool,
+        forwarded: Forwarded,
     },
     Discover {
         kind: &'static str,
         names: Option<Vec<String>>,
         proxy_mode: bool,
+        forwarded: Forwarded,
     },
     CallScope {
         names: Option<Vec<String>>,
+        forwarded: Forwarded,
     },
     RequestScope {
         names: Option<Vec<String>>,
         client_ip: Option<String>,
+        forwarded: Forwarded,
     },
     Denial {
         names: Option<Vec<String>>,
+        forwarded: Forwarded,
     },
     GetPrompt {
         server: String,
         prompt: String,
         arguments: Option<Vec<String>>,
         header_auth: bool,
+        forwarded: Forwarded,
     },
     ReadResource {
         server: String,
         url: String,
         header_auth: bool,
+        forwarded: Forwarded,
     },
     CallTool {
         name: String,
@@ -76,6 +86,7 @@ pub(super) enum Call {
         request_data: RequestData,
         wire_compat: WireCompat,
         progress: bool,
+        forwarded: Forwarded,
     },
     ExecuteTool {
         name: String,
@@ -86,15 +97,45 @@ pub(super) enum Call {
         wire_compat: WireCompat,
         start_time: DateTime<FixedOffset>,
         progress: bool,
+        forwarded: Forwarded,
     },
     Virtual {
         name: String,
         arguments: Option<ToolArguments>,
         proxy_mode: bool,
+        forwarded: Forwarded,
     },
     Enrich {
         body: RequestData,
+        forwarded: Forwarded,
     },
+}
+
+// One credential a backend entry was handed, named so a test can say which ones arrived
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Credential {
+    Auth,
+    Token,
+    ServerHeaders,
+    Oauth,
+}
+
+// The request's credentials as one backend entry received them
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Forwarded {
+    pub credentials: Vec<Credential>,
+    pub raw_headers: usize,
+    pub client_ip: Option<String>,
+}
+
+// The credential fields one backend call carries, before presence becomes a name
+struct Credentials<'call> {
+    auth: Option<&'call UserAPIKeyAuth>,
+    token: Option<&'call SecretString>,
+    server_headers: Option<&'call ServerAuthHeaders>,
+    oauth: Option<&'call Headers>,
+    raw_headers: &'call RawHeaders,
+    client_ip: Option<&'call str>,
 }
 
 pub(super) struct Script {
@@ -184,6 +225,14 @@ impl Fake {
                 .arguments
                 .map(|values| values.into_keys().collect::<Vec<_>>()),
             header_auth: call.headers.auth.is_some(),
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: call.raw_headers,
+                client_ip: call.client_ip,
+            }),
         });
     }
 
@@ -192,6 +241,14 @@ impl Fake {
             server: call.server.fields.name.clone(),
             url: url.to_string(),
             header_auth: call.headers.auth.is_some(),
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: call.raw_headers,
+                client_ip: call.client_ip,
+            }),
         });
     }
 
@@ -209,6 +266,14 @@ impl Fake {
                     request_data: call.request_data.clone(),
                     wire_compat: call.wire_compat,
                     progress: progress.is_some(),
+                    forwarded: forwarded(&Credentials {
+                        auth: call.auth,
+                        token: call.mcp_auth_header,
+                        server_headers: call.server_auth_headers,
+                        oauth: call.oauth2_headers,
+                        raw_headers: call.raw_headers,
+                        client_ip: call.client_ip,
+                    }),
                 });
                 (self.script.call_tool.clone(), 0.5, Some(1.0))
             }
@@ -222,6 +287,14 @@ impl Fake {
                     wire_compat: call.wire_compat,
                     start_time: call.start_time,
                     progress: progress.is_some(),
+                    forwarded: forwarded(&Credentials {
+                        auth: call.auth,
+                        token: call.mcp_auth_header,
+                        server_headers: call.server_auth_headers,
+                        oauth: call.oauth2_headers,
+                        raw_headers: call.raw_headers,
+                        client_ip: call.client_ip,
+                    }),
                 });
                 (self.script.execute_tool.clone(), 0.25, None)
             }
@@ -245,6 +318,14 @@ impl GatewayBackend for Fake {
             names: call.names.map(<[String]>::to_vec),
             client_ip: call.client_ip.map(str::to_owned),
             proxy_mode: call.proxy_mode,
+            forwarded: forwarded(&Credentials {
+                auth: call.headers.auth,
+                token: call.headers.fallback,
+                server_headers: call.headers.per_server,
+                oauth: call.headers.oauth,
+                raw_headers: call.headers.raw,
+                client_ip: call.client_ip,
+            }),
         });
         self.script.list_tools.clone()
     }
@@ -259,6 +340,14 @@ impl GatewayBackend for Fake {
             kind: label,
             names: call.names.map(<[String]>::to_vec),
             proxy_mode: call.proxy_mode,
+            forwarded: forwarded(&Credentials {
+                auth: call.headers.auth,
+                token: call.headers.fallback,
+                server_headers: call.headers.per_server,
+                oauth: call.headers.oauth,
+                raw_headers: call.headers.raw,
+                client_ip: call.client_ip,
+            }),
         });
         match kind {
             DiscoveryKind::Prompts => DiscoveryItems {
@@ -282,6 +371,14 @@ impl GatewayBackend for Fake {
     async fn call_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
         self.record(Call::CallScope {
             names: call.names.map(<[String]>::to_vec),
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: &[],
+                client_ip: call.client_ip,
+            }),
         });
         self.script.call_scope.clone()
     }
@@ -290,6 +387,14 @@ impl GatewayBackend for Fake {
         self.record(Call::RequestScope {
             names: call.names.map(<[String]>::to_vec),
             client_ip: call.client_ip.map(str::to_owned),
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: &[],
+                client_ip: call.client_ip,
+            }),
         });
         self.script.request_scope.clone()
     }
@@ -297,6 +402,14 @@ impl GatewayBackend for Fake {
     async fn denial(&self, call: ScopedCall<'_>) -> GatewayError {
         self.record(Call::Denial {
             names: call.names.map(<[String]>::to_vec),
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: &[],
+                client_ip: call.client_ip,
+            }),
         });
         self.script.denial.clone()
     }
@@ -343,6 +456,14 @@ impl GatewayBackend for Fake {
             name: call.name.to_owned(),
             arguments: call.arguments.cloned(),
             proxy_mode: call.mcp_proxy_mode,
+            forwarded: forwarded(&Credentials {
+                auth: call.auth,
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: call.raw_headers,
+                client_ip: call.client_ip,
+            }),
         });
         self.script.virtual_reply.clone()
     }
@@ -350,6 +471,14 @@ impl GatewayBackend for Fake {
     async fn enrich_logging(&self, call: EnrichCall<'_>) -> Result<RequestData, GatewayError> {
         self.record(Call::Enrich {
             body: call.body.clone(),
+            forwarded: forwarded(&Credentials {
+                auth: Some(call.auth),
+                token: None,
+                server_headers: None,
+                oauth: None,
+                raw_headers: call.raw_headers,
+                client_ip: call.client_ip,
+            }),
         });
         if let Some(error) = &self.script.enrich_error {
             return Err(error.clone());
@@ -368,6 +497,27 @@ fn server_names(servers: &[MCPServer]) -> Vec<String> {
         .iter()
         .map(|server| server.fields.name.clone())
         .collect()
+}
+
+fn forwarded(credentials: &Credentials<'_>) -> Forwarded {
+    let mut present = Vec::new();
+    if credentials.auth.is_some() {
+        present.push(Credential::Auth);
+    }
+    if credentials.token.is_some() {
+        present.push(Credential::Token);
+    }
+    if credentials.server_headers.is_some() {
+        present.push(Credential::ServerHeaders);
+    }
+    if credentials.oauth.is_some() {
+        present.push(Credential::Oauth);
+    }
+    Forwarded {
+        credentials: present,
+        raw_headers: credentials.raw_headers.len(),
+        client_ip: credentials.client_ip.map(str::to_owned),
+    }
 }
 
 // The named base for a scripted case: every field is named above, so a test adds only what it scripts

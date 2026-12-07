@@ -37,7 +37,7 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
         context: &OperationContext,
     ) -> Result<ToolCallResult, GatewayError> {
         if let Some(reply) = self.virtual_reply(params, context).await? {
-            return Ok(reply);
+            return Ok(ToolCallResult::Complete(reply));
         }
         let request_data = self.call_request_data(params, context).await?;
         // Python raises the missing-arguments 400 before it resolves any server
@@ -186,12 +186,14 @@ fn call_logging_data(data: RequestData) -> RequestData {
 fn requested_server_id(logging_data: &RequestData) -> Option<String> {
     match logging_data.get("requested_server_id") {
         Some(Json::Text(text)) if !text.is_empty() => Some(text.clone()),
-        Some(Json::Null)
-        | Some(Json::Bool(_))
-        | Some(Json::Number(_))
-        | Some(Json::Text(_))
-        | Some(Json::List(_))
-        | Some(Json::Object(_))
+        Some(
+            Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::List(_)
+            | Json::Object(_),
+        )
         | None => None,
     }
 }

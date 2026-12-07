@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::{
     CallToolResult, ContentBlock, TextContent, ToolCallResult,
 };
+use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::wire_compat::contracts::AuthorizedToolCall;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
@@ -12,13 +14,14 @@ use chrono::Utc;
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::fake::{self, Call, Fake, Progress, Script};
+use super::fake::{self, Call, Credential, Fake, Forwarded, Progress, Script};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::types::RequestData;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{AuthorizedCall, CallToolParams, GatewayOperation};
 use crate::mcp::ops_gateway::results::GatewayResult;
+use crate::mcp::upstream_auth::Headers;
 
 fn tool_arguments(json: &str) -> ToolArguments {
     serde_json::from_str(json).unwrap()
@@ -115,6 +118,7 @@ async fn call_tool_passes_the_resolved_servers_to_the_backend() {
         calls[1],
         Call::CallScope {
             names: Some(vec!["srv-1".to_owned()]),
+            forwarded: Forwarded::default(),
         }
     );
     assert_eq!(
@@ -126,9 +130,72 @@ async fn call_tool_passes_the_resolved_servers_to_the_backend() {
             request_data: RequestData::new(),
             wire_compat: WireCompat::Legacy,
             progress: false,
+            forwarded: Forwarded::default(),
         }
     );
     assert_eq!(calls.len(), 3);
+}
+
+#[tokio::test]
+async fn call_tool_forwards_the_request_credentials_to_the_backend() {
+    let script = Script {
+        call_scope: Ok(vec![fake::server("srv")]),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.mcp_auth_header = Some(SecretString::from("token"));
+    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
+        "srv".to_owned(),
+        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
+    )]));
+    context.oauth2_headers = Some(Headers::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer oauth"),
+    )]));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.7".to_owned());
+    operations
+        .execute(
+            GatewayOperation::CallTool(params("echo", Some(tool_arguments("{}")))),
+            &context,
+        )
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::Virtual { forwarded, .. } = &calls[0] else {
+        panic!("expected the virtual dispatch")
+    };
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![Credential::Auth],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+            ..Forwarded::default()
+        }
+    );
+    let Call::CallTool { forwarded, .. } = &calls[3] else {
+        panic!("expected the backend tool call")
+    };
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![
+                Credential::Auth,
+                Credential::Token,
+                Credential::ServerHeaders,
+                Credential::Oauth,
+            ],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
+    );
 }
 
 #[tokio::test]
@@ -162,6 +229,7 @@ async fn call_tool_returns_a_virtual_reply_before_resolving_servers() {
             name: "echo".to_owned(),
             arguments: Some(tool_arguments(r#"{"x":1}"#)),
             proxy_mode: false,
+            forwarded: Forwarded::default(),
         }]
     );
 }
@@ -216,6 +284,7 @@ async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
                 name: "echo".to_owned(),
                 arguments: None,
                 proxy_mode: false,
+                forwarded: Forwarded::default(),
             },
             Call::CallTool {
                 name: "echo".to_owned(),
@@ -224,6 +293,7 @@ async fn call_tool_skips_server_resolution_when_arguments_are_missing() {
                 request_data: RequestData::new(),
                 wire_compat: WireCompat::Legacy,
                 progress: false,
+                forwarded: Forwarded::default(),
             },
         ]
     );
@@ -263,12 +333,14 @@ async fn call_tool_asks_for_the_scoped_denial_when_requested_servers_resolve_to_
         calls[1],
         Call::CallScope {
             names: Some(vec!["ghost".to_owned()]),
+            forwarded: Forwarded::default(),
         }
     );
     assert_eq!(
         calls[2],
         Call::Denial {
             names: Some(vec!["ghost".to_owned()]),
+            forwarded: Forwarded::default(),
         }
     );
     assert_eq!(calls.len(), 3);
@@ -357,14 +429,12 @@ async fn call_tool_logs_the_chain_id_and_never_the_bound_parameters() {
         panic!("expected the backend tool call")
     };
     assert_eq!(
-        request_data.get("litellm_trace_id").and_then(Json::as_str),
-        Some("trace-9")
+        request_data.get("litellm_trace_id"),
+        Some(&Json::Text("trace-9".to_owned()))
     );
     assert_eq!(
-        request_data
-            .get("litellm_session_id")
-            .and_then(Json::as_str),
-        Some("trace-9")
+        request_data.get("litellm_session_id"),
+        Some(&Json::Text("trace-9".to_owned()))
     );
     assert_eq!(request_data.len(), 2);
     assert_eq!(*wire_compat, WireCompat::Legacy);
@@ -396,25 +466,33 @@ async fn call_tool_enriches_the_logging_body_only_with_an_authenticated_key() {
         .await
         .unwrap();
     let calls = fake.calls();
-    let Call::Enrich { body } = &calls[1] else {
+    let Call::Enrich { body, forwarded } = &calls[1] else {
         panic!("expected the logging enrichment")
     };
-    assert_eq!(body.get("name").and_then(Json::as_str), Some("echo"));
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![Credential::Auth],
+            raw_headers: 1,
+            ..Forwarded::default()
+        }
+    );
+    assert_eq!(body.get("name"), Some(&Json::Text("echo".to_owned())));
     assert!(body.contains_key("arguments"));
     assert_eq!(
-        body.get("litellm_trace_id").and_then(Json::as_str),
-        Some("trace-9")
+        body.get("litellm_trace_id"),
+        Some(&Json::Text("trace-9".to_owned()))
     );
     let Call::CallTool { request_data, .. } = &calls[2] else {
         panic!("expected the backend tool call")
     };
     assert_eq!(
-        request_data.get("team_id").and_then(Json::as_str),
-        Some("team-1")
+        request_data.get("team_id"),
+        Some(&Json::Text("team-1".to_owned()))
     );
     assert_eq!(
-        request_data.get("litellm_trace_id").and_then(Json::as_str),
-        Some("trace-9")
+        request_data.get("litellm_trace_id"),
+        Some(&Json::Text("trace-9".to_owned()))
     );
     assert!(!request_data.contains_key("name"));
     assert!(!request_data.contains_key("arguments"));
@@ -579,7 +657,21 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
     let call = AuthorizedCall::from_wire(wire).unwrap();
     let mut context = fake::context();
     context.wire_compat = WireCompat::Modern;
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
     context.mcp_auth_header = Some(SecretString::from("token"));
+    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
+        "srv-1".to_owned(),
+        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
+    )]));
+    context.oauth2_headers = Some(Headers::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer oauth"),
+    )]));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.7".to_owned());
     let result = operations
         .execute(GatewayOperation::Authorized(call), &context)
         .await
@@ -595,6 +687,7 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
         wire_compat,
         start_time,
         progress,
+        forwarded,
     } = &calls[0]
     else {
         panic!("expected the backend execution")
@@ -604,14 +697,25 @@ async fn authorized_executes_the_call_with_its_resolved_fields() {
     assert_eq!(requested_server_id.as_deref(), Some("srv-1"));
     assert!(*guardrail);
     assert_eq!(
-        request_data
-            .get("requested_server_id")
-            .and_then(Json::as_str),
-        Some("srv-1")
+        request_data.get("requested_server_id"),
+        Some(&Json::Text("srv-1".to_owned()))
     );
     assert_eq!(*wire_compat, WireCompat::Modern);
     assert_eq!(*start_time, start.fixed_offset());
     assert!(*progress);
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![
+                Credential::Auth,
+                Credential::Token,
+                Credential::ServerHeaders,
+                Credential::Oauth,
+            ],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
+    );
     assert_eq!(call_progress.seen(), vec![(0.25, None)]);
     assert!(host.seen().is_empty());
 }

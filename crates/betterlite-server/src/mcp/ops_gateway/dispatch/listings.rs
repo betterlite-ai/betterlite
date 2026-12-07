@@ -1,5 +1,3 @@
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use betterlite_mcp::faults::list_outcomes::{
     AggregateToolListing, SERVER_OUTCOMES_META_KEY, ServerOutcome, outcome_wire_value,
 };
@@ -10,10 +8,11 @@ use serde::de::DeserializeOwned;
 
 use super::GatewayOperations;
 use crate::mcp::catalog_guard::types::MCPTool;
+use crate::mcp::ops_execution::virtual_dispatch::tool_search_enabled;
 use crate::mcp::ops_gateway::backend::{GatewayBackend, ListingCall};
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::{GatewayError, INVALID_REQUEST, http_detail_message};
-use crate::mcp::ops_gateway::results::{GatewayResult, ListToolsResult};
+use crate::mcp::ops_gateway::results::ListToolsResult;
 use crate::mcp::tool_search::virtual_tools::{
     MCP_PROXY_TOOL_DEFINITIONS, VIRTUAL_TOOL_DEFINITIONS, VirtualToolDefinition,
 };
@@ -68,20 +67,6 @@ fn defined_tools(definitions: &[VirtualToolDefinition]) -> Result<ListToolsResul
         next_cursor: None,
         meta: None,
     })
-}
-
-// LiteLLM reads mcp_tool_search_enabled off the key's object permission; an absent value disables it
-fn tool_search_enabled(auth: Option<&UserAPIKeyAuth>) -> bool {
-    let Some(auth) = auth else {
-        return false;
-    };
-    match McpAuth::from_auth(auth) {
-        Ok(record) => record
-            .object_permission
-            .and_then(|permission| permission.mcp_tool_search_enabled)
-            .unwrap_or(false),
-        Err(_error) => false,
-    }
 }
 
 fn listing_result(

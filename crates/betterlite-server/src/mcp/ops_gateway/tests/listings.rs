@@ -1,17 +1,22 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::faults::list_outcomes::{
     AggregateToolListing, ListFaultCategory, ServerListFault, ServerListOk, ServerOutcome,
 };
 use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
+use secrecy::SecretString;
 
-use super::fake::{self, Call, Fake, Script};
+use super::fake::{self, Call, Credential, Fake, Forwarded, Script};
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
 use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::tool_search::virtual_tools::{
     MCP_PROXY_TOOL_DEFINITIONS, VIRTUAL_TOOL_DEFINITIONS,
 };
+use crate::mcp::upstream_auth::Headers;
 
 #[tokio::test]
 async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
@@ -59,6 +64,7 @@ async fn list_tools_converts_tools_and_reports_server_outcomes_in_meta() {
             names: None,
             client_ip: None,
             proxy_mode: false,
+            forwarded: Forwarded::default(),
         }]
     );
 }
@@ -204,6 +210,83 @@ async fn list_tools_needs_the_tool_search_flag_true_on_the_key(#[case] fields: &
             names: Some(vec!["srv".to_owned()]),
             client_ip: Some("10.0.0.7".to_owned()),
             proxy_mode: false,
+            forwarded: Forwarded {
+                credentials: vec![Credential::Auth],
+                client_ip: Some("10.0.0.7".to_owned()),
+                ..Forwarded::default()
+            },
         }]
+    );
+}
+
+#[tokio::test]
+async fn list_tools_in_proxy_mode_wins_over_a_tool_search_enabled_key() {
+    let fake = Fake::new(Script::default());
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.mcp_proxy_mode = true;
+    context.user_api_key_auth = Some(fake::auth(
+        r#"{"token":"key","object_permission":{"object_permission_id":"perm","mcp_tool_search_enabled":true}}"#,
+    ));
+    let result = operations
+        .execute(GatewayOperation::ListTools, &context)
+        .await
+        .unwrap();
+    let GatewayResult::ListTools(listing) = result else {
+        panic!("expected a tool listing")
+    };
+    let names: Vec<&str> = listing
+        .tools
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let expected: Vec<&str> = MCP_PROXY_TOOL_DEFINITIONS
+        .iter()
+        .map(|definition| definition.name)
+        .collect();
+    assert_eq!(names, expected);
+    assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn list_tools_forwards_the_request_credentials_to_the_backend() {
+    let fake = Fake::new(Script::default());
+    let operations = fake::operations(&fake);
+    let mut context = fake::context();
+    context.user_api_key_auth = Some(fake::auth(r#"{"token":"key"}"#));
+    context.mcp_auth_header = Some(SecretString::from("token"));
+    context.mcp_server_auth_headers = Some(ServerAuthHeaders::from([(
+        "srv".to_owned(),
+        BTreeMap::from([("X-Key".to_owned(), SecretString::from("per-server"))]),
+    )]));
+    context.oauth2_headers = Some(Headers::from([(
+        "Authorization".to_owned(),
+        SecretString::from("Bearer oauth"),
+    )]));
+    context.raw_headers = vec![(
+        "x-litellm-trace-id".to_owned(),
+        SecretString::from("trace-9"),
+    )];
+    context.client_ip = Some("10.0.0.7".to_owned());
+    operations
+        .execute(GatewayOperation::ListTools, &context)
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let Call::ListTools { forwarded, .. } = &calls[0] else {
+        panic!("expected the backend listing")
+    };
+    assert_eq!(
+        forwarded,
+        &Forwarded {
+            credentials: vec![
+                Credential::Auth,
+                Credential::Token,
+                Credential::ServerHeaders,
+                Credential::Oauth,
+            ],
+            raw_headers: 1,
+            client_ip: Some("10.0.0.7".to_owned()),
+        }
     );
 }

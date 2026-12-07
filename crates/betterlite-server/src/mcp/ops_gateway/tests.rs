@@ -148,8 +148,8 @@ fn from_wire_decodes_every_wire_member_into_the_execution_types() {
     let decoded = AuthorizedCall::from_wire(call).unwrap();
     assert_eq!(decoded.name, "weather");
     assert_eq!(
-        decoded.arguments.get("city").and_then(Json::as_str),
-        Some("Paris")
+        decoded.arguments.get("city"),
+        Some(&Json::Text("Paris".to_owned()))
     );
     assert_eq!(decoded.allowed_mcp_servers.len(), 1);
     assert_eq!(decoded.start_time, start.fixed_offset());
@@ -158,11 +158,8 @@ fn from_wire_decodes_every_wire_member_into_the_execution_types() {
         Some("gpt-4o")
     );
     assert_eq!(
-        decoded
-            .logging_data
-            .get("requested_server_id")
-            .and_then(Json::as_str),
-        Some("srv-1")
+        decoded.logging_data.get("requested_server_id"),
+        Some(&Json::Text("srv-1".to_owned()))
     );
     assert!(decoded.host_progress_callback.is_some());
     assert!(progress.seen().is_empty());

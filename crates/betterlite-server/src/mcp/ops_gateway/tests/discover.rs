@@ -3,8 +3,9 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::ResultKind;
 use rstest::rstest;
 
-use super::fake::{self, Call, Fake, Script};
+use super::fake::{self, Call, Fake, Forwarded, Script};
 use crate::mcp::ops_gateway::dispatch::GatewayOperations;
+use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
 use crate::mcp::ops_gateway::results::GatewayResult;
 
@@ -55,21 +56,25 @@ async fn discover_reports_the_capabilities_of_the_non_empty_listings() {
                 names: None,
                 client_ip: None,
                 proxy_mode: false,
+                forwarded: Forwarded::default(),
             },
             Call::Discover {
                 kind: "prompts",
                 names: None,
                 proxy_mode: false,
+                forwarded: Forwarded::default(),
             },
             Call::Discover {
                 kind: "resources",
                 names: None,
                 proxy_mode: false,
+                forwarded: Forwarded::default(),
             },
             Call::Discover {
                 kind: "templates",
                 names: None,
                 proxy_mode: false,
+                forwarded: Forwarded::default(),
             },
         ]
     );
@@ -135,8 +140,31 @@ async fn discover_in_proxy_mode_lists_only_the_proxy_tools() {
             names: None,
             client_ip: None,
             proxy_mode: true,
+            forwarded: Forwarded::default(),
         }]
     );
+}
+
+#[tokio::test]
+async fn discover_turns_a_failed_tool_listing_into_the_protocol_error() {
+    let script = Script {
+        list_tools: Err(GatewayError::Http {
+            status: 403,
+            detail: serde_json::from_str(r#"{"error":"not allowed"}"#).unwrap(),
+        }),
+        ..fake::script()
+    };
+    let fake = Fake::new(script);
+    let operations = fake::operations(&fake);
+    let error = operations
+        .execute(GatewayOperation::Discover, &fake::context())
+        .await
+        .unwrap_err();
+    let GatewayError::Mcp { code, message } = error else {
+        panic!("expected an MCP protocol error")
+    };
+    assert_eq!(code, -32600);
+    assert_eq!(message, "not allowed");
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
+use betterlite_core::api::responses_mcp_selection::tools::split_server_prefix_from_name;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use url::Url;
@@ -85,7 +86,8 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
                 detail: JsonValue::String(PROMPT_NOT_ALLOWED.to_owned()),
             });
         }
-        let (bare_name, server_name) = split_server_prefix(&params.name, &self.prefixes.separator);
+        let (bare_name, server_name) =
+            split_server_prefix_from_name(&params.name, &self.prefixes.separator);
         let Some(server) = allowed
             .iter()
             .find(|candidate| candidate.fields.name == server_name)
@@ -97,7 +99,7 @@ impl<Backend: GatewayBackend> GatewayOperations<Backend> {
         };
         let call = detail_call(server, context)?;
         let prompt = GetPromptRequestParams {
-            name: bare_name.to_owned(),
+            name: bare_name,
             arguments: params.arguments,
         };
         let result = self.backend.get_prompt(call, prompt).await?;
@@ -175,12 +177,4 @@ fn detail_call<'call>(
         raw_headers: context.raw_headers.as_slice(),
         client_ip: context.client_ip.as_deref(),
     })
-}
-
-// split_server_prefix_from_name: the first separator splits, and no separator means no server
-fn split_server_prefix<'name>(name: &'name str, separator: &str) -> (&'name str, &'name str) {
-    match name.split_once(separator) {
-        Some((server, bare)) => (bare, server),
-        None => (name, ""),
-    }
 }

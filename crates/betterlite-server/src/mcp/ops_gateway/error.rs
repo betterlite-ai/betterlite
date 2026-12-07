@@ -42,26 +42,30 @@ pub fn http_detail_message(detail: &JsonValue) -> String {
 #[must_use]
 pub fn tool_call_failure(error: &GatewayError) -> ToolCallResult {
     match error {
-        Self::Other {
+        GatewayError::Other {
             error_type,
             message,
         } if error_type == MISSING_USER_ENV_VARS => bare_text_result(message),
-        Self::Guardrail(ProxyHookError::GuardrailRaised { message, .. })
+        GatewayError::Guardrail(ProxyHookError::GuardrailRaised { message, .. })
             if message.starts_with(PII_MESSAGE_PREFIX) =>
         {
             error_text_result("Error", &format!("Blocked PII entity detected - {message}"))
         }
-        Self::Guardrail(ProxyHookError::GuardrailRaised { message, .. }) => {
+        GatewayError::Guardrail(ProxyHookError::GuardrailRaised { message, .. }) => {
             error_text_result("Error", &format!("Guardrail violation - {message}"))
         }
-        Self::Guardrail(ProxyHookError::Http { detail, .. }) => error_text_result("Error", detail),
-        Self::Guardrail(hook) => error_text_result("Error", &hook.to_string()),
-        Self::Http { detail, .. } => error_text_result("Error", &http_detail_message(detail)),
-        Self::UpstreamAuth { status } => error_text_result(
+        GatewayError::Guardrail(ProxyHookError::Http { detail, .. }) => {
+            error_text_result("Error", detail)
+        }
+        GatewayError::Guardrail(hook) => error_text_result("Error", &hook.to_string()),
+        GatewayError::Http { detail, .. } => {
+            error_text_result("Error", &http_detail_message(detail))
+        }
+        GatewayError::UpstreamAuth { status } => error_text_result(
             "Error",
             &format!("upstream authentication required (HTTP {status})"),
         ),
-        Self::Mcp { message, .. } | Self::Other { message, .. } => {
+        GatewayError::Mcp { message, .. } | GatewayError::Other { message, .. } => {
             error_text_result("Error", message)
         }
     }
