@@ -28,6 +28,7 @@ use crate::api::responses_mcp_execute::error::ExecuteError;
 use crate::api::responses_mcp_execute::logging::{ExecutionLog, LogRequest, ToolLog};
 use crate::api::responses_mcp_execute::records::{CallContext, ToolRequest};
 use crate::api::responses_mcp_execute::{McpToolExecution, ResponsesMcpExecuteInput};
+use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_mcp_stream_loop::records::ToolExecutor as _;
 use crate::api::responses_mcp_stream_round::provider::{InitialAnswer, InitialProvider as _};
 use crate::api::responses_mcp_tool_selection::McpToolCall;
@@ -293,25 +294,20 @@ impl ExecutionLog for FakeLog {
     }
 }
 
-#[tokio::test]
-async fn owned_executor_runs_tools() {
-    let port = Arc::new(FakePort {
-        result: serde_json::from_str(r#"{"content":[{"type":"text","text":"sunny"}]}"#).unwrap(),
-        calls: Mutex::new(0),
-    });
-    let log = Arc::new(FakeLog(Mutex::new(0)));
-    let tool_port = Arc::clone(&port);
-    let execution_log = Arc::clone(&log);
-    let execute = OwnedMcpExecute {
-        port: tool_port,
-        logging: execution_log,
+fn weather_executor(port: &Arc<FakePort>, log: &Arc<FakeLog>) -> OwnedMcpExecute {
+    OwnedMcpExecute {
+        port: Arc::clone(port),
+        logging: Arc::clone(log),
         settings: Settings {
             traceback_lines: 100,
         },
         limits: ApiLimits::default(),
         prefixes: PrefixPolicy::default(),
         timeout: Duration::from_secs(5),
-    };
+    }
+}
+
+async fn run_weather(execute: &OwnedMcpExecute) -> Vec<McpToolResult> {
     let tool_server_map = BTreeMap::from([(String::from("get_weather"), String::from("weather"))]);
     let calls = vec![McpToolCall::Fields(BTreeMap::from([
         (
@@ -338,7 +334,7 @@ async fn owned_executor_runs_tools() {
         key_header_name: None,
         upstream_header_names: Vec::new(),
     };
-    let results = execute
+    execute
         .execute_tools(&ResponsesMcpExecuteInput {
             tool_server_map: &tool_server_map,
             tool_calls: &calls,
@@ -346,7 +342,18 @@ async fn owned_executor_runs_tools() {
             context: &context,
         })
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn owned_executor_runs_tools() {
+    let port = Arc::new(FakePort {
+        result: serde_json::from_str(r#"{"content":[{"type":"text","text":"sunny"}]}"#).unwrap(),
+        calls: Mutex::new(0),
+    });
+    let log = Arc::new(FakeLog(Mutex::new(0)));
+    let execute = weather_executor(&port, &log);
+    let results = run_weather(&execute).await;
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].result, "sunny");
     assert_eq!(results[0].tool_call_id, Some(String::from("call_1")));

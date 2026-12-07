@@ -248,15 +248,10 @@ impl ResponsesFollowUp for FakeFollowUp {
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, ScriptedFailure> {
         record(&self.events, "call");
-        match self
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-        {
-            Some(answer) => Ok(answer),
-            None => Err(ScriptedFailure),
-        }
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = answers.pop_front();
+        drop(answers);
+        answer.ok_or(ScriptedFailure)
     }
 }
 

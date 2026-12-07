@@ -645,12 +645,25 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
     let calls = ports.create.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(ports.refetch.calls(), 1);
-    assert_eq!(calls[0].params.get("stream"), Some(&JsonValue::Bool(false)));
+    check_initial_call(&calls[0]);
+    let executed = ports.executor.seen().remove(0);
+    check_executed_call(&executed);
+    check_follow_up_call(store, &calls);
     assert_eq!(
-        calls[0].params.get("_skip_mcp_handler"),
+        diagnostics,
+        &[debug(String::from("Initial response resp_initial"))]
+    );
+}
+
+fn check_initial_call(call: &DispatchCall) {
+    assert_eq!(call.params.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        call.params.get("_skip_mcp_handler"),
         Some(&JsonValue::Bool(true))
     );
-    let executed = ports.executor.seen().remove(0);
+}
+
+fn check_executed_call(executed: &Executed) {
     assert_eq!(executed.calls.len(), 1);
     assert_eq!(
         executed.tool_server_map["weather"],
@@ -658,6 +671,9 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
     );
     assert!(!executed.auth);
     assert_eq!(executed.trace_id, Some(String::from("trace-1")));
+}
+
+fn check_follow_up_call(store: Option<bool>, calls: &[DispatchCall]) {
     let expected_previous = match store {
         Some(false) => Some(String::from("resp_previous")),
         Some(true) | None => Some(String::from("resp_initial")),
@@ -669,10 +685,6 @@ fn check_gateway_round(store: Option<bool>, ports: &Fakes, diagnostics: &[Dispat
     let follow_up_input: Json = parse(&serde_json::to_string(&calls[1].input).unwrap());
     let expected_input: Json = parse(EXPECTED_FOLLOW_UP_INPUT);
     assert_eq!(follow_up_input, expected_input);
-    assert_eq!(
-        diagnostics,
-        &[debug(String::from("Initial response resp_initial"))]
-    );
 }
 
 #[rstest]
