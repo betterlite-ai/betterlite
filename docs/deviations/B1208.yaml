@@ -1,0 +1,26 @@
+task: B1208
+deviations:
+- what: >-
+    block and unblock return the stored team row re-serialized through the typed LiteLLM_TeamTable model, so a
+    roster entry stored with only one of user_id and user_email carries an explicit null for the missing one,
+    and a key the typed model does not declare is dropped from the body. LiteLLM returns Prisma's raw record
+    and echoes the stored JSON as it is.
+  why: >-
+    The response body is the typed team row the access check already reads, and returning the stored JSON
+    unchanged would need an untyped passthrough response the typed-wire rule forbids. The oracle cases seed an
+    empty roster or a complete member, so the oracle cannot show the difference.
+    team_state::tests::block_scoped_admin asserts the explicit null email.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5173-L5178
+- what: >-
+    A litellm_settings.default_internal_user_params.available_teams value that is not a list of strings
+    fails GET /team/available with the generic 500 as soon as the database check passes, before the
+    caller lookup. LiteLLM casts the value without checking it and reads it after the caller lookup, so
+    a string or mapping is iterated as team ids (normally an empty answer), a number raises an exception
+    its global handler also renders as a 500, and a missing caller row still answers 404 first.
+  why: >-
+    docs/compatibility.md makes a value of the wrong type an error that names the field instead of
+    Python's duck typing. The loader keeps accepting the record because team_limits reads it only when
+    it is used, and the route answers the generic internal error while the log carries the typed cause
+    ReadError::Config(NotAListOfStrings); the defect's Display names the field path.
+    team_state::tests::available_invalid_setting_answers_internal_error asserts the 500 body.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L5263-L5282
