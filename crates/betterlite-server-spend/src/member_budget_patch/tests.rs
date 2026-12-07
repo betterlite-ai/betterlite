@@ -617,6 +617,14 @@ async fn duration_cleared_only_for_existing() {
 }
 
 #[tokio::test]
+async fn duration_cleared_without_existing_writes_nothing() {
+    let data = EntityBudgetData::from_model(values("{}"));
+    let outcome = handle_entity(&data, None, true, Some("admin-user")).await;
+    assert_eq!(outcome.budget_id, None);
+    assert!(outcome.created.is_empty());
+}
+
+#[tokio::test]
 async fn entity_empty_data_returns_none() {
     let data = EntityBudgetData::from_model(values("{}"));
     let outcome = handle_entity(&data, None, false, Some("admin-user")).await;
