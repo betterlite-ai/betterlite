@@ -1,0 +1,15 @@
+task: B777
+deviations:
+  - what: Omit the source diagnostics that write the token cache contents and the deleted credential identifiers to the log.
+    why: README secret handling; native delete_logs_redacted checks structured logs on failures. The response keeps the same status, type, param and code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4069-L4175
+  - what: A successful delete does not schedule the deleted-key audit and secret-manager hook; the service returns the archived rows in DeleteOutcome for it.
+    why: B784 owns KeyManagementEventHooks, and betterlite composes neither its audit sink (B2330) nor a secret manager (B898) in the server state yet, so the route has nothing to dispatch to. The rows the hook reads are retained.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4162-L4170
+kept_bugs:
+  - what: An administrator request of two or more tokens lists every requested token in failed_tokens even though all matching rows were deleted.
+    why: delete_data answers a one-key dict whose value is the deleted count, so its length differs from any token list above one; a working setup sees the same failed_tokens field, and correcting it would change that field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5051-L5054
+  - what: The second cache eviction hashes the already normalized token, so it evicts an entry no request was cached under.
+    why: The delete loop hashes the normalized token again; a working setup sees the same two evictions, and evicting the raw key instead would change which cache entries survive.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5074-L5078
