@@ -264,6 +264,6 @@ pitfalls:
   - _update_existing_team_model_assignment looks only at DB siblings, unlike B1230's broader cleanup path.
   - LiteLLM's _add_model_to_db writes the sealed params back into the caller's deployment, but nothing reads them afterwards (add_new_model L2486-L2497 reads only model_name and model_info), so prepare_encrypted_model's borrowed input is enough and needs no write-back.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
 review_level: security
