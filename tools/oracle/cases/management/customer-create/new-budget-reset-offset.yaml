@@ -1,0 +1,35 @@
+name: customer-create-new-budget-reset-offset
+config: |
+  general_settings:
+    master_key: oracle-master-offset
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-offset
+  body:
+    user_id: offset-customer
+    max_budget: 5
+    budget_duration: 1h
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /litellm_budget_table/max_budget
+      absolute_tolerance: 0
+      why: the same amount, but PostgreSQL writes an integral float without a decimal point and pydantic writes 5.0
+  ignore:
+    - pointer: /budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run
+    - pointer: /litellm_budget_table/budget_reset_at
+      why: the reset instant is request time plus the duration, and the two runs happen at different times

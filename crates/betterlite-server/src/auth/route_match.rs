@@ -24,6 +24,15 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+// The customer writes and their hidden end_user aliases, served by routes/customer_create.
+const CUSTOMER_WRITE_ROUTES: [&str; 6] = [
+    "/customer/new",
+    "/end_user/new",
+    "/customer/block",
+    "/end_user/block",
+    "/customer/unblock",
+    "/end_user/unblock",
+];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 
@@ -101,6 +110,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
