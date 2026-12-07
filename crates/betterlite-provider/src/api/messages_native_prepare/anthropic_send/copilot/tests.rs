@@ -12,12 +12,10 @@ use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_models::decisions::Json;
 use betterlite_test_ports::refused_port::RefusedPort;
 
-use super::super::tests::{base, call, header, host};
+use super::super::tests::{base, body, call, header, host, json};
 use super::CopilotTarget;
 
 const CLOSED: &str = "http://127.0.0.1:1";
@@ -71,10 +69,6 @@ fn copilot_call(stream: bool) -> NativeMessagesCall<()> {
     let mut call = call(stream);
     call.custom_llm_provider = String::from("github_copilot");
     call
-}
-
-fn body(request: &Request) -> Json {
-    serde_json::from_str(&request.body).expect("the request body is JSON")
 }
 
 #[tokio::test]
@@ -144,15 +138,11 @@ async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     assert_eq!(header(&request, "x-api-key"), None);
     assert_eq!(
         body(&request),
-        serde_json::from_str(
+        json(
             r#"{"messages":[{"role":"user","content":"hi"}],"max_tokens":16,"model":"claude-sonnet-4-5"}"#
         )
-        .unwrap()
     );
-    assert_eq!(
-        answer,
-        serde_json::from_str::<Json>(ANSWER).expect("the answer parses")
-    );
+    assert_eq!(answer, json(ANSWER));
 }
 
 #[tokio::test]

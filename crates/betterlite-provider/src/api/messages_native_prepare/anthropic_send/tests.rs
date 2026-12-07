@@ -48,7 +48,7 @@ use super::request::{RequestError, deadline, forwarded_headers};
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
 const ANSWER: &str = r#"{"type":"message"}"#;
 
-fn json(text: &str) -> Json {
+pub(super) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")
 }
 
@@ -143,7 +143,7 @@ pub(super) fn header(request: &Request, name: &str) -> Option<String> {
         })
 }
 
-fn body(request: &Request) -> Json {
+pub(super) fn body(request: &Request) -> Json {
     serde_json::from_str(&request.body).expect("the request body is JSON")
 }
 
