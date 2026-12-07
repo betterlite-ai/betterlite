@@ -112,11 +112,11 @@ async fn legacy_numeric_budget_received_text() {
         .seed_organization("org-1", "existing", r#"{"a":1}"#)
         .await;
 
-    // the check reads the request's own text, so an overflow literal still reports itself
+    // the check reads the request's parsed number before the typed model, so an overflow still reports itself as its token text
     refused_amount(
         &app,
         r#"{"organization_id":"org-1","max_budget":1e400}"#,
-        "max_budget must be a non-negative finite number. Received: 1e400",
+        "max_budget must be a non-negative finite number. Received: 1e+400",
     )
     .await;
     refused_amount(

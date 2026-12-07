@@ -12,15 +12,16 @@ deviations:
       failure that runs before the guard, which is why both oracle cases send an invalid bearer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L113
   - what: >-
-      The max_budget and soft_budget check reads the flattened request's own JSON text before the
-      typed model is built, so the 400 detail.error reports the literal the caller sent. A body with
-      1e400 answers "Received: 1e400"; LiteLLM builds its float model first and answers "Received:
-      inf". A negative value answers "Received: -1" where Python's float repr prints "-1.0".
+      The max_budget and soft_budget check reads the flattened request's parsed number token before
+      the typed model is built, so the 400 detail.error reports that number text. A body with 1e400
+      answers "Received: 1e+400", since serde_json's arbitrary-precision reader writes the exponent
+      with an explicit sign; LiteLLM builds its float model first and answers "Received: inf". A
+      negative value answers "Received: -1" where Python's float repr prints "-1.0".
     why: >-
       betterlite's LiteLLM_BudgetTable decodes money columns into Decimal, which cannot hold 1e400,
       so the raw check is what keeps LiteLLM's 400 for a non-finite amount. docs/compatibility.md
-      stops parity at declared types and does not port Python repr or str text, so the JSON literal
-      stands in for the float repr.
+      stops parity at declared types and does not port Python repr or str text, so the request's
+      number token stands in for the float repr.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L738
   - what: >-
       A body that carries a negative or non-finite max_budget or soft_budget together with a value
