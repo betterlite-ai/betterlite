@@ -39,6 +39,10 @@ scope:
   - tools/oracle/helpers/b352/**
   - tools/oracle/src/helpers/router/b352.rs
   - tools/oracle/src/helpers/router/b352/**
+  - crates/betterlite-router/src/tier_definitions/model.rs
+  - crates/betterlite-router/src/complexity_sessions/pins.rs
+  - crates/betterlite-router/src/complexity_sessions/replay/state.rs
+  - tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L3500-L3892
