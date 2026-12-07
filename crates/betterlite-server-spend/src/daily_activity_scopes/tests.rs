@@ -337,6 +337,15 @@ fn user_resolve_empty_user_id_is_a_requested_user() {
 }
 
 #[test]
+fn user_resolve_empty_id_list_is_treated_as_absent() {
+    let caller = auth(r#"{"user_id":"root","user_role":"proxy_admin"}"#);
+    let mut query = entity_query();
+    query.entity_ids = Some(Vec::new());
+    let resolved = resolve_user(&caller, &query).unwrap();
+    assert_eq!(resolved.scope.as_ref().entity_ids, None);
+}
+
+#[test]
 fn user_resolve_service_account_is_raised() {
     let caller = auth(r#"{"user_id":null,"user_role":"internal_user"}"#);
     let error = resolve_user(&caller, &entity_query()).unwrap_err();
