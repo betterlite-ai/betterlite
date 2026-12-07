@@ -39,6 +39,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
 use clap::Parser;
@@ -548,7 +549,7 @@ fn moment() -> SpendTimestamp {
     )
 }
 
-fn runtime_with_tool_usage() -> (Arc<SpendRuntime>, Arc<UsageQueue>) {
+fn runtime_with_tool_usage() -> (Arc<SpendRuntime>, Arc<UsageQueue<ToolUsageTransaction>>) {
     let tool_usage = Arc::new(UsageQueue::new(10).expect("the tool usage queue"));
     let mut parts = support::parts_with(support::pricing());
     parts.usage = SpendUsageQueues {
@@ -556,7 +557,7 @@ fn runtime_with_tool_usage() -> (Arc<SpendRuntime>, Arc<UsageQueue>) {
         model_usage: None,
     };
     (
-        Arc::new(SpendRuntime::new(settings(), parts).expect("the runtime")),
+        SpendRuntime::new(settings(), parts).expect("the runtime"),
         tool_usage,
     )
 }
