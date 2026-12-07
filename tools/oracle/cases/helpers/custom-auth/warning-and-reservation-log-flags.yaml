@@ -1,0 +1,13 @@
+kind: helper
+name: custom-auth-warning-and-reservation-log-flags
+call:
+  custom_auth:
+    function: log_flags
+    warning_calls:
+      - {custom_auth_configured: true, run_common_checks: false}
+      - {custom_auth_configured: true, run_common_checks: true}
+      - {custom_auth_configured: false, run_common_checks: false}
+      - {custom_auth_configured: true, run_common_checks: false}
+    reservation_calls: [false, true, true]
+env: {}
+compare: {ignore: []}

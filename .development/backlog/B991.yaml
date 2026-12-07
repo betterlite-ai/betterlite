@@ -1,7 +1,7 @@
 id: B991
 milestone: M5 api families
 title: Claude plugin access
-status: todo
+status: done
 depends_on: [B171, B1087, B726, B858, B732, B052, B756, B1018, B1140, B003, B1139, B856]
 file: tasks/B991-claude-plugin-access.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/types/proxy/claude_code_endpoints.py"
 parent: B081
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3789

@@ -94,6 +94,14 @@ fn nested_file_paths_are_admitted(#[case] path: &str) {
     admit(path, "GET").unwrap();
 }
 
+// LiteLLM registers these in key_management_endpoints but omits them from the route tables betterlite ports
+#[rstest]
+#[case::migrate("/credentials/migrate-encryption", "POST")]
+#[case::check("/credentials/migrate-encryption/check", "GET")]
+fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: &str) {
+    admit(path, method).unwrap();
+}
+
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]

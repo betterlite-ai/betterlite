@@ -1,0 +1,19 @@
+kind: helper
+name: omitted-fields-clear-on-replacement
+call:
+  b1661:
+    calls:
+      # the body replaces the whole record, so the omitted google_client_id clears its boot value
+      - request: patch
+        database: true
+        store_model_in_db: true
+        sso_settings:
+          google_client_id: old-id
+          microsoft_tenant: old-tenant
+        environment_variables: null
+        environment:
+          GOOGLE_CLIENT_ID: boot-id
+        body:
+          microsoft_tenant: new-tenant
+env: {}
+compare: {ignore: []}
