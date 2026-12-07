@@ -154,6 +154,22 @@ fn a_config_without_a_jev_transport_is_taken_as_sent() {
 }
 
 #[test]
+fn a_stored_non_jev_config_is_taken_as_sent() {
+    let stored = config(Json::Object(object(vec![
+        ("classifier_type", text("regex")),
+        (
+            "jev_classifier_config",
+            Json::Object(object(vec![("api_base", text("https://stored"))])),
+        ),
+    ])));
+    let supplied = config(jev(None, None, "new"));
+    assert_eq!(
+        effective_complexity_config(Some(&supplied), Some(&stored)),
+        Some(jev(None, None, "new"))
+    );
+}
+
+#[test]
 fn only_two_jev_configs_merge() {
     let stored = config(jev_transport(vec![
         ("classifier_type", text("regex")),
