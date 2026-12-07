@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -441,12 +442,12 @@ impl OrganizationAccess for Calls {
 
 #[derive(Default)]
 pub(crate) struct NestedCalls {
-    calls: Mutex<usize>,
+    calls: AtomicUsize,
 }
 
 impl NestedCalls {
     pub(crate) fn calls(&self) -> usize {
-        *self.calls.lock().unwrap()
+        self.calls.load(Ordering::Relaxed)
     }
 }
 
@@ -455,8 +456,7 @@ impl NestedBudget for NestedCalls {
         &self,
         raw: BTreeMap<String, JsonData>,
     ) -> Result<BTreeMap<String, JsonData>, LegacyError> {
-        let mut calls = self.calls.lock().unwrap();
-        *calls = calls.saturating_add(1);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(raw)
     }
 }
@@ -767,7 +767,7 @@ impl TestApp {
     }
 
     pub(crate) async fn patch(&self, body: &str) -> Reply {
-        self.patch_as(Some(caller("editor")), body).await
+        Box::pin(self.patch_as(Some(caller("editor")), body)).await
     }
 
     pub(crate) async fn patch_as(&self, caller: Option<AuthContext>, body: &str) -> Reply {
@@ -802,7 +802,7 @@ impl TestApp {
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap();
-        let response = router.oneshot(request).await.unwrap();
+        let response = Box::pin(router.oneshot(request)).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         Reply {
@@ -849,7 +849,11 @@ impl Reply {
     pub(crate) fn text(&self, name: &str) -> String {
         match self.field(name) {
             JsonData::String(text) => text,
-            other => panic!("the response field {name} is not text: {other:?}"),
+            other @ (JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_)) => panic!("the response field {name} is not text: {other:?}"),
         }
     }
 

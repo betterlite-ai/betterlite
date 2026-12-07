@@ -12,7 +12,7 @@ use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
 use betterlite_auth::auth_invalidation::ports::{
     AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
 };
-use betterlite_auth::auth_invalidation::transport::{InvalidationTransport as _, PubSubTransport};
+use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_key_lookup::jwt::{DatabaseJwtMappings, JwtMappingSource};
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
