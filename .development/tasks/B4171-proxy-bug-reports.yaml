@@ -41,6 +41,8 @@ scope:
     - crates/betterlite-server/src/state/proxy_diagnostics.rs
     - crates/betterlite-server/src/state/proxy_diagnostics/**
     - docs/deviations/B10218.yaml
+    - crates/betterlite-python/src/completion/setup.rs
+    - crates/betterlite-python/src/mcp/setup.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/debug_utils.py#L789-L803
