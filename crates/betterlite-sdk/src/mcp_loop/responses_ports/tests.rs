@@ -87,8 +87,7 @@ fn search_call() -> McpToolCall {
 
 #[test]
 fn executor_runs_tool_call() {
-    let runtime = support::test_runtime();
-    runtime.block_on(async {
+    support::test_runtime().block_on(async {
         let server = RawMcpServer::start().await;
         let execute = ports(&server.url()).executor();
         let tool_server_map = BTreeMap::from([(String::from("search"), String::from("fake"))]);
@@ -110,23 +109,18 @@ fn executor_runs_tool_call() {
             key_header_name: None,
             upstream_header_names: Vec::new(),
         };
-        let results = execute
-            .execute_tools(&ResponsesMcpExecuteInput {
-                tool_server_map: &tool_server_map,
-                tool_calls: &calls,
-                headers: &headers,
-                context: &context,
-            })
-            .await
-            .unwrap();
+        let input = ResponsesMcpExecuteInput {
+            tool_server_map: &tool_server_map,
+            tool_calls: &calls,
+            headers: &headers,
+            context: &context,
+        };
+        let results = execute.execute_tools(&input).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].result, "called search");
         assert_eq!(results[0].tool_call_id.as_deref(), Some("call_1"));
-        let called: Vec<_> = server
-            .requests()
-            .into_iter()
-            .filter(|recorded| recorded.method.as_deref() == Some("tools/call"))
-            .collect();
+        let mut called = server.requests();
+        called.retain(|recorded| recorded.method.as_deref() == Some("tools/call"));
         assert_eq!(called.len(), 1);
         assert_eq!(called[0].tool.as_deref(), Some("search"));
         let arguments: Json = serde_json::from_str(r#"{"q": "x"}"#).unwrap();

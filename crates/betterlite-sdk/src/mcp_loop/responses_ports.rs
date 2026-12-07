@@ -161,11 +161,11 @@ impl ToolsetPermissionSource for ResponsesMcpPorts {
     #[cfg_attr(test, mutants::skip)]
     async fn resolve_toolset_permissions(
         &self,
-        ids: &[String],
+        toolset_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>, Infallible> {
         <McpService as ToolsetPermissionSource>::resolve_toolset_permissions(
             self.service.as_ref(),
-            ids,
+            toolset_ids,
         )
         .await
     }
