@@ -1,5 +1,5 @@
 use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
-use crate::tier_definitions::model::{TierPool, TierSet};
+use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 
 use super::config::Config;
 use super::error::TwoSolverError;
@@ -51,27 +51,21 @@ fn check_router_options(input: &RouterInputs<'_>) -> Result<(), TwoSolverError> 
     Ok(())
 }
 
+fn tier_position(field: &'static str, tier: &str, names: &[&str]) -> Result<usize, TwoSolverError> {
+    names
+        .iter()
+        .position(|name| *name == tier)
+        .ok_or_else(|| TwoSolverError::UnknownTier {
+            field,
+            tier: tier.to_owned(),
+        })
+}
+
 fn check_tier_order(config: &Config, tiers: &TierSet) -> Result<(), TwoSolverError> {
     let names = tiers.tier_names();
-    let Some(efficient_index) = names
-        .iter()
-        .position(|name| *name == config.efficient_tier.as_str())
-    else {
-        return Err(TwoSolverError::UnknownTier {
-            field: "efficient_tier",
-            tier: config.efficient_tier.clone(),
-        });
-    };
-    let Some(capable_index) = names
-        .iter()
-        .position(|name| *name == config.capable_tier.as_str())
-    else {
-        return Err(TwoSolverError::UnknownTier {
-            field: "capable_tier",
-            tier: config.capable_tier.clone(),
-        });
-    };
-    if efficient_index >= capable_index {
+    let efficient = tier_position("efficient_tier", config.efficient_tier.as_str(), &names)?;
+    let capable = tier_position("capable_tier", config.capable_tier.as_str(), &names)?;
+    if efficient >= capable {
         return Err(TwoSolverError::TierOrder);
     }
     Ok(())
@@ -100,24 +94,28 @@ fn active_pools<'tiers>(
     Ok(active)
 }
 
+fn single_model<'pool>(
+    tier: &str,
+    pool: &'pool TierPool,
+) -> Result<&'pool TierModelEntry, TwoSolverError> {
+    let [entry] = pool.models() else {
+        return Err(TwoSolverError::TierModelGroup {
+            tier: tier.to_owned(),
+        });
+    };
+    if entry.model_name.trim().is_empty() {
+        return Err(TwoSolverError::TierModelGroup {
+            tier: tier.to_owned(),
+        });
+    }
+    Ok(entry)
+}
+
 fn check_tier_models(config: &Config, tiers: &TierSet) -> Result<(), TwoSolverError> {
-    let active = active_pools(config, tiers)?;
-    let mut models: Vec<&str> = Vec::with_capacity(active.len());
-    for (name, pool) in &active {
-        let [entry] = pool.models() else {
-            return Err(TwoSolverError::TierModelGroup {
-                tier: (*name).to_owned(),
-            });
-        };
-        if entry.model_name.trim().is_empty() {
-            return Err(TwoSolverError::TierModelGroup {
-                tier: (*name).to_owned(),
-            });
-        }
-        if models
-            .first()
-            .is_some_and(|first| *first == entry.model_name.as_str())
-        {
+    let mut models: Vec<&str> = Vec::new();
+    for (tier, pool) in active_pools(config, tiers)? {
+        let entry = single_model(tier, pool)?;
+        if models.contains(&entry.model_name.as_str()) {
             return Err(TwoSolverError::SameTierModel {
                 model: entry.model_name.clone(),
             });
