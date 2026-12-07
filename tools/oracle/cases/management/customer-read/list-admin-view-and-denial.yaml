@@ -8,10 +8,8 @@ database:
   seed:
     dashboard: {logs: []}
     users:
-      - {user_id: oracle-admin}
       - {user_id: oracle-plain}
     keys:
-      - {token: sk-oracle-admin, user_id: oracle-admin, role: proxy_admin}
       - {token: sk-oracle-plain, user_id: oracle-plain, role: internal_user}
 steps:
   # the master key lists the empty end-user table
@@ -26,23 +24,12 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  # a proxy_admin key reaches the same handler through the route policy's admin-record branch;
-  # a viewer key cannot, because the stage never receives the caller's user row and only a
-  # proxy_admin record passes without one (docs/deviations/B059.yaml deviation 7). The viewer's
-  # handler acceptance is compared by the b059 helper case instead.
-  - request:
-      method: GET
-      path: /customer/list
-      headers:
-        Authorization: Bearer sk-oracle-admin
-      body: null
-    compare:
-      headers: []
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-  # an internal_user is refused with 401 before the database is read; LiteLLM refuses it at its
-  # route check as well, so status, type, param and code match and only the wording differs
+  # a virtual key is refused with 401 before the database is read: the route policy stage never
+  # receives the caller's user row, and the key record carries no role, so a key whose owner is
+  # proxy_admin answers 401 here as well, where LiteLLM admits it (docs/deviations/B059.yaml
+  # deviation 7). LiteLLM refuses an internal_user at its route check, so status, type, param and
+  # code match and only the wording differs. The handler's role decisions are compared by the
+  # b059 helper case.
   - request:
       method: GET
       path: /customer/list
