@@ -20,7 +20,7 @@ use serde::Serialize;
 use tower::ServiceExt as _;
 
 use super::{AUTHORIZE_PATH, ConsentState, router_with};
-use crate::api::request_form::MAX_FORM_FIELDS;
+use crate::request_form::MAX_FORM_FIELDS;
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
 

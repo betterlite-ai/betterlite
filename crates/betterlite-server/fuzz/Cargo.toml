@@ -102,20 +102,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "request_body"
-path = "fuzz_targets/request_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "request_form"
-path = "fuzz_targets/request_form.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "token_response"
 path = "fuzz_targets/token_response.rs"
 test = false

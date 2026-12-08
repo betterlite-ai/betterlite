@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 async-trait = "0.1.92"
 base64 = "0.23.1"
+betterlite-auth = { path = "../betterlite-auth" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
@@ -40,6 +41,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true }
+mutants = "0.0.4"
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }

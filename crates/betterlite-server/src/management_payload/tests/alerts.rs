@@ -4,7 +4,6 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
-use crate::alerting::model_alerts::key_event::KeyEventAlerts;
 use crate::management_payload::alerts::{
     ManagementAlertError, displayed_event_name, management_event_alert,
     send_management_endpoint_alert,
@@ -13,6 +12,7 @@ use crate::management_payload::tests::support::{
     FakeTransportError, RecordingAlertTransport, RecordingModelAlertSender, json_doc,
     json_doc_object, key_fixture,
 };
+use crate::model_alerts::key_event::KeyEventAlerts;
 
 #[rstest]
 #[case::generate_key(

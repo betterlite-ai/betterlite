@@ -25,7 +25,7 @@ scope:
   paths:
   - crates/betterlite-server/src/api/vector_search_routes.rs
   - crates/betterlite-server/src/api/vector_search_routes/**
-  - crates/betterlite-server/fuzz/corpus/request_body/vector-search-*
+  - crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*
   - tools/oracle/cases/api/vector-search-routes/**
   - tools/oracle/helpers/b1067.py
   - tools/oracle/helpers/b1067/**
@@ -94,7 +94,7 @@ checks:
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/vector-search-routes)"
   - id: request-corpus
     why: the index and search request forms lack decoder regression input
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/request_body/vector-search-*)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_body::tests::replays_corpus$/)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*)" && cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^request_body::tests::replays_corpus$/)'
 oracle_cases:
 - tools/oracle/cases/api/vector-search-routes/search-aliases-and-path-id.yaml
 - tools/oracle/cases/api/vector-search-routes/caller-embedding-selection-is-rejected.yaml

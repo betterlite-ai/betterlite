@@ -21,13 +21,13 @@ use self::parse::{ParsedEnvelope, content_type_of, merged_query, parsed_envelope
 use super::ports::{PassThroughRelay, SseOpener};
 use super::state::take_passthrough_state;
 use super::{EndpointCall, PassThroughRouteParams, read_request_body};
-use crate::api::request_form::decode_request_form;
 use crate::first_byte_sse::{ProducedResponse, StreamedResponse};
 use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{
     IncomingBody, IncomingRequest, PassThroughArgs,
 };
 use crate::pass_through_logging::byte_relay::RelayError;
+use crate::request_form::decode_request_form;
 
 mod parse;
 

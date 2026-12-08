@@ -13,8 +13,8 @@ use serde_json::Number;
 use self::daily_report::{DailyReportRouter, daily_report_message, report_sections, reset_entries};
 use self::daily_report_scheduler::ReportJitter;
 use self::deployment_metrics::{DailyReportCache, metric_keys, metric_number};
-use crate::alerting::model_alerts::ModelAlertSender;
-use crate::alerting::model_alerts::model_deprecation::{AlertPodLock, AlertSleeper};
+use crate::model_alerts::ModelAlertSender;
+use crate::model_alerts::model_deprecation::{AlertPodLock, AlertSleeper};
 use crate::model_deprecation::clock::UtcClock;
 
 pub mod daily_report;
