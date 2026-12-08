@@ -63,13 +63,13 @@ fn check_thinking(value: &Json) -> Result<(), MemberRouterError> {
 }
 
 // one numeric bound: a whole number in range, a decimal in range, or a magnitude
-enum Bound {
+pub(super) enum Bound {
     Whole(f64, f64),
     Decimal(f64, f64),
     Magnitude(f64),
 }
 
-fn within(value: &Json, bound: &Bound) -> bool {
+pub(super) fn within(value: &Json, bound: &Bound) -> bool {
     let Some(number) = number(value) else {
         return matches!(value, Json::Null);
     };

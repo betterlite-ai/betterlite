@@ -3,16 +3,23 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::super::error::MemberRouterError;
 use super::invalid;
-use super::rules::number;
+use super::rules::{Bound, number, within};
 
 const BUILT_IN_TIERS: [&str; 5] = ["NON_REASONING", "SIMPLE", "MEDIUM", "COMPLEX", "REASONING"];
 const MAX_TIER_NAME: usize = 64;
 const MAX_TIER_DESCRIPTION: usize = 500;
-const MIN_COMPACTION_TOKENS: f64 = 512.0;
+const EFFORT_VALUES: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const RUBRIC_VALUES: [&str; 4] = ["legacy", "agentic", "chat", "business"];
 
 fn whole_at_least(value: &Json, minimum: f64) -> bool {
     number(value)
-        .is_some_and(|parsed| parsed.is_finite() && parsed.fract() == 0.0 && parsed >= minimum)
+        .is_some_and(|parsed| parsed.is_finite() && parsed.fract() == 0.0_f64 && parsed >= minimum)
+}
+fn positive_number(value: &Json) -> bool {
+    number(value).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64)
+}
+fn one_of(value: &Json, accepted: &[&str]) -> bool {
+    matches!(value, Json::Text(text) if accepted.contains(&text.as_str()))
 }
 
 // the base model's own field constraints for the five nested settings, in its field order
@@ -30,12 +37,13 @@ pub(super) fn validate(raw: &JsonObject) -> Result<(), MemberRouterError> {
         check_compaction(value)?;
     }
     if let Some(value) = raw.get("reminder_markers") {
-        check_marker_pairs(value)?;
+        if matches!(value, Json::List(items) if items.is_empty()) {
+            return Err(invalid("reminder_markers"));
+        }
+        check_list(value, "reminder_markers", check_marker_pair)?;
     }
     Ok(())
 }
-
-// a field holding a list of entries, where null is absent and every other type is the field's error
 fn check_list(
     value: &Json,
     field: &str,
@@ -52,8 +60,47 @@ fn check_list(
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+enum Nested {
+    Classifier,
+    Compaction,
+}
 
-// ClassifierLLMConfig: the classifier model, then ClassifierVisionConfig's two fields
+fn check_fields(fields: &JsonObject, base: &str, config: Nested) -> Result<(), MemberRouterError> {
+    for (key, inner) in fields {
+        if !nested_field_ok(config, key, inner) {
+            return Err(invalid(&format!("{base}.{key}")));
+        }
+    }
+    Ok(())
+}
+
+fn nested_field_ok(config: Nested, key: &str, value: &Json) -> bool {
+    if matches!(value, Json::Null) {
+        return true;
+    }
+    match (config, key) {
+        (Nested::Classifier, "vision") => vision_config_ok(value),
+        (Nested::Classifier, "reasoning_effort") => one_of(value, &EFFORT_VALUES),
+        (Nested::Classifier, "timeout_ms") => {
+            within(value, &Bound::Whole(f64::NEG_INFINITY, f64::INFINITY))
+        }
+        (Nested::Classifier, "circuit_breaker_enabled") => matches!(value, Json::Bool(_)),
+        (Nested::Classifier, "circuit_breaker_cooldown_seconds") => positive_number(value),
+        (Nested::Classifier, "classification_rubric") => one_of(value, &RUBRIC_VALUES),
+        (Nested::Classifier, "system_prompt") => {
+            matches!(value, Json::Text(text) if !text.trim().is_empty())
+        }
+        (Nested::Classifier, _) => true,
+        (Nested::Compaction, "model") => matches!(value, Json::Text(text) if !text.is_empty()),
+        (Nested::Compaction, "trigger_ratio") => number(value)
+            .is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64 && parsed < 1.0_f64),
+        (Nested::Compaction, "max_tokens") => whole_at_least(value, 512.0),
+        (Nested::Compaction, "timeout_seconds") => positive_number(value),
+        (Nested::Compaction, _) => false,
+    }
+}
+
 fn check_llm_config(value: &Json) -> Result<(), MemberRouterError> {
     let Json::Object(fields) = value else {
         if matches!(value, Json::Null) {
@@ -64,29 +111,25 @@ fn check_llm_config(value: &Json) -> Result<(), MemberRouterError> {
     if !matches!(fields.get("model"), Some(Json::Text(_))) {
         return Err(invalid("classifier_llm_config.model"));
     }
-    let Some(declared) = fields.get("vision") else {
-        return Ok(());
-    };
-    let Json::Object(vision) = declared else {
-        if matches!(declared, Json::Null) {
-            return Ok(());
-        }
-        return Err(invalid("classifier_llm_config.vision"));
-    };
-    if !matches!(
-        vision.get("enabled"),
-        None | Some(Json::Bool(_) | Json::Null)
-    ) {
-        return Err(invalid("classifier_llm_config.vision.enabled"));
-    }
-    let images = vision.get("max_images");
-    if images.is_some_and(|image| !matches!(image, Json::Null) && !whole_at_least(image, 1.0)) {
-        return Err(invalid("classifier_llm_config.vision.max_images"));
+    check_fields(fields, "classifier_llm_config", Nested::Classifier)?;
+    if matches!(fields.get("system_prompt"), Some(Json::Text(_)))
+        && matches!(fields.get("classification_rubric"), Some(Json::Text(_)))
+    {
+        return Err(invalid("classifier_llm_config"));
     }
     Ok(())
 }
+fn vision_config_ok(value: &Json) -> bool {
+    let Json::Object(vision) = value else {
+        return false;
+    };
+    let images_ok = vision
+        .get("max_images")
+        .is_none_or(|image| matches!(image, Json::Null) || whole_at_least(image, 1.0));
+    let enabled = vision.get("enabled");
+    matches!(enabled, None | Some(Json::Bool(_) | Json::Null)) && images_ok
+}
 
-// KeywordTierRule: keywords that are text and at least one not blank, and a tier name
 fn check_keyword_rule(value: &Json, index: usize) -> Result<(), MemberRouterError> {
     let Json::Object(fields) = value else {
         return Err(invalid(&format!("keyword_tier_rules.{index}")));
@@ -116,7 +159,6 @@ fn check_keyword_rule(value: &Json, index: usize) -> Result<(), MemberRouterErro
     Ok(())
 }
 
-// ReminderMarkerPair: two delimiters that are neither blank nor equal once both are lowered
 fn check_marker_pair(value: &Json, index: usize) -> Result<(), MemberRouterError> {
     let Json::Object(fields) = value else {
         return Err(invalid(&format!("reminder_markers.{index}")));
@@ -128,16 +170,6 @@ fn check_marker_pair(value: &Json, index: usize) -> Result<(), MemberRouterError
     }
     Ok(())
 }
-
-// ReminderMarkerPair list: the base model's min_length=1, so an empty list is the field's error
-fn check_marker_pairs(value: &Json) -> Result<(), MemberRouterError> {
-    if matches!(value, Json::List(items) if items.is_empty()) {
-        return Err(invalid("reminder_markers"));
-    }
-    check_list(value, "reminder_markers", check_marker_pair)
-}
-
-// a marker is a declared string, stripped and lowered the way the pair normalizes it
 fn marker(value: Option<&Json>, index: usize, name: &str) -> Result<String, MemberRouterError> {
     match value {
         Some(Json::Text(text)) => Ok(text.trim().to_lowercase()),
@@ -147,39 +179,16 @@ fn marker(value: Option<&Json>, index: usize, name: &str) -> Result<String, Memb
         }
     }
 }
-
 // ContextCompactionConfig, extra=forbid: the model, the trigger ratio, the token cap and the timeout
 fn check_compaction(value: &Json) -> Result<(), MemberRouterError> {
+    if matches!(value, Json::Null | Json::Bool(false)) {
+        return Ok(());
+    }
     let Json::Object(fields) = value else {
-        if matches!(value, Json::Null | Json::Bool(false)) {
-            return Ok(());
-        }
         return Err(invalid("context_compaction"));
     };
-    for (key, inner) in fields {
-        if !compaction_field_ok(key, inner) {
-            return Err(invalid(&format!("context_compaction.{key}")));
-        }
-    }
-    Ok(())
+    check_fields(fields, "context_compaction", Nested::Compaction)
 }
-
-fn compaction_field_ok(key: &str, value: &Json) -> bool {
-    if matches!(value, Json::Null) {
-        return true;
-    }
-    match key {
-        "model" => matches!(value, Json::Text(text) if !text.is_empty()),
-        "trigger_ratio" => {
-            number(value).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0 && parsed < 1.0)
-        }
-        "max_tokens" => whole_at_least(value, MIN_COMPACTION_TOKENS),
-        "timeout_seconds" => number(value).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0),
-        _ => false,
-    }
-}
-
-// TierDefinition: a name and, unless it is a built-in tier, a non-empty description
 fn check_definition(value: &Json, index: usize) -> Result<(), MemberRouterError> {
     let location = format!("tier_definitions.{index}");
     let Json::Object(fields) = value else {

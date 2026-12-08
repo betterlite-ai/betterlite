@@ -75,7 +75,7 @@ pub fn request_info_set(value: Option<&Json>) -> Result<Option<InfoSet>, MemberR
         return Err(MemberRouterError::invalid("model_info.id"));
     }
     let team = fields.get("team_id");
-    if team.is_some_and(|value| !matches!(value, Json::Null | Json::Text(_))) {
+    if team.is_some_and(|declared| !matches!(declared, Json::Null | Json::Text(_))) {
         return Err(MemberRouterError::invalid("model_info.team_id"));
     }
     Ok(Some(info_set(fields)))

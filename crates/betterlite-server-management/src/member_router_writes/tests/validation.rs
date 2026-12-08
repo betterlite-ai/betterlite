@@ -530,6 +530,54 @@ fn a_classifier_llm_config_keeps_the_base_field_constraints() {
     accepted(r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 3}}}"#);
 }
 
+#[test]
+fn a_classifier_llm_config_keeps_its_tuning_constraints() {
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "reasoning_effort": "ultra"}}"#,
+        "classifier_llm_config.reasoning_effort",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "timeout_ms": 1.5}}"#,
+        "classifier_llm_config.timeout_ms",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "circuit_breaker_enabled": 2}}"#,
+        "classifier_llm_config.circuit_breaker_enabled",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "circuit_breaker_cooldown_seconds": 0}}"#,
+        "classifier_llm_config.circuit_breaker_cooldown_seconds",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "classification_rubric": "weird"}}"#,
+        "classifier_llm_config.classification_rubric",
+    );
+    accepted(
+        r#"{"classifier_llm_config": {"model": "m", "reasoning_effort": "high", "timeout_ms": 2500, "circuit_breaker_enabled": false, "circuit_breaker_cooldown_seconds": 0.5, "classification_rubric": "agentic"}}"#,
+    );
+    accepted(r#"{"classifier_llm_config": {"model": "m", "timeout_ms": 0}}"#);
+    accepted(r#"{"classifier_llm_config": {"model": "m", "mystery": 1}}"#);
+}
+
+#[test]
+fn a_classifier_llm_config_keeps_the_prompt_pair_exclusive() {
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "system_prompt": "  "}}"#,
+        "classifier_llm_config.system_prompt",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "system_prompt": "x", "classification_rubric": "chat"}}"#,
+        "classifier_llm_config",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "system_prompt": 1}}"#,
+        "classifier_llm_config.system_prompt",
+    );
+    accepted(r#"{"classifier_llm_config": {"model": "m", "system_prompt": "x"}}"#);
+    accepted(r#"{"classifier_llm_config": {"model": "m", "classification_rubric": "chat"}}"#);
+    accepted(r#"{"classifier_llm_config": {"model": "m", "system_prompt": null}}"#);
+}
+
 // KeywordTierRule.keywords and its at-least-one-non-blank rule, then KeywordTierRule.tier
 #[test]
 fn a_keyword_tier_rule_keeps_the_base_field_constraints() {
@@ -609,7 +657,7 @@ fn a_reminder_marker_pair_keeps_the_base_field_constraints() {
     accepted(r#"{"reminder_markers": [{"open": " <a> ", "close": "</A>"}]}"#);
 }
 
-// ContextCompactionConfig: extra=forbid, model, trigger_ratio, max_tokens and timeout_seconds
+// ContextCompactionConfig: extra=forbid, model and max_tokens
 #[test]
 fn a_context_compaction_config_keeps_the_base_field_constraints() {
     refused_at(
@@ -628,6 +676,27 @@ fn a_context_compaction_config_keeps_the_base_field_constraints() {
         r#"{"context_compaction": {"max_tokens": "512"}}"#,
         "context_compaction.max_tokens",
     );
+    refused_at(
+        r#"{"context_compaction": {"model": ""}}"#,
+        "context_compaction.model",
+    );
+    refused_at(
+        r#"{"context_compaction": {"model": 1}}"#,
+        "context_compaction.model",
+    );
+    refused_at(
+        r#"{"context_compaction": {"mystery": 1}}"#,
+        "context_compaction.mystery",
+    );
+    accepted(r#"{"context_compaction": {"max_tokens": 512}}"#);
+    accepted(r#"{"context_compaction": {"model": "compactor"}}"#);
+    accepted(r#"{"context_compaction": false}"#);
+    accepted(r#"{"context_compaction": null}"#);
+}
+
+// ContextCompactionConfig: trigger_ratio and timeout_seconds, both exclusive bounds
+#[test]
+fn a_context_compaction_config_keeps_the_ratio_and_timeout_bounds() {
     refused_at(
         r#"{"context_compaction": {"trigger_ratio": 0}}"#,
         "context_compaction.trigger_ratio",
@@ -648,24 +717,8 @@ fn a_context_compaction_config_keeps_the_base_field_constraints() {
         r#"{"context_compaction": {"timeout_seconds": -1}}"#,
         "context_compaction.timeout_seconds",
     );
-    refused_at(
-        r#"{"context_compaction": {"model": ""}}"#,
-        "context_compaction.model",
-    );
-    refused_at(
-        r#"{"context_compaction": {"model": 1}}"#,
-        "context_compaction.model",
-    );
-    refused_at(
-        r#"{"context_compaction": {"mystery": 1}}"#,
-        "context_compaction.mystery",
-    );
-    accepted(r#"{"context_compaction": {"max_tokens": 512}}"#);
     accepted(r#"{"context_compaction": {"trigger_ratio": 0.5}}"#);
     accepted(r#"{"context_compaction": {"timeout_seconds": 1.5}}"#);
-    accepted(r#"{"context_compaction": {"model": "compactor"}}"#);
-    accepted(r#"{"context_compaction": false}"#);
-    accepted(r#"{"context_compaction": null}"#);
 }
 
 // TierDefinition: a required name, and a description unless the name is a built-in tier
@@ -726,8 +779,8 @@ fn a_tier_definition_above_the_character_limits_is_refused() {
     let raw = format!(r#"{{"tier_definitions": [{{"name": "{name}", "description": "x"}}]}}"#);
     refused_at(&raw, "tier_definitions.0");
     let description = "b".repeat(501);
-    let raw = format!(
+    let over_long = format!(
         r#"{{"tier_definitions": [{{"name": "NEW_TIER", "description": "{description}"}}]}}"#
     );
-    refused_at(&raw, "tier_definitions.0");
+    refused_at(&over_long, "tier_definitions.0");
 }
