@@ -24,7 +24,7 @@ pub async fn info_tags(
     store: &dyn TagReadStore,
     names: Vec<String>,
 ) -> Result<TagInfoResponse, TagReadError> {
-    let rows = store.stored_tags(Some(&names)).await?;
+    let rows = store.stored_tags(Some(names.as_slice())).await?;
     let found: BTreeSet<&str> = rows.iter().map(|row| row.tag_name.as_str()).collect();
     let missing: Vec<String> = names
         .iter()
