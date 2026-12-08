@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
+from typing import Self
 
 from litellm.models.team import LiteLLM_TeamTable
 from litellm.proxy._types import (
@@ -25,8 +26,7 @@ from .world import AuditRow, World
 
 
 class RawTeamRow(BaseModel):
-    """The re-read row Prisma hands get_data: Json columns stay plain JSON, so exclude_none only drops top-level nulls."""
-
+    # Json columns stay plain JSON, so exclude_none only drops top-level nulls.
     model_config = ConfigDict(extra="allow")
 
 
@@ -90,9 +90,7 @@ class KeyArchiveTable:
         self.world = world
 
     async def create_many(self, data: Sequence[Mapping[str, JsonValue | datetime]]) -> int:
-        tokens: list[str] = []
-        for record in data:
-            tokens.append(TEXT.validate_python(record["token"]))
+        tokens = [TEXT.validate_python(record["token"]) for record in data]
         self.world.key_archives.extend(tokens)
         self.world.events.append(f"key_archive:{','.join(tokens)}")
         return len(data)
@@ -176,14 +174,14 @@ class TxMembershipsTable:
 
 
 class FakeTransaction:
-    def __init__(self, world: World, final: bool) -> None:
+    def __init__(self, world: World, *, final: bool) -> None:
         self.world = world
         self.final = final
         self.started = False
         self.litellm_teamtable = TxTeamTable(world)
         self.litellm_teammembership = TxMembershipsTable(world)
 
-    async def __aenter__(self) -> "FakeTransaction":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(
@@ -234,7 +232,7 @@ class Db(PrismaWrapper):
     def tx(self, *, timeout: JsonValue = None) -> FakeTransaction:
         del timeout
         self.transactions += 1
-        return FakeTransaction(self.world, self.transactions == 1)
+        return FakeTransaction(self.world, final=self.transactions == 1)
 
 
 class Client(PrismaClient):

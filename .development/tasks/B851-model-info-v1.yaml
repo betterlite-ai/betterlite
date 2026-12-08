@@ -134,6 +134,7 @@ dod:
 checks:
   optional:
     - mutants
+  mutants_tests: 'test(/^model_info_v1::/) | test(/^routes::model_info_v1::/) | test(/^sections::model_info_v1::/)'
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
