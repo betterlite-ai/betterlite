@@ -7,7 +7,7 @@ use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::spec::InvalidDeployment;
+use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 
@@ -104,9 +104,7 @@ pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError>
     };
     let cipher = keyless_cipher();
     let services = MemberRouterServices {
-        objects: scenario
-            .objects
-            .then_some(&objects as &dyn DependencyObjectRows),
+        objects: scenario.objects.then_some(&objects),
         admission: &admission,
         catalog: member_catalog,
         lookup: None,
@@ -167,12 +165,12 @@ fn organization_rows(scenario: &Scenario) -> Result<Option<OrganizationTable>, S
 }
 
 fn project_of(input: &ProjectInput) -> Result<ProjectTable, ScenarioError> {
-    project_row(
+    Ok(project_row(
         &input.project_id,
         input.team_id.as_deref(),
         input.blocked,
         &input.models,
-    )
+    )?)
 }
 
 const fn failure_of(failure: FailureInput) -> ObjectsFailure {

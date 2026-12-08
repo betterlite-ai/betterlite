@@ -116,7 +116,7 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     {
         let mut deployment = deployment_body(
             "my-router",
-            super::router_params(json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}), None),
+            router_params(json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}), None),
             json!({"team_id": "team-1"}),
         );
         deployment["blocked"] = json!(false);

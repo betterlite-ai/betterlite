@@ -181,23 +181,23 @@ fn effective_entries(
                 .collect()
         });
     };
-    let incoming: BTreeMap<(&str, &str), &JsonObject> =
-        configs.map_or_else(BTreeMap::new, |entries| {
-            entries
-                .iter()
-                .map(|(tier, model, params)| ((tier.as_str(), model.as_str()), params))
-                .collect()
-        });
-    tiers
-        .iter()
-        .flat_map(|(tier, _listed, entries)| {
-            entries.iter().map(move |(model, params)| {
-                incoming
-                    .get(&(tier.as_str(), model.as_str()))
-                    .map_or_else(|| params.clone(), |merged| (*merged).clone())
-            })
-        })
-        .collect()
+    let mut incoming: BTreeMap<(&str, &str), &JsonObject> = BTreeMap::new();
+    if let Some(entries) = configs {
+        for (tier, model, params) in entries {
+            incoming.insert((tier.as_str(), model.as_str()), params);
+        }
+    }
+    let mut effective = Vec::new();
+    for (tier, _listed, entries) in tiers {
+        for (model, params) in entries {
+            let configured = incoming
+                .get(&(tier.as_str(), model.as_str()))
+                .copied()
+                .unwrap_or(params);
+            effective.push(configured.clone());
+        }
+    }
+    effective
 }
 
 fn build_normalized(

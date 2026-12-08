@@ -9,7 +9,8 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::spec::{DeploymentSpec, InvalidDeployment};
+use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use serde::Serialize;
 
 pub mod scenario;

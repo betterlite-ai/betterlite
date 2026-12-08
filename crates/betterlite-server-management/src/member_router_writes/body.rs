@@ -66,7 +66,10 @@ fn info_id(fields: &JsonObject) -> Option<String> {
         Some(Json::Number(number)) if number.is_i64() || number.is_u64() => {
             Some(number.to_string())
         }
-        None | Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) => None,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
     }
 }
 

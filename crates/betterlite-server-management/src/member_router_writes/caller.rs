@@ -21,7 +21,10 @@ struct CallerFields {
     project_id: Option<String>,
 }
 
-fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, MemberRouterError> {
+fn decode<T>(encoded: &str) -> Result<T, MemberRouterError>
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(encoded)
         .map_err(|source| MemberRouterError::Caller(AuthError::Json(source)))
 }
@@ -33,7 +36,7 @@ pub struct MemberRouterCaller {
     pub user_role: Option<UserRole>,
     pub team_id: Option<String>,
     pub project_id: Option<String>,
-    fields: BTreeMap<String, JsonData>,
+    pub fields: BTreeMap<String, JsonData>,
 }
 
 impl MemberRouterCaller {
