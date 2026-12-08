@@ -691,6 +691,23 @@ async fn foreign_key_failure(pool: &Pool) {
     assert!(roster(pool, "t-fk").await.is_empty());
 }
 
+async fn missing_team(pool: &Pool) {
+    let session = PostgresTeamRoster { store: store(pool) };
+    let written = write_team(
+        &session,
+        &support::team("t-missing", &[]),
+        &[assignment("u-missing", None, TeamUserRole::User, None)],
+        &DatabaseBudgets::new(),
+    )
+    .await;
+    assert!(written.added.is_empty());
+    assert!(written.after.is_empty());
+    assert_eq!(
+        written.failed.get("u-missing").map(String::as_str),
+        Some("Failed to add user to team t-missing: Team id=t-missing does not exist")
+    );
+}
+
 async fn roster_rollback(pool: &Pool) {
     let session = PostgresTeamRoster { store: store(pool) };
     let budgets = DatabaseBudgets::new();
@@ -882,6 +899,7 @@ pub(super) async fn failure_effects() {
     seed_failure_teams(&pool).await;
     foreign_key_failure(&pool).await;
     single_create(&pool).await;
+    missing_team(&pool).await;
     roster_rollback(&pool).await;
     detach_keeps_stale_teams(&pool).await;
     duplicate_conflict(&pool).await;
