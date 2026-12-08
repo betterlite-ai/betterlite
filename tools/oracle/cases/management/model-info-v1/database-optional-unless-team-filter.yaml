@@ -1,0 +1,32 @@
+name: database-optional-unless-team-filter
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model/info?include_team_models=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /model/info?teamId=team-a
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

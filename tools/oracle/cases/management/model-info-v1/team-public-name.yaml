@@ -1,0 +1,19 @@
+name: team-public-name
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: model_name_team-a_internal
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-a, team_id: team-a, team_public_model_name: public-model}
+env: {}
+request:
+  method: GET
+  path: /model/info
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
