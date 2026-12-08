@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-ui-blob-disabled
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # EXPERIMENTAL_UI_LOGIN=false refuses the blob, and nothing else can resolve the key
       - presented: litellm-login-blob-text

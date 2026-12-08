@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-expired-admin-401
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # an expired cached administrator is rejected with the expired-key envelope
       - presented: sk-expired-admin-1234

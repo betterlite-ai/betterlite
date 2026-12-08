@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-session-live-grants
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # a session token whose grants now say proxy_admin returns as an accepted administrator
       - presented: sk-session-live-1234

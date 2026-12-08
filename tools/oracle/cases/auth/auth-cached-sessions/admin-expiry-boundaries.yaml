@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-admin-expiry-boundaries
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # a naive future timestamp is read as UTC and passes
       - presented: sk-expiry-naive-future-1234

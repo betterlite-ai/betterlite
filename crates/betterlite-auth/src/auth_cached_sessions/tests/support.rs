@@ -262,6 +262,7 @@ pub(super) fn dependencies(harness: &Harness) -> CachedSessionDependencies<'_> {
         has_database: true,
         ui_login: None,
         max_end_user_budget_id: None,
+        minimum_custom_key_length: 16,
         master_key: None,
     }
 }

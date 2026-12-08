@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-cache-blob-provenance
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # a token restored from the key cache keeps trusted virtual-key provenance
       - presented: sk-provenance-admin-1234

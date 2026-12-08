@@ -24,6 +24,7 @@ mod ports;
 
 #[derive(Deserialize)]
 pub(crate) struct Input {
+    minimum_custom_key_length: i64,
     scenarios: Vec<Scenario>,
 }
 
@@ -87,13 +88,16 @@ impl Helper for Op {
         let answers = input
             .scenarios
             .iter()
-            .map(|scenario| runtime.block_on(observe(scenario)))
+            .map(|scenario| runtime.block_on(observe(scenario, input.minimum_custom_key_length)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(json!({"scenarios": answers}))
     }
 }
 
-async fn observe(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
+async fn observe(
+    scenario: &Scenario,
+    minimum_custom_key_length: i64,
+) -> Result<Value, Box<HelperError>> {
     let ports = build_ports(scenario)?;
     let master = scenario
         .master_key
@@ -116,13 +120,10 @@ async fn observe(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
         has_database: scenario.database,
         ui_login: scenario.ui_login,
         max_end_user_budget_id: scenario.max_end_user_budget_id.as_deref(),
+        minimum_custom_key_length,
         master_key: master.as_ref(),
     };
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .or_value_error()?;
-    match runtime.block_on(cached_session(&deps, &request)) {
+    match cached_session(&deps, &request).await {
         Ok(outcome) => observe_outcome(&outcome, &scenario.presented),
         Err(failure) => Ok(denied(as_proxy_exception(failure.as_ref()).exception())),
     }

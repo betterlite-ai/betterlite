@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-end-user-enrichment
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # a cached admin receives the row's region, limits and object permission; the row's max budget is not copied
       - presented: sk-admin-end-user-1234

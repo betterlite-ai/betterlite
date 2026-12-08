@@ -7,6 +7,7 @@ use axum::http::Request;
 use betterlite_auth::auth_cached_sessions::admin::check_presented_admin_expiry;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::auth_errors::request_state::ReceivedClock as _;
+use betterlite_config::sections::auth_context_sources::DEFAULT_MINIMUM_KEY_LENGTH;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
 
@@ -78,11 +79,20 @@ fn guard_expired_admin(context: &AuthContext, request: &Request<Body>) -> Result
     let Some(presented) = extract_key(request.headers()) else {
         return Ok(());
     };
-    let now = request
-        .extensions()
-        .get::<Arc<ServerState>>()
-        .map_or_else(chrono::Utc::now, |state| state.virtual_key_auth.clock.now());
-    check_presented_admin_expiry(token, &presented, now.fixed_offset()).map_err(|failure| {
+    let state = request.extensions().get::<Arc<ServerState>>();
+    let now = state.map_or_else(chrono::Utc::now, |server| {
+        server.virtual_key_auth.clock.now()
+    });
+    let minimum_custom_key_length = state.map_or(DEFAULT_MINIMUM_KEY_LENGTH, |server| {
+        server.auth_cached_sessions.minimum_custom_key_length
+    });
+    check_presented_admin_expiry(
+        token,
+        &presented,
+        now.fixed_offset(),
+        minimum_custom_key_length,
+    )
+    .map_err(|failure| {
         StageFailure::Credential(
             CredentialStage::CachedSessions,
             Box::new(as_proxy_exception(&failure).exception().clone()),

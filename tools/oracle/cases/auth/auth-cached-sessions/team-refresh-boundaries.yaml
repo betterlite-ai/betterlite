@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-team-refresh-boundaries
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # an accepted administrator returns before the team refresh, so the newer team is not read
       - presented: sk-admin-team-key-1234

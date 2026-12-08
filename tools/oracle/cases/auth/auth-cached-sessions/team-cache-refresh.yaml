@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-team-cache-refresh
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # a strictly newer cached team replaces the token's team_ values, but the alias stays the token's own
       - presented: sk-team-newer-1234

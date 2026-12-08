@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-cached-admin
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # an accepted cached admin receives the end-user limits, region and object permission
       - presented: sk-admin-cached-key-1234

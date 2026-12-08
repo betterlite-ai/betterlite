@@ -432,12 +432,13 @@ async fn admin_no_expiry() {
     assert!(harness.evicted.lock().unwrap().is_empty());
 }
 
-async fn abbreviation_for(key: &SecretString) -> String {
+async fn abbreviation_for(key: &SecretString, minimum_custom_key_length: i64) -> String {
     let harness = Harness::default();
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(
         r#"{"token":"tok-admin","user_role":"proxy_admin","expires":"2000-01-01T00:00:00+00:00"}"#,
     )));
-    let deps = dependencies(&harness);
+    let mut deps = dependencies(&harness);
+    deps.minimum_custom_key_length = minimum_custom_key_length;
     let call = request(key, None, None, now_at("2026-06-01T12:00:00+00:00"));
     let error = failure(cached_session(&deps, &call).await);
     error.param.unwrap_or_default()
@@ -445,10 +446,22 @@ async fn abbreviation_for(key: &SecretString) -> String {
 
 #[tokio::test]
 async fn expiry_param_abbreviation() {
-    assert_eq!(abbreviation_for(&presented("short-key")).await, "sk-...");
     assert_eq!(
-        abbreviation_for(&presented("sk-0123456789abcdef")).await,
+        abbreviation_for(&presented("short-key"), 16).await,
+        "sk-..."
+    );
+    assert_eq!(
+        abbreviation_for(&presented("sk-0123456789abcdef"), 16).await,
         "sk-...cdef"
+    );
+}
+
+#[tokio::test]
+async fn expiry_param_configured_minimum() {
+    // 17 characters clear the default minimum of 16 but fall below a configured minimum of 20
+    assert_eq!(
+        abbreviation_for(&presented("sk-0123456789abcd"), 20).await,
+        "sk-..."
     );
 }
 
@@ -483,16 +496,16 @@ async fn admin_end_user_permissions() {
     let key = presented("sk-test-key-abcdef1234");
     let deps = dependencies(&harness);
     let call = request(&key, None, Some("e1"), now_at("2026-06-01T12:00:00+00:00"));
-    let token = ok_token(cached_session(&deps, &call).await);
-    let permission = token.extra.end_user_object_permission.unwrap();
+    let resolved = ok_token(cached_session(&deps, &call).await);
+    let permission = resolved.extra.end_user_object_permission.unwrap();
     assert_eq!(permission.object_permission_id, "row-op");
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(
         r#"{"token":"tok-admin","user_role":"proxy_admin","end_user_object_permission":{"object_permission_id":"token-op"}}"#,
     )));
     let call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
-    let token = ok_token(cached_session(&deps, &call).await);
-    let permission = token.extra.end_user_object_permission.unwrap();
-    assert_eq!(permission.object_permission_id, "token-op");
+    let resolved = ok_token(cached_session(&deps, &call).await);
+    let token_permission = resolved.extra.end_user_object_permission.unwrap();
+    assert_eq!(token_permission.object_permission_id, "token-op");
 }
 
 #[tokio::test]

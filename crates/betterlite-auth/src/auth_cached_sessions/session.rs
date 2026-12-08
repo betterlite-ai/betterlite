@@ -1,5 +1,4 @@
 use crate::auth_errors::conversion::AuthFailure;
-use crate::resolved_key::auth::UserAPIKeyAuth;
 use crate::user_roles::UserRole;
 
 use super::request::{CachedSessionDependencies, CachedSessionOutcome, CachedSessionRequest};

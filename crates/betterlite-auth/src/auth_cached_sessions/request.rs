@@ -22,6 +22,7 @@ pub struct CachedSessionDependencies<'deps> {
     pub has_database: bool,
     pub ui_login: Option<bool>,
     pub max_end_user_budget_id: Option<&'deps str>,
+    pub minimum_custom_key_length: i64,
     pub master_key: Option<&'deps SecretString>,
 }
 

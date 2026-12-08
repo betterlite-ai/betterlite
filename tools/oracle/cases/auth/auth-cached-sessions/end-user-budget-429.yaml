@@ -2,6 +2,7 @@ kind: helper
 name: auth-cached-sessions-end-user-budget-429
 call:
   b876:
+    minimum_custom_key_length: 16
     scenarios:
       # an end user over its own budget stops the request with the budget envelope, not an auth error
       - presented: sk-admin-over-budget-1234

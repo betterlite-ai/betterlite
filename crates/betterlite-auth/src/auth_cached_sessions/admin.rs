@@ -15,9 +15,6 @@ use crate::user_roles::UserRole;
 use super::errors;
 use super::request::{CachedSessionDependencies, CachedSessionRequest};
 
-// litellm.constants.MINIMUM_CUSTOM_KEY_LENGTH, the default abbreviate_api_key uses
-const MINIMUM_CUSTOM_KEY_LENGTH: i64 = 16;
-
 #[must_use]
 pub fn is_expired_key(failure: &AuthFailure) -> bool {
     matches!(
@@ -31,6 +28,7 @@ pub fn check_presented_admin_expiry(
     token: &UserAPIKeyAuth,
     presented: &SecretString,
     now: DateTime<FixedOffset>,
+    minimum_custom_key_length: i64,
 ) -> Result<(), Box<AuthFailure>> {
     if !matches!(token.extra.user_role, Some(UserRole::ProxyAdmin)) {
         return Ok(());
@@ -47,7 +45,7 @@ pub fn check_presented_admin_expiry(
         display_datetime(expiry_time),
         display_datetime(now)
     );
-    let param = abbreviate_api_key(presented, MINIMUM_CUSTOM_KEY_LENGTH);
+    let param = abbreviate_api_key(presented, minimum_custom_key_length);
     Err(Box::new(errors::expired_key(&message, param)))
 }
 
@@ -59,7 +57,12 @@ pub(super) async fn admit(
     params: &EndUserParams,
     object: Option<&LiteLLMEndUserTable>,
 ) -> Result<(), Box<AuthFailure>> {
-    if let Err(failure) = check_presented_admin_expiry(token, request.api_key, request.now) {
+    if let Err(failure) = check_presented_admin_expiry(
+        token,
+        request.api_key,
+        request.now,
+        deps.minimum_custom_key_length,
+    ) {
         if is_expired_key(&failure) {
             deps.tokens.evict_key(request.api_key).await;
         }
@@ -67,11 +70,11 @@ pub(super) async fn admit(
     }
     update_end_user_token(token, params);
     token.extra.parent_otel_span = request.parent_otel_span.cloned();
-    if let Some(object) = object {
+    if let Some(row) = object {
         token
             .extra
             .end_user_object_permission
-            .clone_from(&object.object_permission);
+            .clone_from(&row.object_permission);
     }
     Ok(())
 }

@@ -76,6 +76,7 @@ async fn stage_is_registered() {
     let state = state_for(&configured);
     assert!(!state.auth_cached_sessions.ui_login);
     assert!(!state.auth_cached_sessions.database);
+    assert_eq!(state.auth_cached_sessions.minimum_custom_key_length, 16);
     assert_eq!(
         state.auth_cached_sessions.max_end_user_budget_id.as_deref(),
         Some("budget-global")
@@ -144,9 +145,10 @@ async fn failure_stops_downstream() {
     // custom auth tokens enter the stage loop when common checks are on, so the parked caller is an expired proxy admin
     let configured = config(
         "general_settings:\n  master_key: secret-master-key\n  custom_auth_run_common_checks: true\n",
-        &[],
+        &[("MINIMUM_CUSTOM_KEY_LENGTH", "20")],
     );
     let mut state = state_for(&configured);
+    assert_eq!(state.auth_cached_sessions.minimum_custom_key_length, 20);
     let port: Arc<dyn CustomAuth> = Arc::new(ExpiredAdmin(expired_admin()));
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
@@ -159,8 +161,9 @@ async fn failure_stops_downstream() {
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     );
+    // 17 characters clear the default minimum of 16 but fall below the configured minimum of 20
     let mut request = Request::post(MODEL_ROUTE)
-        .header(header::AUTHORIZATION, "Bearer sk-expired")
+        .header(header::AUTHORIZATION, "Bearer sk-0123456789abcd")
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(Arc::clone(&reached));

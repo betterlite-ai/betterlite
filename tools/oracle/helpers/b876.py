@@ -8,6 +8,7 @@ from typing import Final, TypeAlias, cast
 import litellm
 from fastapi import HTTPException
 from litellm.caching.in_memory_cache import InMemoryCache
+from litellm.constants import MINIMUM_CUSTOM_KEY_LENGTH
 from litellm.proxy import proxy_server
 from litellm.proxy._types import (
     LiteLLM_BudgetTable,
@@ -74,6 +75,7 @@ class Scenario(TypedDict):
 
 
 class Input(TypedDict):
+    minimum_custom_key_length: int
     scenarios: list[Scenario]
 
 
@@ -241,6 +243,10 @@ async def observe(scenario: Scenario) -> JsonValue:
 
 
 def run(input_value: Input) -> JsonValue:
+    if input_value["minimum_custom_key_length"] != MINIMUM_CUSTOM_KEY_LENGTH:
+        raise ValueError(
+            "the case env and the helper input disagree on MINIMUM_CUSTOM_KEY_LENGTH"
+        )
     # LiteLLM writes debug records to stdout, which carries the helper's answer
     with redirect_stdout(sys.stderr):
         answers = [asyncio.run(observe(scenario)) for scenario in input_value["scenarios"]]
