@@ -156,5 +156,5 @@ fn budget_error(source: MemberBudgetError) -> TagWriteError {
         | MemberBudgetError::Budget(_)
         | MemberBudgetError::Contract(_)) => other.to_string(),
     };
-    TagWriteError { detail }
+    TagWriteError::Detail { detail }
 }

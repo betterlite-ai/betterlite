@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableBinding, TableError,
+    PrismaClient, PrismaTableRepository, TableBinding,
 };
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::model::ProxyModelBinding;
 use betterlite_db::resource_repository::table::{
@@ -84,32 +83,13 @@ impl PostgresTagStore {
             binding,
         )
         .table(ResourceActions::<B>::new)
-        .map_err(|source| database_error(&source))
-    }
-}
-
-fn database_error(source: &DbError) -> TagWriteError {
-    TagWriteError {
-        detail: source.to_string(),
-    }
-}
-
-fn table_failure(source: &TableError) -> TagWriteError {
-    TagWriteError {
-        detail: source.to_string(),
-    }
-}
-
-fn encode_failure(source: &serde_json::Error) -> TagWriteError {
-    TagWriteError {
-        detail: source.to_string(),
+        .map_err(TagWriteError::Database)
     }
 }
 
 fn row_record(row: &JsonData) -> Result<TagRecord, TagWriteError> {
-    let text = serde_json::to_string(row).map_err(|source| encode_failure(&source))?;
-    let record: TagRecord =
-        serde_json::from_str(&text).map_err(|source| encode_failure(&source))?;
+    let text = serde_json::to_string(row).map_err(TagWriteError::Encode)?;
+    let record: TagRecord = serde_json::from_str(&text).map_err(TagWriteError::Decode)?;
     Ok(record)
 }
 
@@ -120,7 +100,7 @@ impl TagStore for PostgresTagStore {
             .actions
             .find::<TagRecord>(KeyFilter::Equal(name))
             .await
-            .map_err(|source| table_failure(&source))
+            .map_err(TagWriteError::Table)
             .map(|mut rows| rows.pop())
     }
 
@@ -133,7 +113,7 @@ impl TagStore for PostgresTagStore {
                 .table(TagBinding)?
                 .create(RowWrite(data))
                 .await
-                .map_err(|source| table_failure(&source))?,
+                .map_err(TagWriteError::Table)?,
         )
     }
 
@@ -146,7 +126,7 @@ impl TagStore for PostgresTagStore {
         let Some(row) = table
             .update(RowWrite(data), name.to_owned())
             .await
-            .map_err(|source| table_failure(&source))?
+            .map_err(TagWriteError::Table)?
         else {
             return Ok(None);
         };
@@ -158,7 +138,7 @@ impl TagStore for PostgresTagStore {
         let deleted = table
             .delete(name.to_owned())
             .await
-            .map_err(|source| table_failure(&source))?;
+            .map_err(TagWriteError::Table)?;
         Ok(deleted.is_some())
     }
 
@@ -176,7 +156,7 @@ impl TagStore for PostgresTagStore {
                 .actions
                 .find_by::<ModelNameRow>("model_id", model_id)
                 .await
-                .map_err(|source| table_failure(&source))?;
+                .map_err(TagWriteError::Table)?;
             for row in rows {
                 names.insert(row.model_id, row.model_name);
             }
@@ -190,7 +170,7 @@ impl TagStore for PostgresTagStore {
             .actions
             .find::<ModelParamsRow>(KeyFilter::Equal(model_id))
             .await
-            .map_err(|source| table_failure(&source))?
+            .map_err(TagWriteError::Table)?
             .into_iter()
             .next();
         Ok(row.map(|found| found.litellm_params))
@@ -207,9 +187,9 @@ impl TagStore for PostgresTagStore {
         let updated = table
             .update(RowWrite(data), model_id.to_owned())
             .await
-            .map_err(|source| table_failure(&source))?;
+            .map_err(TagWriteError::Table)?;
         if updated.is_none() {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("Model {model_id} not found in database"),
             });
         }

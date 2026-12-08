@@ -121,6 +121,6 @@ where
 {
     match result {
         Ok(value) => Json(value).into_response(),
-        Err(error) => detail(StatusCode::INTERNAL_SERVER_ERROR, &error.detail),
+        Err(error) => detail(StatusCode::INTERNAL_SERVER_ERROR, &error.detail()),
     }
 }

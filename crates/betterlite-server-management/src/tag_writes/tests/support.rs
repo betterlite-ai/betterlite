@@ -181,7 +181,7 @@ impl TagStore for Fake {
         let mut state = self.lock();
         state.events.push(Event::ModelNames(model_ids.to_vec()));
         if let Some(detail) = &state.model_names_error {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: detail.clone(),
             });
         }
@@ -250,7 +250,7 @@ impl BudgetHandoff for Fake {
             budget_duration_cleared,
         ));
         if let Some(detail) = &state.budget_error {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: detail.clone(),
             });
         }

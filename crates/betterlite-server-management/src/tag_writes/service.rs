@@ -25,7 +25,7 @@ pub struct TagWriteService<'ports> {
 
 impl TagWriteService<'_> {
     fn database(&self, detail: &str) -> Result<&dyn TagStore, TagWriteError> {
-        self.store.ok_or_else(|| TagWriteError {
+        self.store.ok_or_else(|| TagWriteError::Detail {
             detail: detail.to_owned(),
         })
     }
@@ -38,12 +38,12 @@ impl TagWriteService<'_> {
     ) -> Result<TagWriteResponse, TagWriteError> {
         let store = self.database(CommonProxyErrors::DbNotConnectedError.as_str())?;
         if !self.router_configured {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: CommonProxyErrors::NoLlmRouter.as_str().to_owned(),
             });
         }
         if store.find_tag(&request.name).await?.is_some() {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("400: Tag {} already exists", request.name),
             });
         }
@@ -68,7 +68,7 @@ impl TagWriteService<'_> {
     pub async fn update(&self, request: &TagRequest) -> Result<TagWriteResponse, TagWriteError> {
         let store = self.database(DATABASE_NOT_CONNECTED)?;
         let Some(existing) = store.find_tag(&request.name).await? else {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("404: Tag {} not found", request.name),
             });
         };
@@ -88,7 +88,7 @@ impl TagWriteService<'_> {
             );
         }
         let Some(row) = store.update_tag(&request.name, data).await? else {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("404: Tag {} not found", request.name),
             });
         };
@@ -105,12 +105,12 @@ impl TagWriteService<'_> {
     pub async fn delete(&self, name: &str) -> Result<TagDeleteResponse, TagWriteError> {
         let store = self.database(DATABASE_NOT_CONNECTED)?;
         if store.find_tag(name).await?.is_none() {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("404: Tag {name} not found"),
             });
         }
         if !store.delete_tag(name).await? {
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: format!("the tag row {name} was not deleted"),
             });
         }
@@ -134,10 +134,11 @@ impl TagWriteService<'_> {
             .iter()
             .flat_map(|model| self.deployments.deployments_by_model(model));
         for deployment in deployments {
+            // _add_tag_to_deployment raises its own HTTPException, and new_tag's catch keeps str(e)'s 500 prefix.
             attach_tag(store, &deployment.model_id, tag)
                 .await
-                .map_err(|inner| TagWriteError {
-                    detail: format!("500: {inner}"),
+                .map_err(|inner| TagWriteError::Detail {
+                    detail: format!("500: {}", inner.detail()),
                 })?;
         }
         Ok(())
@@ -216,16 +217,14 @@ fn tag_config(record: TagRecord, model_info: BTreeMap<String, String>) -> TagCon
 // _add_tag_to_deployment: the stored litellm_params gain the tag, and encrypted values stay encrypted.
 async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(), TagWriteError> {
     let Some(stored) = store.model_params(model_id).await? else {
-        return Err(TagWriteError {
+        return Err(TagWriteError::Detail {
             detail: format!("404: Model {model_id} not found in database"),
         });
     };
     let params = params_object(stored)?;
     let tagged = tagged_params(params, tag)?;
     let encoded =
-        serde_json::to_string(&JsonData::Object(tagged)).map_err(|error| TagWriteError {
-            detail: error.to_string(),
-        })?;
+        serde_json::to_string(&JsonData::Object(tagged)).map_err(TagWriteError::Encode)?;
     store
         .store_model_params(model_id, JsonData::String(encoded))
         .await
@@ -234,14 +233,12 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
 // Prisma hands the column back parsed or as text; anything but an object is betterlite's own 500.
 fn params_object(stored: JsonData) -> Result<BTreeMap<String, JsonData>, TagWriteError> {
     let parsed = if let JsonData::String(text) = stored {
-        serde_json::from_str::<JsonData>(&text).map_err(|error| TagWriteError {
-            detail: error.to_string(),
-        })?
+        serde_json::from_str::<JsonData>(&text).map_err(TagWriteError::Decode)?
     } else {
         stored
     };
     let JsonData::Object(params) = parsed else {
-        return Err(TagWriteError {
+        return Err(TagWriteError::Detail {
             detail: String::from("the stored litellm_params is not an object"),
         });
     };
@@ -258,7 +255,7 @@ fn tagged_params(
         Some(JsonData::Array(tags)) => tags,
         Some(other) => {
             params.insert(String::from("tags"), other);
-            return Err(TagWriteError {
+            return Err(TagWriteError::Detail {
                 detail: String::from("the stored litellm_params tags is not a list"),
             });
         }

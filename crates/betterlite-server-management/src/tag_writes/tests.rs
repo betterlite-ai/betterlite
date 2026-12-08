@@ -175,7 +175,7 @@ async fn create_stops_at_a_budget_failure() {
         .create(&request(r#"{"name":"alpha","max_budget":5.0}"#), None)
         .await
         .unwrap_err();
-    assert_eq!(error.detail, "the tag budget could not be written");
+    assert_eq!(error.detail(), "the tag budget could not be written");
     assert_eq!(
         fake.events(),
         vec![
@@ -193,7 +193,7 @@ async fn create_duplicate_is_a_server_error() {
         .create(&request(r#"{"name":"alpha"}"#), None)
         .await
         .unwrap_err();
-    assert_eq!(error.detail, "400: Tag alpha already exists");
+    assert_eq!(error.detail(), "400: Tag alpha already exists");
     assert_eq!(fake.events(), vec![Event::Find(String::from("alpha"))]);
 }
 
@@ -212,7 +212,7 @@ async fn create_requires_a_database() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.detail,
+        error.detail(),
         CommonProxyErrors::DbNotConnectedError.as_str()
     );
     assert!(fake.events().is_empty());
@@ -225,7 +225,7 @@ async fn create_requires_a_router() {
         .create(&request(r#"{"name":"alpha"}"#), None)
         .await
         .unwrap_err();
-    assert_eq!(error.detail, CommonProxyErrors::NoLlmRouter.as_str());
+    assert_eq!(error.detail(), CommonProxyErrors::NoLlmRouter.as_str());
     assert!(fake.events().is_empty());
 }
 
@@ -258,7 +258,7 @@ async fn create_reports_the_deployment_failure_after_inserting() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.detail,
+        error.detail(),
         "500: 404: Model deployment-1 not found in database"
     );
     assert!(fake.tag("alpha").is_some());
@@ -290,7 +290,7 @@ async fn create_rejects_a_non_object_litellm_params() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.detail,
+        error.detail(),
         "500: the stored litellm_params is not an object"
     );
 }
@@ -311,7 +311,7 @@ async fn create_rejects_a_non_list_tags_field() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.detail,
+        error.detail(),
         "500: the stored litellm_params tags is not a list"
     );
     assert_eq!(fake.events().len(), 7);
@@ -465,7 +465,7 @@ async fn update_missing_tag_is_a_server_error() {
         .update(&request(r#"{"name":"alpha"}"#))
         .await
         .unwrap_err();
-    assert_eq!(error.detail, "404: Tag alpha not found");
+    assert_eq!(error.detail(), "404: Tag alpha not found");
     assert_eq!(fake.events(), vec![Event::Find(String::from("alpha"))]);
 }
 
@@ -483,7 +483,7 @@ async fn update_requires_a_database() {
         .update(&request(r#"{"name":"alpha"}"#))
         .await
         .unwrap_err();
-    assert_eq!(error.detail, DATABASE_NOT_CONNECTED);
+    assert_eq!(error.detail(), DATABASE_NOT_CONNECTED);
     assert!(fake.events().is_empty());
 }
 
@@ -496,7 +496,7 @@ async fn update_reports_a_row_that_vanished() {
         .update(&request(r#"{"name":"alpha"}"#))
         .await
         .unwrap_err();
-    assert_eq!(error.detail, "404: Tag alpha not found");
+    assert_eq!(error.detail(), "404: Tag alpha not found");
     let events = fake.events();
     assert_eq!(events.len(), 4);
     assert!(matches!(events.last(), Some(Event::Update(_, _))));
@@ -525,7 +525,7 @@ async fn delete_invalidates_both_keys() {
 async fn delete_missing_tag_is_a_server_error() {
     let fake = Fake::new();
     let error = service(&fake, true).delete("alpha").await.unwrap_err();
-    assert_eq!(error.detail, "404: Tag alpha not found");
+    assert_eq!(error.detail(), "404: Tag alpha not found");
     assert_eq!(fake.events(), vec![Event::Find(String::from("alpha"))]);
 }
 
@@ -540,7 +540,7 @@ async fn delete_requires_a_database() {
         router_configured: true,
     };
     let error = writer.delete("alpha").await.unwrap_err();
-    assert_eq!(error.detail, DATABASE_NOT_CONNECTED);
+    assert_eq!(error.detail(), DATABASE_NOT_CONNECTED);
     assert!(fake.events().is_empty());
 }
 
@@ -550,7 +550,7 @@ async fn delete_reports_a_row_that_vanished() {
     fake.with_tag(record("alpha"));
     fake.with_delete_missing();
     let error = service(&fake, true).delete("alpha").await.unwrap_err();
-    assert_eq!(error.detail, "the tag row alpha was not deleted");
+    assert_eq!(error.detail(), "the tag row alpha was not deleted");
     assert_eq!(
         fake.events(),
         vec![

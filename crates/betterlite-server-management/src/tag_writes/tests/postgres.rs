@@ -103,7 +103,7 @@ async fn create_keeps_the_tag_after_the_deployment_write_fails() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.detail,
+        error.detail(),
         "500: 404: Model deployment-1 not found in database"
     );
     let client = database.store.session().await.unwrap();
