@@ -29,7 +29,7 @@ use support::{
     COUNT_BY_EMAIL, COUNT_MEMBERSHIPS, COUNT_USERS, SELECT_MEMBERSHIP_BUDGET,
     SELECT_MEMBERSHIP_SPEND, SELECT_MEMBERSHIP_TOTAL_SPEND, SELECT_PRIMARY_KEY_COLUMNS,
     budget_calls, email_lookups, member, membership_call, money, number, params,
-    recent_budget_call, request, settings, string, written_user,
+    recent_budget_call, recorded_calls, request, settings, string, table_user, written_user,
 };
 
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn defaults_missing_null_and_zero() {
     )
     .await
     .expect("the suppressed defaults");
-    let suppressed_create = written_user(&suppressed.calls());
+    let suppressed_create = written_user(&recorded_calls(&suppressed));
     assert!(!suppressed_create.contains_key("max_budget"));
     assert!(!suppressed_create.contains_key("budget_duration"));
     assert_eq!(
@@ -69,13 +69,13 @@ async fn defaults_missing_null_and_zero() {
     )
     .await
     .expect("the global defaults");
-    let missing_create = written_user(&missing.calls());
+    let missing_create = written_user(&recorded_calls(&missing));
     assert_eq!(number(&missing_create, "max_budget"), Some(100.0));
     assert_eq!(
         string(&missing_create, "budget_duration").as_deref(),
         Some("30d")
     );
-    let missing_row = missing.user("u-missing").expect("the stored row");
+    let missing_row = table_user(&missing, "u-missing").expect("the stored row");
     assert_eq!(missing_row.max_budget, Some(money("100")));
     assert_eq!(missing_row.budget_duration.as_deref(), Some("30d"));
 
@@ -91,12 +91,10 @@ async fn defaults_missing_null_and_zero() {
     )
     .await
     .expect("the zero budget");
-    let zero_create = written_user(&zero.calls());
+    let zero_create = written_user(&recorded_calls(&zero));
     assert_eq!(number(&zero_create, "max_budget"), Some(0.0));
-    assert_eq!(
-        zero.user("u-zero").expect("the stored row").max_budget,
-        Some(Decimal::ZERO)
-    );
+    let zero_row = table_user(&zero, "u-zero").expect("the stored row");
+    assert_eq!(zero_row.max_budget, Some(Decimal::ZERO));
 }
 
 #[tokio::test]
@@ -118,7 +116,7 @@ async fn supplied_email_truthiness() {
     )
     .await
     .expect("the empty email");
-    let empty_create = written_user(&empty.calls());
+    let empty_create = written_user(&recorded_calls(&empty));
     assert_eq!(
         string(&empty_create, "user_email").as_deref(),
         Some("config@example.com")
@@ -135,7 +133,7 @@ async fn supplied_email_truthiness() {
     )
     .await
     .expect("the given email");
-    let given_create = written_user(&given.calls());
+    let given_create = written_user(&recorded_calls(&given));
     assert_eq!(
         string(&given_create, "user_email").as_deref(),
         Some("given@example.com")
@@ -152,7 +150,7 @@ async fn supplied_email_truthiness() {
     )
     .await
     .expect("the id member");
-    let id_create = written_user(&by_id.calls());
+    let id_create = written_user(&recorded_calls(&by_id));
     // the id branch never forwards the member's email, so the configured one still applies
     assert_eq!(
         string(&id_create, "user_email").as_deref(),
@@ -177,7 +175,7 @@ async fn fixed_internal_user_role() {
     )
     .await
     .expect("the member");
-    let create = written_user(&tables.calls());
+    let create = written_user(&recorded_calls(&tables));
     assert_eq!(string(&create, "user_id").as_deref(), Some("chosen-id"));
     assert_eq!(
         string(&create, "user_role").as_deref(),
@@ -198,7 +196,7 @@ async fn id_precedes_email() {
     )
     .await
     .expect("the member");
-    let calls = tables.calls();
+    let calls = recorded_calls(&tables);
     assert!(matches!(calls.first(), Some(Call::UpsertUser(_))));
     assert!(matches!(calls.get(1), Some(Call::AppendTeam { .. })));
     assert_eq!(email_lookups(&calls), 0);
@@ -214,7 +212,7 @@ async fn id_precedes_email() {
     )
     .await
     .expect("the empty id member");
-    let empty_calls = empty_tables.calls();
+    let empty_calls = recorded_calls(&empty_tables);
     assert!(matches!(empty_calls.first(), Some(Call::UpsertUser(_))));
     assert_eq!(email_lookups(&empty_calls), 0);
     let empty_create = written_user(&empty_calls);
@@ -390,8 +388,7 @@ async fn email_none_zero_one_many_rows() {
     assert!(matches!(none_error, MemberRowWriteError::MissingUser));
     assert_eq!(budget_calls(&none_budget).len(), 1);
     assert!(
-        !none_tables
-            .calls()
+        !recorded_calls(&none_tables)
             .iter()
             .any(|call| matches!(call, Call::UpsertMembership { .. }))
     );
@@ -417,7 +414,7 @@ async fn email_none_zero_one_many_rows() {
         "a created user starts with the team"
     );
     assert!(Uuid::parse_str(&zero_result.user.user_id).is_ok());
-    let zero_calls = zero_tables.calls();
+    let zero_calls = recorded_calls(&zero_tables);
     assert!(matches!(
         zero_calls.first(),
         Some(Call::FindUsersByEmail(email)) if email == "new@example.com"
@@ -441,10 +438,8 @@ async fn email_none_zero_one_many_rows() {
     .expect("the existing member");
     assert_eq!(one_result.user.user_id, "existing");
     assert_eq!(one_result.user.teams, vec!["t0".to_owned()]);
-    assert_eq!(
-        one_tables.user("existing").expect("the stored row").teams,
-        vec!["t0".to_owned(), "team".to_owned()]
-    );
+    let existing_row = table_user(&one_tables, "existing").expect("the stored row");
+    assert_eq!(existing_row.teams, vec!["t0".to_owned(), "team".to_owned()]);
 
     let many_tables = FakeTables::with_users(vec![
         stored_user("first", Some("duplicate@example.com"), Vec::new()),
@@ -595,7 +590,7 @@ async fn budget_resolution_receives_all_fields() {
     assert_eq!(call.default_team_budget_id.as_deref(), Some("team-default"));
     assert_eq!(call.actor, "auth-user");
     assert!(!call.has_session);
-    let (user_id, team_id, budget_id) = membership_call(&tables.calls());
+    let (user_id, team_id, budget_id) = membership_call(&recorded_calls(&tables));
     assert_eq!((user_id.as_str(), team_id.as_str()), ("u1", "team"));
     assert_eq!(budget_id.as_deref(), Some("resolved-budget"));
     assert_eq!(
@@ -633,7 +628,7 @@ async fn membership_without_budget() {
     )
     .await
     .expect("the member");
-    let (_, _, budget_id) = membership_call(&tables.calls());
+    let (_, _, budget_id) = membership_call(&recorded_calls(&tables));
     assert_eq!(budget_id, None);
     assert_eq!(result.membership.budget_id, None);
     assert_eq!(budget_calls(&budget).len(), 1);
@@ -658,8 +653,7 @@ async fn missing_user_still_resolves_budget() {
     assert_eq!(error.to_string(), MISSING_USER);
     assert_eq!(budget_calls(&budget).len(), 1);
     assert!(
-        !tables
-            .calls()
+        !recorded_calls(&tables)
             .iter()
             .any(|call| matches!(call, Call::UpsertMembership { .. }))
     );

@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::member_row_write::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use crate::member_row_write::fixtures::budgets::{BudgetCall, FakeBudget};
-use crate::member_row_write::fixtures::fakes::Call;
+use crate::member_row_write::fixtures::fakes::{Call, FakeTables};
 use crate::member_row_write::fixtures::lock;
 use crate::member_row_write::request::{MemberRowWriteRequest, NewMember};
 
@@ -92,6 +93,14 @@ pub(super) fn membership_call(calls: &[Call]) -> (String, String, Option<String>
         panic!("the membership row is upserted");
     };
     (user_id.clone(), team_id.clone(), budget_id.clone())
+}
+
+pub(super) fn recorded_calls(tables: &FakeTables) -> Vec<Call> {
+    lock(&tables.calls).clone()
+}
+
+pub(super) fn table_user(tables: &FakeTables, user_id: &str) -> Option<LiteLLMUserTable> {
+    lock(&tables.users).get(user_id).cloned()
 }
 
 pub(super) fn budget_calls(budget: &FakeBudget) -> Vec<BudgetCall> {

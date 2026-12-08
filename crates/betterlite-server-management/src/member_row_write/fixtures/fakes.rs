@@ -33,9 +33,9 @@ pub enum Call {
 // the user and membership ports over an in-memory table pair; the Postgres tests cover the SQL itself
 #[derive(Default)]
 pub struct FakeTables {
-    users: Mutex<BTreeMap<String, LiteLLMUserTable>>,
+    pub(in crate::member_row_write) users: Mutex<BTreeMap<String, LiteLLMUserTable>>,
     memberships: Mutex<Vec<LiteLLMTeamMembership>>,
-    calls: Mutex<Vec<Call>>,
+    pub(in crate::member_row_write) calls: Mutex<Vec<Call>>,
     missing_user: bool,
 }
 
@@ -48,7 +48,9 @@ impl FakeTables {
         }
         Self {
             users: Mutex::new(initial),
-            ..Self::default()
+            memberships: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            missing_user: false,
         }
     }
 
@@ -57,16 +59,6 @@ impl FakeTables {
     pub const fn missing_user(mut self) -> Self {
         self.missing_user = true;
         self
-    }
-
-    #[must_use]
-    pub fn calls(&self) -> Vec<Call> {
-        lock(&self.calls).clone()
-    }
-
-    #[must_use]
-    pub fn user(&self, user_id: &str) -> Option<LiteLLMUserTable> {
-        lock(&self.users).get(user_id).cloned()
     }
 
     fn apply(&self, create: &BTreeMap<String, JsonData>) -> Option<LiteLLMUserTable> {
