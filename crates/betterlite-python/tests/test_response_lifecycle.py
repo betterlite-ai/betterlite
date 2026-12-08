@@ -46,6 +46,7 @@ from betterlite.responses.main import (
     get_responses,
     list_input_items,
 )
+from betterlite.types.responses.api_response import ResponsesAPIResponse
 
 INPUT: Final = "hi"
 PROVIDER: Final = "openai"
@@ -295,6 +296,31 @@ def test_get_matches_litellm() -> None:
     assert ours == reference
     assert ours_call["path"] == reference_call["path"] == GET_PATH
     assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+
+
+def test_results_stamp_provider() -> None:
+    with LifecycleServer() as server:
+        answers = (
+            get_responses(
+                RESPONSE_ID, api_base=server.url, api_key=GOOD_KEY,
+                custom_llm_provider=PROVIDER,
+            ),
+            cancel_responses(
+                RESPONSE_ID, api_base=server.url, api_key=GOOD_KEY,
+                custom_llm_provider=PROVIDER,
+            ),
+            compact_responses(
+                INPUT, GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+                custom_llm_provider=PROVIDER,
+            ),
+        )
+    for response in answers:
+        match response:
+            case ResponsesAPIResponse():
+                provider = response._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L1424
+                assert provider == PROVIDER
+            case object():
+                raise AssertionError("the call answered with a coroutine")
 
 
 def test_get_logging_dropped() -> None:
