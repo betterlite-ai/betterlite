@@ -20,12 +20,18 @@ CHECK: Final[
 DUPLICATE: Final[
     Callable[[TeamMemberAddRequest, LiteLLM_TeamTable], None]
 ] = team_endpoints.team_member_add_duplication_check
+EMPTY_MEMBERS: Final[list[Member]] = []
 
 
 class MemberValue(TypedDict):
     user_id: str | None
     user_email: str | None
     role: Literal["admin", "user"]
+
+
+class TeamValue(TypedDict):
+    team_id: str
+    members_with_roles: list[Member]
 
 
 class CallValidationOne(TypedDict):
@@ -82,26 +88,42 @@ class LogCapture(Handler):
         self.messages.append(record.getMessage())
 
 
-def call_validation_one(call: CallValidationOne) -> ValidationAnswer:
-    member = call["member"]
-    data = TeamMemberAddRequest.model_construct(
-        team_id=call["team_id"],
-        member=None if member is None else MEMBER.validate_python(member),
+def request_with_nulls(
+    team_id: str | None,
+    member: Member | list[Member] | None,
+) -> TeamMemberAddRequest:
+    request = TeamMemberAddRequest.model_construct(
+        team_id="" if team_id is None else team_id,
+        member=EMPTY_MEMBERS if member is None else member,
     )
-    CHECK(None if not call["connected"] else Database(), data, PREMIUM_USER)
+    if team_id is None and member is None:
+        return request.model_copy(update={"team_id": None, "member": None})
+    if team_id is None:
+        return request.model_copy(update={"team_id": None})
+    if member is None:
+        return request.model_copy(update={"member": None})
+    return request
+
+
+def call_validation(client: PrismaClient | None, request: TeamMemberAddRequest) -> ValidationAnswer:
+    CHECK(client, request, PREMIUM_USER)
     return {"validated": True}
 
 
-def call_validation_many(call: CallValidationMany) -> ValidationAnswer:
-    members = call["members"]
-    data = TeamMemberAddRequest.model_construct(
-        team_id=call["team_id"],
-        member=None
-        if members is None
-        else [MEMBER.validate_python(entry) for entry in members],
-    )
-    CHECK(None if not call["connected"] else Database(), data, PREMIUM_USER)
-    return {"validated": True}
+def call_validation_one(input_value: CallValidationOne) -> ValidationAnswer:
+    member = input_value["member"]
+    parsed = None if member is None else MEMBER.validate_python(member)
+    request = request_with_nulls(input_value["team_id"], parsed)
+    client = Database() if input_value["connected"] else None
+    return call_validation(client, request)
+
+
+def call_validation_many(input_value: CallValidationMany) -> ValidationAnswer:
+    members = input_value["members"]
+    parsed = None if members is None else [MEMBER.validate_python(entry) for entry in members]
+    request = request_with_nulls(input_value["team_id"], parsed)
+    client = Database() if input_value["connected"] else None
+    return call_validation(client, request)
 
 
 def duplicate_check_one(call: DuplicateCheckOne) -> DuplicateAnswer:
@@ -121,14 +143,13 @@ def duplicate_check_many(call: DuplicateCheckMany) -> DuplicateAnswer:
 
 
 def duplication(data: TeamMemberAddRequest, existing_members: list[MemberValue]) -> DuplicateAnswer:
-    team = TEAM.validate_python(
-        {
-            "team_id": "",
-            "members_with_roles": [
-                MEMBER.validate_python(entry) for entry in existing_members
-            ],
-        }
-    )
+    values: TeamValue = {
+        "team_id": "",
+        "members_with_roles": [
+            MEMBER.validate_python(entry) for entry in existing_members
+        ],
+    }
+    team = TEAM.validate_python(values)
     capture = LogCapture()
     logger = getLogger("LiteLLM Proxy")
     previous_handlers = list(logger.handlers)
