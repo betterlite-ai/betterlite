@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::slice::from_ref;
+
 use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -8,6 +10,7 @@ use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 
@@ -47,13 +50,23 @@ fn request(members: Vec<Member>) -> TeamMemberAddRequest {
     }
 }
 
+// the team row's typed source: untyped JSON is not allowed outside a passthrough
+#[derive(Serialize)]
+struct TeamJson<'team> {
+    team_id: &'team str,
+    team_alias: &'team str,
+    models: &'team [&'team str],
+    members_with_roles: &'team [Member],
+}
+
 fn team(roster: &[Member]) -> LiteLLMTeamTable {
-    let value = serde_json::json!({
-        "team_id": "team-1",
-        "team_alias": "case-team",
-        "models": ["gpt-4o"],
-        "members_with_roles": roster,
-    });
+    let source = TeamJson {
+        team_id: "team-1",
+        team_alias: "case-team",
+        models: &["gpt-4o"],
+        members_with_roles: roster,
+    };
+    let value = serde_json::to_value(source).expect("the team json");
     serde_json::from_value(value).expect("a decodable team row")
 }
 
@@ -114,7 +127,7 @@ impl Harness {
 #[test]
 fn merge_appends_absent_members_in_request_order() {
     let existing = member(Some("existing"), Some("existing@example.com"));
-    let mut team_row = team(std::slice::from_ref(&existing));
+    let mut team_row = team(from_ref(&existing));
     let users = [stored_user(
         "known-user",
         Some("known@example.com"),
@@ -221,7 +234,7 @@ async fn write_stores_roster_in_order_and_stamps_updated_at() {
     let harness = Harness::open().await;
     let first = member(Some("test-u1"), Some("test-a@example.com"));
     let second = member(Some("test-u2"), None);
-    let seeded = serde_json::to_string(std::slice::from_ref(&first)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&first)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"team-1", &seeded]).await;
     let mut client = harness.pool.get().await.expect("a pooled connection");
     let transaction = client.transaction().await.expect("the transaction");

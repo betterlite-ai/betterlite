@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Error;
+use std::slice::from_ref;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
+use tokio::time::sleep;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 
@@ -36,7 +39,9 @@ use crate::member_row_write::ports::{
 };
 use crate::team_member_add_service::error::MemberAddError;
 use crate::team_member_add_service::member_tables::SessionMemberTables;
-use crate::team_member_add_service::{TeamMemberAddDeps, add_team_members_to_team};
+use crate::team_member_add_service::{
+    MEMBER_ADD_TX_TIMEOUT, TeamMemberAddDeps, add_team_members_to_team,
+};
 
 const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
 const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
@@ -101,8 +106,19 @@ fn request(team_id: &str, members: Vec<Member>) -> TeamMemberAddRequest {
     }
 }
 
+// the team row's typed source: untyped JSON is not allowed outside a passthrough
+#[derive(Serialize)]
+struct TeamJson<'team> {
+    team_id: &'team str,
+    members_with_roles: &'team [Member],
+}
+
 fn team(team_id: &str, roster: &[Member]) -> LiteLLMTeamTable {
-    let value = serde_json::json!({"team_id": team_id, "members_with_roles": roster});
+    let source = TeamJson {
+        team_id,
+        members_with_roles: roster,
+    };
+    let value = serde_json::to_value(source).expect("the team json");
     serde_json::from_value(value).expect("a decodable team row")
 }
 
@@ -131,6 +147,7 @@ struct MemberAddEnvironment<'deps> {
     settings: Settings,
     availability: Availability,
     budget: FakeBudget,
+    timeout: Duration,
     store: &'deps PostgresStore,
 }
 
@@ -143,6 +160,7 @@ impl<'deps> MemberAddEnvironment<'deps> {
             },
             availability: Availability::default(),
             budget: FakeBudget::resolving(None),
+            timeout: MEMBER_ADD_TX_TIMEOUT,
             store,
         }
     }
@@ -164,6 +182,7 @@ impl<'deps> MemberAddEnvironment<'deps> {
             settings: &self.settings,
             params: None,
             budget,
+            timeout: self.timeout,
         }
     }
 }
@@ -235,7 +254,7 @@ impl Harness {
 async fn add_replaces_the_stale_snapshot_and_returns_the_final_roster() {
     let harness = Harness::open(2).await;
     let stored = member(Some("test-stored"), Some("test-stored@example.com"));
-    let seeded = serde_json::to_string(std::slice::from_ref(&stored)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&stored)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
     let ghost = member(Some("test-ghost"), None);
@@ -269,7 +288,7 @@ async fn add_replaces_the_stale_snapshot_and_returns_the_final_roster() {
 async fn add_keeps_a_roster_change_written_while_it_waits() {
     let harness = Harness::open(2).await;
     let first = member(Some("test-first"), None);
-    let seeded = serde_json::to_string(std::slice::from_ref(&first)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&first)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
     let mut concurrent = harness.pool.get().await.expect("a pooled connection");
@@ -288,12 +307,12 @@ async fn add_keeps_a_roster_change_written_while_it_waits() {
         .execute(REWRITE_ROSTER, &[&"test-team", &rewritten])
         .await
         .expect("the roster change");
-    let mut team_row = team("test-team", &[first.clone()]);
+    let mut team_row = team("test-team", from_ref(&first));
     let added = member(Some("test-added"), None);
     let call = request("test-team", vec![added.clone()]);
     let authenticate = caller();
     let release = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        sleep(Duration::from_millis(200)).await;
         waiting.commit().await.expect("the commit");
     };
     let add = add_team_members_to_team(
@@ -366,7 +385,7 @@ async fn deleted_team_while_waiting_is_404_and_writes_nothing() {
     let call = request("test-team", vec![member(Some("test-added"), None)]);
     let authenticate = caller();
     let release = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        sleep(Duration::from_millis(200)).await;
         deletion.commit().await.expect("the commit");
     };
     let add = add_team_members_to_team(
@@ -391,13 +410,13 @@ async fn deleted_team_while_waiting_is_404_and_writes_nothing() {
 async fn failed_roster_write_rolls_back_every_write() {
     let harness = Harness::open(2).await;
     let existing = member(Some("test-existing"), None);
-    let seeded = serde_json::to_string(std::slice::from_ref(&existing)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&existing)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     harness.exec(INSERT_FAILURE, &[&"roster"]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
-    let mut team_row = team("test-team", &[existing.clone()]);
+    let mut team_row = team("test-team", from_ref(&existing));
     let addition = member(Some("test-added"), Some("test-added@example.com"));
-    let call = request("test-team", vec![addition]);
+    let call = request("test-team", vec![addition.clone()]);
     let error = add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
         .await
         .expect_err("the injected roster failure");
@@ -406,7 +425,11 @@ async fn failed_roster_write_rolls_back_every_write() {
     assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-added"]).await, 0);
     let stored_text = roster_text(&harness, "test-team").await;
     assert_eq!(parsed_roster(&stored_text), vec![existing.clone()]);
-    assert_eq!(team_row.fields.base.members_with_roles, vec![existing]);
+    // the merge runs on the locked roster before the write, so the caller's row holds it too
+    assert_eq!(
+        team_row.fields.base.members_with_roles,
+        vec![existing, addition]
+    );
     harness.close().await;
 }
 
@@ -414,13 +437,13 @@ async fn failed_roster_write_rolls_back_every_write() {
 async fn several_adds_finish_on_a_pool_of_two() {
     let harness = Harness::open(2).await;
     let base = member(Some("test-base"), None);
-    let seeded = serde_json::to_string(std::slice::from_ref(&base)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&base)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
     let authenticate = caller();
-    let mut team_one = team("test-team", &[base.clone()]);
-    let mut team_two = team("test-team", &[base.clone()]);
-    let mut team_three = team("test-team", &[base.clone()]);
+    let mut team_one = team("test-team", from_ref(&base));
+    let mut team_two = team("test-team", from_ref(&base));
+    let mut team_three = team("test-team", from_ref(&base));
     let call_one = request("test-team", vec![member(Some("test-a"), None)]);
     let call_two = request("test-team", vec![member(Some("test-b"), None)]);
     let call_three = request("test-team", vec![member(Some("test-c"), None)]);
@@ -628,11 +651,11 @@ async fn a_create_key_that_names_no_user_column_is_rejected() {
 async fn vanished_team_at_the_roster_write_is_404_and_rolls_back() {
     let harness = Harness::open(2).await;
     let existing = member(Some("test-existing"), None);
-    let seeded = serde_json::to_string(std::slice::from_ref(&existing)).expect("the seeded roster");
+    let seeded = serde_json::to_string(from_ref(&existing)).expect("the seeded roster");
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     harness.exec(INSERT_FAILURE, &[&"vanish"]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
-    let mut team_row = team("test-team", &[existing.clone()]);
+    let mut team_row = team("test-team", from_ref(&existing));
     let call = request("test-team", vec![member(Some("test-added"), None)]);
     let error = add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
         .await
@@ -705,5 +728,36 @@ async fn add_resolves_the_member_budget_on_the_locked_transaction() {
     assert_eq!(result.updated_users[0].user_id, "test-added");
     let actors = budget.actors.lock().expect("the actor list").clone();
     assert_eq!(actors, vec!["test-admin".to_owned()]);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_lock_wait_past_the_deadline_is_500_and_writes_nothing() {
+    let harness = Harness::open(2).await;
+    let existing = member(Some("test-existing"), None);
+    let seeded = serde_json::to_string(from_ref(&existing)).expect("the seeded roster");
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    let mut environment = MemberAddEnvironment::new(&harness.store);
+    environment.timeout = Duration::from_millis(100);
+    let mut holder = harness.pool.get().await.expect("a pooled connection");
+    let locking = holder.transaction().await.expect("the lock transaction");
+    locking
+        .execute(LOCK_SQL, &[&"test-team"])
+        .await
+        .expect("the lock");
+    let mut team_row = team("test-team", from_ref(&existing));
+    let call = request("test-team", vec![member(Some("test-added"), None)]);
+    let error = add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
+        .await
+        .expect_err("the add outlives its deadline");
+    assert!(matches!(&error, MemberAddError::Timeout { seconds: 0 }));
+    assert_eq!(error.status(), 500);
+    assert_eq!(MEMBER_ADD_TX_TIMEOUT, Duration::from_secs(5));
+    locking.rollback().await.expect("the rollback");
+    drop(holder);
+    assert_eq!(harness.count(COUNT_USERS, &[&"test-added"]).await, 0);
+    assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-added"]).await, 0);
+    let stored_text = roster_text(&harness, "test-team").await;
+    assert_eq!(parsed_roster(&stored_text), vec![existing]);
     harness.close().await;
 }
