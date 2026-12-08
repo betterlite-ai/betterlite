@@ -1,14 +1,16 @@
-use betterlite_config::sections::jwt_settings::records::UnregisteredClientBehavior::AutoRegister;
+use betterlite_config::sections::jwt_settings::records::UnregisteredClientBehavior::{
+    AutoRegister, FallbackTeamMapping,
+};
 use betterlite_db::key_user_writes::hash::hash_token;
 
 use super::super::ports::{RegistrationIdentity, Resolution};
-use super::super::register::auto_register_jwt_mapping;
+use super::super::register::{auto_register_jwt_mapping, resolve_or_register};
 use super::{assert_http, cache_key, resolve_with};
 use crate::auth_errors::conversion::AuthFailure;
 
 use super::support::{
-    TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs, events, exposed,
-    filtering_source, key, key_creator, lookup_deps, mapping_row, pending, recorded,
+    TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs, document, events,
+    exposed, filtering_source, key, key_creator, lookup_deps, mapping_row, pending, recorded,
     registration_deps, settings,
 };
 
@@ -69,6 +71,50 @@ async fn auto_register_after_policy() {
             format!("mapping create issuer= claim=role value=admin token={generated} created_by=auto_register updated_by=auto_register"),
             format!("cache set {} {generated} ttl 300", cache_key(None)),
             format!("identity resolve {generated}"),
+        ]
+    );
+}
+
+// the caller's two steps: a claim with a live mapping answers with its key and never registers
+#[tokio::test]
+async fn resolve_or_register_answers_the_mapped_claim() {
+    let events = events();
+    let settings = settings(FallbackTeamMapping, Some("role"));
+    let cache = TestCache::new(&events);
+    let source = filtering_source(
+        &events,
+        vec![(mapping_row("", "role", "admin", "hash-mapped"), true)],
+    );
+    let identity = TestIdentity::with_key(&events, "hash-mapped", key("hash-mapped", None, None));
+    let lookup = lookup_deps(&settings, Some(&source), &cache, &identity);
+    let keys = key_creator(&events, "sk-generated");
+    let mappings = TestMappingWrite::new(&events);
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
+    let claims = document(r#"{"role":"admin"}"#);
+    let answer = resolve_or_register(
+        &claims,
+        &lookup,
+        &register,
+        &RegistrationIdentity::default(),
+    )
+    .await
+    .unwrap();
+    let mapped = answer.expect("the mapped claim resolves to its key");
+    assert_eq!(exposed(mapped.view.token.token.as_ref()), "hash-mapped");
+    assert_eq!(
+        recorded(&events),
+        vec![
+            format!("cache get {}", cache_key(None)),
+            "mapping find role admin issuer= active=true".to_owned(),
+            format!("cache set {} hash-mapped ttl 300", cache_key(None)),
+            "identity resolve hash-mapped".to_owned(),
         ]
     );
 }

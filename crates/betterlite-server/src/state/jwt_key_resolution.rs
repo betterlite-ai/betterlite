@@ -9,7 +9,7 @@ use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 
-use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, RequestType, TableName};
+use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, TableName};
 use crate::state::shared::Shared;
 
 mod tests;
@@ -59,8 +59,8 @@ pub fn generate_input(key: &NewKey<'_>) -> GenerateKeyInput {
             JsonData::String(key.metadata_claim_value.to_owned()),
         ),
     ]);
+    // GenerateKeyInput's default request_type is RequestType::Key, which the key-table insert needs
     GenerateKeyInput {
-        request_type: RequestType::Key,
         table_name: Some(TableName::Key),
         metadata: ArgsMap(Some(metadata)),
         user_id: key.user_id.map(str::to_owned),

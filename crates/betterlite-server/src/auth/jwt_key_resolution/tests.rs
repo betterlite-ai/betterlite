@@ -163,6 +163,12 @@ fn services_with(
     }
 }
 
+// the ports carry connections and secrets, so the stage input's Debug prints only the type name
+#[test]
+fn debug_names_the_services_without_the_ports() {
+    assert_eq!(format!("{:?}", services()), "Services");
+}
+
 fn mapped_row() -> JwtMappingRow {
     JwtMappingRow {
         token: "hash-mapped".to_owned(),
