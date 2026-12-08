@@ -9,6 +9,7 @@ use crate::state::ServerState;
 
 mod daily;
 mod http;
+mod tests;
 
 // The store and the daily activity port as cli_writer_store resolved them; both stay None without a database.
 pub(crate) struct TagReadState {
