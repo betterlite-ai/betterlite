@@ -75,11 +75,8 @@ impl Helper for Op {
 
 fn caller(user_role: Option<UserRole>) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     let mut fields = BTreeMap::new();
-    if let Some(user_role) = user_role {
-        fields.insert(
-            "user_role".to_owned(),
-            JsonData::String(user_role.to_string()),
-        );
+    if let Some(role) = user_role {
+        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
