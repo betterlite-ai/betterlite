@@ -616,9 +616,9 @@ async fn missing_cost_stream_without_a_complete_response_reports_nothing() {
     let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
     success.kwargs.insert("stream".to_owned(), Json::Bool(true));
     track_success(&harness.tracker, success).await;
-    assert_eq!(harness.recorder.names(), vec!["release"]);
     harness.tasks.close();
     harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
 }
 
 #[tokio::test]
@@ -627,9 +627,35 @@ async fn websocket_missing_cost_skips_without_a_standard_object() {
     let mut success = call(Json::Null, "_arealtime", CallbackResponse::Absent);
     success.kwargs.shift_remove("standard_logging_object");
     track_success(&harness.tracker, success).await;
-    assert_eq!(harness.recorder.names(), vec!["release"]);
     harness.tasks.close();
     harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+}
+
+#[tokio::test]
+async fn missing_cost_with_no_model_skips_without_a_standard_object() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.shift_remove("standard_logging_object");
+    success.kwargs.shift_remove("model");
+    track_success(&harness.tracker, success).await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
+}
+
+#[tokio::test]
+async fn missing_cost_with_an_empty_model_skips_without_a_standard_object() {
+    let harness = harness(true);
+    let mut success = call(Json::Null, "acompletion", CallbackResponse::Absent);
+    success.kwargs.shift_remove("standard_logging_object");
+    success
+        .kwargs
+        .insert("model".to_owned(), Json::Text(String::new()));
+    track_success(&harness.tracker, success).await;
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert_eq!(harness.recorder.names(), vec!["release"]);
 }
 
 #[tokio::test]
