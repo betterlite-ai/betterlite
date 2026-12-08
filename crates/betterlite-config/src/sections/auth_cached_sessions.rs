@@ -8,7 +8,10 @@ use crate::sections::Section;
 pub const EXPERIMENTAL_UI_LOGIN_ENV: &str = "EXPERIMENTAL_UI_LOGIN";
 
 #[derive(Debug, Default, serde::Deserialize)]
-pub struct Raw {}
+pub struct Raw {
+    #[serde(skip)]
+    _unused: (),
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
