@@ -22,6 +22,7 @@ use betterlite_server_management::model_visibility::healthy::{
 };
 use futures_util::FutureExt as _;
 
+use super::ports::RouterPorts;
 use super::world::World;
 use crate::api::proxy_endpoint_support::redact_deployment;
 use crate::model_info_search::enrich::{EnrichContext, enrich_model_info};
@@ -30,7 +31,6 @@ use crate::model_team_scope::caller_scope::{
 };
 use crate::model_team_scope::error::ScopeDetail as TeamScopeDetail;
 use crate::model_team_scope::filter::filter_models_by_team_id;
-use crate::proxy_router::source::ProxyRouterModelInfo;
 use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
@@ -122,7 +122,7 @@ impl Effects for World {
                 ROUTER_MISSING,
             ));
         };
-        let source = ProxyRouterModelInfo {
+        let source = RouterPorts {
             router: Arc::clone(router),
         };
         let enriched = {

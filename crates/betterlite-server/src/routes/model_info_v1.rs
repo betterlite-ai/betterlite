@@ -22,6 +22,7 @@ use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 mod effects;
+mod ports;
 mod tests;
 mod world;
 
