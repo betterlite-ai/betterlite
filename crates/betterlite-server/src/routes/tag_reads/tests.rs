@@ -113,19 +113,11 @@ impl TagDailyActivity for Activity {
     }
 }
 
-fn mounted(store: Option<Arc<Store>>, activity: Option<Arc<Activity>>) -> Router {
-    let store_port: Option<Arc<dyn TagReadStore>> = match store {
-        None => None,
-        Some(fake) => Some(fake),
-    };
-    let activity_port: Option<Arc<dyn TagDailyActivity>> = match activity {
-        None => None,
-        Some(fake) => Some(fake),
-    };
-    http::mount(Arc::new(TagReadState {
-        store: store_port,
-        activity: activity_port,
-    }))
+fn mounted(
+    store: Option<Arc<dyn TagReadStore>>,
+    activity: Option<Arc<dyn TagDailyActivity>>,
+) -> Router {
+    http::mount(Arc::new(TagReadState { store, activity }))
 }
 
 fn auth_key(user_id: &str, role: UserRole, api_key: &str) -> UserAPIKeyAuth {
@@ -393,7 +385,7 @@ async fn daily_activity_reads_the_tag_table() {
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     {
         let client = pool.get().await.unwrap();
-        client.batch_execute(DAILY_TAG_ROW_SQL).await.unwrap()
+        client.batch_execute(DAILY_TAG_ROW_SQL).await.unwrap();
     };
     let activity = DatabaseTagDailyActivity {
         store: Arc::new(PostgresStore {
