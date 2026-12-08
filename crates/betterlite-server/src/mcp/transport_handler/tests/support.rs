@@ -28,7 +28,7 @@ use crate::mcp::auth_user::McpAuthFields;
 use crate::mcp::debug::auth_diagnostics::request_context;
 use crate::mcp::gateway_server::OperationsPort;
 use crate::mcp::ops_auth::prepare_headers;
-use crate::mcp::ops_gateway::backend::context_headers;
+use crate::mcp::ops_gateway::backend::{RequestCredentials, context_headers};
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{GatewayOperation, ProgressSink};
@@ -148,10 +148,11 @@ fn tool_call_answer(context: &OperationContext) -> Result<GatewayResult, Gateway
             error_type: "test-no-server".to_owned(),
             message: "the test expected a scoped server".to_owned(),
         })?;
+    let credentials = RequestCredentials::from_context(context);
     prepare_headers(
         &server(name),
         &context_headers(context),
-        &mut request_context(context.diagnostics.as_ref()),
+        &mut request_context(credentials.diagnostics),
     )
     .map_err(|error| GatewayError::Other {
         error_type: "AuthError".to_owned(),
