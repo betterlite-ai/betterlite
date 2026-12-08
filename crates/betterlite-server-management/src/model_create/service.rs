@@ -141,11 +141,14 @@ fn check_fields(
 }
 
 // The server-derived pricing strip, the member marker, the PTU refusals and _ptu_priced_deployment.
-async fn priced_deployment<G: Sync>(
+async fn priced_deployment<G>(
     request: &CreateModelRequest,
     grant: &ModelWriteGrant<G>,
     attribution: &dyn PtuAttribution,
-) -> Result<DeploymentSpec, CreateFailure> {
+) -> Result<DeploymentSpec, CreateFailure>
+where
+    G: Sync,
+{
     let deployment = &request.deployment;
     let mut model_info = without_server_derived_pricing(&deployment.model_info);
     if matches!(grant, ModelWriteGrant::MemberRouter(_)) {
