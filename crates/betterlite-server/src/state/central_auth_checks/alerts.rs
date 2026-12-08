@@ -64,21 +64,26 @@ impl CommonAlerts {
 
 impl UserAlertSink for CommonAlerts {
     fn schedule_user_budget(&self, alert: UserBudgetAlert) {
+        let spend = alert.spend;
+        let max_budget = alert.max_budget.finite_value();
+        let user_id = alert.user_id;
+        let user_email = alert.user_email;
+        let event_group = EntityType::User;
         let info = CallInfo {
-            spend: alert.spend,
-            max_budget: alert.max_budget.finite_value(),
+            spend,
+            max_budget,
             soft_budget: None,
             token: None,
             customer_id: None,
-            user_id: Some(alert.user_id.clone()),
+            user_id: Some(user_id),
             team_id: None,
             team_alias: None,
             organization_id: None,
-            user_email: alert.user_email.clone(),
+            user_email,
             key_alias: None,
             projected_exceeded_date: None,
             projected_spend: None,
-            event_group: EntityType::User,
+            event_group,
             alert_emails: None,
             max_budget_alert_emails: None,
         };
@@ -128,28 +133,42 @@ impl TeamAlertSink for CommonAlerts {
             TeamAlertKind::TeamBudget => BudgetAlertKind::TeamBudget,
             TeamAlertKind::SoftBudget => BudgetAlertKind::SoftBudget,
         };
-        let info = CallInfo {
-            spend: alert.spend,
-            max_budget: alert.max_budget,
-            soft_budget: alert.soft_budget,
-            token: alert
-                .token
-                .as_ref()
-                .map(|token| token.expose_secret().to_owned()),
-            customer_id: None,
-            user_id: alert.user_id,
-            team_id: alert.team_id,
-            team_alias: alert.team_alias,
-            organization_id: alert.organization_id,
-            user_email: None,
-            key_alias: alert.key_alias,
-            projected_exceeded_date: None,
-            projected_spend: None,
-            event_group: EntityType::Team,
-            alert_emails: alert.alert_emails,
-            max_budget_alert_emails: None,
-        };
-        self.send(kind, info);
+        self.send(kind, team_info(alert));
+    }
+}
+
+// the team alert as CallInfo: event group Team, with the token and alert emails it carries
+fn team_info(alert: TeamAlert) -> CallInfo {
+    let spend = alert.spend;
+    let max_budget = alert.max_budget;
+    let soft_budget = alert.soft_budget;
+    let token = alert
+        .token
+        .as_ref()
+        .map(|token| token.expose_secret().to_owned());
+    let user_id = alert.user_id;
+    let team_id = alert.team_id;
+    let team_alias = alert.team_alias;
+    let organization_id = alert.organization_id;
+    let key_alias = alert.key_alias;
+    let alert_emails = alert.alert_emails;
+    CallInfo {
+        spend,
+        max_budget,
+        soft_budget,
+        token,
+        customer_id: None,
+        user_id,
+        team_id,
+        team_alias,
+        organization_id,
+        user_email: None,
+        key_alias,
+        projected_exceeded_date: None,
+        projected_spend: None,
+        event_group: EntityType::Team,
+        alert_emails,
+        max_budget_alert_emails: None,
     }
 }
 
@@ -164,19 +183,24 @@ impl TenantAlertSink for CommonAlerts {
             TenantEventGroup::Project => EntityType::Project,
             TenantEventGroup::Organization => EntityType::Organization,
         };
+        let token = alert
+            .token
+            .as_ref()
+            .map(|token| token.expose_secret().to_owned());
+        let user_id = alert.user_id;
+        let team_id = alert.team_id;
+        let team_alias = alert.team_alias;
+        let organization_id = alert.organization_id;
         let info = CallInfo {
             spend: alert.spend,
             max_budget: alert.max_budget,
             soft_budget: alert.soft_budget,
-            token: alert
-                .token
-                .as_ref()
-                .map(|token| token.expose_secret().to_owned()),
+            token,
             customer_id: None,
-            user_id: alert.user_id,
-            team_id: alert.team_id,
-            team_alias: alert.team_alias,
-            organization_id: alert.organization_id,
+            user_id,
+            team_id,
+            team_alias,
+            organization_id,
             user_email: None,
             key_alias: None,
             projected_exceeded_date: None,
