@@ -130,8 +130,7 @@ fn install_master_cache(
         .unwrap_or_else(PoisonError::into_inner) = Some(sink);
 }
 
-// The identity store's own port decodes the payload as written, and a record whose optional decimals serialized as null
-// fails serde's flatten; B738's key cache read drops those nulls first, so the master record the sink writes stays readable.
+// The identity store's port decodes a null optional into a flatten error, so the key cache read it delegates to strips nulls first.
 struct KeyObjectReader {
     cache: Arc<dyn KeyCache>,
 }
