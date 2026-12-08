@@ -11,7 +11,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
@@ -51,7 +50,10 @@ impl World {
     // Router.model_list and get_model_list_from_model_alias: the rows and alias rows every listing branch reads.
     pub(super) fn rows(&self) -> Result<(Vec<JsonObject>, Vec<JsonObject>), ModelInfoError> {
         let Some(router) = &self.router else {
-            return Err(router_missing());
+            return Err(ModelInfoError::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ROUTER_MISSING,
+            ));
         };
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
@@ -63,7 +65,9 @@ impl World {
         let aliases = queries
             .lookup
             .list_from_alias(None)
-            .map_err(lookup_failure)?
+            .map_err(|error| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })?
             .iter()
             .map(DeploymentSpec::to_json)
             .collect();
@@ -73,14 +77,16 @@ impl World {
     // Router.get_deployment: the id index answers the last row registered under the id.
     pub(super) fn deployment(&self, model_id: &str) -> Result<Option<JsonObject>, ModelInfoError> {
         let Some(router) = &self.router else {
-            return Err(router_missing());
+            return Err(ModelInfoError::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ROUTER_MISSING,
+            ));
         };
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
-        let found = queries
-            .lookup
-            .get_deployment(model_id)
-            .map_err(lookup_failure)?;
+        let found = queries.lookup.get_deployment(model_id).map_err(|error| {
+            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        })?;
         Ok(found.map(DeploymentSpec::to_json))
     }
 
@@ -95,14 +101,6 @@ impl World {
             }),
         })
     }
-}
-
-pub(super) fn router_missing() -> ModelInfoError {
-    ModelInfoError::error(StatusCode::INTERNAL_SERVER_ERROR, ROUTER_MISSING)
-}
-
-fn lookup_failure(error: LookupError) -> ModelInfoError {
-    ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
 // load_config's Router over the same config, built once when the routes mount.

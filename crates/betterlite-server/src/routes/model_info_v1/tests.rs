@@ -13,6 +13,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::model_info_v1::pipeline::Effects as _;
+use betterlite_server_management::model_team_assignment::json::object_field;
 use rstest::rstest;
 use serde_json::Number;
 use tower::ServiceExt as _;
@@ -24,7 +25,10 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
+    StreamingHooks,
+};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
@@ -133,26 +137,6 @@ fn row_names(rows: &[JsonObject]) -> Vec<String> {
         .collect()
 }
 
-fn params_of(row: &JsonObject) -> &JsonObject {
-    match row.get("litellm_params") {
-        Some(Json::Object(params)) => params,
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            panic!("litellm_params object")
-        }
-    }
-}
-
-fn info_of(row: &JsonObject) -> &JsonObject {
-    match row.get("model_info") {
-        Some(Json::Object(info)) => info,
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            panic!("model_info object")
-        }
-    }
-}
-
 fn caller_with_team(team: &str) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     fields.insert("team_id".to_owned(), JsonData::String(team.to_owned()));
@@ -210,11 +194,9 @@ async fn listing_keeps_the_credential_name() {
     let Some(Json::Object(first)) = rows.first() else {
         panic!("first row");
     };
-    assert_eq!(
-        params_of(first).get("litellm_credential_name"),
-        Some(&text("cred-a"))
-    );
-    assert!(params_of(first).get("api_key").is_none());
+    let params = object_field(first, "litellm_params").expect("litellm_params object");
+    assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
+    assert!(params.get("api_key").is_none());
 }
 
 #[tokio::test]
@@ -326,7 +308,7 @@ fn router_rows_carry_the_section_keys() {
     let world = World::new(&state);
     let (rows, _) = world.rows().expect("router rows");
     assert_eq!(rows.len(), 1);
-    let info = info_of(&rows[0]);
+    let info = object_field(&rows[0], "model_info").expect("model_info object");
     assert_eq!(info.get("id"), Some(&text("id-team-a")));
     assert_eq!(info.get("team_id"), Some(&text("team-a")));
     assert_eq!(
@@ -337,7 +319,7 @@ fn router_rows_carry_the_section_keys() {
     assert_eq!(info.get("base_model"), Some(&text("gpt-4o")));
     assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
     assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(false)));
-    let params = params_of(&rows[0]);
+    let params = object_field(&rows[0], "litellm_params").expect("litellm_params object");
     assert_eq!(
         params.get("litellm_credential_name"),
         Some(&text("cred-team"))
@@ -364,11 +346,12 @@ async fn team_public_name_is_translated() {
     let Some(Json::Object(row)) = rows.first() else {
         panic!("first row");
     };
+    let info = object_field(row, "model_info").expect("model_info object");
     assert_eq!(
-        info_of(row).get("team_public_model_name"),
+        info.get("team_public_model_name"),
         Some(&text("public-model"))
     );
-    assert_eq!(info_of(row).get("team_id"), Some(&text("team-a")));
+    assert_eq!(info.get("team_id"), Some(&text("team-a")));
 }
 
 // A model_list entry without a declared id gets LiteLLM's generated SHA-256 id.
@@ -377,7 +360,8 @@ fn router_rows_generate_missing_ids() {
     let state = state_of(GENERATED_CONFIG);
     let world = World::new(&state);
     let (rows, _) = world.rows().expect("router rows");
-    let Some(Json::Text(id)) = info_of(&rows[0]).get("id") else {
+    let info = object_field(&rows[0], "model_info").expect("model_info object");
+    let Some(Json::Text(id)) = info.get("id") else {
         panic!("generated id text");
     };
     assert_eq!(id.len(), 64);
@@ -398,7 +382,7 @@ async fn enrich_uses_the_router_model_info() {
         &[("id", "id-first")],
     );
     let enriched = world.enrich(row).await.expect("enriched");
-    let info = info_of(&enriched);
+    let info = object_field(&enriched, "model_info").expect("model_info object");
     assert!(matches!(
         info.get("input_cost_per_token"),
         Some(Json::Number(_))
@@ -411,7 +395,7 @@ async fn enrich_uses_the_router_model_info() {
             .iter()
             .any(|parameter| matches!(parameter, Json::Text(name) if name == "frequency_penalty"))
     );
-    let params = params_of(&enriched);
+    let params = object_field(&enriched, "litellm_params").expect("litellm_params object");
     assert!(params.get("api_key").is_none());
     assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
 }
@@ -491,7 +475,7 @@ async fn redact_strips_credentials() {
         ))
         .await
         .expect("redacted");
-    let params = params_of(&redacted);
+    let params = object_field(&redacted, "litellm_params").expect("litellm_params object");
     assert!(params.get("api_key").is_none());
     assert_eq!(params.get("model"), Some(&text("gpt-4o")));
     assert_eq!(redacted.get("model_name"), Some(&text("first")));
@@ -519,7 +503,7 @@ fn spec_of_row_keeps_the_router_row_fields() {
     row.insert("provider".to_owned(), text("openai"));
     let dumped = spec_of_row(&row).expect("spec").to_json();
     assert_eq!(dumped.get("model_name"), Some(&text("first")));
-    let info = info_of(&dumped);
+    let info = object_field(&dumped, "model_info").expect("model_info object");
     assert_eq!(info.get("id"), Some(&text("id-first")));
     assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
     assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(false)));
@@ -533,8 +517,12 @@ struct HidingFirst;
 impl ProxyCallback for HidingFirst {
     fn overrides(&self) -> HookOverrides {
         HookOverrides {
+            apply_guardrail: false,
             filter_listed_models: true,
-            ..HookOverrides::default()
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks::default(),
         }
     }
 

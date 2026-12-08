@@ -13,7 +13,7 @@ use betterlite_server_management::model_info_scope::compose::{ScopeCaller, read_
 use betterlite_server_management::model_info_scope::error::ScopeDetail as ManagementScopeDetail;
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
 use betterlite_server_management::model_info_scope::postgres::PostgresScopeReads as ManagementScopeReads;
-use betterlite_server_management::model_info_v1::error::ModelInfoError;
+use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
 use betterlite_server_management::model_info_v1::pipeline::Effects;
 use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
 use betterlite_server_management::model_info_v1::public_name::translate_for_response;
@@ -22,10 +22,9 @@ use betterlite_server_management::model_visibility::healthy::{
 };
 use futures_util::FutureExt as _;
 
-use super::world::{World, router_missing};
+use super::world::World;
 use crate::api::proxy_endpoint_support::redact_deployment;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::model_info_search::enrich::{EnrichContext, EnrichError, enrich_model_info};
+use crate::model_info_search::enrich::{EnrichContext, enrich_model_info};
 use crate::model_team_scope::caller_scope::{
     byok_row_outside_caller_teams, get_caller_byok_team_scope,
 };
@@ -77,14 +76,6 @@ fn scope_error(error: ManagementScopeError) -> ModelInfoError {
     ModelInfoError::error(error.status_code(), detail)
 }
 
-fn hook_failure(error: ProxyHookError) -> ModelInfoError {
-    ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-}
-
-fn enrich_failure(error: EnrichError) -> ModelInfoError {
-    ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-}
-
 // One listed row as the DeploymentSpec the scope annotation reads; a wildcard row keeps its deployment's id.
 pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
     let name = match row.get("model_name") {
@@ -126,7 +117,10 @@ pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoE
 impl Effects for World {
     async fn enrich(&self, model: JsonObject) -> Result<JsonObject, ModelInfoError> {
         let Some(router) = &self.router else {
-            return Err(router_missing());
+            return Err(ModelInfoError::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ROUTER_MISSING,
+            ));
         };
         let source = ProxyRouterModelInfo {
             router: Arc::clone(router),
@@ -146,7 +140,9 @@ impl Effects for World {
                 "the model info read did not finish synchronously".to_owned(),
             ));
         };
-        result.map_err(enrich_failure)
+        result.map_err(|error| {
+            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        })
     }
 
     async fn scope(
@@ -169,7 +165,10 @@ impl Effects for World {
             .await
             .map_err(scope_error)?;
         let Some(router) = &self.router else {
-            return Err(router_missing());
+            return Err(ModelInfoError::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ROUTER_MISSING,
+            ));
         };
         let snapshot = router.catalog_snapshot();
         let queries = router.catalog_queries(&snapshot);
@@ -239,7 +238,9 @@ impl Effects for World {
         self.filters
             .hidden_listing_names(caller, names)
             .await
-            .map_err(hook_failure)
+            .map_err(|error| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })
     }
 
     async fn row_hidden_by_callbacks(
@@ -255,7 +256,9 @@ impl Effects for World {
             .filters
             .hidden_listing_names(caller, from_ref(name))
             .await
-            .map_err(hook_failure)?;
+            .map_err(|error| {
+                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })?;
         Ok(hidden.contains(name))
     }
 
