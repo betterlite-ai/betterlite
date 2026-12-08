@@ -156,19 +156,24 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
         return Err(TeamCreateError::NoDatabase);
     };
     let Some(users) = run.engine.users.as_ref() else {
-        return Err(TeamCreateError::failure(String::from(
+        return Err(TeamCreateError::Failure(String::from(
             "the team create route has no user lookup",
         )));
     };
     let Some(audit) = run.engine.audit.as_deref() else {
-        return Err(TeamCreateError::failure(String::from(
+        return Err(TeamCreateError::Failure(String::from(
             "the team create route has no audit stack",
         )));
     };
     let now = Utc::now();
     let budget_store = PostgresBudgetStore::new(Arc::clone(store));
+    let client = PrismaClient {
+        writer: store.as_ref(),
+        reader: store.as_ref(),
+        availability: &run.engine.availability,
+    };
     let selection = TeamBudgetSelection {
-        store: &budget_store,
+        client,
         clock: BudgetResetClock {
             now,
             settings: &run.engine.budget_reset,
@@ -183,11 +188,6 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
             settings: &run.engine.budget_reset,
             database: &run.engine.database,
         },
-    };
-    let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability: &run.engine.availability,
     };
     let models = ModelRepository::new(
         Some(client),
