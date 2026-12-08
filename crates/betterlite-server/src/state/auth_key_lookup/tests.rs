@@ -246,6 +246,7 @@ async fn expired_key_is_refused() {
             role: "internal_user",
             blocked: false,
             expired: true,
+            team_id: None,
         }],
     )
     .await;
