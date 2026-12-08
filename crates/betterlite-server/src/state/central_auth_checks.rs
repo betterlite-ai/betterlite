@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
+use betterlite_auth::auth_org_lookup::ports::{GatewayOrgCache, OrgCache, OrgStore};
+use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::budget_admission_handoff::overlay::KeyDefaultBudgetSource;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
@@ -9,10 +11,11 @@ use betterlite_auth::central_auth_checks::input::{
 };
 use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
-use self::build::build;
+use self::build::{GatewayCache, build, tracker};
 use self::collaborators::CheckCollaborators;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::budget_services::BudgetServices;
@@ -95,6 +98,33 @@ impl PortsInstall {
             Installed::Failed | Installed::Unbuilt => None,
         }
     }
+}
+
+// The org port's lookup, built beside the ports it feeds; it reads the same optional database as the team lookup.
+fn org_lookup(
+    state: &Arc<ServerState>,
+    store: Option<&Arc<PostgresStore>>,
+    cache: &Arc<GatewayCache>,
+    deadline_seconds: f64,
+    tasks: &TaskTracker,
+) -> Arc<OrgLookup> {
+    let org_cache: Arc<dyn OrgCache> = Arc::new(GatewayOrgCache {
+        cache: Arc::clone(cache),
+    });
+    Arc::new(OrgLookup {
+        store: store.map(|writer| -> Arc<dyn OrgStore> {
+            Arc::new(DatabaseOrgStore {
+                reader: writer.as_ref().clone(),
+                writer: writer.as_ref().clone(),
+                availability: Arc::new(Availability::default()),
+                default_deadline_seconds: deadline_seconds,
+                tracker: Arc::new(tracker()),
+                tasks: tasks.clone(),
+            })
+        }),
+        cache: org_cache,
+        in_memory_ttl: state.config.sections.auth_org_lookup.in_memory_ttl,
+    })
 }
 
 pub struct Slot {
