@@ -1,0 +1,9 @@
+task: B1040
+deviations:
+  - what: A batch with no output file makes LiteLLM's _fetch_batch_output_file_content raise ValueError("Output file id is None cannot retrieve file content"), while betterlite's fetch returns the typed variant BatchCostFinalizeError::MissingOutputFile carrying the same message.
+    why: betterlite's error surfaces are typed thiserror enums, so the missing-file case is a named variant instead of a bare ValueError.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/batch_utils.py#L465-L484
+  - what: A failing afile_content call travels to the caller as the provider's own exception in LiteLLM, while betterlite wraps it in BatchCostFinalizeError::File naming the resolved file id and keeping the provider error as its source.
+    why: The typed wrapper names the file that failed while the provider's error still travels unchanged as the source.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/batch_utils.py#L435-L462
+kept_bugs: []
