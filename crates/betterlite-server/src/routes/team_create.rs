@@ -3,6 +3,7 @@ mod engine;
 mod request;
 mod respond;
 mod tests;
+mod wiring;
 
 use std::sync::Arc;
 
@@ -18,25 +19,18 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_management::team_create::error::TeamCreateError;
-use betterlite_server_management::team_create::postgres::PostgresTeamCreate;
 use betterlite_server_management::team_create::service::{
-    TeamCreateCall, TeamCreatePorts, TeamCreateSettings, create_team,
+    TeamCreateCall, TeamCreatePorts, create_team,
 };
 use betterlite_server_management::team_logging_controls::caller::LoggingCaller;
 use betterlite_server_management::team_member_budgets::ports::UuidHex;
 use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
-use betterlite_server_spend::budget_api::values::BudgetResetClock;
 use chrono::Utc;
 
-use self::budget::{TeamBudgetSelection, TeamBudgetWrites};
 use self::engine::Engine;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
@@ -157,86 +151,26 @@ fn actor_name(caller: &UserAPIKeyAuth, proxy_admin_name: &str) -> String {
 }
 
 async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
-    // the source checks the database before it reads any other input
-    let Some(store) = run.engine.store.as_ref() else {
-        return Err(TeamCreateError::NoDatabase);
-    };
-    let Some(users) = run.engine.users.as_ref() else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the team create route has no user lookup",
-        )));
-    };
-    let Some(audit) = run.engine.audit.as_deref() else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the team create route has no audit stack",
-        )));
-    };
+    let engine = run.engine;
+    let parts = wiring::parts(engine)?;
     let now = Utc::now();
-    let budget_store = PostgresBudgetStore::new(Arc::clone(store));
-    let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability: &run.engine.availability,
-    };
-    let selection = TeamBudgetSelection {
-        client,
-        clock: BudgetResetClock {
-            now,
-            settings: &run.engine.budget_reset,
-            database: &run.engine.database,
-        },
-    };
-    let writes = TeamBudgetWrites {
-        store: &budget_store,
-        actor: actor_name(run.caller, run.engine.proxy_admin_name),
-        clock: BudgetResetClock {
-            now,
-            settings: &run.engine.budget_reset,
-            database: &run.engine.database,
-        },
-    };
-    let models = ModelRepository::new(
-        Some(client),
-        redis_config_change_publisher::<TableError>(None),
-        None,
-        engine::fresh_cipher(&run.engine.cipher_settings),
-    );
-    let cipher = engine::fresh_cipher(&run.engine.cipher_settings);
-    let backend = PostgresTeamCreate {
-        store: store.as_ref(),
-        cache: run.engine.invalidation.as_ref(),
-        member_settings: &run.engine.member_settings,
-        member_params: run.engine.member_params.as_ref(),
-        member_budget: &selection,
-        availability: &run.engine.availability,
-        timeout: run.engine.timeout,
-    };
-    let ids = UuidHex;
+    let budget_store = PostgresBudgetStore::new(Arc::clone(parts.store));
+    let client = wiring::prisma_client(engine, parts.store);
+    let selection = wiring::build_selection(engine, client, now);
+    let writes = wiring::budget_writes(run, &budget_store, now);
+    // the service takes the cipher by reference and the model repository by value, so each call builds its own
+    let cipher = engine::fresh_cipher(&engine.cipher_settings);
+    let models = wiring::model_repository(client, engine);
+    let backend = wiring::build_backend(engine, parts.store, &selection);
     let ports = TeamCreatePorts {
         backend: &backend,
         budget_writes: &writes,
-        budget_ids: &ids,
-        users: users.as_ref(),
+        budget_ids: &UuidHex,
+        users: parts.users.as_ref(),
         cipher: &cipher,
-        audit,
+        audit: parts.audit.as_ref(),
     };
-    let settings = TeamCreateSettings {
-        team_limits: &run.engine.team_limits,
-        legacy_defaults: &run.engine.legacy,
-        budget_reset: &run.engine.budget_reset,
-        clocks: ResetClocks {
-            reset_now: now,
-            calendar_now: now,
-            calendar_timezone: None,
-        },
-        timezone_database: &run.engine.database,
-        models: Some(&models),
-        configured: run.engine.catalog.as_ref(),
-        metadata_validators: &run.engine.validators,
-        metadata_settings: &run.engine.metadata_settings,
-        proxy_admin_name: run.engine.proxy_admin_name,
-        now,
-    };
+    let settings = wiring::build_settings(engine, &models, now);
     create_team(
         &ports,
         &settings,
