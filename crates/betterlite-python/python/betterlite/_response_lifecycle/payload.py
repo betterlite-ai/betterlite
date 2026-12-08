@@ -3,7 +3,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Final, Literal, TypeAlias, TypeVar
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from betterlite._endpoints.payload import CallValue, to_call_payload
 from betterlite._endpoints.proxy import proxy_headers
@@ -34,7 +34,8 @@ IDENTITY: Final[tuple[str, ...]] = (
     "litellm_metadata",
 )
 Operation: TypeAlias = Literal["get", "delete", "cancel", "list", "compact"]
-T = TypeVar("T")
+# the reads never answer an awaitable, so the bound lets awaited narrow T out of the union
+T = TypeVar("T", bound=BaseModel | dict[str, JsonValue])
 
 
 # the litellm_settings one call reads at call time, where the SDK decorator would read them
