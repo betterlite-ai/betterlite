@@ -411,7 +411,22 @@ async fn a_checks_proxy_exception_is_replayed_verbatim() {
 
 #[tokio::test]
 async fn a_ptu_http_exception_becomes_an_auth_error() {
-    let harness = Harness::default();
+    let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: false },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
+    };
     let mut reload = FakeReload::idle();
     let body = r#"{"model_name":"ptu-model","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"m-1","team_id":"team-1","ptu_count":10,"cost_per_ptu_per_hour":2.0,"ptu_effective_from":"2026-01-01T00:00:00Z"}}"#;
     let failure = harness

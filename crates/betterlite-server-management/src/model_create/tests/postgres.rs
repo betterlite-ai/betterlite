@@ -273,6 +273,19 @@ fn body(model_name: &str, id: &str, team_id: Option<&str>) -> String {
     format!(r#"{{"model_name":"{model_name}","litellm_params":{params},"model_info":{info_json}}}"#)
 }
 
+// the rows a team-model prefix wrote, read on a connection that returns to the pool before the next read
+async fn count_rows_with_prefix(db: &Database, prefix: &str) -> i64 {
+    let client = db.pool.get().await.expect("the database connection");
+    client
+        .query_one(
+            "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
+            &[&prefix],
+        )
+        .await
+        .expect("the prefix count runs")
+        .get(0)
+}
+
 async fn pinned_stored_row() {
     let db = Database::new().await;
     let world = World::new(&db, "team-db");
@@ -372,17 +385,7 @@ async fn failure_cipher_writes_no_row() {
         .await
         .expect_err("the secret cannot be sealed");
     assert_eq!(db.count("m-sealed").await, 0);
-    let prefix = "model_name_team-db_";
-    let client = db.pool.get().await.expect("the database connection");
-    let prefix_rows: i64 = client
-        .query_one(
-            "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
-            &[&prefix],
-        )
-        .await
-        .expect("the prefix count runs")
-        .get(0);
-    assert_eq!(prefix_rows, 0);
+    assert_eq!(count_rows_with_prefix(&db, "model_name_team-db_").await, 0);
     assert_eq!(db.team_models("team-db").await, None);
     db.teardown().await;
 }
@@ -412,17 +415,7 @@ async fn failure_write_leaves_no_grant() {
         db.field("model_name", "m-dup").await.as_deref(),
         Some("seeded-row")
     );
-    let prefix = "model_name_team-db_";
-    let client = db.pool.get().await.expect("the database connection");
-    let prefix_rows: i64 = client
-        .query_one(
-            "SELECT count(*) FROM \"LiteLLM_ProxyModelTable\" WHERE starts_with(model_name, $1)",
-            &[&prefix],
-        )
-        .await
-        .expect("the prefix count runs")
-        .get(0);
-    assert_eq!(prefix_rows, 0);
+    assert_eq!(count_rows_with_prefix(&db, "model_name_team-db_").await, 0);
     assert_eq!(db.team_models("team-db").await, None);
     db.teardown().await;
 }

@@ -3,8 +3,8 @@ config: |
   general_settings:
     master_key: oracle-master
 # litellm_params without its one required key: the request body validator refuses it before the
-# handler runs, so no database write is attempted; the dashboard seed only installs the pinned
-# schema for the auth layer's key lookup.
+# handler runs, so no database write is attempted. This case boots with model-create-unauthorized-caller,
+# so the seed is that case's fixture too; this request authenticates with the master key.
 env:
   STORE_MODEL_IN_DB: "true"
 request:
@@ -21,6 +21,8 @@ upstream: []
 database:
   seed:
     dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
 compare:
   headers: [content-type]
   headers_present: []
