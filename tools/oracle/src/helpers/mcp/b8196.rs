@@ -5,12 +5,12 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::ops_auth::byok::{ByokChecks, ByokError, CredentialRead};
-use betterlite_server::mcp::ops_auth::initialize::{
+use betterlite_server_mcp::mcp::ops_auth::byok::{ByokChecks, ByokError, CredentialRead};
+use betterlite_server_mcp::mcp::ops_auth::initialize::{
     InitializeAccess, check_access, merge_instructions,
 };
-use betterlite_server::mcp::ops_auth::{HeaderInput, ServerAuth, prepare_headers};
-use betterlite_server::mcp::upstream_auth::Headers;
+use betterlite_server_mcp::mcp::ops_auth::{HeaderInput, ServerAuth, prepare_headers};
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::json;

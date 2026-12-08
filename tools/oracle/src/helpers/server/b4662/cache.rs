@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::mcp::oauth_caches::per_user::PerUserToken;
-use betterlite_server::mcp::oauth_caches::{MCPOAuth2TokenCache, MCPPerUserTokenCache};
-use betterlite_server::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
-use betterlite_server::mcp::outbound_credentials::client_credentials::token_post::M2mTokenEndpointPost;
-use betterlite_server::mcp::outbound_credentials::dual_cache::DualCacheTokenCacheBackend;
+use betterlite_server_mcp::mcp::oauth_caches::per_user::PerUserToken;
+use betterlite_server_mcp::mcp::oauth_caches::{MCPOAuth2TokenCache, MCPPerUserTokenCache};
+use betterlite_server_mcp::mcp::outbound_credentials::PER_USER_TOKEN_KEY_PREFIX;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::token_post::M2mTokenEndpointPost;
+use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::DualCacheTokenCacheBackend;
 
 use super::support::{
     self, Failure, FakeBackend, FixedClock, OutcomeSpec, RecordedCall, ScriptedPost, ServerSpec,

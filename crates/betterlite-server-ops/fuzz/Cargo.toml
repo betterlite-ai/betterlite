@@ -65,8 +65,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "enrich_request"
+path = "fuzz_targets/enrich_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gcp_iam_token"
 path = "fuzz_targets/gcp_iam_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inspect_request"
+path = "fuzz_targets/inspect_request.rs"
 test = false
 doc = false
 bench = false

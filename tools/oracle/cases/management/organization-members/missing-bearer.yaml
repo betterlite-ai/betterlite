@@ -1,0 +1,21 @@
+name: organization-members-missing-bearer
+config: "general_settings:\n  master_key: oracle-master-org-members\n"
+env:
+  ORACLE_CASE_GROUP: organization-members-missing-bearer
+request:
+  method: POST
+  path: /organization/member_add
+  headers: {}
+  body:
+    organization_id: org-1
+    member:
+      user_id: u1
+      role: internal_user
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+  - pointer: /error/message
+    why: the authentication diagnostic text is not part of the error contract

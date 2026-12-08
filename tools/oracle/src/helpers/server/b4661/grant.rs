@@ -1,4 +1,4 @@
-use betterlite_server::mcp::outbound_credentials::client_credentials::grant::prepare_grant;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::grant::prepare_grant;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 

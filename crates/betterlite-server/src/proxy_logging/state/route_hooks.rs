@@ -11,10 +11,10 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::passthrough::EndpointType;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 async fn hook_sources(
     logging: &ProxyLogging,

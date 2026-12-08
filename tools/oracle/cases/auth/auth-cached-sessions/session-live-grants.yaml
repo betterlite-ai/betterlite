@@ -1,0 +1,91 @@
+kind: helper
+name: auth-cached-sessions-session-live-grants
+call:
+  b876:
+    minimum_custom_key_length: 16
+    scenarios:
+      # a session token whose grants now say proxy_admin returns as an accepted administrator
+      - presented: sk-session-live-1234
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-session-live-1234
+          token: sk-session-live-1234
+          user_id: u1
+          team_id: t1
+          user_role: internal_user
+          is_session_token: true
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team:
+          team_id: t1
+          team_alias: new
+          models: [gpt-4o, m2]
+          blocked: false
+          spend: 3.0
+          max_budget: 50.0
+          tpm_limit: 7
+          rpm_limit: 8
+          last_refreshed_at: 200.0
+        user: {user_id: u1, user_role: proxy_admin, teams: [t1], models: []}
+        membership: {user_id: u1, team_id: t1}
+        refreshed_token:
+          api_key: sk-session-live-1234
+          token: sk-session-live-1234
+          user_id: u1
+          team_id: t1
+          user_role: proxy_admin
+          team_alias: new
+          team_models: [gpt-4o, m2]
+          team_spend: 3.0
+          team_max_budget: 50.0
+          team_tpm_limit: 7
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+      # the refreshed grants are examined before the administrator expiry check
+      - presented: sk-session-expired-1234
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-session-expired-1234
+          token: sk-session-expired-1234
+          user_id: u1
+          team_id: t1
+          user_role: internal_user
+          is_session_token: true
+          expires: "2020-01-01T00:00:00+00:00"
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team:
+          team_id: t1
+          team_alias: new
+          models: [gpt-4o, m2]
+          blocked: false
+          spend: 3.0
+          max_budget: 50.0
+          last_refreshed_at: 200.0
+        user: {user_id: u1, user_role: proxy_admin, teams: [t1], models: []}
+        membership: {user_id: u1, team_id: t1}
+        refreshed_token:
+          api_key: sk-session-expired-1234
+          token: sk-session-expired-1234
+          user_id: u1
+          team_id: t1
+          user_role: proxy_admin
+          expires: "2020-01-01T00:00:00+00:00"
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/scenarios/1/error/message, why: "the expiry text embeds the wall-clock current time, which no case input controls; refreshed_role_before_admin pins the ordering"}

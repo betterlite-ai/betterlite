@@ -135,11 +135,11 @@ where
         config: encoded(input.config.0.as_ref(), "null")?,
         permissions: encoded(input.permissions.0.as_ref(), "null")?,
         router: encoded(input.router_settings.as_ref(), "{}")?,
-        metadata: JsonData::String(metadata_json_with_limits(
+        metadata: serde_json::from_str::<JsonData>(&metadata_json_with_limits(
             input.metadata.0.as_ref(),
             limits(input),
             cipher,
-        )?),
+        )?)?,
         model_max_budget: validated_model_budget(input)?,
         budget_fallbacks: JsonData::Object(fallback_fields(input)),
         spend: money(Some(input.spend))?,
@@ -228,6 +228,5 @@ pub(super) fn budget_limits_json(
     let Some(list) = generate_budget_windows(windows, clock)? else {
         return Ok(JsonData::Null);
     };
-    let text = serde_json::to_string(&JsonData::Array(list))?;
-    Ok(JsonData::String(text))
+    Ok(JsonData::Array(list))
 }
