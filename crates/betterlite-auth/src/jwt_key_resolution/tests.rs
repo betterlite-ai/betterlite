@@ -10,6 +10,7 @@ use crate::auth_key_lookup::jwt::jwt_key_mapping_cache_key;
 use betterlite_config::sections::jwt_settings::records::UnregisteredClientBehavior::{
     self, AutoRegister, FallbackTeamMapping, Reject,
 };
+mod cached;
 mod postgres;
 mod registration;
 mod support;
