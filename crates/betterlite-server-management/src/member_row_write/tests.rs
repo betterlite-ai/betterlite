@@ -14,7 +14,7 @@ use serde_json::Number;
 use uuid::Uuid;
 
 use super::error::{MISSING_USER, MULTIPLE_USERS, MemberRowWriteError};
-use super::fixtures::budgets::{FailingBudget, FakeBudget};
+use super::fixtures::budgets::FakeBudget;
 use super::fixtures::fakes::{Call, FakeTables};
 use super::fixtures::rows::stored_user;
 use super::ports::MemberTableWrites as _;
@@ -28,8 +28,8 @@ use postgres_support::{Harness, UserSeed};
 use support::{
     COUNT_BY_EMAIL, COUNT_MEMBERSHIPS, COUNT_USERS, SELECT_MEMBERSHIP_BUDGET,
     SELECT_MEMBERSHIP_SPEND, SELECT_MEMBERSHIP_TOTAL_SPEND, SELECT_PRIMARY_KEY_COLUMNS,
-    created_user, email_lookups, member, membership_call, money, number, params,
-    recent_budget_call, request, settings, string, strings, written_user,
+    budget_calls, email_lookups, member, membership_call, money, number, params,
+    recent_budget_call, request, settings, string, written_user,
 };
 
 #[tokio::test]
@@ -53,7 +53,10 @@ async fn defaults_missing_null_and_zero() {
     let suppressed_create = written_user(&suppressed.calls());
     assert!(!suppressed_create.contains_key("max_budget"));
     assert!(!suppressed_create.contains_key("budget_duration"));
-    assert_eq!(strings(&suppressed_create, "models"), Some(Vec::new()));
+    assert_eq!(
+        suppressed_create.get("models"),
+        Some(&JsonData::Array(Vec::new()))
+    );
 
     let missing = FakeTables::default();
     let missing_request = request(member(Some("u-missing"), None), "team");
@@ -115,7 +118,7 @@ async fn supplied_email_truthiness() {
     )
     .await
     .expect("the empty email");
-    let empty_create = created_user(&empty.calls());
+    let empty_create = written_user(&empty.calls());
     assert_eq!(
         string(&empty_create, "user_email").as_deref(),
         Some("config@example.com")
@@ -132,7 +135,7 @@ async fn supplied_email_truthiness() {
     )
     .await
     .expect("the given email");
-    let given_create = created_user(&given.calls());
+    let given_create = written_user(&given.calls());
     assert_eq!(
         string(&given_create, "user_email").as_deref(),
         Some("given@example.com")
@@ -229,7 +232,7 @@ async fn user_defaults_not_overwritten() {
             email: Some("old@example.com"),
             teams: &teams,
             models: &models,
-            max_budget: Some(7.5),
+            max_budget: Some(money("7.5")),
             user_role: Some("proxy_admin"),
             budget_duration: Some("1d"),
         })
@@ -385,7 +388,7 @@ async fn email_none_zero_one_many_rows() {
     .await
     .expect_err("no member rows are written");
     assert!(matches!(none_error, MemberRowWriteError::MissingUser));
-    assert_eq!(none_budget.calls().len(), 1);
+    assert_eq!(budget_calls(&none_budget).len(), 1);
     assert!(
         !none_tables
             .calls()
@@ -461,7 +464,7 @@ async fn email_none_zero_one_many_rows() {
     assert!(matches!(many_error, MemberRowWriteError::MultipleUsers));
     assert_eq!(many_error.status(), 400);
     assert_eq!(many_error.to_string(), MULTIPLE_USERS);
-    assert!(many_budget.calls().is_empty());
+    assert!(budget_calls(&many_budget).is_empty());
 }
 
 #[tokio::test]
@@ -519,7 +522,9 @@ async fn transaction_create_jsonifies() {
     let harness = Harness::open().await;
     let mut client = harness.client().await;
     let transaction = client.transaction().await.expect("the transaction");
-    let tables = TransactionMemberTables::new(&transaction);
+    let tables = TransactionMemberTables {
+        session: &transaction,
+    };
     let mut create = BTreeMap::new();
     create.insert("user_id".to_owned(), JsonData::String("tx-user".to_owned()));
     create.insert(
@@ -631,7 +636,7 @@ async fn membership_without_budget() {
     let (_, _, budget_id) = membership_call(&tables.calls());
     assert_eq!(budget_id, None);
     assert_eq!(result.membership.budget_id, None);
-    assert_eq!(budget.calls().len(), 1);
+    assert_eq!(budget_calls(&budget).len(), 1);
 }
 
 #[tokio::test]
@@ -651,7 +656,7 @@ async fn missing_user_still_resolves_budget() {
     assert!(matches!(error, MemberRowWriteError::MissingUser));
     assert_eq!(error.status(), 500);
     assert_eq!(error.to_string(), MISSING_USER);
-    assert_eq!(budget.calls().len(), 1);
+    assert_eq!(budget_calls(&budget).len(), 1);
     assert!(
         !tables
             .calls()
@@ -666,7 +671,9 @@ async fn same_transaction_single_connection() {
     harness.seed_budget("tx-budget").await;
     let mut client = harness.client().await;
     let transaction = client.transaction().await.expect("the transaction");
-    let tables = TransactionMemberTables::new(&transaction);
+    let tables = TransactionMemberTables {
+        session: &transaction,
+    };
     let budget = FakeBudget::resolving(Some("tx-budget".to_owned()));
     let member_request = request(member(Some("tx-user"), None), "team");
     let result = add_new_member(
@@ -693,7 +700,9 @@ async fn same_transaction_single_connection() {
         .transaction()
         .await
         .expect("the append transaction");
-    let append_tables = TransactionMemberTables::new(&append_transaction);
+    let append_tables = TransactionMemberTables {
+        session: &append_transaction,
+    };
     let append_request = request(member(Some("tx-user"), None), "team-2");
     add_new_member(
         &settings(None, None),
@@ -716,7 +725,9 @@ async fn same_transaction_single_connection() {
         .transaction()
         .await
         .expect("the second transaction");
-    let rollback_tables = TransactionMemberTables::new(&rollback_transaction);
+    let rollback_tables = TransactionMemberTables {
+        session: &rollback_transaction,
+    };
     let rollback_request = request(member(Some("rolled-back"), None), "team");
     add_new_member(
         &settings(None, None),
@@ -859,7 +870,7 @@ async fn postgres_failure_effects() {
         .one(COUNT_MEMBERSHIPS, &[&"user-failure"])
         .await;
     assert_eq!(user_memberships, 0);
-    assert!(user_budget.calls().is_empty());
+    assert!(budget_calls(&user_budget).is_empty());
     user_harness.close().await;
 
     let append_harness = Harness::open().await;
@@ -899,18 +910,19 @@ async fn postgres_failure_effects() {
         .one(COUNT_MEMBERSHIPS, &[&"append-failure"])
         .await;
     assert_eq!(append_memberships, 0);
-    assert!(append_budget.calls().is_empty());
+    assert!(budget_calls(&append_budget).is_empty());
     append_harness.close().await;
 
     let budget_harness = Harness::open().await;
     let budget_tables = budget_harness.tables();
     let budget_request = request(member(Some("budget-failure"), None), "team");
+    let failing_budget = FakeBudget::failing("injected budget failure");
     let budget_error = add_new_member(
         &settings(None, None),
         None,
         &budget_request,
         &budget_tables,
-        &FailingBudget,
+        &failing_budget,
     )
     .await
     .expect_err("the budget resolution");
@@ -961,7 +973,9 @@ async fn postgres_failure_effects() {
         .transaction()
         .await
         .expect("the decode transaction");
-    let decode_tables = TransactionMemberTables::new(&decode_transaction);
+    let decode_tables = TransactionMemberTables {
+        session: &decode_transaction,
+    };
     let decode_request = request(member(None, Some("nan@example.com")), "team");
     let decode_error = add_new_member(
         &settings(None, None),

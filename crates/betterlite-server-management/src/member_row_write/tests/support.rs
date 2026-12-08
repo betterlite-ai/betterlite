@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 
 use crate::member_row_write::fixtures::budgets::{BudgetCall, FakeBudget};
 use crate::member_row_write::fixtures::fakes::Call;
+use crate::member_row_write::fixtures::lock;
 use crate::member_row_write::request::{MemberRowWriteRequest, NewMember};
 
 pub(super) const COUNT_USERS: &str =
@@ -79,16 +80,6 @@ pub(super) fn written_user(calls: &[Call]) -> BTreeMap<String, JsonData> {
     create.clone()
 }
 
-pub(super) fn created_user(calls: &[Call]) -> BTreeMap<String, JsonData> {
-    let Some(Call::CreateUser(create)) = calls
-        .iter()
-        .find(|call| matches!(call, Call::CreateUser(_)))
-    else {
-        panic!("the user row is created");
-    };
-    create.clone()
-}
-
 pub(super) fn membership_call(calls: &[Call]) -> (String, String, Option<String>) {
     let Some(Call::UpsertMembership {
         user_id,
@@ -103,8 +94,12 @@ pub(super) fn membership_call(calls: &[Call]) -> (String, String, Option<String>
     (user_id.clone(), team_id.clone(), budget_id.clone())
 }
 
+pub(super) fn budget_calls(budget: &FakeBudget) -> Vec<BudgetCall> {
+    lock(&budget.calls).clone()
+}
+
 pub(super) fn recent_budget_call(budget: &FakeBudget) -> BudgetCall {
-    let recorded = budget.calls();
+    let recorded = budget_calls(budget);
     let Some(call) = recorded.first().cloned() else {
         panic!("the budget is resolved");
     };
@@ -112,57 +107,17 @@ pub(super) fn recent_budget_call(budget: &FakeBudget) -> BudgetCall {
 }
 
 pub(super) fn string(create: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
-    match create.get(name) {
-        Some(JsonData::String(text)) => Some(text.clone()),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
-    }
-}
-
-pub(super) fn strings(create: &BTreeMap<String, JsonData>, name: &str) -> Option<Vec<String>> {
-    match create.get(name) {
-        Some(JsonData::Array(items)) => Some(
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    JsonData::String(text) => Some(text.clone()),
-                    JsonData::Null
-                    | JsonData::Bool(_)
-                    | JsonData::Number(_)
-                    | JsonData::Array(_)
-                    | JsonData::Object(_) => None,
-                })
-                .collect(),
-        ),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
-    }
+    let JsonData::String(text) = create.get(name)? else {
+        return None;
+    };
+    Some(text.clone())
 }
 
 pub(super) fn number(create: &BTreeMap<String, JsonData>, name: &str) -> Option<f64> {
-    match create.get(name) {
-        Some(JsonData::Number(value)) => value.as_f64(),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::String(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
-    }
+    let JsonData::Number(value) = create.get(name)? else {
+        return None;
+    };
+    value.as_f64()
 }
 
 pub(super) fn email_lookups(calls: &[Call]) -> usize {

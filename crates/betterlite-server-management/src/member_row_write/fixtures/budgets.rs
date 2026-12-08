@@ -20,9 +20,11 @@ pub struct BudgetCall {
     pub has_session: bool,
 }
 
+// the budget port: a resolved id, or the failure it reports after the user rows are written
 pub struct FakeBudget {
     budget_id: Option<String>,
-    calls: Mutex<Vec<BudgetCall>>,
+    failure: Option<String>,
+    pub(in crate::member_row_write) calls: Mutex<Vec<BudgetCall>>,
 }
 
 impl FakeBudget {
@@ -30,13 +32,18 @@ impl FakeBudget {
     pub const fn resolving(budget_id: Option<String>) -> Self {
         Self {
             budget_id,
+            failure: None,
             calls: Mutex::new(Vec::new()),
         }
     }
 
     #[must_use]
-    pub fn calls(&self) -> Vec<BudgetCall> {
-        lock(&self.calls).clone()
+    pub fn failing(message: &str) -> Self {
+        Self {
+            budget_id: None,
+            failure: Some(message.to_owned()),
+            calls: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -55,22 +62,11 @@ impl MemberBudgetSelection for FakeBudget {
             actor: request.actor.to_owned(),
             has_session: session.is_some(),
         });
-        Ok(self.budget_id.clone())
-    }
-}
-
-// the budget port after the user rows are already written
-pub struct FailingBudget;
-
-#[async_trait]
-impl MemberBudgetSelection for FailingBudget {
-    async fn resolve<'call>(
-        &self,
-        _request: &'call MemberBudgetRequest<'call>,
-        _session: Option<&'call DbSession<'call>>,
-    ) -> Result<Option<String>, MemberRowWriteError> {
+        let Some(message) = &self.failure else {
+            return Ok(self.budget_id.clone());
+        };
         Err(MemberRowWriteError::Budget(Box::new(
-            std::io::Error::other("injected budget failure"),
+            std::io::Error::other(message.clone()),
         )))
     }
 }
