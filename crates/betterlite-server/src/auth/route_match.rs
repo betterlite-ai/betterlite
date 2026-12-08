@@ -52,6 +52,8 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
 
 // LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
+// model_deprecations serves both spellings, and no admitted table carries either
+const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
 // key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
 const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption",
@@ -146,6 +148,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == MAKE_PUBLIC_PATH
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
+        || MODEL_DEPRECATION_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
         || route == ADD_PATH

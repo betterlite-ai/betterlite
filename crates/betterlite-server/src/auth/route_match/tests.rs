@@ -279,6 +279,30 @@ async fn public_settings_paths_pass_the_route_match_stage(#[case] path: &str) {
 }
 
 #[rstest]
+#[case::model("/model/deprecations", true)]
+#[case::v1("/v1/model/deprecations", true)]
+#[case::trailing_slash("/model/deprecations/", false)]
+#[case::extra_segment("/model/deprecations/extra", false)]
+#[case::near_miss("/model/deprecation", false)]
+#[case::v1_extra_segment("/v1/model/deprecations/extra", false)]
+fn model_deprecation_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[rstest]
+#[case::model("/model/deprecations")]
+#[case::v1("/v1/model/deprecations")]
+#[tokio::test]
+async fn model_deprecation_paths_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
 #[case::base("/scim/v2", true)]
 #[case::base_slash("/scim/v2/", true)]
 #[case::resource_types("/scim/v2/ResourceTypes", true)]

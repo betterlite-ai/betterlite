@@ -1,0 +1,18 @@
+task: B060
+deviations:
+  - what: The model group route builds its Router from the config file alone, so a deployment stored in the database through the model-management writes is absent from /model_group/info and /model/deprecations.
+    why: The stored-model writes are B832-B840's and no shared router feeds them yet; the route reproduces load_config's Router.set_model_list over config.model_list, which is the same list a config-only LiteLLM serves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7483-L7492
+  - what: A wildcard model name in model_list is listed as written; LiteLLM expands it into the provider's model list through get_complete_model_list.
+    why: The route injects no provider enumeration and no configured credentials, so ProviderModels.valid_models answers None; provider model lists are a live provider API this task does not own.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L265-L323
+  - what: user_model is always None in both listings; LiteLLM passes the run_server --model value, which appears in the listing even when model_list is empty.
+    why: betterlite's CLI has no --model flag, so the global has no source; the config's general_settings.user_model is not read either.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9184
+  - what: The internal-to-public team name map is always built; general_settings.use_team_public_model_name false is not read and the config loader reports it as unsupported.
+    why: No section owns that legacy flag yet, and the default it overrides is enabled, so a config that never sets it lists the same names LiteLLM does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L271-L273
+  - what: 'An unparsable warn_within_days answers the shared {"detail": [{"type", "loc", "msg"}]} 422 on both /model/deprecations and /v1/model/deprecations; LiteLLM answers the same detail body on /model/deprecations but its global RequestValidationError handler turns the /v1 alias into an RFC 7807 problem document.'
+    why: Query validation is one shared envelope in betterlite (B003/B002 own the parser), so the two aliases of a route cannot shape their validation failures differently.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2034-L2046
+kept_bugs: []
