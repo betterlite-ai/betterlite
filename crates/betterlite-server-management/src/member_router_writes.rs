@@ -18,6 +18,7 @@ pub mod config;
 pub mod dependencies;
 pub mod error;
 #[cfg(any(test, feature = "testing"))]
+#[path = "member_router_writes/fixtures/mod.rs"]
 pub mod fixtures;
 mod tests;
 mod write;
