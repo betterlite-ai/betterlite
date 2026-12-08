@@ -46,13 +46,8 @@ impl BudgetLimits {
     #[must_use]
     pub fn from_full(full: &LiteLLMBudgetTableFull) -> Self {
         Self {
-            budget_id: full.budget.budget_id.clone(),
-            max_budget: full.budget.max_budget.map(Amount),
-            tpm_limit: full.budget.tpm_limit,
-            rpm_limit: full.budget.rpm_limit,
-            budget_duration: full.budget.budget_duration.clone(),
             budget_reset_at: full.budget_reset_at,
-            allowed_models: Some(full.budget.allowed_models.clone().unwrap_or_default()),
+            ..Self::from_table(&full.budget)
         }
     }
 
