@@ -130,7 +130,7 @@ class TeamAudit:
             "before_value": data["before_value"],
             "updated_values": data["updated_values"],
         }
-        self.world.audits.append(AuditRow(record["object_id"], record))
+        self.world.audits.append(AuditRow(data["object_id"], record))
 
 
 class ProxyServer(ModuleType):

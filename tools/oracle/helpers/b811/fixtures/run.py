@@ -9,7 +9,7 @@ from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from .patches import CallerAnswer, caller_auth, install
-from .types import DELETE_RESULT, JSON, SPEC, Spec
+from .types import DELETE_RESULT, JSON, Outcome, Spec
 from .world import World
 
 INSTANTS: Final = frozenset({"created_at", "updated_at", "deleted_at", "budget_reset_at"})
@@ -90,7 +90,7 @@ def error_text(response: Response) -> str:
             return response.text
 
 
-async def answer(router: APIRouter, spec: Spec) -> JsonValue:
+async def answer(router: APIRouter, spec: Spec) -> Outcome:
     if spec["fail_at"] is not None:
         raise RuntimeError(f"the helper does not inject {spec['fail_at']}")
     world = World(spec)

@@ -1,4 +1,4 @@
-from typing import Final, NotRequired, TypedDict
+from typing import Final, NotRequired, TypeAlias, TypedDict
 
 from litellm.models.team import LiteLLM_TeamTable
 from litellm.proxy._types import LiteLLM_UserTable, LiteLLM_VerificationToken, UserAPIKeyAuth
@@ -62,12 +62,7 @@ class AuditData(TypedDict):
     updated_values: JsonValue
 
 
-class AuditRecord(TypedDict):
-    object_id: str
-    changed_by: str | None
-    changed_by_api_key: str | None
-    before_value: JsonValue
-    updated_values: JsonValue
+AuditRecord: TypeAlias = dict[str, JsonValue]
 
 
 class UserState(TypedDict):

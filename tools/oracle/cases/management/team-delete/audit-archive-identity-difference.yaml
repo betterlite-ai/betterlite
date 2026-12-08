@@ -44,5 +44,5 @@ call:
 env: {}
 compare:
   ignore:
-    - pointer: /metrics
+    - pointer: /value/metrics
       why: the fixture records betterlite's gauge set; the Python helper's Prometheus path needs a live collector and B10140 owns the metric

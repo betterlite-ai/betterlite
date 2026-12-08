@@ -139,14 +139,15 @@ class AuditTable:
 
     async def create(self, data: Mapping[str, JsonValue | datetime]) -> None:
         if data["table_name"] == LitellmTableNames.TEAM_TABLE_NAME:
+            object_id = TEXT.validate_python(data["object_id"])
             record: AuditRecord = {
-                "object_id": TEXT.validate_python(data["object_id"]),
+                "object_id": object_id,
                 "changed_by": TEXT_OR_NONE.validate_python(data.get("changed_by")),
                 "changed_by_api_key": TEXT_OR_NONE.validate_python(data.get("changed_by_api_key")),
                 "before_value": JSON.validate_python(data.get("before_value")),
                 "updated_values": JSON.validate_python(data.get("updated_values")),
             }
-            self.world.audits.append(AuditRow(record["object_id"], record))
+            self.world.audits.append(AuditRow(object_id, record))
             return
         self.world.key_audits.append(TEXT.validate_python(data["object_id"]))
 
