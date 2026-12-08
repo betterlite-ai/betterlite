@@ -3,6 +3,7 @@ mod bedrock;
 pub(super) mod count;
 mod gemini;
 mod openai;
+mod vertex;
 
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use self::count::ProviderCounter;
+use self::vertex::VertexCounter;
 use super::metadata::MetadataState;
 use crate::state::ServerState;
 
@@ -37,6 +39,22 @@ const REGISTRY_ONLY: [&str; 8] = [
     "llamagate",
     "sarvam",
     "veniceai",
+];
+
+// the providers whose model info exists without a counter; azure_ai's needs dispatch state the server does not carry
+const WITHOUT_COUNTER: [&str; 12] = [
+    "fireworks_ai",
+    "litellm_proxy",
+    "topaz",
+    "xai",
+    "ollama",
+    "ollama_chat",
+    "vllm",
+    "hosted_vllm",
+    "lemonade",
+    "clarifai",
+    "edenai",
+    "azure_ai",
 ];
 
 // the provider's model info either names a counter, exists without one, or does not exist
@@ -80,7 +98,7 @@ pub(super) fn provider_token_counter(
     // an LlmProviders member outside the counter list has no model info, so no fallback runs
     let no_fallback =
         matches!(&resolved.provider, ProviderIdentity::Known(_)) && !REGISTRY_ONLY.contains(&slug);
-    let counter = match counter_for(state, &metadata, slug) {
+    let counter = match counter_for(state, &metadata, slug, index) {
         CounterLookup::Counter(counter) => Some(*counter),
         CounterLookup::WithoutCounter => None,
         CounterLookup::Unlisted if no_fallback => return ProviderChoice::default(),
@@ -94,7 +112,12 @@ pub(super) fn provider_token_counter(
 }
 
 // ProviderConfigManager.get_provider_model_info: only these providers answer a model info object
-fn counter_for(state: &ServerState, metadata: &MetadataState, slug: &str) -> CounterLookup {
+fn counter_for(
+    state: &ServerState,
+    metadata: &MetadataState,
+    slug: &str,
+    index: usize,
+) -> CounterLookup {
     match slug {
         "openai" => CounterLookup::Counter(Box::new(ProviderCounter::OpenAi(OpenAiTokenCounter {
             handler: OpenAiHandler {
@@ -121,10 +144,10 @@ fn counter_for(state: &ServerState, metadata: &MetadataState, slug: &str) -> Cou
         "gemini" => CounterLookup::Counter(Box::new(ProviderCounter::Gemini(StudioTokenCounter {
             settings: state.config.sections.studio_identity.clone(),
         }))),
-        // vertex_ai and azure_ai counters need provider dispatch state the server does not carry
-        "fireworks_ai" | "vertex_ai" | "litellm_proxy" | "topaz" | "xai" | "ollama"
-        | "ollama_chat" | "vllm" | "hosted_vllm" | "lemonade" | "clarifai" | "edenai"
-        | "azure_ai" => CounterLookup::WithoutCounter,
+        "vertex_ai" => CounterLookup::Counter(Box::new(ProviderCounter::Vertex(
+            VertexCounter::from_deployment(state, index),
+        ))),
+        _ if WITHOUT_COUNTER.contains(&slug) => CounterLookup::WithoutCounter,
         _ => CounterLookup::Unlisted,
     }
 }
