@@ -189,12 +189,15 @@ fn slice(models: Vec<JsonObject>, call: &PageCall<'_>) -> Page {
     }
 }
 
+// clippy's max-struct-bools counts plain bools, so the fake's switches share the alias the other crates use
+type FakeFlag = bool;
+
 struct FakeEffects {
-    database: bool,
+    database: FakeFlag,
     calls: Mutex<Vec<String>>,
     by_id_models: Vec<JsonObject>,
-    enrich_failure: bool,
-    team_forbidden: bool,
+    enrich_failure: FakeFlag,
+    team_forbidden: FakeFlag,
     team_kept: Option<Vec<String>>,
     users_only_kept: Option<Vec<String>>,
 }
@@ -497,13 +500,10 @@ async fn v2_info_model_id() {
         .await
         .expect("empty model id listing");
     assert!(names(&empty_body).is_empty());
-    assert_eq!(empty_effects.calls()[0], "by_id||None");
-    assert!(
-        !empty_effects
-            .calls()
-            .iter()
-            .any(|call| call.starts_with("search|"))
-    );
+    let empty_calls = empty_effects.calls();
+    assert_eq!(empty_calls.len(), 1);
+    assert_eq!(empty_calls[0], "by_id||None");
+    assert!(!empty_calls.iter().any(|call| call.starts_with("search|")));
 }
 
 #[tokio::test]

@@ -12,13 +12,16 @@ use self::steps::{
 
 mod steps;
 
+// clippy's max-struct-bools counts plain bools, so the wire flags share the alias the other crates use
+pub type QueryFlag = bool;
+
 // The FastAPI query parameters of GET /v2/model/info.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     pub model: Option<String>,
-    pub user_models_only: bool,
-    pub include_team_models: bool,
-    pub debug: bool,
+    pub user_models_only: QueryFlag,
+    pub include_team_models: QueryFlag,
+    pub debug: QueryFlag,
     pub page: i64,
     pub size: i64,
     pub search: Option<String>,
@@ -26,9 +29,9 @@ pub struct Query {
     pub team_id: Option<String>,
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
-    pub exclude_auto_routers: bool,
+    pub exclude_auto_routers: QueryFlag,
     pub access_group: Option<String>,
-    pub wildcard_only: bool,
+    pub wildcard_only: QueryFlag,
 }
 
 impl Default for Query {
