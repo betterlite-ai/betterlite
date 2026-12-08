@@ -223,6 +223,8 @@ fn decode_reads_signed_and_fractional_integers_like_pydantic() {
 
     let real_fraction = decode_tag_query(b"page=1.5").unwrap_err();
     assert_eq!(real_fraction.0[0].kind, "int_parsing");
+    let mixed_fraction = decode_tag_query(b"page=1.50").unwrap_err();
+    assert_eq!(mixed_fraction.0[0].kind, "int_parsing");
     let trailing_underscore = decode_tag_query(b"page=1_").unwrap_err();
     assert_eq!(trailing_underscore.0[0].kind, "int_parsing");
     let leading_underscore = decode_tag_query(b"page=_1").unwrap_err();
@@ -376,6 +378,22 @@ async fn list_answers_stored_rows_then_the_dynamic_tags() {
         ]
     );
     assert_eq!(*store.group_filters.lock().unwrap(), vec![None]);
+    assert_eq!(*store.stored_filters.lock().unwrap(), vec![None]);
+}
+
+// The early empty answer belongs to a scoped caller with no spend rows; an unscoped caller still reads the stored table.
+#[tokio::test]
+async fn list_answers_stored_rows_when_no_dynamic_tag_exists() {
+    let mut store = FakeTagStore::default();
+    store.stored.push(stored_row("team-alpha"));
+
+    let entries = list_tags(&store, &admin_caller(), decode_tag_list_query(b""))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&entries),
+        vec![("stored", "team-alpha", Some("2026-01-02T03:04:05+00:00"))]
+    );
     assert_eq!(*store.stored_filters.lock().unwrap(), vec![None]);
 }
 
