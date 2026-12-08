@@ -64,6 +64,7 @@ fn duplicate_member() {
     let error = team_member_add_duplication_check(&request, &existing).unwrap_err();
     let exception = error.proxy_exception().unwrap();
     assert_eq!(exception.error_type, "team_member_already_in_team");
+    assert!(exception.message.contains("u1@example.com"));
     assert_eq!(error.failure(), None);
 }
 
