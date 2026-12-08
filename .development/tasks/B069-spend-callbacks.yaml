@@ -106,6 +106,7 @@ dod:
     proof: [spend-startup-tests, callback-settings, callback-config-corpus]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^spend::/) | test(/^cost::batch_status::/) | test(/^spend_storage::callbacks::/)'
   commands:
     - id: spend-callback-tests
       why: Success callback settlement, deferral or failure isolation is missing.
