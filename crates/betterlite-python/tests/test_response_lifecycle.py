@@ -4,10 +4,10 @@ import inspect
 import json
 import threading
 import time
-from collections.abc import Awaitable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Final, Protocol, TypeAlias, runtime_checkable
+from typing import ClassVar, Final, Protocol, Self, TypeAlias, runtime_checkable
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -28,7 +28,6 @@ from responses_server import (
     ResponsesServer,
     header_of,
 )
-from typing_extensions import Self, override
 
 from betterlite._completion.arguments import SessionLike
 from betterlite._native import NativeResponseLifecycleError
@@ -105,6 +104,13 @@ class DefaultView(Protocol):
     def default(self) -> JsonValue: ...
 
 
+class RecordingServer(Protocol):
+    calls: list[CallRecord]
+
+    @property
+    def url(self) -> str: ...
+
+
 LITELLM: LiteLLM = importlib.import_module("litellm")
 LITELLM_ASYNC: LiteLLMAsync = importlib.import_module("litellm")
 LITELLM_ERRORS: ErrorClasses = importlib.import_module("litellm")
@@ -112,6 +118,7 @@ BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue
 PAGE: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 Answer: TypeAlias = Dumpable | dict[str, JsonValue]
 ResultOrCoroutine: TypeAlias = Answer | Awaitable[Answer]
+URL_CALL: TypeAlias = Callable[[str], ResultOrCoroutine]
 
 
 def plain_dump(answer: ResultOrCoroutine) -> dict[str, JsonValue]:
@@ -175,21 +182,314 @@ def test_signature_matches_litellm() -> None:
         assert not inspect.iscoroutinefunction(synchronous)
 
 
+def call_get(url: str) -> ResultOrCoroutine:
+    return get_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_get(url: str) -> ResultOrCoroutine:
+    return LITELLM.get_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_get_with_logging(url: str) -> ResultOrCoroutine:
+    return get_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        litellm_logging_obj={"callbacks": []},
+    )
+
+
+def call_delete(url: str) -> ResultOrCoroutine:
+    return delete_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_delete(url: str) -> ResultOrCoroutine:
+    return LITELLM.delete_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_list(url: str) -> ResultOrCoroutine:
+    return list_input_items(
+        RESPONSE_ID, after="a", before="b", include=["message"], limit=3, order="asc",
+        api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
+def call_litellm_list(url: str) -> ResultOrCoroutine:
+    return LITELLM.list_input_items(
+        RESPONSE_ID, after="a", before="b", include=["message"], limit=3, order="asc",
+        api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
+def call_cancel(url: str) -> ResultOrCoroutine:
+    return cancel_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_cancel(url: str) -> ResultOrCoroutine:
+    return LITELLM.cancel_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_compact(url: str) -> ResultOrCoroutine:
+    return compact_responses(
+        INPUT, GOOD_MODEL, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_compact(url: str) -> ResultOrCoroutine:
+    return LITELLM.compact_responses(
+        INPUT, GOOD_MODEL, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_get_with_bad_key(url: str) -> ResultOrCoroutine:
+    return get_responses(
+        RESPONSE_ID, api_base=url, api_key=BAD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_get_with_bad_key(url: str) -> ResultOrCoroutine:
+    return LITELLM.get_responses(
+        RESPONSE_ID, api_base=url, api_key=BAD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_delete_missing(url: str) -> ResultOrCoroutine:
+    return delete_responses(
+        RESPONSE_ID, api_base=f"{url}/missing", api_key=GOOD_KEY,
+        custom_llm_provider=PROVIDER,
+    )
+
+
+def call_litellm_delete_missing(url: str) -> ResultOrCoroutine:
+    return LITELLM.delete_responses(
+        RESPONSE_ID, api_base=f"{url}/missing", api_key=GOOD_KEY,
+        custom_llm_provider=PROVIDER,
+    )
+
+
+def recorded(server: RecordingServer, call: URL_CALL) -> tuple[dict[str, JsonValue], CallRecord]:
+    answer = plain_dump(call(server.url))
+    return answer, server.calls[-1]
+
+
+def split_url(path: str) -> tuple[str, dict[str, list[str]]]:
+    parts = urlsplit(path)
+    return parts.path, parse_qs(parts.query)
+
+
+def test_get_matches_litellm() -> None:
+    with ResponsesServer() as server:
+        ours, ours_call = recorded(server, call_get)
+        reference, reference_call = recorded(server, call_litellm_get)
+    assert ours == reference
+    assert ours_call["path"] == reference_call["path"] == GET_PATH
+    assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
+
+
+def test_get_logging_dropped() -> None:
+    with ResponsesServer() as server:
+        ours = plain_dump(call_get_with_logging(server.url))
+    assert ours["model"] == GOOD_MODEL
+
+
+def test_delete_matches_litellm() -> None:
+    with ResponsesServer() as server:
+        ours, ours_call = recorded(server, call_delete)
+        reference, reference_call = recorded(server, call_litellm_delete)
+    assert ours == reference
+    assert ours == {"id": RESPONSE_ID, "object": "response", "deleted": True}
+    assert ours_call["path"] == reference_call["path"] == DELETE_PATH
+
+
+def test_list_matches_litellm() -> None:
+    with ResponsesServer() as server:
+        ours, ours_call = recorded(server, call_list)
+        reference, reference_call = recorded(server, call_litellm_list)
+    assert ours == reference
+    assert split_url(ours_call["path"]) == split_url(reference_call["path"])
+    assert split_url(ours_call["path"]) == (LIST_PATH, EXPECTED_QUERY)
+
+
+def test_cancel_matches_litellm() -> None:
+    with LifecycleServer() as server:
+        ours, ours_call = recorded(server, call_cancel)
+        reference, reference_call = recorded(server, call_litellm_cancel)
+    assert ours == reference
+    assert ours_call["path"] == reference_call["path"] == CANCEL_PATH
+
+
+def test_compact_matches_litellm() -> None:
+    with LifecycleServer() as server:
+        ours, ours_call = recorded(server, call_compact)
+        reference, reference_call = recorded(server, call_litellm_compact)
+    assert ours == reference
+    assert ours_call["path"] == reference_call["path"] == COMPACT_PATH
+    assert ours_call["body"] == reference_call["body"]
+    assert ours_call["body"].get("model") == GOOD_MODEL
+    assert ours_call["body"].get("input") == INPUT
+
+
+async def get_answers(server_url: str) -> list[dict[str, JsonValue]]:
+    direct = await aget_responses(
+        RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+    flagged = get_responses(
+        RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        aget_responses=True,
+    )
+    assert inspect.isawaitable(flagged)
+    return [plain_dump(direct), await settled(flagged)]
+
+
+async def litellm_get_dump(server_url: str) -> dict[str, JsonValue]:
+    answered = await LITELLM_ASYNC.aget_responses(
+        RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+    return plain_dump(answered)
+
+
+def test_async_matches_litellm() -> None:
+    with ResponsesServer() as server:
+        ours = asyncio.run(get_answers(server.url))
+        reference = asyncio.run(litellm_get_dump(server.url))
+    assert ours[0] == reference
+    assert ours[1] == reference
+
+
+async def flag_answers(server_url: str) -> list[dict[str, JsonValue]]:
+    pending: list[ResultOrCoroutine] = [
+        get_responses(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, aget_responses=True,
+        ),
+        delete_responses(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, adelete_responses=True,
+        ),
+        cancel_responses(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, acancel_responses=True,
+        ),
+        list_input_items(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, alist_input_items=True,
+        ),
+        compact_responses(
+            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, acompact_responses=True,
+        ),
+    ]
+    assert all(inspect.isawaitable(answer) for answer in pending)
+    return [await settled(answer) for answer in pending]
+
+
+def test_coroutine_flags() -> None:
+    with LifecycleServer() as server:
+        answers = asyncio.run(flag_answers(server.url))
+    assert len(answers) == FLAG_COUNT
+    assert answers[0]["model"] == GOOD_MODEL
+    assert answers[1]["deleted"] is True
+
+
+async def concurrent_cancels(server_url: str) -> list[dict[str, JsonValue]]:
+    answers = await asyncio.gather(
+        *[
+            acancel_responses(
+                RESPONSE_ID,
+                api_base=server_url,
+                api_key=GOOD_KEY,
+                custom_llm_provider=PROVIDER,
+            )
+            for _ in range(CONCURRENT_CALLS)
+        ]
+    )
+    return [plain_dump(answer) for answer in answers]
+
+
+def test_async_calls_overlap() -> None:
+    with LifecycleServer() as server:
+        server.delay = ASYNC_DELAY
+        started = time.monotonic()
+        answers = asyncio.run(concurrent_cancels(server.url))
+        elapsed = time.monotonic() - started
+    assert server.max_active == CONCURRENT_CALLS
+    assert elapsed < ASYNC_DELAY * CONCURRENT_CALLS
+    assert len(answers) == CONCURRENT_CALLS
+    assert answers[0] == answers[1]
+
+
+def same_error(
+    ours: AuthenticationError | NotFoundError,
+    reference: BaseException,
+    status: int,
+) -> None:
+    assert ours.status_code == status
+    match ours.__cause__:
+        case NativeResponseLifecycleError():
+            pass
+        case object():
+            raise AssertionError("the error does not carry the native error as its cause")
+    assert type(ours).__name__ == type(reference).__name__
+
+
+def test_auth_error_matches() -> None:
+    with ResponsesServer() as server, pytest.raises(AuthenticationError) as ours_caught:
+        call_get_with_bad_key(server.url)
+    with ResponsesServer() as server, pytest.raises(
+        LITELLM_ERRORS.AuthenticationError
+    ) as reference_caught:
+        call_litellm_get_with_bad_key(server.url)
+    ours = ours_caught.value
+    assert ours.status_code == UNAUTHORIZED
+    match ours.__cause__:
+        case NativeResponseLifecycleError():
+            pass
+        case object():
+            raise AssertionError("the native error is not the cause")
+    assert type(ours).__name__ == type(reference_caught.value).__name__
+
+
+def test_delete_not_found_error() -> None:
+    with ResponsesServer() as server, pytest.raises(NotFoundError) as ours_caught:
+        call_delete_missing(server.url)
+    with ResponsesServer() as server, pytest.raises(
+        LITELLM_ERRORS.NotFoundError
+    ) as reference_caught:
+        call_litellm_delete_missing(server.url)
+    same_error(ours_caught.value, reference_caught.value, NOT_FOUND)
+
+
+def test_client_is_refused() -> None:
+    with pytest.raises(UnsupportedCallArgument) as client_caught:
+        get_responses(RESPONSE_ID, client={})
+    with pytest.raises(UnsupportedCallArgument) as session_caught:
+        compact_responses(INPUT, GOOD_MODEL, shared_session={})
+    assert client_caught.value.argument == "client"
+    assert session_caught.value.argument == "shared_session"
+
+
 # The lifecycle POST routes LiteLLM parses need created_at and output, which B7841's stub body lacks
 class LifecycleHandler(BaseHTTPRequestHandler):
     owner: ClassVar["LifecycleServer"]
 
-    @override
     def do_GET(self) -> None:
         self.owner.record(self.path, dict(self.headers.items()), {})
         self.answer()
 
-    @override
     def do_DELETE(self) -> None:
         self.owner.record(self.path, dict(self.headers.items()), {})
         self.answer()
 
-    @override
     def do_POST(self) -> None:
         declared = self.headers.get("Content-Length")
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
@@ -277,11 +577,9 @@ class LifecycleServer(ThreadingHTTPServer):
     def record(self, path: str, headers: dict[str, str], body: dict[str, JsonValue]) -> None:
         self.calls.append({"path": path, "headers": headers, "body": body})
 
-    @override
     def __enter__(self) -> Self:
         return self
 
-    @override
     def __exit__(
         self,
         _exc_type: type[BaseException] | None,
@@ -291,311 +589,3 @@ class LifecycleServer(ThreadingHTTPServer):
         self.shutdown()
         self.server_close()
         self.thread.join()
-
-
-def test_get_matches_litellm() -> None:
-    with ResponsesServer() as server:
-        ours = plain_dump(
-            get_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        ours_call = server.calls[-1]
-        reference = plain_dump(
-            LITELLM.get_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        reference_call = server.calls[-1]
-    assert ours == reference
-    assert ours_call["path"] == reference_call["path"] == GET_PATH
-    assert header_of(ours_call, "Authorization") == f"Bearer {GOOD_KEY}"
-
-
-def test_get_logging_object_dropped() -> None:
-    with ResponsesServer() as server:
-        ours = plain_dump(
-            get_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-                litellm_logging_obj=object(),
-            )
-        )
-    assert ours["model"] == GOOD_MODEL
-
-
-def test_delete_matches_litellm() -> None:
-    with ResponsesServer() as server:
-        ours = plain_dump(
-            delete_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        ours_call = server.calls[-1]
-        reference = plain_dump(
-            LITELLM.delete_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        reference_call = server.calls[-1]
-    assert ours == reference
-    assert ours == {"id": RESPONSE_ID, "object": "response", "deleted": True}
-    assert ours_call["path"] == reference_call["path"] == DELETE_PATH
-
-
-def test_list_matches_litellm() -> None:
-    with ResponsesServer() as server:
-        ours = plain_dump(
-            list_input_items(
-                RESPONSE_ID,
-                after="a",
-                before="b",
-                include=["message"],
-                limit=3,
-                order="asc",
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        ours_call = server.calls[-1]
-        reference = plain_dump(
-            LITELLM.list_input_items(
-                RESPONSE_ID,
-                after="a",
-                before="b",
-                include=["message"],
-                limit=3,
-                order="asc",
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        reference_call = server.calls[-1]
-    assert ours == reference
-    assert split_url(ours_call["path"]) == split_url(reference_call["path"])
-    path, query = split_url(ours_call["path"])
-    assert path == LIST_PATH
-    assert query == EXPECTED_QUERY
-
-
-def split_url(path: str) -> tuple[str, dict[str, list[str]]]:
-    parts = urlsplit(path)
-    return parts.path, parse_qs(parts.query)
-
-
-def test_cancel_matches_litellm() -> None:
-    with LifecycleServer() as server:
-        ours = plain_dump(
-            cancel_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        ours_call = server.calls[-1]
-        reference = plain_dump(
-            LITELLM.cancel_responses(
-                RESPONSE_ID,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        reference_call = server.calls[-1]
-    assert ours == reference
-    assert ours_call["path"] == reference_call["path"] == CANCEL_PATH
-
-
-def test_compact_matches_litellm() -> None:
-    with LifecycleServer() as server:
-        ours = plain_dump(
-            compact_responses(
-                INPUT,
-                GOOD_MODEL,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        ours_call = server.calls[-1]
-        reference = plain_dump(
-            LITELLM.compact_responses(
-                INPUT,
-                GOOD_MODEL,
-                api_base=server.url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-        )
-        reference_call = server.calls[-1]
-    assert ours == reference
-    assert ours_call["path"] == reference_call["path"] == COMPACT_PATH
-    assert ours_call["body"] == reference_call["body"]
-    assert ours_call["body"].get("model") == GOOD_MODEL
-    assert ours_call["body"].get("input") == INPUT
-
-
-async def get_answers(server_url: str) -> list[dict[str, JsonValue]]:
-    direct = await aget_responses(
-        RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
-    )
-    flagged = get_responses(
-        RESPONSE_ID,
-        api_base=server_url,
-        api_key=GOOD_KEY,
-        custom_llm_provider=PROVIDER,
-        aget_responses=True,
-    )
-    assert inspect.isawaitable(flagged)
-    return [plain_dump(direct), await settled(flagged)]
-
-
-async def litellm_get_dump(server_url: str) -> dict[str, JsonValue]:
-    answered = await LITELLM_ASYNC.aget_responses(
-        RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
-    )
-    return plain_dump(answered)
-
-
-def test_async_matches_litellm() -> None:
-    with ResponsesServer() as server:
-        ours = asyncio.run(get_answers(server.url))
-        reference = asyncio.run(litellm_get_dump(server.url))
-    assert ours[0] == reference
-    assert ours[1] == reference
-
-
-async def flag_answers(server_url: str) -> list[dict[str, JsonValue]]:
-    pending: list[ResultOrCoroutine] = [
-        get_responses(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, aget_responses=True,
-        ),
-        delete_responses(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, adelete_responses=True,
-        ),
-        cancel_responses(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, acancel_responses=True,
-        ),
-        list_input_items(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, alist_input_items=True,
-        ),
-        compact_responses(
-            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, acompact_responses=True,
-        ),
-    ]
-    assert all(inspect.isawaitable(answer) for answer in pending)
-    return [await settled(answer) for answer in pending]
-
-
-def test_coroutine_flags() -> None:
-    with LifecycleServer() as server:
-        answers = asyncio.run(flag_answers(server.url))
-    assert len(answers) == FLAG_COUNT
-    assert answers[0]["model"] == GOOD_MODEL
-    assert answers[1]["deleted"] is True
-
-
-async def concurrent_cancels(server_url: str) -> list[dict[str, JsonValue]]:
-    answers = await asyncio.gather(
-        *[
-            acancel_responses(
-                RESPONSE_ID,
-                api_base=server_url,
-                api_key=GOOD_KEY,
-                custom_llm_provider=PROVIDER,
-            )
-            for _ in range(CONCURRENT_CALLS)
-        ]
-    )
-    return [plain_dump(answer) for answer in answers]
-
-
-def test_async_calls_overlap() -> None:
-    with LifecycleServer() as server:
-        server.delay = ASYNC_DELAY
-        started = time.monotonic()
-        answers = asyncio.run(concurrent_cancels(server.url))
-        elapsed = time.monotonic() - started
-    assert server.max_active == CONCURRENT_CALLS
-    assert elapsed < ASYNC_DELAY * CONCURRENT_CALLS
-    assert len(answers) == CONCURRENT_CALLS
-    assert answers[0] == answers[1]
-
-
-def test_auth_error_matches_litellm() -> None:
-    with ResponsesServer() as server, pytest.raises(AuthenticationError) as ours_caught:
-        get_responses(
-            RESPONSE_ID, api_base=server.url, api_key=BAD_KEY,
-            custom_llm_provider=PROVIDER,
-        )
-    ours = ours_caught.value
-    assert ours.status_code == UNAUTHORIZED
-    match ours.__cause__:
-        case NativeResponseLifecycleError():
-            pass
-        case object():
-            raise AssertionError("the error does not carry the native error as its cause")
-    with ResponsesServer() as server, pytest.raises(
-        LITELLM_ERRORS.AuthenticationError
-    ) as reference_caught:
-        LITELLM.get_responses(
-            RESPONSE_ID, api_base=server.url, api_key=BAD_KEY,
-            custom_llm_provider=PROVIDER,
-        )
-    reference = reference_caught.value
-    assert type(ours).__name__ == type(reference).__name__
-
-
-def test_delete_not_found_error() -> None:
-    missing = "/missing"
-    with ResponsesServer() as server, pytest.raises(NotFoundError) as ours_caught:
-        delete_responses(
-            RESPONSE_ID,
-            api_base=server.url + missing,
-            api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER,
-        )
-    ours = ours_caught.value
-    assert ours.status_code == NOT_FOUND
-    with ResponsesServer() as server, pytest.raises(
-        LITELLM_ERRORS.NotFoundError
-    ) as reference_caught:
-        LITELLM.delete_responses(
-            RESPONSE_ID,
-            api_base=server.url + missing,
-            api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER,
-        )
-    reference = reference_caught.value
-    assert type(ours).__name__ == type(reference).__name__
-
-
-def test_client_is_refused() -> None:
-    with pytest.raises(UnsupportedCallArgument) as client_caught:
-        get_responses(RESPONSE_ID, client=object())
-    assert client_caught.value.argument == "client"
-    with pytest.raises(UnsupportedCallArgument) as session_caught:
-        compact_responses(INPUT, GOOD_MODEL, shared_session=object())
-    assert session_caught.value.argument == "shared_session"

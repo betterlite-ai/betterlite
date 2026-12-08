@@ -104,13 +104,21 @@ def compact_values(
     named: Mapping[str, CallValue],
     kwargs: Mapping[str, CallValue],
 ) -> dict[str, CallValue]:
-    values: dict[str, CallValue] = {
-        name: value for name, value in named.items() if value is not None
-    }
-    for name, value in kwargs.items():
-        if name not in DROPPED:
-            values[name] = value
-    return values
+    values = {name: value for name, value in named.items() if value is not None}
+    forwarded = {name: value for name, value in kwargs.items() if name not in DROPPED}
+    return {**values, **forwarded}
+
+
+# the deletion record a delete call answers with, parsed where the adapter's call type stays concrete
+def read_deleted(value: JsonValue) -> DeleteResponseResult:
+    record = DELETED.validate_python(value)
+    return record
+
+
+# the provider's own page a list call answers with, kept as the plain JSON object LiteLLM returns
+def read_page(value: JsonValue) -> dict[str, JsonValue]:
+    page = PAGE.validate_python(value)
+    return page
 
 
 def choose(session: NativeResponseLifecycleSession, operation: Operation) -> NativeCall:
@@ -128,17 +136,14 @@ def choose(session: NativeResponseLifecycleSession, operation: Operation) -> Nat
 
 
 def achoose(session: NativeResponseLifecycleSession, operation: Operation) -> AsyncNativeCall:
-    match operation:
-        case "get":
-            return session.aget_response
-        case "delete":
-            return session.adelete_response
-        case "cancel":
-            return session.acancel_response
-        case "list":
-            return session.alist_input_items
-        case "compact":
-            return session.acompact_response
+    methods: dict[Operation, AsyncNativeCall] = {
+        "get": session.aget_response,
+        "delete": session.adelete_response,
+        "cancel": session.acancel_response,
+        "list": session.alist_input_items,
+        "compact": session.acompact_response,
+    }
+    return methods[operation]
 
 
 def execute(
@@ -165,10 +170,11 @@ async def execute_async(
 
 # the sync twin answers a coroutine when its async keyword is set, and its result itself otherwise
 def settled(
-    asynchronous: bool,
     operation: Operation,
     values: Mapping[str, CallValue],
     read: Callable[[JsonValue], T],
+    *,
+    asynchronous: bool,
 ) -> T | Awaitable[T]:
     match asynchronous:
         case True:
