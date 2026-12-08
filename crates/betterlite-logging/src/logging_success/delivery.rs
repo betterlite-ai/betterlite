@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::logging_privacy::Settings;
+
 use super::assembled::ASYNC_STREAM_RESPONSE_KEY;
 use super::prepare::Prepared;
+use super::request_redaction::should_redact_message_logging;
+use super::types::SuccessMode;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -128,5 +132,26 @@ fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
         call_details: state.model_call_details.clone(),
         response,
         message_logging_redacted: plan.redaction.message_logging_redacted(),
+    }
+}
+
+// the async hook loop redacts the shared payload for every logger once one has message_logging off
+pub(super) fn plan_redaction(
+    state: &LoggingState,
+    privacy: Settings,
+    callbacks: &[DynamicCallback],
+    mode: SuccessMode,
+) -> Redaction {
+    let opted_out = mode == SuccessMode::Async
+        && callbacks
+            .iter()
+            .filter_map(callback_logger)
+            .any(|logger| !logger.message_logging());
+    if should_redact_message_logging(state, privacy) {
+        Redaction::MessageLogging
+    } else if opted_out {
+        Redaction::LoggersOptedOut
+    } else {
+        Redaction::None
     }
 }
