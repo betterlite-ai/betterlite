@@ -1,3 +1,4 @@
+pub mod callbacks;
 mod cold_storage;
 pub mod failure;
 mod monitor;

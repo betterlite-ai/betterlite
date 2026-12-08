@@ -1,0 +1,14 @@
+name: capture-billing-config-conflict
+config: |
+  general_settings:
+    environment_variables:
+      OPENAI_ADMIN_KEY: other
+capture_billing_fixture: success
+env: {}
+request:
+  method: GET
+  path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18"
+  headers: {}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
