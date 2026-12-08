@@ -403,6 +403,16 @@ fn a_vertex_deployment_chooses_the_vertex_counter() {
     assert_eq!(choice.model.as_deref(), Some("gemini-2.5-flash"));
 }
 
+// LlmProviders has a vertex_ai_beta member, but get_provider_model_info answers no model info for it
+#[test]
+fn a_vertex_ai_beta_deployment_has_no_provider_counter() {
+    let state = deployment_state("vertex_ai_beta/gemini-2.5-flash");
+    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+    assert!(choice.counter.is_none());
+    assert_eq!(choice.model, None);
+    assert_eq!(choice.provider, None);
+}
+
 #[test]
 fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
     let state = deployment_state("veniceai/anthropic-claude");
