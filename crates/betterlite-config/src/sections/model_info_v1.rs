@@ -25,11 +25,21 @@ struct RawGeneral {
 #[derive(Debug, Default, Deserialize)]
 struct RawDeployment {
     litellm_params: Option<RawParams>,
+    model_info: Option<RawInfo>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
     litellm_credential_name: Option<String>,
+}
+
+// the model_info keys this route lays over the router's entries; no other section reads them
+#[derive(Debug, Default, Deserialize)]
+struct RawInfo {
+    team_id: Option<String>,
+    team_public_model_name: Option<String>,
+    discoverable: Option<bool>,
+    base_model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,10 +50,14 @@ enum RawSetting {
     Other(IgnoredAny),
 }
 
-// the litellm_params a listed deployment carries besides the typed parameters
+// the per-deployment keys the route reads besides the typed parameters
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deployment {
     pub litellm_credential_name: Option<String>,
+    pub team_id: Option<String>,
+    pub team_public_model_name: Option<String>,
+    pub discoverable: Option<bool>,
+    pub base_model: Option<String>,
 }
 
 // the flag model_info_v1 hands to the complete model list: only a real true adds the provider catalogue.
@@ -79,15 +93,23 @@ impl RawDeployment {
     where
         L: EnvironmentLookup,
     {
-        let Some(name) = self
+        let name = self
             .litellm_params
-            .and_then(|params| params.litellm_credential_name)
-        else {
-            return Ok(Deployment::default());
+            .and_then(|params| params.litellm_credential_name);
+        let litellm_credential_name = match name {
+            Some(name) => {
+                let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
+                Some(resolve_string(name, &path, lookup)?)
+            }
+            None => None,
         };
-        let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
+        let info = self.model_info.unwrap_or_default();
         Ok(Deployment {
-            litellm_credential_name: Some(resolve_string(name, &path, lookup)?),
+            litellm_credential_name,
+            team_id: info.team_id,
+            team_public_model_name: info.team_public_model_name,
+            discoverable: info.discoverable,
+            base_model: info.base_model,
         })
     }
 }

@@ -1,9 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 
+use super::{Deployment, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn loaded(source: &str) -> bool {
@@ -24,30 +28,21 @@ fn lookup_of(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<bool, ConfigError> {
+fn settings_of(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     Ok(ConfigLoader {
         lookup: lookup_of(environment),
     }
     .load(source)?
     .sections
-    .model_info_v1
-    .infer_model_from_keys)
+    .model_info_v1)
 }
 
-fn credentials(
-    source: &str,
-    environment: &[(&str, &str)],
-) -> Result<Vec<Option<String>>, ConfigError> {
-    Ok(ConfigLoader {
-        lookup: lookup_of(environment),
-    }
-    .load(source)?
-    .sections
-    .model_info_v1
-    .deployments
-    .into_iter()
-    .map(|deployment| deployment.litellm_credential_name)
-    .collect())
+fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<bool, ConfigError> {
+    Ok(settings_of(source, environment)?.infer_model_from_keys)
+}
+
+fn deployments(source: &str, environment: &[(&str, &str)]) -> Result<Vec<Deployment>, ConfigError> {
+    Ok(settings_of(source, environment)?.deployments)
 }
 
 #[rstest]
@@ -109,8 +104,18 @@ model_list:
     litellm_params: {litellm_credential_name: \"\"}
 ";
     assert_eq!(
-        credentials(source, &[]).unwrap(),
-        vec![None, Some("cred-b".to_owned()), Some(String::new())]
+        deployments(source, &[]).unwrap(),
+        vec![
+            Deployment::default(),
+            Deployment {
+                litellm_credential_name: Some("cred-b".to_owned()),
+                ..Deployment::default()
+            },
+            Deployment {
+                litellm_credential_name: Some(String::new()),
+                ..Deployment::default()
+            },
+        ]
     );
 }
 
@@ -121,10 +126,8 @@ model_list:
   - model_name: first
     litellm_params: {litellm_credential_name: os.environ/CREDENTIAL}
 ";
-    assert_eq!(
-        credentials(source, &[("CREDENTIAL", "from-env")]).unwrap(),
-        vec![Some("from-env".to_owned())]
-    );
+    let rows = deployments(source, &[("CREDENTIAL", "from-env")]).unwrap();
+    assert_eq!(rows[0].litellm_credential_name.as_deref(), Some("from-env"));
 }
 
 #[test]
@@ -134,11 +137,84 @@ model_list:
   - model_name: first
     litellm_params: {litellm_credential_name: os.environ/CREDENTIAL}
 ";
-    let error = credentials(source, &[]).unwrap_err();
+    let error = deployments(source, &[]).unwrap_err();
     assert!(matches!(
         &error,
         ConfigError::MissingEnvironment { variable, path }
             if variable == "CREDENTIAL"
                 && path == "model_list.0.litellm_params.litellm_credential_name"
     ));
+}
+
+#[test]
+fn model_info_keys_follow_the_model_list_order() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info: {team_id: team-a, team_public_model_name: public-a, discoverable: false, base_model: gpt-4o}
+  - model_name: second
+    model_info: {team_id: \"\", discoverable: true}
+  - model_name: third
+";
+    let rows = deployments(source, &[]).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].team_id.as_deref(), Some("team-a"));
+    assert_eq!(rows[0].team_public_model_name.as_deref(), Some("public-a"));
+    assert_eq!(rows[0].discoverable, Some(false));
+    assert_eq!(rows[0].base_model.as_deref(), Some("gpt-4o"));
+    assert_eq!(rows[1].team_id.as_deref(), Some(""));
+    assert!(rows[1].team_public_model_name.is_none());
+    assert_eq!(rows[1].discoverable, Some(true));
+    assert!(rows[1].base_model.is_none());
+    assert_eq!(rows[2], Deployment::default());
+}
+
+// LiteLLM resolves os.environ references in litellm_params only, so model_info text stays as written
+#[test]
+fn model_info_text_keeps_an_environment_reference() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info: {team_id: os.environ/TEAM}
+";
+    let rows = deployments(source, &[("TEAM", "team-a")]).unwrap();
+    assert_eq!(rows[0].team_id.as_deref(), Some("os.environ/TEAM"));
+}
+
+#[rstest]
+#[case::team_id("team_id", "7")]
+#[case::team_public_model_name("team_public_model_name", "[]")]
+#[case::discoverable("discoverable", "\"yes\"")]
+#[case::base_model("base_model", "{}")]
+fn rejects_model_info_values_outside_the_declared_type(#[case] key: &str, #[case] value: &str) {
+    let source =
+        format!("model_list:\n  - model_name: first\n    model_info: {{{key}: {value}}}\n");
+    let error = deployments(&source, &[]).unwrap_err();
+    assert!(matches!(&error, ConfigError::Yaml { .. }));
+}
+
+// this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/model-info-v1-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let settings = settings_of(&source, &[]).expect("the valid seed loads");
+    assert!(settings.infer_model_from_keys);
+    let overlay = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.contains("overlay"));
+    if overlay {
+        assert_eq!(
+            settings.deployments,
+            vec![Deployment {
+                litellm_credential_name: Some("cred-a".to_owned()),
+                team_id: Some("team-a".to_owned()),
+                team_public_model_name: Some("public-model".to_owned()),
+                discoverable: Some(false),
+                base_model: Some("gpt-4o".to_owned()),
+            }]
+        );
+    }
 }
