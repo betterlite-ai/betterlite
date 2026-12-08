@@ -35,10 +35,12 @@ pub struct PostgresMemberStore<'store> {
 
 impl<'store> PostgresMemberStore<'store> {
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the handlers construct this port handle by its fixed name
     pub const fn new(store: &'store PostgresStore) -> Self {
         Self { store }
     }
 
+    // ast-grep-ignore: no-one-line-functions - the port method is the one place the driver error becomes ours
     async fn session(&self) -> Result<Client, MemberStoreError> {
         self.store.session().await.map_err(MemberStoreError::Query)
     }

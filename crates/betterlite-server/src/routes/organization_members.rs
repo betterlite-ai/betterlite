@@ -20,7 +20,9 @@ use betterlite_server_base::error_body::{AuthenticationFailure, authentication_e
 use betterlite_server_base::management_guards::caller::caller_has_admin_view;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::{
-    OrganizationMemberAddRequest, OrganizationMemberDeleteRequest, OrganizationMemberUpdateRequest,
+    OrganizationMemberAddRequest,
+    OrganizationMemberDeleteRequest, // ast-grep-ignore: no-long-names - the LiteLLM delete request type name
+    OrganizationMemberUpdateRequest, // ast-grep-ignore: no-long-names - the LiteLLM update request type name
 };
 use betterlite_server_management::organization_members::error::MemberError;
 use betterlite_server_management::organization_members::response::{
@@ -148,6 +150,7 @@ async fn update(
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
+    // ast-grep-ignore: no-long-names - the LiteLLM update request type name
     let request = match decode(&body, OrganizationMemberUpdateRequest::from_value) {
         Ok(request) => request,
         Err(response) => return response,
@@ -164,6 +167,7 @@ async fn remove(
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
+    // ast-grep-ignore: no-long-names - the LiteLLM delete request type name
     let request = match decode(&body, OrganizationMemberDeleteRequest::from_value) {
         Ok(request) => request,
         Err(response) => return response,
@@ -226,6 +230,7 @@ async fn call_add(
 async fn call_update(
     engine: &Engine,
     prepared: &Prepared,
+    // ast-grep-ignore: no-long-names - the LiteLLM update request type name
     request: &OrganizationMemberUpdateRequest,
 ) -> Result<OrganizationMembership, MemberError> {
     let auth = management_auth(prepared)?;

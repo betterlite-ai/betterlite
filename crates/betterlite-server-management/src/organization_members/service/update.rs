@@ -2,6 +2,7 @@ use betterlite_db::budget_permission_rows::OrganizationMembership;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+// ast-grep-ignore: no-long-names - the LiteLLM update request type carries the identity fields
 use crate::member_request_contracts::members::OrganizationMemberUpdateRequest;
 use crate::organization_members::error::MemberError;
 use crate::organization_members::service::{
@@ -13,6 +14,7 @@ use crate::organization_members::store::OrganizationMemberStore;
 // organization_member_update: access, org, membership, the global-admin guard, then role and budget
 pub async fn update_members(
     context: &UpdateContext<'_>,
+    // ast-grep-ignore: no-long-names - the LiteLLM update request type carries the identity fields
     request: &OrganizationMemberUpdateRequest,
 ) -> Result<OrganizationMembership, MemberError> {
     let Some(store) = context.store else {

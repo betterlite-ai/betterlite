@@ -57,6 +57,7 @@ struct MembershipResponse {
 struct AddResponse {
     organization_id: String,
     updated_users: Vec<LiteLLMUserTable>,
+    // ast-grep-ignore: no-long-names - the LiteLLM add response field name
     updated_organization_memberships: Vec<MembershipResponse>,
 }
 
@@ -188,6 +189,7 @@ pub fn add_response(result: Result<AddedMembers, MemberError>) -> Response {
         Ok(added) => Json(AddResponse {
             organization_id: added.organization_id,
             updated_users: added.users,
+            // ast-grep-ignore: no-long-names - the LiteLLM add response field name
             updated_organization_memberships: added
                 .memberships
                 .iter()
@@ -250,6 +252,7 @@ pub fn delete_response(result: Result<DeletedMembership, MemberError>) -> Respon
     }
 }
 
+// ast-grep-ignore: no-one-line-functions - the decode failure answers in one call
 pub fn unprocessable(error: &MemberContractError) -> Response {
     detail_object(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
 }
