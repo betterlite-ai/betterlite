@@ -216,11 +216,11 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_with_max_tokens_at_the_limit(
-    world(create_write("my-router", simple_tier(json!({"max_tokens": 1000000})), None)),
+    world(create_write("my-router", simple_tier(json!({"max_tokens": 1_000_000})), None)),
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_with_max_tokens_above_the_limit(
-    world(create_write("my-router", simple_tier(json!({"max_tokens": 1000001})), None)),
+    world(create_write("my-router", simple_tier(json!({"max_tokens": 1_000_001})), None)),
     refusal(400, "Invalid member auto-router configuration at max_tokens."),
 )]
 #[case::create_with_a_zero_max_tokens(
