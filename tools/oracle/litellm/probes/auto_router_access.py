@@ -1,6 +1,6 @@
 import asyncio
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from types import ModuleType
 from typing import Final, Literal
@@ -11,8 +11,8 @@ from litellm.models.team import LiteLLM_TeamTableCachedObj
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth import auth_checks as auth_checks_module
 from litellm.proxy.auth.auto_router_checks import authorize_member_auto_router_inference
-from litellm.proxy.management_helpers import auto_router_permissions as permissions_module
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+from litellm.proxy.management_helpers import auto_router_permissions as permissions_module
 from litellm.router import Router
 from pydantic import Field, JsonValue, TypeAdapter
 from typing_extensions import override
@@ -139,26 +139,16 @@ def cached_team(team: TeamInput) -> LiteLLM_TeamTableCachedObj:
     return LiteLLM_TeamTableCachedObj.model_validate(fields)
 
 
-def copy_fields(fields: dict[str, JsonValue]) -> dict[str, object]:
-    copied: dict[str, object] = {}
-    for key, value in fields.items():
-        copied[key] = value
-    return copied
-
-
-def typed_kwargs(raw: dict[str, JsonValue]) -> dict[str, object]:
+def typed_kwargs(raw: dict[str, JsonValue]) -> Mapping[str, object]:
     channel = "litellm_metadata" if "litellm_metadata" in raw else "metadata"
-    kwargs = copy_fields(raw)
     metadata = raw.get(channel)
     if not isinstance(metadata, dict):
-        return kwargs
+        return raw
     actor = metadata.get("user_api_key_auth")
     if not isinstance(actor, dict):
-        return kwargs
-    typed = copy_fields(metadata)
-    typed["user_api_key_auth"] = ACTOR.validate_python(actor)
-    kwargs[channel] = typed
-    return kwargs
+        return raw
+    typed = {**metadata, "user_api_key_auth": ACTOR.validate_python(actor)}
+    return {**raw, channel: typed}
 
 
 class AutoRouterAccess(Operation):

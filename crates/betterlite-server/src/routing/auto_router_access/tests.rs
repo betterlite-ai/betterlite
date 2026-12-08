@@ -5,10 +5,13 @@ use std::collections::BTreeMap;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_inference::auto_router_access::fixtures::scenario::input::{
-    FailureInput, MembershipInput, ModelInput, OrganizationInput, ProjectInput, Scenario, TeamInput,
+    FailureInput, Scenario,
 };
 use betterlite_server_inference::auto_router_access::fixtures::scenario::outcome::Outcome;
 use betterlite_server_inference::auto_router_access::fixtures::scenario::run::run_scenario;
+use betterlite_server_management::member_router_writes::fixtures::scenario::input::{
+    MembershipInput, ModelInput, OrganizationInput, ProjectInput, TeamInput,
+};
 use betterlite_server_management::member_router_writes::fixtures::scenario::outcome::ErrorView;
 use rstest::rstest;
 

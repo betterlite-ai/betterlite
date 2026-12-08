@@ -185,10 +185,10 @@ pub async fn authorize_member_router(
     request_kwargs: &JsonObject,
     services: &AutoRouterServices<'_>,
 ) -> Result<(), AutoRouterAccessError> {
-    let Some(deployment) = deployment else {
+    let Some(deployment_entry) = deployment else {
         return Ok(());
     };
-    let Some(model_info) = object(deployment.get("model_info")) else {
+    let Some(model_info) = object(deployment_entry.get("model_info")) else {
         return Ok(());
     };
     if !matches!(model_info.get("member_auto_router"), Some(Json::Bool(true))) {
@@ -197,7 +197,7 @@ pub async fn authorize_member_router(
     let (team_id, caller) = check_identity(model_info, request_kwargs)?;
     let team = load_team(team_id, services).await?;
     check_membership(&caller, &team)?;
-    let (config, default_model) = load_config(deployment, &team)?;
+    let (config, default_model) = load_config(deployment_entry, &team)?;
     let objects = load_objects(&caller, &team, team_id, services).await?;
     let dependencies = with_loaded_objects(services.dependencies, &objects);
     authorize_router_dependencies(&config, default_model, &caller, &team, &dependencies)

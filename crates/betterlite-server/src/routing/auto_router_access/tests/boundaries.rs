@@ -1,9 +1,12 @@
 use std::time::Duration;
 
 use betterlite_server_inference::auto_router_access::fixtures::scenario::input::{
-    FailureInput, MembershipInput, OrganizationInput, ProjectInput, Scenario,
+    FailureInput, Scenario,
 };
 use betterlite_server_inference::auto_router_access::fixtures::scenario::run::run_scenario;
+use betterlite_server_management::member_router_writes::fixtures::scenario::input::{
+    MembershipInput, OrganizationInput, ProjectInput,
+};
 use rstest::rstest;
 use tokio::time::timeout;
 
