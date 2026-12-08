@@ -27,6 +27,8 @@ pub mod error;
 pub mod fixtures;
 mod loads;
 mod request;
+#[cfg(test)]
+mod tests;
 
 use self::error::AutoRouterAccessError;
 use self::loads::{AutoRouterObjects, with_loaded_objects};
