@@ -22,6 +22,8 @@ description: >-
   The helper cases compare litellm.get_model_info. The b10260 operation takes a model, an optional custom_llm_provider and an optional model_list; the Python side builds `litellm.Router(model_list=..., ignore_invalid_deployments=True)` when a list is given, then answers litellm.get_model_info(model, custom_llm_provider) as a dict, or null when it raises; the Rust side builds a ProxyRouter from the same list (an empty one otherwise) and answers ProxyRouter::model_info. The Rust side is tools/oracle/src/helpers/server/b10260.rs in the betterlite-oracle-server group, which replaces the plan's not_built stub and uses the betterlite-router-ports dependency B10259 adds there; the Python side is tools/oracle/helpers/b10260.py.
 scope:
   paths:
+    - "crates/betterlite-server/src/router_views/view.rs"
+    - "crates/betterlite-server/src/router_views/tests.rs"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/parameters.rs
     - crates/betterlite-router-ports/src/proxy_router/parameters/**

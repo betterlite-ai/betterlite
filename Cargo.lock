@@ -3478,6 +3478,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -4720,6 +4721,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-models",
+ "betterlite-openai",
  "betterlite-redis",
  "betterlite-router",
  "futures-util",
