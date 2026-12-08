@@ -15,6 +15,7 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
 
+use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::state::ServerState;
@@ -42,7 +43,7 @@ impl World {
                 Arc::new(CallbackCapabilities::default()),
                 &config.sections.deployment_catalog.model_group_alias,
             ),
-            store: crate::app::spend::cli_writer_store(state),
+            store: cli_writer_store(state),
             availability: Availability::default(),
         }
     }
@@ -130,20 +131,21 @@ fn lay_over(config: &Config, entries: &mut [ModelEntry]) {
                 );
             }
         }
-        if let Some(declared) = limits.get(index) {
-            for (key, value) in [
-                (
-                    "default_api_key_tpm_limit",
-                    &declared.default_api_key_tpm_limit,
-                ),
-                (
-                    "default_api_key_rpm_limit",
-                    &declared.default_api_key_rpm_limit,
-                ),
-            ] {
-                if let Some(value) = value {
-                    entry.litellm_params.insert(key.to_owned(), value.clone());
-                }
+        let Some(declared) = limits.get(index) else {
+            continue;
+        };
+        for (key, limit) in [
+            (
+                "default_api_key_tpm_limit",
+                &declared.default_api_key_tpm_limit,
+            ),
+            (
+                "default_api_key_rpm_limit",
+                &declared.default_api_key_rpm_limit,
+            ),
+        ] {
+            if let Some(value) = limit {
+                entry.litellm_params.insert(key.to_owned(), value.clone());
             }
         }
     }

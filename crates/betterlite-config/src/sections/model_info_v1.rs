@@ -93,10 +93,10 @@ impl RawDeployment {
     where
         L: EnvironmentLookup,
     {
-        let name = self
+        let declared = self
             .litellm_params
             .and_then(|params| params.litellm_credential_name);
-        let litellm_credential_name = match name {
+        let litellm_credential_name = match declared {
             Some(name) => {
                 let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
                 Some(resolve_string(name, &path, lookup)?)
@@ -119,10 +119,10 @@ fn infer_model_from_keys<L>(value: Option<RawSetting>, lookup: &L) -> Result<boo
 where
     L: EnvironmentLookup,
 {
-    let Some(value) = value else {
+    let Some(setting) = value else {
         return Ok(false);
     };
-    match value {
+    match setting {
         RawSetting::Boolean(enabled) => Ok(enabled),
         RawSetting::Text(text) => {
             let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {

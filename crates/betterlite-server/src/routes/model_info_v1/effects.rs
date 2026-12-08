@@ -66,7 +66,7 @@ fn keep_byok_rows(models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -
         .collect()
 }
 
-fn scope_error(error: ManagementScopeError) -> ModelInfoError {
+fn scope_error(error: &ManagementScopeError) -> ModelInfoError {
     let detail = match error.detail() {
         ManagementScopeDetail::Error { error: message } => message,
         ManagementScopeDetail::Message(message) => {
@@ -125,16 +125,19 @@ impl Effects for World {
         let source = ProxyRouterModelInfo {
             router: Arc::clone(router),
         };
-        let registry = router
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let context = EnrichContext {
-            registry: &registry,
-            catalog: &source,
-            router: Some(&source),
+        let enriched = {
+            let registry = router
+                .registry
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let context = EnrichContext {
+                registry: &registry,
+                catalog: &source,
+                router: Some(&source),
+            };
+            enrich_model_info(&model, false, &context).now_or_never()
         };
-        let Some(result) = enrich_model_info(&model, false, &context).now_or_never() else {
+        let Some(result) = enriched else {
             return Err(ModelInfoError::message(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the model info read did not finish synchronously".to_owned(),
@@ -160,10 +163,10 @@ impl Effects for World {
             availability: &self.availability,
         };
         let reads = ManagementScopeReads { client };
-        let scope_caller = ScopeCaller::from_auth(caller).map_err(scope_error)?;
+        let scope_caller = ScopeCaller::from_auth(caller).map_err(|error| scope_error(&error))?;
         let rows = read_caller_rows(&scope_caller, &reads)
             .await
-            .map_err(scope_error)?;
+            .map_err(|error| scope_error(&error))?;
         let Some(router) = &self.router else {
             return Err(ModelInfoError::error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -183,7 +186,7 @@ impl Effects for World {
                 rows,
                 (&queries.lookup, queries.access_groups),
             )
-            .map_err(scope_error)?;
+            .map_err(|error| scope_error(&error))?;
         Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
     }
 
