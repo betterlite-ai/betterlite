@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod object_permissions;
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
