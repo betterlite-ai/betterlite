@@ -175,11 +175,6 @@ impl DependencyCheck<'_> {
         Ok(())
     }
 
-    async fn grants(&self, dependency: &StrategyRouterDependency) -> Result<(), MemberRouterError> {
-        self.entity_grants(dependency).await?;
-        self.object_grants(dependency)
-    }
-
     // the team, key and loaded-membership grants every dependency passes through
     async fn entity_grants(
         &self,
@@ -223,8 +218,7 @@ impl DependencyCheck<'_> {
     ) -> Result<(), MemberRouterError> {
         let requested = RequestedModels::One(dependency.model_name.clone());
         let aliases = BTreeMap::new();
-        let organization = self.objects.organization.as_ref();
-        if let Some(row) = organization {
+        if let Some(row) = self.objects.organization.as_ref() {
             can_org_access_model(
                 &requested,
                 Some(row),
@@ -246,7 +240,8 @@ impl DependencyCheck<'_> {
 
     async fn check(&self, dependency: &StrategyRouterDependency) -> Result<(), MemberRouterError> {
         self.target_is_configured(dependency)?;
-        self.grants(dependency).await
+        self.entity_grants(dependency).await?;
+        self.object_grants(dependency)
     }
 }
 
