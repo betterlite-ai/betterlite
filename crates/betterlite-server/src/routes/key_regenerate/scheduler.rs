@@ -1,0 +1,147 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::auth_identity::records::{
+    AuthMethod, CredentialRef, NetworkContext, Principal, PrincipalType, Role, SourceKey,
+};
+use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
+use betterlite_server_management::key_create_caller::CreateCaller;
+use betterlite_server_management::key_management::error::CaughtFailure;
+use betterlite_server_management::key_regenerate::ports::Regenerated;
+use betterlite_server_management::key_rotation::INTERNAL_JOBS_SERVICE_ACCOUNT;
+use betterlite_server_management::key_rotation::manager::KeyRotationManager;
+use betterlite_server_management::key_rotation::ports::{KeyRegenerator, SystemRotationClock};
+use betterlite_server_management::key_rotation::postgres::PostgresRotationStore;
+use betterlite_server_management::key_rotation::registration::{
+    Registration, register, spawn_rotation,
+};
+use jiff::tz::TimeZoneDatabase;
+use tokio_util::task::TaskTracker;
+
+use super::events::RotatedSink;
+use super::run;
+use super::wiring::{self, RouteState};
+use crate::state::ServerState;
+
+// proxy_server's KEY ROTATION block: true registers the job, a missing database or a bad interval registers nothing.
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn install(route: &RouteState) {
+    let settings = route.collabs.server.key_rotation.settings.clone();
+    match register(&settings, route.collabs.database.is_some()) {
+        Registration::Ready => {}
+        Registration::Disabled | Registration::MissingDatabase | Registration::Failed(_) => {
+            return;
+        }
+    }
+    let Some(store) = route.collabs.database.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let server = Arc::clone(&route.collabs.server);
+    let job = move || {
+        let server = Arc::clone(&server);
+        let store = Arc::clone(&store);
+        async move {
+            let job_settings = server.key_rotation.settings.clone();
+            let reset = server.config.sections.budget_reset.clone();
+            let database = TimeZoneDatabase::from_env();
+            let due = PostgresRotationStore { store: &store };
+            let regenerator = ScheduledRegenerator {
+                server: Arc::clone(&server),
+                store: Arc::clone(&store),
+            };
+            let hook = RotatedSink;
+            let clock = SystemRotationClock;
+            let manager = KeyRotationManager {
+                due_keys: &due,
+                deprecated: &due,
+                schedule: &due,
+                lock: None,
+                regenerator: &regenerator,
+                hook: &hook,
+                clock: &clock,
+                settings: &job_settings,
+                reset: &reset,
+                database: &database,
+            };
+            manager.process_rotations().await;
+        }
+    };
+    if spawn_rotation(
+        job,
+        settings.check_interval_seconds,
+        &route.scheduler.tasks,
+        &route.scheduler.shutdown,
+    )
+    .is_none()
+    {
+        tracing::warn!("the key rotation job could not be scheduled");
+    }
+}
+
+// regenerate_key_fn as _rotate_key calls it, with the internal jobs principal as the caller.
+struct ScheduledRegenerator {
+    server: Arc<ServerState>,
+    store: Arc<PostgresStore>,
+}
+
+#[async_trait]
+impl KeyRegenerator for ScheduledRegenerator {
+    async fn regenerate(
+        &self,
+        request: &RegenerateKeyRequest,
+        _existing: &LiteLLMVerificationToken,
+        _caller: &CreateCaller,
+        changed_by: &str,
+    ) -> Result<Regenerated, CaughtFailure> {
+        let auth =
+            system_principal(&SystemPrincipal::Jobs).map_err(|error| CaughtFailure::Failure {
+                class: "Exception",
+                message: error.to_string(),
+            })?;
+        let principal = jobs_principal();
+        let tasks = TaskTracker::new();
+        let Some(collabs) = wiring::collaborators(&self.server, Some(Arc::clone(&self.store)))
+        else {
+            return Err(CaughtFailure::Failure {
+                class: "Exception",
+                message: String::from("the key rotation collaborators could not be built"),
+            });
+        };
+        let mut data = request.clone();
+        let response = run::regenerate(
+            &collabs,
+            &tasks,
+            &auth,
+            &principal,
+            None,
+            Some(&mut data),
+            Some(changed_by),
+        )
+        .await?;
+        Ok(Regenerated::Typed(response))
+    }
+}
+
+// UserAPIKeyAuth.get_litellm_internal_jobs_user_api_key_auth: a service account with the proxy admin role.
+fn jobs_principal() -> Principal {
+    Principal {
+        principal_type: PrincipalType::ServiceAccount,
+        subject: INTERNAL_JOBS_SERVICE_ACCOUNT.to_owned(),
+        issuer: None,
+        audience: Vec::new(),
+        user: None,
+        organization: None,
+        teams: Vec::new(),
+        project: None,
+        end_user: None,
+        roles: vec![Role::PlatformAdmin],
+        scopes: Vec::new(),
+        auth_method: AuthMethod::ApiKey,
+        credential_ref: CredentialRef::default(),
+        network: NetworkContext::default(),
+        source_key: SourceKey(None),
+    }
+}

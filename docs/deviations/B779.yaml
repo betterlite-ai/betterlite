@@ -1,0 +1,18 @@
+task: B779
+deviations:
+  - what: Authorized callers can regenerate virtual keys without a license; MIT returns 500 internal_server_error at its premium branch.
+    why: README removes paid gates; native_virtual_regeneration_without_license tests the real HTTP routes outside equality.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5839-L5844
+  - what: A missing-key 404 does not echo the supplied raw credential in its message.
+    why: Secret redaction; missing_target_redacts_secret checks the response and logs while preserving status/type/param/code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5892-L5896
+  - what: Rotation success/failure logs omit the first eight token characters when the key has no name.
+    why: Secrets-stay-secret requires safe diagnostics even for unnamed keys and collaborator failures.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L94-L105
+kept_bugs:
+  - what: A master-key rotation does not install the new master key in the running process, so requests keep authenticating with the old one until a restart.
+    why: A working proxy relies on the second rotation in a row authenticating with the master key it already knows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5866-L5877
+  - what: A failing stage of the master-key rotation is warned and skipped, which can leave some stored secrets encrypted with the old key.
+    why: The rotation continues on purpose so one unreadable table does not abort the whole master-key change.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5234-L5239

@@ -627,6 +627,87 @@ async fn route_exception_shapes() {
     assert!(message.contains("row read failed"));
 }
 
+// The three raw-body guards run before the premium gate, so they answer even without a database.
+#[tokio::test]
+async fn raw_routes_permission_before_license() {
+    let mut world = World::new(None);
+    world.has_database = false;
+    let mut data = body(&[
+        key("sk-target"),
+        ("allowed_routes", JsonData::Array(Vec::new())),
+    ]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), None)
+        .await
+        .expect_err("a non-admin cannot set allowed_routes");
+    assert_eq!(http(&error).0, 403);
+}
+
+#[tokio::test]
+async fn passthrough_permission_before_license() {
+    let mut world = World::new(None);
+    world.has_database = false;
+    let mut data = body(&[
+        key("sk-target"),
+        (
+            "allowed_passthrough_routes",
+            JsonData::Array(vec![text("/v1/chat")]),
+        ),
+    ]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), None)
+        .await
+        .expect_err("a non-admin cannot set passthrough routes");
+    assert_eq!(http(&error).0, 403);
+}
+
+#[tokio::test]
+async fn permissions_before_license() {
+    let mut world = World::new(None);
+    world.has_database = false;
+    let mut data = body(&[
+        key("sk-target"),
+        ("permissions", JsonData::Object(BTreeMap::new())),
+    ]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), None)
+        .await
+        .expect_err("a non-admin cannot set permissions");
+    assert_eq!(http(&error).0, 403);
+}
+
+#[tokio::test]
+async fn master_rotation_response() {
+    let mut world = World::new(None);
+    world.master_key = Some(String::from("sk-master"));
+    let mut data = body(&[key("sk-master"), ("new_master_key", text("sk-new-master"))]);
+    let response = world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            None,
+        )
+        .await
+        .expect("the master branch rotates the configured master key");
+    assert_eq!(world.state().master_calls, 1);
+    let response_key = response
+        .response
+        .key
+        .as_ref()
+        .and_then(Option::as_ref)
+        .expect("the response carries the replacement key");
+    assert_eq!(response_key.expose_secret().as_str(), "sk-new-master");
+    let token = response
+        .response
+        .token
+        .as_ref()
+        .and_then(Option::as_ref)
+        .expect("the response carries the replacement token");
+    assert_eq!(token.expose_secret().as_str(), "sk-new-master");
+    assert_eq!(response.response.key_name.as_deref(), Some("sk-new-master"));
+    assert!(response.response.expires.is_none());
+}
+
 #[tokio::test]
 async fn postgres_pinned_rows() {
     let database = TestDatabase::start().await;
