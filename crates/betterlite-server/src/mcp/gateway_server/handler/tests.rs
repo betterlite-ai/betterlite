@@ -13,16 +13,19 @@ use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
-use rmcp::model::{NumberOrString, ProgressToken};
+use rmcp::ServerHandler as _;
+use rmcp::model::{NumberOrString, ProgressToken, ProtocolVersion};
 use rstest::rstest;
 
 use self::support::{
     FakeOperations, OperationKind, PeerHarness, Reply, Session, TEST_AUTH_KEY, TEST_CLIENT_IP,
-    TEST_RAW_HEADER, TEST_SERVER, TEST_SERVER_SECRET, TEST_TOKEN, WireMessage, message_meta,
+    TEST_RAW_HEADER, TEST_SERVER, TEST_SERVER_SECRET, TEST_TOKEN, WireMessage,
+    authenticated_session, message_meta,
 };
 use super::progress::HostProgress;
+use crate::mcp::gateway_server::GatewayServer;
 use crate::mcp::gateway_server::init_options::{
-    LITELLM_MCP_SERVER_NAME, LITELLM_MCP_SERVER_VERSION,
+    InitOverrides, LITELLM_MCP_SERVER_NAME, LITELLM_MCP_SERVER_VERSION,
 };
 use crate::mcp::message_tracing::{MessageTrace, MessageTraceScope, meta_carrier};
 use crate::mcp::ops_gateway::error::GatewayError;
@@ -143,6 +146,25 @@ fn span_context() -> SpanContext {
 
 fn progress_token() -> ProgressToken {
     ProgressToken(NumberOrString::String(Arc::from(PROGRESS_TOKEN)))
+}
+
+// rmcp asks get_info for the server's identity when a transport needs it, before any request runs
+#[test]
+fn get_info_answers_the_litellm_identity_and_the_session_capabilities() {
+    let server = GatewayServer::new(
+        FakeOperations::new(),
+        authenticated_session(),
+        InitOverrides::default(),
+        McpContext::default(),
+    );
+    let info = server.get_info();
+    assert_eq!(
+        info.protocol_version,
+        ProtocolVersion::LATEST_WITH_INITIALIZE
+    );
+    assert_eq!(info.server_info.name, LITELLM_MCP_SERVER_NAME);
+    assert_eq!(info.server_info.version, LITELLM_MCP_SERVER_VERSION);
+    info.capabilities.tools.expect("tools are advertised");
 }
 
 #[tokio::test]
