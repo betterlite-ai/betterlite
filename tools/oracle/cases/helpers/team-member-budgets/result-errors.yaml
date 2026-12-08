@@ -3,7 +3,7 @@ name: team-member-budgets-result-errors
 call:
   team_member_budgets:
     op: result
-    patch:
+    reference:
       user_id: user-9
     user_id: null
     error: null
@@ -12,7 +12,7 @@ call:
 calls:
   - team_member_budgets:
       op: result
-      patch:
+      reference:
         user_email: a@example.com
       user_id: u1
       error: Duplicate member in request
@@ -20,7 +20,7 @@ calls:
       team_default_max_budget: null
   - team_member_budgets:
       op: result
-      patch:
+      reference:
         user_id: u2
       user_id: u2
       error: Team budget write rejected

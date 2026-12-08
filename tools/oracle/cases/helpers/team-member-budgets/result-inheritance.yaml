@@ -3,7 +3,7 @@ name: team-member-budgets-result-inheritance
 call:
   team_member_budgets:
     op: result
-    patch:
+    reference:
       user_id: u1
     user_id: u1
     error: null
@@ -19,7 +19,7 @@ call:
 calls:
   - team_member_budgets:
       op: result
-      patch:
+      reference:
         user_id: u2
       user_id: u2
       error: null
@@ -34,7 +34,7 @@ calls:
       team_default_max_budget: 10.0
   - team_member_budgets:
       op: result
-      patch:
+      reference:
         user_id: u3
       user_id: u3
       error: null
@@ -42,7 +42,7 @@ calls:
       team_default_max_budget: 0.0
   - team_member_budgets:
       op: result
-      patch:
+      reference:
         user_id: u4
       user_id: u4
       error: null
