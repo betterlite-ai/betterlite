@@ -95,8 +95,8 @@ pub(super) fn key(hash: &str, row: &KeyRow) -> Result<UserAPIKeyAuth, AuthError>
         ("org_id", row.org_id.as_ref()),
         ("end_user_id", row.end_user_id.as_ref()),
     ] {
-        if let Some(value) = value {
-            fields.insert(name.to_owned(), JsonData::String(value.clone()));
+        if let Some(text) = value {
+            fields.insert(name.to_owned(), JsonData::String(text.clone()));
         }
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields))

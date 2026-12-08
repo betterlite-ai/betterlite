@@ -50,11 +50,8 @@ async fn resolved(
     settings: &Settings,
     claims: &Document,
 ) -> Result<Option<Box<UserAPIKeyAuth>>, Box<AuthFailure>> {
-    let source: Option<&dyn JwtMappingSource> = if scenario.database.unwrap_or(true) {
-        Some(script.as_ref())
-    } else {
-        None
-    };
+    let source: Option<&dyn JwtMappingSource> =
+        scenario.database.unwrap_or(true).then_some(script.as_ref());
     let lookup = LookupDependencies {
         settings,
         source,

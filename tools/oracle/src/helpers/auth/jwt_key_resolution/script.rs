@@ -110,13 +110,13 @@ impl MasterKeyResolver for Script {
             .lock()
             .await
             .push(format!("identity resolve {hashed_token}"));
-        match self.keys.get(hashed_token).cloned() {
-            Some(key) => Ok(key),
-            None => Err(AuthFailure::Other {
+        self.keys
+            .get(hashed_token)
+            .cloned()
+            .ok_or_else(|| AuthFailure::Other {
                 message: "Invalid proxy server token passed".to_owned(),
                 param: None,
-            }),
-        }
+            })
     }
 }
 #[async_trait]
