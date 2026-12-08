@@ -588,6 +588,24 @@ async fn team_prefix_fields_only() {
     assert_eq!(aliases.0.get("a"), Some(&JsonData::String("b".to_owned())));
 }
 
+// a field the token declares is overwritten even when the newer row holds no value for it
+#[tokio::test]
+async fn team_null_fields_overwrite() {
+    let harness = Harness::default();
+    *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(
+        r#"{"token":"tok-user","team_id":"t1","team_spend":5.0,"team_tpm_limit":3,"last_refreshed_at":1.0}"#,
+    )));
+    *harness.team.lock().unwrap() = TeamScript::Row(Box::new(team_row(
+        r#"{"team_id":"t1","last_refreshed_at":2.0}"#,
+    )));
+    let key = presented("sk-test-key-abcdef1234");
+    let deps = dependencies(&harness);
+    let call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
+    let refreshed = ok_token(cached_session(&deps, &call).await);
+    assert_eq!(refreshed.view.team_spend, None);
+    assert_eq!(refreshed.view.team_tpm_limit, None);
+}
+
 #[tokio::test]
 async fn team_refresh_error_dropped() {
     let harness = Harness::default();
