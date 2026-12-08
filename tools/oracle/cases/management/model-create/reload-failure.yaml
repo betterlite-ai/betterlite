@@ -1,8 +1,9 @@
 kind: helper
 name: model-create-reload-failure
 # The row is durable and the answer is the reload verdict's 500: the model is not live in this pod's
-# router after the reload. The missing id is a fresh uuid, so only the message text can differ, and
-# B841 owns the degraded-serving message shape.
+# router after the reload. The report carries the status, type, param, code and the two message facts,
+# not the message text, so the fresh id the message names never enters the comparison; B841 owns the
+# degraded-serving message shape.
 call:
   b1215:
     model_name: oracle-created-alias
@@ -11,9 +12,4 @@ call:
     model_info: {}
     written_live: false
 env: {}
-compare:
-  ignore:
-    - pointer: /value/error/message
-      why: >-
-        Status, type, param and code match; betterlite joins the missing ids where LiteLLM prints
-        Python's list form, and B841 owns the degraded-serving message text.
+compare: {ignore: []}
