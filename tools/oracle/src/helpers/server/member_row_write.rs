@@ -39,19 +39,18 @@ fn invalid(message: String) -> Box<HelperError> {
 fn amount(value: Option<&JsonData>) -> Result<Option<Decimal>, Box<HelperError>> {
     match value {
         None | Some(JsonData::Null) => Ok(None),
-        Some(JsonData::Number(number)) => decimal(&number.to_string()),
-        Some(JsonData::String(text)) => decimal(text),
+        Some(JsonData::Number(number)) => decimal(&number.to_string()).map(Some),
+        Some(JsonData::String(text)) => decimal(text).map(Some),
         Some(JsonData::Bool(_) | JsonData::Array(_) | JsonData::Object(_)) => Err(invalid(
             "max_internal_user_budget must be a number".to_owned(),
         )),
     }
 }
 
-fn decimal(text: &str) -> Result<Option<Decimal>, Box<HelperError>> {
+fn decimal(text: &str) -> Result<Decimal, Box<HelperError>> {
     text.parse::<Decimal>()
         .ok()
         .or_else(|| Decimal::from_scientific(text).ok())
-        .map(Some)
         .ok_or_else(|| invalid(format!("{text} is not a decimal amount")))
 }
 
