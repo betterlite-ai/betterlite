@@ -128,6 +128,26 @@ fn a_character_priced_vertex_model_bills_its_character_rate() {
     assert_eq!(completion, "0");
 }
 
+// vertex_ai_beta prices from the vertex_ai record; chirp has no bare cost map key
+#[test]
+fn a_vertex_ai_beta_character_call_reads_the_vertex_record() {
+    let usage = cost_usage(0, 500);
+    let extras = PromptExtras::default();
+    let request = CharacterPriceRequest {
+        provider: "vertex_ai_beta",
+        model: "chirp",
+        prompt_characters: Some(1000),
+        completion_characters: Some(2000),
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
+    let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
+    assert_eq!(prompt, "0.03");
+    assert_eq!(completion, "0");
+}
+
 #[test]
 fn a_gemini_studio_call_prices_through_the_studio_delegate() {
     let usage = cost_usage(1000, 500);
@@ -167,6 +187,21 @@ fn a_non_google_call_stays_unavailable_for_both_formulas() {
     assert_eq!(
         unavailable(ProviderPricing.character_cost(&character)),
         "anthropic"
+    );
+    // openai/gpt-4o has a token record, so only the vertex gate keeps the character formula off it
+    let priced_elsewhere = CharacterPriceRequest {
+        provider: "openai",
+        model: "gpt-4o",
+        prompt_characters: Some(1),
+        completion_characters: Some(2),
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
+    assert_eq!(
+        unavailable(ProviderPricing.character_cost(&priced_elsewhere)),
+        "openai"
     );
 }
 
