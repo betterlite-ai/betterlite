@@ -6,8 +6,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use super::create::create_team_member_budget_table;
 use super::error::TeamMemberBudgetError;
 use super::input::{
-    BudgetField, ClearTeamMemberBudget, MemberBudgetLimits, NewTeamMemberBudget,
-    UpdateBudgetRequest, UpsertTeamMemberBudget,
+    ClearTeamMemberBudget, MemberBudgetLimits, NewTeamMemberBudget, UpdateBudgetRequest,
+    UpsertTeamMemberBudget,
 };
 use super::metadata::set_metadata_budget_id;
 use super::ports::{BudgetIdGenerator, MemberBudgetWrites, TeamBudgetDefaults};
@@ -34,22 +34,22 @@ fn supplied_update(
     let mut request = empty_update(budget_id);
     if limits.team_member_budget.is_some() || supplied.contains("team_member_budget") {
         request.max_budget = limits.team_member_budget;
-        request.supplied.insert(BudgetField::MaxBudget);
+        request.supplied.insert("max_budget");
     }
     if limits.team_member_rpm_limit.is_some() || supplied.contains("team_member_rpm_limit") {
         request.rpm_limit = limits.team_member_rpm_limit;
-        request.supplied.insert(BudgetField::RpmLimit);
+        request.supplied.insert("rpm_limit");
     }
     if limits.team_member_tpm_limit.is_some() || supplied.contains("team_member_tpm_limit") {
         request.tpm_limit = limits.team_member_tpm_limit;
-        request.supplied.insert(BudgetField::TpmLimit);
+        request.supplied.insert("tpm_limit");
     }
     let duration_supplied = supplied.contains("team_member_budget_duration");
     if limits.team_member_budget_duration.is_some() || duration_supplied {
         request.budget_duration = limits.team_member_budget_duration.clone();
-        request.supplied.insert(BudgetField::BudgetDuration);
+        request.supplied.insert("budget_duration");
         if request.budget_duration.is_none() {
-            request.supplied.insert(BudgetField::BudgetResetAt);
+            request.supplied.insert("budget_reset_at");
         }
     }
     request
@@ -59,17 +59,17 @@ fn supplied_update(
 fn cleared_update(budget_id: String, supplied: &BTreeSet<String>) -> UpdateBudgetRequest {
     let mut request = empty_update(budget_id);
     if supplied.contains("team_member_budget") {
-        request.supplied.insert(BudgetField::MaxBudget);
+        request.supplied.insert("max_budget");
     }
     if supplied.contains("team_member_budget_duration") {
-        request.supplied.insert(BudgetField::BudgetDuration);
-        request.supplied.insert(BudgetField::BudgetResetAt);
+        request.supplied.insert("budget_duration");
+        request.supplied.insert("budget_reset_at");
     }
     if supplied.contains("team_member_rpm_limit") {
-        request.supplied.insert(BudgetField::RpmLimit);
+        request.supplied.insert("rpm_limit");
     }
     if supplied.contains("team_member_tpm_limit") {
-        request.supplied.insert(BudgetField::TpmLimit);
+        request.supplied.insert("tpm_limit");
     }
     request
 }

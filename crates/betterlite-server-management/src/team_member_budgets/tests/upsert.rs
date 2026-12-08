@@ -8,7 +8,7 @@ use super::fixtures::harness::fixture;
 use super::fixtures::rows::limits;
 use super::{amount, supplied};
 use crate::team_member_budgets::input::{
-    BudgetField, ClearTeamMemberBudget, UpdateBudgetRequest, UpsertTeamMemberBudget,
+    ClearTeamMemberBudget, UpdateBudgetRequest, UpsertTeamMemberBudget,
 };
 use crate::team_member_budgets::upsert::{
     clear_team_member_budget_fields, upsert_team_member_budget_table,
@@ -77,10 +77,10 @@ fn assert_cap_cleared(request: &UpdateBudgetRequest, data: &BTreeMap<String, Jso
     assert_eq!(
         request.supplied,
         BTreeSet::from([
-            BudgetField::MaxBudget,
-            BudgetField::BudgetDuration,
-            BudgetField::BudgetResetAt,
-            BudgetField::RpmLimit,
+            "max_budget",
+            "budget_duration",
+            "budget_reset_at",
+            "rpm_limit",
         ])
     );
     assert_eq!(request.max_budget, None);
@@ -151,11 +151,7 @@ async fn empty_id_updates() {
     assert_eq!(request.budget_id, "");
     assert_eq!(
         request.supplied,
-        BTreeSet::from([
-            BudgetField::MaxBudget,
-            BudgetField::BudgetDuration,
-            BudgetField::BudgetResetAt,
-        ])
+        BTreeSet::from(["max_budget", "budget_duration", "budget_reset_at"])
     );
     assert_eq!(request.max_budget, None);
     assert_eq!(request.budget_duration, None);
@@ -190,7 +186,7 @@ async fn explicit_limit_null() {
         panic!("the existing id updates");
     };
     assert_eq!(request.budget_id, "b1");
-    assert_eq!(request.supplied, BTreeSet::from([BudgetField::MaxBudget]));
+    assert_eq!(request.supplied, BTreeSet::from(["max_budget"]));
     assert_eq!(request.max_budget, None);
     assert_eq!(request.tpm_limit, None);
     assert_eq!(request.rpm_limit, None);

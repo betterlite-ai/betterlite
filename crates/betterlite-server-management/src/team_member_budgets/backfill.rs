@@ -34,16 +34,12 @@ fn missing_user_ids(
         .iter()
         .map(|membership| membership.user_id.as_str())
         .collect();
-    let mut missing = Vec::new();
-    for member in members_with_roles {
-        let Some(user_id) = member.user_id() else {
-            continue;
-        };
-        if !existing_ids.contains(user_id) {
-            missing.push(user_id.to_owned());
-        }
-    }
-    missing
+    members_with_roles
+        .iter()
+        .filter_map(RosterMember::user_id)
+        .filter(|user_id| !existing_ids.contains(*user_id))
+        .map(str::to_owned)
+        .collect()
 }
 
 // ast-grep-ignore: no-long-names

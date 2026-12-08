@@ -4,6 +4,7 @@ use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 use betterlite_db::team_rows::member::Member;
 use betterlite_server_base::key_fields::values::Amount;
+use serde::Deserialize;
 
 use crate::team_request_contracts::bulk_members::TeamMemberBudgetPatch;
 
@@ -18,35 +19,12 @@ pub const TEAM_MEMBER_FIELDS: [&str; 4] = [
 ];
 
 // the four values new_team and update_team hand the helpers
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct MemberBudgetLimits {
     pub team_member_budget: Option<Amount>,
     pub team_member_rpm_limit: Option<i64>,
     pub team_member_tpm_limit: Option<i64>,
     pub team_member_budget_duration: Option<String>,
-}
-
-// one column of a budget update that the caller sent, whether or not its value is null
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum BudgetField {
-    MaxBudget,
-    RpmLimit,
-    TpmLimit,
-    BudgetDuration,
-    BudgetResetAt,
-}
-
-impl BudgetField {
-    #[must_use]
-    pub const fn request_name(self) -> &'static str {
-        match self {
-            Self::MaxBudget => "max_budget",
-            Self::RpmLimit => "rpm_limit",
-            Self::TpmLimit => "tpm_limit",
-            Self::BudgetDuration => "budget_duration",
-            Self::BudgetResetAt => "budget_reset_at",
-        }
-    }
 }
 
 // new_budget's BudgetNewRequest, before B829 fills the reset window
@@ -68,7 +46,8 @@ pub struct UpdateBudgetRequest {
     pub tpm_limit: Option<i64>,
     pub budget_duration: Option<String>,
     pub budget_reset_at: Option<Timestamp>,
-    pub supplied: BTreeSet<BudgetField>,
+    // the budget columns the caller sent, whether or not their values are null
+    pub supplied: BTreeSet<&'static str>,
 }
 
 pub struct NewTeamMemberBudget<'request> {

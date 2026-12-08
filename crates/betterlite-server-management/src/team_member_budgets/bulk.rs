@@ -63,11 +63,11 @@ impl BulkTeamMemberBudgets<'_> {
         let Some(team) = self.teams.find_team(team_id).await? else {
             return Err(TeamMemberBudgetError::Problem(team_not_found(team_id)));
         };
-        let allowed = self
+        if !self
             .access
             .allows(caller, &team.fields.base, &TEAM_OR_ORG_ADMIN)
-            .await?;
-        if !allowed {
+            .await?
+        {
             return Err(TeamMemberBudgetError::Problem(forbidden(forbidden_detail(
                 team_id,
             ))));

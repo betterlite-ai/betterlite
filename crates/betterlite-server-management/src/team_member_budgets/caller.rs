@@ -9,13 +9,9 @@ use super::error::TeamMemberBudgetError;
 // the UserAPIKeyAuth fields the audit record reads, taken once from the key's serde form
 #[derive(Deserialize)]
 struct CallerFields {
-    #[serde(default)]
     user_id: Option<String>,
-    #[serde(default)]
     api_key: Option<SecretString>,
-    #[serde(default)]
     metadata: Option<JsonValue>,
-    #[serde(default)]
     team_metadata: Option<JsonValue>,
 }
 

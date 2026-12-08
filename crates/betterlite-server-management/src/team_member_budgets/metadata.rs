@@ -10,25 +10,16 @@ pub fn set_metadata_budget_id(
     data: &mut BTreeMap<String, JsonData>,
     budget_id: &str,
 ) -> Result<(), TeamMemberBudgetError> {
+    let value = JsonData::String(budget_id.to_owned());
     let metadata = data
         .entry("metadata".to_owned())
         .or_insert_with(|| JsonData::Object(BTreeMap::new()));
-    match metadata {
-        JsonData::Null => {
-            *metadata = JsonData::Object(BTreeMap::from([(
-                TEAM_MEMBER_BUDGET_ID.to_owned(),
-                JsonData::String(budget_id.to_owned()),
-            )]));
-        }
-        JsonData::Object(entries) => {
-            entries.insert(
-                TEAM_MEMBER_BUDGET_ID.to_owned(),
-                JsonData::String(budget_id.to_owned()),
-            );
-        }
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) => {
-            return Err(TeamMemberBudgetError::MetadataNotObject);
-        }
+    if matches!(metadata, JsonData::Null) {
+        *metadata = JsonData::Object(BTreeMap::new());
     }
+    let JsonData::Object(entries) = metadata else {
+        return Err(TeamMemberBudgetError::MetadataNotObject);
+    };
+    entries.insert(TEAM_MEMBER_BUDGET_ID.to_owned(), value);
     Ok(())
 }

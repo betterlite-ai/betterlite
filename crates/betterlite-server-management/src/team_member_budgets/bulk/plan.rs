@@ -71,7 +71,7 @@ impl<'request> Batch<'request> {
             .map(|(index, member)| {
                 let resolved = self.named.get(index).and_then(|user_id| user_id.as_deref());
                 result(
-                    member,
+                    &member.reference,
                     resolved,
                     duplicate_error(index, &self.duplicates),
                     budgets,
@@ -83,10 +83,9 @@ impl<'request> Batch<'request> {
 }
 
 fn duplicate_error(index: usize, duplicates: &BTreeSet<usize>) -> Option<&'static str> {
-    if duplicates.contains(&index) {
-        return Some("Duplicate member in request");
-    }
-    None
+    duplicates
+        .contains(&index)
+        .then_some("Duplicate member in request")
 }
 
 fn roster_ids(roster: &[Member], members: &[TeamMemberBudgetPatch]) -> Vec<Option<String>> {

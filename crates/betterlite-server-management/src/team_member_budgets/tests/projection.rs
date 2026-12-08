@@ -15,7 +15,6 @@ fn limits(budget_id: Option<&str>, max_budget: Option<Amount>) -> BudgetLimits {
         tpm_limit: None,
         rpm_limit: None,
         budget_duration: None,
-        budget_reset_at: None,
         allowed_models: Some(Vec::new()),
     }
 }
@@ -25,7 +24,7 @@ fn positive_default_inheritance() {
     let patch = Patch::id("u1").build();
     let inherited_budgets = BTreeMap::from([("u1".to_owned(), limits(Some("b"), None))]);
     let inherited = result(
-        &patch,
+        &patch.reference,
         Some("u1"),
         None,
         &inherited_budgets,
@@ -36,7 +35,13 @@ fn positive_default_inheritance() {
     assert_eq!(inherited.max_budget_source, Some(BudgetSource::TeamDefault));
 
     let own_budgets = BTreeMap::from([("u1".to_owned(), limits(Some("b"), Some(amount(5))))]);
-    let own = result(&patch, Some("u1"), None, &own_budgets, Some(amount(10)));
+    let own = result(
+        &patch.reference,
+        Some("u1"),
+        None,
+        &own_budgets,
+        Some(amount(10)),
+    );
     assert_eq!(own.max_budget, Some(amount(5)));
     assert_eq!(own.max_budget_source, Some(BudgetSource::Member));
 }
@@ -45,7 +50,13 @@ fn positive_default_inheritance() {
 fn zero_member_cap() {
     let patch = Patch::id("u1").build();
     let budgets = BTreeMap::from([("u1".to_owned(), limits(Some("b"), Some(amount(0))))]);
-    let outcome = result(&patch, Some("u1"), None, &budgets, Some(amount(10)));
+    let outcome = result(
+        &patch.reference,
+        Some("u1"),
+        None,
+        &budgets,
+        Some(amount(10)),
+    );
     assert_eq!(outcome.max_budget, Some(amount(0)));
     assert_eq!(outcome.max_budget_source, Some(BudgetSource::Member));
 }
@@ -59,7 +70,13 @@ fn inheritance_keeps_rates() {
     budget.budget_duration = Some("1d".to_owned());
     budget.allowed_models = Some(vec!["gpt-4o".to_owned()]);
     let budgets = BTreeMap::from([("u1".to_owned(), budget)]);
-    let outcome = result(&patch, Some("u1"), None, &budgets, Some(amount(10)));
+    let outcome = result(
+        &patch.reference,
+        Some("u1"),
+        None,
+        &budgets,
+        Some(amount(10)),
+    );
     assert_eq!(outcome.budget_id.as_deref(), Some("b"));
     assert_eq!(outcome.max_budget, Some(amount(10)));
     assert_eq!(outcome.max_budget_source, Some(BudgetSource::TeamDefault));
@@ -68,7 +85,13 @@ fn inheritance_keeps_rates() {
     assert_eq!(outcome.budget_duration.as_deref(), Some("1d"));
     assert_eq!(outcome.allowed_models, Some(vec!["gpt-4o".to_owned()]));
 
-    let none = result(&patch, Some("u1"), None, &budgets, Some(amount(0)));
+    let none = result(
+        &patch.reference,
+        Some("u1"),
+        None,
+        &budgets,
+        Some(amount(0)),
+    );
     assert_eq!(none.max_budget, None);
     assert_eq!(none.max_budget_source, None);
 }
