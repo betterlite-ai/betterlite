@@ -162,7 +162,7 @@ impl Database {
             )
             .await
             .expect("the team read runs")
-            .map(|row| row.get(0))
+            .and_then(|row| row.get(0))
     }
 
     pub(crate) async fn teardown(self) {
