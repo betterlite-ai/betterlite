@@ -144,7 +144,7 @@ impl CallbackLogger for DetailLogger {
 }
 
 fn handle(logger: &Arc<DetailLogger>) -> Arc<dyn CallbackLogger> {
-    Arc::clone(logger)
+    Arc::<DetailLogger>::clone(logger)
 }
 
 fn register_detail(fixture: &mut Fixture, logger: &Arc<DetailLogger>) {

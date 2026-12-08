@@ -34,16 +34,17 @@ pub struct ShadowEvalDeps {
 }
 
 pub struct ShadowEvalLogger {
-    pub(crate) jobs: Arc<dyn ActiveJobSource>,
-    pub(crate) funnel: Arc<dyn FunnelRecorder>,
-    pub(crate) router: Arc<dyn ShadowRouterAliases>,
-    pub(crate) evaluation: Arc<dyn ShadowEvaluation>,
-    pub(crate) clock: Arc<dyn SamplingClock>,
-    pub(crate) tasks: TaskTracker,
+    pub jobs: Arc<dyn ActiveJobSource>,
+    pub funnel: Arc<dyn FunnelRecorder>,
+    pub router: Arc<dyn ShadowRouterAliases>,
+    pub evaluation: Arc<dyn ShadowEvaluation>,
+    pub clock: Arc<dyn SamplingClock>,
+    pub tasks: TaskTracker,
     pub admission: Arc<Mutex<AdmissionState>>,
 }
 
 impl ShadowEvalLogger {
+    #[must_use]
     pub fn new(deps: ShadowEvalDeps) -> Self {
         Self {
             jobs: deps.jobs,

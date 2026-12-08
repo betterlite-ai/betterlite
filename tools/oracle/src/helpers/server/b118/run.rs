@@ -26,9 +26,9 @@ use super::support::{
 
 pub(super) async fn drive(input: &Input) -> HelperResult {
     let funnel: Arc<FunnelFake> = Arc::new(FunnelFake::default());
-    let funnel_port: Arc<dyn FunnelRecorder> = Arc::clone(&funnel);
+    let funnel_port: Arc<dyn FunnelRecorder> = Arc::<FunnelFake>::clone(&funnel);
     let evaluation: Arc<EvaluationFake> = Arc::new(EvaluationFake::default());
-    let evaluation_port: Arc<dyn ShadowEvaluation> = Arc::clone(&evaluation);
+    let evaluation_port: Arc<dyn ShadowEvaluation> = Arc::<EvaluationFake>::clone(&evaluation);
     let jobs: Arc<dyn ActiveJobSource> = Arc::new(JobsFake {
         jobs: active_jobs(&input.jobs),
     });

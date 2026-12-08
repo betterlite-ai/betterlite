@@ -364,7 +364,7 @@ pub(super) struct Fixture {
 impl Fixture {
     pub(super) fn new() -> Self {
         let evaluation = Arc::new(EvaluationFake::default());
-        let pipeline: Arc<dyn ShadowEvaluation> = Arc::clone(&evaluation);
+        let pipeline: Arc<dyn ShadowEvaluation> = Arc::<EvaluationFake>::clone(&evaluation);
         Self::wired(pipeline, evaluation)
     }
 
@@ -379,9 +379,9 @@ impl Fixture {
         let router = Arc::new(RouterFake::default());
         let tracker = TaskTracker::new();
         let logger = Arc::new(ShadowEvalLogger::new(ShadowEvalDeps {
-            jobs: Arc::clone(&jobs),
-            funnel: Arc::clone(&funnel),
-            router: Arc::clone(&router),
+            jobs: Arc::<JobsFake>::clone(&jobs),
+            funnel: Arc::<FunnelFake>::clone(&funnel),
+            router: Arc::<RouterFake>::clone(&router),
             evaluation: pipeline,
             clock: Arc::new(FixedClock),
             tasks: tracker.clone(),
