@@ -33,7 +33,7 @@ from typing_extensions import TypedDict
 Row: TypeAlias = dict[str, JsonValue]
 JSON_OBJECT: Final[TypeAdapter[Row]] = TypeAdapter(Row)
 UI_LOGIN_ENV: Final = "EXPERIMENTAL_UI_LOGIN"
-SESSION_TOKEN_PREFIX: Final = "litellm_login_"
+UI_BLOB_PREFIX: Final = "litellm_login_"
 
 
 class EndUserRow(TypedDict):
@@ -131,9 +131,63 @@ def denied(error: ProxyException) -> JsonValue:
 
 def context_error(error: BaseException) -> ProxyException:
     match error.__context__:
-        case ProxyException() as proxy:
+        case ProxyException() as proxy:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
             return proxy
-    raise ValueError("the rejected request carries no ProxyException")
+        case None | BaseException():
+            raise ValueError("the rejected request carries no ProxyException")
+
+
+async def seed_cache(cache: UserApiKeyCache, scenario: Scenario) -> None:
+    presented = scenario["presented"]
+    token = scenario["token"]
+    if token is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=hash_token(presented),  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L278
+            value=token,
+            model_type=UserAPIKeyAuth,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
+            ttl=600,
+        )
+    end_user = scenario["end_user"]
+    if end_user is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=f"end_user_id:{end_user['user_id']}",
+            value=end_user,
+            model_type=LiteLLM_EndUserTable,
+            ttl=600,
+        )
+    default_budget = scenario["default_budget"]
+    budget_id = scenario["max_end_user_budget_id"]
+    if default_budget is not None and budget_id is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=f"default_end_user_budget:{budget_id}",
+            value=default_budget,
+            model_type=LiteLLM_BudgetTable,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/budget.py#L16
+            ttl=600,
+        )
+    team = scenario["team"]
+    if team is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=f"team_id:{team['team_id']}",
+            value=team,
+            model_type=LiteLLM_TeamTableCachedObj,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L2771-L2789
+            ttl=600,
+        )
+    user = scenario["user"]
+    if user is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=user["user_id"],
+            value=user,
+            model_type=LiteLLM_UserTable,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/user.py#L19
+            ttl=600,
+        )
+    membership = scenario["membership"]
+    if membership is not None:
+        await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
+            key=f"team_membership:{membership['user_id']}:{membership['team_id']}",
+            value=membership,
+            model_type=LiteLLM_TeamMembership,
+            ttl=600,
+        )
 
 
 async def observe(scenario: Scenario) -> JsonValue:
@@ -156,60 +210,23 @@ async def observe(scenario: Scenario) -> JsonValue:
     else:
         os.environ[UI_LOGIN_ENV] = "true" if scenario["ui_login"] else "false"
 
+    await seed_cache(cache, scenario)
     presented = scenario["presented"]
-    token = scenario["token"]
-    if token is not None:
-        await cache.async_set_cache(
-            key=hash_token(presented), value=token, model_type=UserAPIKeyAuth, ttl=600
-        )
-    end_user = scenario["end_user"]
-    if end_user is not None:
-        await cache.async_set_cache(
-            key=f"end_user_id:{end_user['user_id']}",
-            value=end_user,
-            model_type=LiteLLM_EndUserTable,
-            ttl=600,
-        )
-    default_budget = scenario["default_budget"]
-    budget_id = scenario["max_end_user_budget_id"]
-    if default_budget is not None and budget_id is not None:
-        await cache.async_set_cache(
-            key=f"default_end_user_budget:{budget_id}",
-            value=default_budget,
-            model_type=LiteLLM_BudgetTable,
-            ttl=600,
-        )
-    team = scenario["team"]
-    if team is not None:
-        await cache.async_set_cache(
-            key=f"team_id:{team['team_id']}",
-            value=team,
-            model_type=LiteLLM_TeamTableCachedObj,
-            ttl=600,
-        )
-    user = scenario["user"]
-    if user is not None:
-        await cache.async_set_cache(
-            key=user["user_id"], value=user, model_type=LiteLLM_UserTable, ttl=600
-        )
-    membership = scenario["membership"]
-    if membership is not None:
-        await cache.async_set_cache(
-            key=f"team_membership:{membership['user_id']}:{membership['team_id']}",
-            value=membership,
-            model_type=LiteLLM_TeamMembership,
-            ttl=600,
-        )
     blob_token = scenario["blob_token"]
-    # LiteLLM never decrypts a blob for an sk- key, so that scenario's blob exists only for the Rust port
+    # LiteLLM never decrypts a blob for an sk- key, so the blob only feeds the Rust port
     if blob_token is not None and not presented.startswith("sk-"):
-        presented = encrypt_bearer_token(json.dumps(blob_token), prefix=SESSION_TOKEN_PREFIX)
+        presented = encrypt_bearer_token(json.dumps(blob_token), prefix=UI_BLOB_PREFIX)
 
     headers = [(b"authorization", f"Bearer {presented}".encode())]
     user_header = scenario["user_header"]
     if user_header is not None:
         headers.append((b"x-litellm-end-user-id", user_header.encode()))
-    scope: Scope = {"type": "websocket", "path": "/v1/chat/completions", "headers": headers, "query_string": b""}
+    scope: Scope = {
+        "type": "websocket",
+        "path": "/v1/chat/completions",
+        "headers": headers,
+        "query_string": b"",
+    }
     socket = Socket(scope)
     try:
         result = await user_api_key_auth.user_api_key_auth_websocket_for_model(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L644-L707
@@ -218,7 +235,7 @@ async def observe(scenario: Scenario) -> JsonValue:
         )
     except WebSocketException as error:
         return denied(context_error(error))
-    except HTTPException as error:
+    except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L644-L707
         return denied(context_error(error))
     return allowed(result)
 
