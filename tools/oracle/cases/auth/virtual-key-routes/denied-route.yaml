@@ -1,0 +1,35 @@
+# A seeded key's allowed_routes deny a route it does not name, before any upstream call.
+name: virtual-key-routes-seeded-denied-route
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: route-denied-model
+      litellm_params:
+        model: openai/route-denied-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: virtual-key-routes-seeded-denied-route}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-route-token
+  body:
+    model: route-denied-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: route-owner}]
+    keys:
+      - {token: sk-route-token, user_id: route-owner, role: internal_user, allowed_routes: [/v1/models]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own route-denial message}
