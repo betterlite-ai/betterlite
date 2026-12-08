@@ -588,9 +588,10 @@ async fn assert_empty_router(collaborators: &CheckCollaborators) {
     }
 }
 
-async fn assert_unverifiable_spend(collaborators: &CheckCollaborators) {
-    let query = SpendQuery {
-        counter_key: "spend:end_user:end-user-1",
+// the end user's spend query as the checks read it: no window and no per-pod fallback
+fn end_user_spend_query(counter_key: &str) -> SpendQuery<'_> {
+    SpendQuery {
+        counter_key,
         fallback_spend: Decimal::ZERO,
         max_budget: None,
         window: WindowDescriptors {
@@ -600,7 +601,11 @@ async fn assert_unverifiable_spend(collaborators: &CheckCollaborators) {
             start: None,
         },
         fallback_authoritative: false,
-    };
+    }
+}
+
+async fn assert_unverifiable_spend(collaborators: &CheckCollaborators) {
+    let query = end_user_spend_query("spend:end_user:end-user-1");
     match collaborators.spend.read_spend(&query).await {
         Err(SpendReadError::Unverifiable { counter_key }) => {
             assert_eq!(counter_key, "spend:end_user:end-user-1");
@@ -703,18 +708,7 @@ async fn assert_budget_reads(collaborators: &CheckCollaborators) {
 }
 
 async fn assert_seeded_spend(collaborators: &CheckCollaborators) {
-    let query = SpendQuery {
-        counter_key: "spend:end_user:end-user-1",
-        fallback_spend: Decimal::ZERO,
-        max_budget: None,
-        window: WindowDescriptors {
-            entity_type: None,
-            entity_id: None,
-            duration: None,
-            start: None,
-        },
-        fallback_authoritative: false,
-    };
+    let query = end_user_spend_query("spend:end_user:end-user-1");
     let spend = collaborators
         .spend
         .read_spend(&query)
@@ -774,39 +768,37 @@ async fn collaborators_read_seeded_budget_and_permission_rows() {
     fixture.close_async().await.expect("the fixture closes");
 }
 
-async fn seed_collaborator_rows(pool: &Pool) {
-    let client = pool.get().await.expect("a fixture connection");
-    client
-        .batch_execute(
-            r#"
+// the rows seed_rows leaves out: the tag, group and tenant budgets and the vector store permission
+const COLLABORATOR_ROWS: &str = r#"
+        UPDATE "LiteLLM_BudgetTable" SET "max_budget" = 12.5 WHERE "budget_id" = 'budget-1';
         INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by")
-            VALUES ('budget-1', 12.5, 'seed', 'seed'), ('budget-org', 0, 'seed', 'seed');
+            VALUES ('budget-org', 0, 'seed', 'seed');
         INSERT INTO "LiteLLM_TagTable" ("tag_name", "models", "spend", "budget_id")
             VALUES ('tag-a', ARRAY['m1'], 1.5, 'budget-1');
         INSERT INTO "LiteLLM_ModelAccessGroupBudgetTable" ("access_group_name", "spend", "budget_id")
             VALUES ('group-a', 3.5, 'budget-1');
         INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by")
             VALUES ('org-1', 'Org One', 'budget-org', 'seed', 'seed');
-        INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "organization_id")
-            VALUES ('team-1', 'Team One', 'org-1');
-        INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email") VALUES ('user-1', 'user@example.com');
-        INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "spend") VALUES ('user-1', 'team-1', 2.5);
+        UPDATE "LiteLLM_TeamTable" SET "organization_id" = 'org-1' WHERE "team_id" = 'team-1';
         INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id", "vector_stores")
             VALUES ('perm-1', ARRAY['vs-1']::TEXT[]);
-    "#,
-        )
+"#;
+
+async fn seed_collaborator_rows(pool: &Pool) {
+    seed_rows(pool).await;
+    execute_rows(pool, COLLABORATOR_ROWS).await;
+}
+
+async fn execute_rows(pool: &Pool, rows: &str) {
+    let client = pool.get().await.expect("a fixture connection");
+    client
+        .batch_execute(rows)
         .await
-        .expect("the collaborator rows insert");
+        .expect("the seeded rows insert");
 }
 
 async fn assert_budget_rows(ports: &CentralPorts) {
     let collaborators = &ports.collaborators;
-    assert_tag_budget(collaborators).await;
-    assert_group_budget(collaborators).await;
-    assert_membership_and_organization(collaborators).await;
-}
-
-async fn assert_tag_budget(collaborators: &CheckCollaborators) {
     let tags = collaborators
         .tags
         .by_names(vec!["tag-a".to_owned()])
@@ -820,9 +812,6 @@ async fn assert_tag_budget(collaborators: &CheckCollaborators) {
         .as_ref()
         .expect("the tag's budget relation");
     assert_eq!(budget.max_budget, Some(Decimal::new(125, 1)));
-}
-
-async fn assert_group_budget(collaborators: &CheckCollaborators) {
     let groups = collaborators
         .groups
         .by_names(vec!["group-a".to_owned()])
@@ -838,6 +827,7 @@ async fn assert_group_budget(collaborators: &CheckCollaborators) {
         .expect("the access group registry reads")
         .expect("the registry lists the seeded group");
     assert!(registry.contains("group-a"));
+    assert_membership_and_organization(collaborators).await;
 }
 
 async fn assert_membership_and_organization(collaborators: &CheckCollaborators) {
