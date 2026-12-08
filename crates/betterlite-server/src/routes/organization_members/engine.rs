@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use axum::extract::Extension;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
@@ -43,7 +42,6 @@ pub(crate) struct Engine {
 }
 
 pub(crate) struct Prepared {
-    pub(crate) source_key: Option<UserAPIKeyAuth>,
     pub(crate) principal: Principal,
     pub(crate) caller: MemberCaller,
 }
@@ -66,7 +64,6 @@ pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared
         admin_view: caller_has_admin_view(&principal),
     };
     Ok(Prepared {
-        source_key: principal.source_key.0.clone(),
         principal,
         caller: member,
     })

@@ -150,10 +150,11 @@ where
     T: Serialize + Send + Sync,
     F: Future<Output = Result<T, ManagementFailure<MemberError>>> + Send,
 {
-    let auth = default_management_auth(prepared.source_key.as_ref()).map_err(|error| {
-        tracing::error!(error = %error, "the organization member caller key cannot be read");
-        MemberError::AccessUnavailable
-    })?;
+    let auth =
+        default_management_auth(prepared.principal.source_key.0.as_ref()).map_err(|error| {
+            tracing::error!(error = %error, "the organization member caller key cannot be read");
+            MemberError::AccessUnavailable
+        })?;
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
@@ -162,7 +163,7 @@ where
         function_name,
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: prepared.source_key.as_ref(),
+        user_api_key_dict: prepared.principal.source_key.0.as_ref(),
         parent_otel_span: None,
         http_request: None,
     };
