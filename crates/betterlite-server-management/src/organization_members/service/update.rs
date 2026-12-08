@@ -63,7 +63,7 @@ async fn lookup_membership(
         .map_err(|error| MemberError::MembershipLookup {
             user_id: user_id.to_owned(),
             organization_id: organization_id.to_owned(),
-            reason: error.to_string(),
+            source: error,
         })?;
     found.ok_or_else(|| MemberError::MemberMissing(user_id.to_owned()))
 }

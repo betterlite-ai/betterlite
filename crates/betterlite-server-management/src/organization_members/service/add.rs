@@ -62,7 +62,7 @@ async fn resolve_user(
             Err(error) => {
                 return Err(MemberError::EmailLookup {
                     email: email.clone(),
-                    reason: error.to_string(),
+                    source: error,
                 });
             }
         },
@@ -88,11 +88,8 @@ async fn create_user(
     member: &OrgMember,
     defaults: &MemberDefaults,
 ) -> Result<LiteLLMUserTable, MemberError> {
-    let user_id = member
-        .base
-        .user_id
-        .as_deref()
-        .map_or_else(|| Uuid::new_v4().to_string(), |user_id| user_id.to_owned());
+    let supplied = member.base.user_id.clone();
+    let user_id = supplied.unwrap_or_else(|| Uuid::new_v4().to_string());
     let fields = defaults
         .settings
         .internal_user_defaults(

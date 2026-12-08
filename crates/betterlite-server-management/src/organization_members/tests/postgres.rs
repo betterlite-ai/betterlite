@@ -1,5 +1,6 @@
 #![cfg(test)]
 #![allow(
+    clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "each scenario states one LiteLLM behavior end to end against a real database"
 )]

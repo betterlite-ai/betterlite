@@ -23,7 +23,6 @@ pub enum MemberStoreError {
     Unavailable,
 }
 
-// The failures the three handlers answer with, each already shaped for its wire form.
 #[derive(Debug, Error)]
 pub enum MemberError {
     #[error("No db connected")]
@@ -37,20 +36,25 @@ pub enum MemberError {
     #[error("Multiple users with this email found in db. Please use 'user_id' instead.")]
     MultipleEmailUsers,
     #[error(
-        "Potential NON-Existent or Duplicate user email in DB: Error finding a unique instance of user_email={email} in LiteLLM_UserTable.: {reason}"
+        "Potential NON-Existent or Duplicate user email in DB: Error finding a unique instance of user_email={email} in LiteLLM_UserTable.: {source}"
     )]
-    EmailLookup { email: String, reason: String },
+    EmailLookup {
+        email: String,
+        #[source]
+        source: MemberStoreError,
+    },
     #[error(
         "Unique user not found for user_email={0}. Potential duplicate OR non-existent user_email in LiteLLM_UserTable. Use 'user_id' instead."
     )]
     EmailUserMissing(String),
     #[error(
-        "Error finding organization membership for user_id={user_id} in organization={organization_id}: {reason}"
+        "Error finding organization membership for user_id={user_id} in organization={organization_id}: {source}"
     )]
     MembershipLookup {
         user_id: String,
         organization_id: String,
-        reason: String,
+        #[source]
+        source: MemberStoreError,
     },
     #[error("Member not found in organization for user_id={0}")]
     MemberMissing(String),

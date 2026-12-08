@@ -83,7 +83,6 @@ pub(crate) fn decode<T>(
     parse(&value).map_err(|error| Box::new(unprocessable(&error)))
 }
 
-// B826's _verify_org_access over the store the handler already checked
 pub(crate) struct RouteAccess<'engine> {
     pub(crate) store: Option<&'engine PostgresStore>,
 }
@@ -116,7 +115,6 @@ impl MemberAccess for RouteAccess<'_> {
     }
 }
 
-// B829's new_budget/update_budget with this request's caller as the actor
 pub(crate) struct RouteBudget<'engine> {
     pub(crate) store: Option<&'engine dyn BudgetStore>,
     pub(crate) caller: Caller,

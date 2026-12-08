@@ -1,8 +1,11 @@
 task: B828
 deviations:
-  - what: An add that names an email belonging to one existing user adds that user. LiteLLM calls len() on the single row find_unique returns (a pydantic model with no __len__), so TypeError becomes a 500 Authentication Error for every add-by-email.
-    why: The len() check guards duplicates a unique user_email column cannot hold, and it breaks the documented add-by-email path; betterlite uses the email row it found.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1669-L1678
+  - what: An add that names an email belonging to one existing user adds that user. LiteLLM's find_unique on the user_email column, which the pinned schema does not mark unique, raises inside add_member_to_organization, so every add-by-email answers a 500 Authentication Error before the len() check can run.
+    why: Prisma rejects a unique lookup on a non-unique column, so the documented add-by-email path cannot work in LiteLLM; betterlite uses the email row it found.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1649-L1655
+  - what: An update or delete that names only an email resolves the user row and completes. LiteLLM's find_member_if_email runs the same invalid find_unique, so every email-only update or delete answers 400.
+    why: The lookup cannot succeed on the pinned schema, and user_id remains the documented fallback; betterlite resolves the email to the one row it found and answers 200.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1412-L1416
 kept_bugs:
   - what: A second add for a user already in the organization answers a 500 auth_error envelope, not a 409 or a no-op success.
     why: LiteLLM wraps the unique-constraint failure in ValueError and ProxyException; a setup that reads that 500 as its duplicate signal keeps working.

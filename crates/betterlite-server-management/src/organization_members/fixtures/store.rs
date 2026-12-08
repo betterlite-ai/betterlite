@@ -92,12 +92,12 @@ impl OrganizationMemberStore for MemoryMemberStore {
         user.updated_at = Some(self.updated_at);
         let mut tables = lock(&self.tables);
         // insert_data upserts: an existing row is returned unchanged
-        let existing = tables
+        let stored = tables
             .users
             .iter()
             .find(|row| row.user_id == user.user_id)
             .cloned();
-        if let Some(existing) = existing {
+        if let Some(existing) = stored {
             drop(tables);
             return Ok(Some(existing));
         }

@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Final, TypeAlias, cast
+from typing import TypeAlias, cast
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
