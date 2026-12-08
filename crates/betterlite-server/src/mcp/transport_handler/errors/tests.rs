@@ -8,8 +8,8 @@ use betterlite_mcp::toolset_scope::ToolsetScopeError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 
 use super::{
-    Failure, failure_result, http_exception_response, owner_mismatch_response,
-    session_cap_response, toolset_failure, version_refusal_response,
+    Failure, SessionRefusal, failure_result, http_exception_response, session_refusal_response,
+    toolset_failure, version_refusal_response,
 };
 use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::gates::version_refusal;
@@ -189,13 +189,13 @@ async fn the_version_refusal_renders_the_error_object_itself() {
 
 #[tokio::test]
 async fn the_owner_mismatch_and_cap_bodies_match_litellm() {
-    let forbidden = owner_mismatch_response();
+    let forbidden = session_refusal_response(SessionRefusal::ForeignOwner);
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         body_text(forbidden).await,
         r#"{"error":"Forbidden","details":"mcp-session-id is bound to a different caller."}"#
     );
-    let capped = session_cap_response();
+    let capped = session_refusal_response(SessionRefusal::OverCap);
     assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         body_text(capped).await,

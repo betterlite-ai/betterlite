@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{MatchedPath, State};
 use axum::http::Request;
 use axum::http::Response;
 use axum::routing::any;
@@ -34,39 +34,33 @@ struct EnabledBody {
 // mcp_app_routes: the sub app LiteLLM mounts at /mcp, with the legacy SSE paths and the streamable fallthrough
 pub fn mcp_app_routes<Ports: TransportPorts>(transport: Arc<McpTransport<Ports>>) -> Router {
     Router::new()
-        .route(ENABLED_PATH, get(enabled))
-        .route(SSE_PATH, get(sse_endpoint::<Ports>))
-        .route(SSE_SLASH_PATH, get(sse_endpoint::<Ports>))
-        .route(SSE_MESSAGES_PATH, post(sse_endpoint::<Ports>))
-        .route(SSE_MESSAGES_SLASH_PATH, post(sse_endpoint::<Ports>))
-        .route(MCP_ROOT_PATH, any(streamable_endpoint::<Ports>))
-        .route(MCP_WILDCARD_PATH, any(streamable_endpoint::<Ports>))
+        // get_mcp_server_enabled: MCP is always built in
+        .route(
+            ENABLED_PATH,
+            get(|| async { Json(EnabledBody { enabled: true }) }),
+        )
+        .route(SSE_PATH, get(mcp_endpoint::<Ports>))
+        .route(SSE_SLASH_PATH, get(mcp_endpoint::<Ports>))
+        .route(SSE_MESSAGES_PATH, post(mcp_endpoint::<Ports>))
+        .route(SSE_MESSAGES_SLASH_PATH, post(mcp_endpoint::<Ports>))
+        .route(MCP_ROOT_PATH, any(mcp_endpoint::<Ports>))
+        .route(MCP_WILDCARD_PATH, any(mcp_endpoint::<Ports>))
         .with_state(transport)
 }
 
-// get_mcp_server_enabled: MCP is always built in
-async fn enabled() -> Json<EnabledBody> {
-    Json(EnabledBody { enabled: true })
-}
-
-async fn sse_endpoint<Ports: TransportPorts>(
+// the template the router matched says which transport owns the request, so the table stays the only route list
+async fn mcp_endpoint<Ports: TransportPorts>(
     State(transport): State<Arc<McpTransport<Ports>>>,
+    matched: MatchedPath,
     request: Request<Body>,
 ) -> Response<Body> {
-    match transport.handle_sse(request).await {
-        Ok(response) => response,
-        Err(error) => http_exception_response(&error),
-    }
-}
-
-async fn streamable_endpoint<Ports: TransportPorts>(
-    State(transport): State<Arc<McpTransport<Ports>>>,
-    request: Request<Body>,
-) -> Response<Body> {
-    let rewritten_path = request.uri().path().to_owned();
-    let handled = transport
-        .handle(request, &rewritten_path, None, false, None)
-        .await;
+    let path = request.uri().path().to_owned();
+    let streamable = matched.as_str() == MCP_ROOT_PATH || matched.as_str() == MCP_WILDCARD_PATH;
+    let handled = if streamable {
+        transport.handle(request, &path, None, false, None).await
+    } else {
+        transport.handle_sse(request).await
+    };
     match handled {
         Ok(response) => response,
         Err(error) => http_exception_response(&error),

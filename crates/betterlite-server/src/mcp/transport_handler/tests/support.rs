@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::http::request::Builder;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -410,10 +411,11 @@ pub(crate) fn owner(api_key: &str) -> String {
 }
 
 pub(crate) fn session_auth(api_key: &str) -> SessionAuth {
+    let base = admitted(api_key);
     SessionAuth::new(McpAuthFields {
-        user_api_key_auth: Some(auth(api_key)),
+        user_api_key_auth: Some(base.auth),
         mcp_auth_header: None,
-        mcp_servers: None,
+        mcp_servers: base.mcp_servers,
         mcp_server_auth_headers: None,
         oauth2_headers: None,
         mcp_protocol_version: None,
@@ -471,18 +473,22 @@ pub(crate) fn post(uri: &str, body: &str) -> Request<Body> {
     post_with(uri, body, None, DEFAULT_API_KEY)
 }
 
+fn request_builder(method: Method, uri: &str, api_key: &str) -> Builder {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(API_KEY_HEADER, api_key)
+}
+
 pub(crate) fn post_with(
     uri: &str,
     body: &str,
     session: Option<&str>,
     api_key: &str,
 ) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(Method::POST)
-        .uri(uri)
+    let mut builder = request_builder(Method::POST, uri, api_key)
         .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(API_KEY_HEADER, api_key);
+        .header(header::CONTENT_TYPE, "application/json");
     if let Some(id) = session {
         builder = builder.header("mcp-session-id", id);
     }
@@ -492,21 +498,15 @@ pub(crate) fn post_with(
 }
 
 pub(crate) fn get(uri: &str, api_key: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(uri)
+    request_builder(Method::GET, uri, api_key)
         .header(header::ACCEPT, "text/event-stream")
-        .header(API_KEY_HEADER, api_key)
         .body(Body::empty())
         .expect("a request")
 }
 
 pub(crate) fn delete(uri: &str, session: &str, api_key: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::DELETE)
-        .uri(uri)
+    request_builder(Method::DELETE, uri, api_key)
         .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(API_KEY_HEADER, api_key)
         .header("mcp-session-id", session)
         .body(Body::empty())
         .expect("a request")

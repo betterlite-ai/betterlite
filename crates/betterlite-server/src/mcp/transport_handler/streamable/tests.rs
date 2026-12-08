@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
@@ -14,11 +15,13 @@ use tokio::time::timeout;
 
 use super::{Prepared, RequestInfo};
 use crate::mcp::session_registry::MAX_SESSIONS_PER_OWNER;
+use crate::mcp::session_registry::SessionRegistry;
 use crate::mcp::session_registry::report::Reporting as _;
+use crate::mcp::session_registry::tracking::RequestGuard;
 use crate::mcp::session_registry::tracking::Tracking as _;
 use crate::mcp::transport_handler::RequestFacts;
-use crate::mcp::transport_handler::test_support as support;
-use crate::mcp::transport_handler::test_support::{
+use crate::mcp::transport_handler::tests::support;
+use crate::mcp::transport_handler::tests::support::{
     DEFAULT_API_KEY, INITIALIZE_BODY, JSONRPC_RESPONSE_BODY, MODERN_INITIALIZE_BODY, TEST_IP,
     TOOLS_LIST_BODY,
 };
@@ -436,20 +439,30 @@ async fn a_stale_session_id_is_stripped_or_answered() {
     );
 }
 
+async fn initialize_until_the_cap(router: &Router, api_key: &str) -> Vec<String> {
+    let mut ids = Vec::with_capacity(MAX_SESSIONS_PER_OWNER);
+    for _turn in 0..MAX_SESSIONS_PER_OWNER {
+        ids.push(support::initialize(router, api_key).await);
+    }
+    ids
+}
+
+fn begin_requests(registry: &SessionRegistry, ids: &[String]) -> Vec<RequestGuard> {
+    let mut guards = Vec::with_capacity(ids.len());
+    for id in ids {
+        guards.push(registry.begin_request(id));
+    }
+    guards
+}
+
 #[tokio::test]
 async fn the_session_cap_answers_429_when_every_owned_session_is_in_flight() {
     let ports = support::TestPorts::new();
     let transport = support::transport(ports);
     let router = support::router(&transport);
-    let mut ids = Vec::new();
-    for _index in 0..MAX_SESSIONS_PER_OWNER {
-        ids.push(support::initialize(&router, DEFAULT_API_KEY).await);
-    }
+    let ids = initialize_until_the_cap(&router, DEFAULT_API_KEY).await;
     let registry = transport.registry();
-    let mut guards = Vec::with_capacity(ids.len());
-    for id in &ids {
-        guards.push(registry.begin_request(id));
-    }
+    let guards = begin_requests(&registry, &ids);
     let response = support::send(&router, support::post("/mcp/", INITIALIZE_BODY)).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(

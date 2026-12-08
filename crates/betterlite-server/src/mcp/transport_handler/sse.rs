@@ -122,7 +122,11 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
             .await?;
         let session = SseSession {
             auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&admitted, &scope))),
-            owner: sse_owner(&admitted, &scope),
+            owner: owner_fingerprint(
+                Some(&scope.auth),
+                Some(&admitted.oauth2_headers),
+                scope.client_ip.as_deref(),
+            ),
             scope,
         };
         if parts.method == Method::POST {
@@ -218,11 +222,6 @@ fn sse_auth_inputs<'request>(
         raw: &admitted.raw_headers,
         client_ip: scope.client_ip.as_deref(),
     }
-}
-
-fn sse_owner(admitted: &Admitted, scope: &SseScope) -> String {
-    let oauth2 = Some(&admitted.oauth2_headers);
-    owner_fingerprint(Some(&scope.auth), oauth2, scope.client_ip.as_deref())
 }
 
 // the Server's own identity for the legacy transport, built around one SessionAuth

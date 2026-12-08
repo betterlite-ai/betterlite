@@ -3,10 +3,7 @@ pub mod routes;
 mod shared;
 pub mod sse;
 pub mod streamable;
-
-#[cfg(test)]
-#[path = "transport_handler/tests/support.rs"]
-pub(crate) mod test_support;
+mod tests;
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -92,8 +89,8 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         }
     }
 
-    // ast-grep-ignore: no-one-line-functions - B9950 reads the registry through this accessor
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B9950 reads the registry through this accessor
     pub fn registry(&self) -> Arc<SessionRegistry> {
         Arc::clone(&self.registry)
     }

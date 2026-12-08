@@ -95,32 +95,37 @@ pub fn version_refusal_response(error: &McpHttpError) -> Response<Body> {
     json_response(status, body)
 }
 
-#[must_use]
-pub fn owner_mismatch_response() -> Response<Body> {
-    json_response(
-        StatusCode::FORBIDDEN,
-        &OwnerMismatchBody {
-            error: "Forbidden",
-            details: FORBIDDEN_DETAIL,
-        },
-    )
+// the two session refusals LiteLLM answers with a JSONResponse
+#[derive(Clone, Copy)]
+pub enum SessionRefusal {
+    ForeignOwner,
+    OverCap,
 }
 
 #[must_use]
-pub fn session_cap_response() -> Response<Body> {
-    json_response(
-        StatusCode::TOO_MANY_REQUESTS,
-        &OwnerMismatchBody {
-            error: "Too Many Requests",
-            details: TOO_MANY_DETAIL,
-        },
-    )
+pub fn session_refusal_response(refusal: SessionRefusal) -> Response<Body> {
+    match refusal {
+        SessionRefusal::ForeignOwner => json_response(
+            StatusCode::FORBIDDEN,
+            &ErrorBody {
+                error: "Forbidden",
+                details: FORBIDDEN_DETAIL,
+            },
+        ),
+        SessionRefusal::OverCap => json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &ErrorBody {
+                error: "Too Many Requests",
+                details: TOO_MANY_DETAIL,
+            },
+        ),
+    }
 }
 
 fn generic_failure_response(message: &str) -> Response<Body> {
     json_response(
         StatusCode::INTERNAL_SERVER_ERROR,
-        &McpFailureBody {
+        &ErrorBody {
             error: "MCP request failed",
             details: message,
         },
@@ -147,13 +152,7 @@ struct DetailBody<'detail> {
 }
 
 #[derive(Serialize)]
-struct OwnerMismatchBody {
+struct ErrorBody<'details> {
     error: &'static str,
-    details: &'static str,
-}
-
-#[derive(Serialize)]
-struct McpFailureBody<'message> {
-    error: &'static str,
-    details: &'message str,
+    details: &'details str,
 }

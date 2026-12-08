@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use rstest::rstest;
 use tokio::time::advance;
 
 use crate::mcp::session_registry::IDLE_TIMEOUT;
 use crate::mcp::session_registry::tracking::Registration;
 use crate::mcp::session_registry::tracking::RequestGuard;
 use crate::mcp::session_registry::tracking::Tracking as _;
-use crate::mcp::transport_handler::test_support as support;
-use crate::mcp::transport_handler::test_support::{DEFAULT_API_KEY, INITIALIZE_BODY};
+use crate::mcp::transport_handler::tests::support;
+use crate::mcp::transport_handler::tests::support::{DEFAULT_API_KEY, INITIALIZE_BODY};
 
 // with time paused the aborted cleanup can only be observed once every task has run
 async fn settle() {
@@ -33,29 +34,38 @@ async fn enabled_answers_true() {
     assert_eq!(support::body_text(response).await, r#"{"enabled":true}"#);
 }
 
+#[rstest]
+#[case::sse_path("/mcp/sse")]
+#[case::sse_slash_path("/mcp/sse/")]
 #[tokio::test]
-async fn the_legacy_sse_paths_reach_the_sse_handler() {
+async fn the_legacy_sse_paths_reach_the_sse_handler(#[case] path: &str) {
     let ports = support::TestPorts::new();
     let transport = support::transport(ports);
     let router = support::router(&transport);
-    for path in ["/mcp/sse", "/mcp/sse/"] {
-        let response = support::send(&router, support::get(path, DEFAULT_API_KEY)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(
-            support::header(&response, "content-type").as_deref(),
-            Some("text/event-stream; charset=utf-8"),
-            "{path}"
-        );
-    }
-    for path in ["/mcp/sse/messages", "/mcp/sse/messages/"] {
-        let response = support::send(&router, support::post(path, INITIALIZE_BODY)).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(
-            support::body_text(response).await,
-            "session_id is required",
-            "{path}"
-        );
-    }
+    let response = support::send(&router, support::get(path, DEFAULT_API_KEY)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(
+        support::header(&response, "content-type").as_deref(),
+        Some("text/event-stream; charset=utf-8"),
+        "{path}"
+    );
+}
+
+#[rstest]
+#[case::messages_path("/mcp/sse/messages")]
+#[case::messages_slash_path("/mcp/sse/messages/")]
+#[tokio::test]
+async fn the_sse_message_paths_reach_the_sse_handler(#[case] path: &str) {
+    let ports = support::TestPorts::new();
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let response = support::send(&router, support::post(path, INITIALIZE_BODY)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    assert_eq!(
+        support::body_text(response).await,
+        "session_id is required",
+        "{path}"
+    );
 }
 
 #[tokio::test]

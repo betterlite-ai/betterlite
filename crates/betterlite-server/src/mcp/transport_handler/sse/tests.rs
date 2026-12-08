@@ -10,8 +10,8 @@ use betterlite_config::sections::settings::JsonValue;
 use futures_util::StreamExt as _;
 use tokio::time::timeout;
 
-use crate::mcp::transport_handler::test_support as support;
-use crate::mcp::transport_handler::test_support::{AdmitMode, DEFAULT_API_KEY, INITIALIZE_BODY};
+use crate::mcp::transport_handler::tests::support;
+use crate::mcp::transport_handler::tests::support::{AdmitMode, DEFAULT_API_KEY, INITIALIZE_BODY};
 
 async fn stream_of(response: Response<Body>) -> (BodyDataStream, String) {
     assert_eq!(response.status(), StatusCode::OK);
