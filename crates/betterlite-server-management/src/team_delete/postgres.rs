@@ -139,7 +139,7 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         let transaction = client.transaction().await.map_err(backend)?;
         timeout(self.timeout, delete_teams_in(transaction, team_ids))
             .await
-            .map_err(|_| TeamDeleteError::Timeout {
+            .map_err(|_elapsed| TeamDeleteError::Timeout {
                 seconds: self.timeout.as_secs(),
             })??;
         Ok(())
