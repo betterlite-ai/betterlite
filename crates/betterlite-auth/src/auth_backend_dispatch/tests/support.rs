@@ -47,6 +47,14 @@ pub(super) fn project(text: &str) -> CachedProject {
     serde_json::from_str(text).unwrap()
 }
 
+pub(super) fn authenticated(key: UserAPIKeyAuth) -> AuthenticatedKey {
+    AuthenticatedKey {
+        token: key,
+        user_object: None,
+        is_proxy_admin: false,
+    }
+}
+
 pub(super) fn claims(text: &str) -> VerifiedClaims {
     claims_with(text, JwtAuthSettings::default())
 }
@@ -93,21 +101,15 @@ pub(super) struct SeenRequest {
 
 pub(super) struct FakeBackend {
     pub(super) recorder: Recorder,
-    pub(super) token: UserAPIKeyAuth,
-    pub(super) user_object: Option<LiteLLMUserTable>,
-    pub(super) is_proxy_admin: bool,
-    pub(super) failure: Option<AgentIdentityError>,
+    pub(super) key: AuthenticatedKey,
     pub(super) seen: Arc<Mutex<Option<SeenRequest>>>,
 }
 
 impl FakeBackend {
-    pub(super) fn new(recorder: Recorder, token: UserAPIKeyAuth) -> Self {
+    pub(super) fn new(recorder: Recorder, key: AuthenticatedKey) -> Self {
         Self {
             recorder,
-            token,
-            user_object: None,
-            is_proxy_admin: false,
-            failure: None,
+            key,
             seen: Arc::new(Mutex::new(None)),
         }
     }
@@ -131,14 +133,7 @@ impl AuthBackend for FakeBackend {
             authorization: request.headers.get("authorization").cloned(),
             body_model,
         });
-        if let Some(error) = self.failure.clone() {
-            return Err(error);
-        }
-        Ok(AuthenticatedKey {
-            token: self.token.clone(),
-            user_object: self.user_object.clone(),
-            is_proxy_admin: self.is_proxy_admin,
-        })
+        Ok(self.key.clone())
     }
 }
 
@@ -174,7 +169,6 @@ pub(super) struct FakeMapping {
     pub(super) recorder: Recorder,
     pub(super) outcome: MappingOutcome,
     pub(super) registered: Option<UserAPIKeyAuth>,
-    pub(super) failure: Option<AgentIdentityError>,
     pub(super) sentinel: Arc<Mutex<Option<(String, String, f64)>>>,
     pub(super) identity: Arc<Mutex<Option<SeenIdentity>>>,
 }
@@ -185,7 +179,6 @@ impl FakeMapping {
             recorder,
             outcome,
             registered: None,
-            failure: None,
             sentinel: Arc::new(Mutex::new(None)),
             identity: Arc::new(Mutex::new(None)),
         }
@@ -199,9 +192,6 @@ impl JwtKeyMapping for FakeMapping {
         _claims: &VerifiedClaims,
     ) -> Result<MappingOutcome, AgentIdentityError> {
         self.recorder.record("mapping");
-        if let Some(error) = self.failure.clone() {
-            return Err(error);
-        }
         Ok(self.outcome.clone())
     }
 
@@ -229,9 +219,6 @@ impl JwtKeyMapping for FakeMapping {
             end_user_id: identity.end_user_id.map(str::to_owned),
             agent_id: identity.agent_id.map(str::to_owned),
         });
-        if let Some(error) = self.failure.clone() {
-            return Err(error);
-        }
         Ok(self.registered.clone())
     }
 }

@@ -29,8 +29,8 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 mod support;
 use support::{
     FakeAgents, FakeBackend, FakeBudgets, FakeMapping, FakeModels, FakeProjects, FakeUsers,
-    FakeVerification, Recorder, SeenIdentity, SeenRequest, capture_log, claims, identity_claims,
-    project, secret, token, user,
+    FakeVerification, Recorder, SeenIdentity, SeenRequest, authenticated, capture_log, claims,
+    identity_claims, project, secret, token, user,
 };
 
 const ROUTE: &str = "/v1/chat/completions";
@@ -164,7 +164,10 @@ impl Parts {
             verification: Arc::new(FakeVerification::new(order.clone(), claims("{}"))),
             agents: Arc::new(FakeAgents::new(order.clone(), None)),
             mapping: Arc::new(FakeMapping::new(order.clone(), MappingOutcome::NoMapping)),
-            backend: Arc::new(FakeBackend::new(order.clone(), backend_token)),
+            backend: Arc::new(FakeBackend::new(
+                order.clone(),
+                authenticated(backend_token),
+            )),
             users: Arc::new(FakeUsers::new(order.clone(), Ok(None))),
             projects: Arc::new(FakeProjects::new(order.clone(), None)),
             models: Arc::new(FakeModels::new(order.clone(), model_facts)),
@@ -530,9 +533,9 @@ async fn scim_literal_false_401() {
         .to_string(),
     );
     let mut parts = Parts::new(token(&[("user_id", "user-1")]));
-    let mut backend = FakeBackend::new(parts.order.clone(), token(&[("user_id", "user-1")]));
+    let mut backend = authenticated(token(&[("user_id", "user-1")]));
     backend.user_object = Some(row);
-    parts.backend = Arc::new(backend);
+    parts.backend = Arc::new(FakeBackend::new(parts.order.clone(), backend));
     let error = run_dispatch(&parts, &DispatchSettings::default(), false)
         .await
         .unwrap_err();
@@ -561,10 +564,9 @@ async fn scim_literal_false_401() {
         .to_string(),
     );
     let mut active_parts = Parts::new(token(&[("user_id", "user-1")]));
-    let mut active_backend =
-        FakeBackend::new(active_parts.order.clone(), token(&[("user_id", "user-1")]));
+    let mut active_backend = authenticated(token(&[("user_id", "user-1")]));
     active_backend.user_object = Some(active_row);
-    active_parts.backend = Arc::new(active_backend);
+    active_parts.backend = Arc::new(FakeBackend::new(active_parts.order.clone(), active_backend));
     let active_answer = run_dispatch(&active_parts, &DispatchSettings::default(), false)
         .await
         .unwrap();
@@ -584,9 +586,9 @@ async fn admin_sentinel_ttl_and_early_return() {
         parts.order.clone(),
         MappingOutcome::Pending(Box::new(registration)),
     ));
-    let mut backend = FakeBackend::new(parts.order.clone(), token(&[("user_id", "admin-1")]));
-    backend.is_proxy_admin = true;
-    parts.backend = Arc::new(backend);
+    let mut admin = authenticated(token(&[("user_id", "admin-1")]));
+    admin.is_proxy_admin = true;
+    parts.backend = Arc::new(FakeBackend::new(parts.order.clone(), admin));
     let answer = run_dispatch(&parts, &mapping_settings(90.0), true)
         .await
         .unwrap();
@@ -653,9 +655,9 @@ async fn registration_keeps_user_budget() {
         .expect("the loaded user carries its model budget");
     let mut parts = Parts::new(token(&[("user_id", "unused")]));
     pending(&mut parts, verified);
-    let mut backend = FakeBackend::new(parts.order.clone(), backend_token);
+    let mut backend = authenticated(backend_token);
     backend.user_object = Some(row);
-    parts.backend = Arc::new(backend);
+    parts.backend = Arc::new(FakeBackend::new(parts.order.clone(), backend));
     let mut registration = FakeMapping::new(
         parts.order.clone(),
         MappingOutcome::Pending(Box::new(pending_registration())),
