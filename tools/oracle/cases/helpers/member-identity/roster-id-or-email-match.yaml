@@ -1,0 +1,32 @@
+kind: helper
+name: member-identity-roster-id-or-email-match
+call:
+  member_identity:
+    op: member_already_in_team
+    member:
+      user_id: roster-user
+      role: user
+    members_with_roles:
+      - user_id: roster-user
+        role: admin
+calls:
+  - member_identity:
+      op: member_already_in_team
+      member:
+        user_email: roster@example.com
+        role: user
+      members_with_roles:
+        - user_id: other-user
+          user_email: roster@example.com
+          role: user
+  - member_identity:
+      op: member_already_in_team
+      member:
+        user_email: roster@example.com
+        role: user
+      members_with_roles:
+        - user_id: other-user
+          user_email: Roster@Example.com
+          role: user
+env: {}
+compare: {ignore: []}
