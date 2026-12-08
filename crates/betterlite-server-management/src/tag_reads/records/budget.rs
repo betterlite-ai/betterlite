@@ -1,111 +1,82 @@
-use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::budget_permission_rows::JsonData;
+use chrono::{DateTime, NaiveDateTime};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
+use crate::tag_reads::error::TagReadError;
 
-// The LiteLLM_BudgetTable row FastAPI serializes under a tag, in pydantic's JSON mode with Z dates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// The LiteLLM_BudgetTable row FastAPI serializes under a tag: Prisma's columns in pydantic's JSON
+// mode, with a UTC time written as Z and amounts as floats. The include loads no relation edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetTableRecord {
+    #[serde(default)]
     pub budget_id: Option<String>,
-    #[serde(with = "rust_decimal::serde::float_option")]
+    #[serde(default, with = "rust_decimal::serde::float_option")]
     pub max_budget: Option<Decimal>,
-    #[serde(with = "rust_decimal::serde::float_option")]
+    #[serde(default, with = "rust_decimal::serde::float_option")]
     pub soft_budget: Option<Decimal>,
+    #[serde(default)]
     pub max_parallel_requests: Option<i64>,
+    #[serde(default)]
     pub tpm_limit: Option<i64>,
+    #[serde(default)]
     pub rpm_limit: Option<i64>,
+    #[serde(default)]
     pub tpd_limit: Option<i64>,
+    #[serde(default)]
     pub model_max_budget: Option<JsonData>,
+    #[serde(default)]
     pub budget_duration: Option<String>,
+    #[serde(default)]
     pub budget_reset_at: Option<String>,
+    #[serde(default)]
     pub allowed_models: Option<Vec<String>>,
-    #[serde(with = "rust_decimal::serde::float_option")]
+    #[serde(default, with = "rust_decimal::serde::float_option")]
     pub temp_budget_increase: Option<Decimal>,
+    #[serde(default)]
     pub temp_budget_expiry: Option<String>,
     pub created_at: String,
     pub created_by: String,
     pub updated_at: String,
     pub updated_by: String,
-    // Prisma declares these eight relation edges on LiteLLM_BudgetTable; an unloaded one serializes as null.
+    #[serde(default)]
     pub organization: Option<JsonData>,
+    #[serde(default)]
     pub projects: Option<JsonData>,
+    #[serde(default)]
     pub keys: Option<JsonData>,
+    #[serde(default)]
     pub end_users: Option<JsonData>,
+    #[serde(default)]
     pub tags: Option<JsonData>,
+    #[serde(default)]
     pub model_access_groups: Option<JsonData>,
+    #[serde(default)]
     pub team_membership: Option<JsonData>,
+    #[serde(default)]
     pub organization_membership: Option<JsonData>,
 }
 
-// The budget columns to_jsonb hands back from the linked row; the relation edges stay unloaded.
-#[derive(Debug, Clone, Deserialize)]
-pub struct StoredBudgetRow {
-    #[serde(default)]
-    budget_id: Option<String>,
-    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
-    max_budget: Option<Decimal>,
-    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
-    soft_budget: Option<Decimal>,
-    #[serde(default)]
-    max_parallel_requests: Option<i64>,
-    #[serde(default)]
-    tpm_limit: Option<i64>,
-    #[serde(default)]
-    rpm_limit: Option<i64>,
-    #[serde(default)]
-    tpd_limit: Option<i64>,
-    #[serde(default)]
-    model_max_budget: Option<JsonData>,
-    #[serde(default)]
-    budget_duration: Option<String>,
-    #[serde(default)]
-    budget_reset_at: Option<Timestamp>,
-    #[serde(default)]
-    allowed_models: Option<Vec<String>>,
-    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
-    temp_budget_increase: Option<Decimal>,
-    #[serde(default)]
-    temp_budget_expiry: Option<Timestamp>,
-    created_at: Timestamp,
-    created_by: String,
-    updated_at: Timestamp,
-    updated_by: String,
+impl BudgetTableRecord {
+    // to_jsonb hands a stored time over as plain text; Prisma's datetime is UTC, and pydantic writes it with Z.
+    pub fn with_zulu_dates(mut self) -> Result<Self, TagReadError> {
+        self.budget_reset_at = self.budget_reset_at.map(zulu_text).transpose()?;
+        self.temp_budget_expiry = self.temp_budget_expiry.map(zulu_text).transpose()?;
+        self.created_at = zulu_text(self.created_at)?;
+        self.updated_at = zulu_text(self.updated_at)?;
+        Ok(self)
+    }
 }
 
-impl StoredBudgetRow {
-    #[must_use]
-    pub fn into_record(self) -> BudgetTableRecord {
-        BudgetTableRecord {
-            budget_id: self.budget_id,
-            max_budget: self.max_budget,
-            soft_budget: self.soft_budget,
-            max_parallel_requests: self.max_parallel_requests,
-            tpm_limit: self.tpm_limit,
-            rpm_limit: self.rpm_limit,
-            tpd_limit: self.tpd_limit,
-            model_max_budget: self.model_max_budget,
-            budget_duration: self.budget_duration,
-            budget_reset_at: self
-                .budget_reset_at
-                .map(|timestamp| zulu_datetime(microsecond_precision(timestamp.utc()))),
-            allowed_models: self.allowed_models,
-            temp_budget_increase: self.temp_budget_increase,
-            temp_budget_expiry: self
-                .temp_budget_expiry
-                .map(|timestamp| zulu_datetime(microsecond_precision(timestamp.utc()))),
-            created_at: zulu_datetime(microsecond_precision(self.created_at.utc())),
-            created_by: self.created_by,
-            updated_at: zulu_datetime(microsecond_precision(self.updated_at.utc())),
-            updated_by: self.updated_by,
-            organization: None,
-            projects: None,
-            keys: None,
-            end_users: None,
-            tags: None,
-            model_access_groups: None,
-            team_membership: None,
-            organization_membership: None,
-        }
-    }
+fn zulu_text(text: String) -> Result<String, TagReadError> {
+    let naive = match text.parse::<NaiveDateTime>() {
+        Ok(value) => value,
+        Err(_) => DateTime::parse_from_rfc3339(&text)
+            .map(|value| value.naive_utc())
+            .map_err(|_| TagReadError::Internal {
+                message: format!("the stored time {text} is not readable"),
+            })?,
+    };
+    Ok(zulu_datetime(microsecond_precision(naive.and_utc())))
 }

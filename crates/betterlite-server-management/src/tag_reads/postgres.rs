@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
+use serde::de::DeserializeOwned;
 use tokio_postgres::types::ToSql;
 
 use crate::tag_reads::error::TagReadError;
@@ -62,37 +63,48 @@ async fn read_user_tokens(
         .query(USER_TOKENS_SQL, &[&user_id])
         .await
         .map_err(|error| TagReadError::Database(backend(error)))?;
-    let mut tokens = Vec::with_capacity(rows.len());
+    let values: Vec<Option<String>> = rows
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<Result<_, _>>()
+        .map_err(|error| TagReadError::Database(backend(error)))?;
+    Ok(values
+        .into_iter()
+        .flatten()
+        .filter(|token| !token.is_empty())
+        .collect())
+}
+
+async fn read_json_rows<T>(
+    store: &PostgresStore,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<T>, TagReadError>
+where
+    T: DeserializeOwned,
+{
+    let session = store.session().await?;
+    let rows = session
+        .query(sql, params)
+        .await
+        .map_err(|error| TagReadError::Database(backend(error)))?;
+    let mut values = Vec::with_capacity(rows.len());
     for row in &rows {
-        let token: Option<String> = row
+        let text: String = row
             .try_get(0)
             .map_err(|error| TagReadError::Database(backend(error)))?;
-        if let Some(stored) = token.filter(|value| !value.is_empty()) {
-            tokens.push(stored);
-        }
+        values.push(serde_json::from_str(&text).map_err(TagReadError::Decode)?);
     }
-    Ok(tokens)
+    Ok(values)
 }
 
 async fn read_stored_tags(
     store: &PostgresStore,
     names: Option<&[String]>,
 ) -> Result<Vec<StoredTagRow>, TagReadError> {
-    let session = store.session().await?;
     let filter = names.map(<[String]>::to_vec);
     let params: &[&(dyn ToSql + Sync)] = &[&filter];
-    let rows = session
-        .query(STORED_TAGS_SQL, params)
-        .await
-        .map_err(|error| TagReadError::Database(backend(error)))?;
-    let mut tags = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let text: String = row
-            .try_get(0)
-            .map_err(|error| TagReadError::Database(backend(error)))?;
-        tags.push(serde_json::from_str::<StoredTagRow>(&text).map_err(TagReadError::Decode)?);
-    }
-    Ok(tags)
+    read_json_rows(store, STORED_TAGS_SQL, params).await
 }
 
 async fn read_dynamic_tag_groups(
@@ -101,21 +113,9 @@ async fn read_dynamic_tag_groups(
     start_date: Option<&str>,
     end_date: Option<&str>,
 ) -> Result<Vec<DynamicTagGroup>, TagReadError> {
-    let session = store.session().await?;
     let keys = api_keys.map(<[String]>::to_vec);
     let start = start_date.map(str::to_owned);
     let end = end_date.map(str::to_owned);
     let params: &[&(dyn ToSql + Sync)] = &[&keys, &start, &end];
-    let rows = session
-        .query(DYNAMIC_GROUPS_SQL, params)
-        .await
-        .map_err(|error| TagReadError::Database(backend(error)))?;
-    let mut groups = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let text: String = row
-            .try_get(0)
-            .map_err(|error| TagReadError::Database(backend(error)))?;
-        groups.push(serde_json::from_str::<DynamicTagGroup>(&text).map_err(TagReadError::Decode)?);
-    }
-    Ok(groups)
+    read_json_rows(store, DYNAMIC_GROUPS_SQL, params).await
 }

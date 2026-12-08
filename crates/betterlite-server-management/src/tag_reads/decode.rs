@@ -38,8 +38,8 @@ pub fn decode_tag_list_query(bytes: &[u8]) -> TagListQuery {
 pub fn decode_tag_query(bytes: &[u8]) -> Result<TagDailyQuery, QueryIssues> {
     let values = decode_list_query(bytes).last_value;
     let mut issues = Vec::new();
-    let page = integer(&values, "page", &mut issues).unwrap_or(DEFAULT_PAGE);
-    let page_size = integer(&values, "page_size", &mut issues).unwrap_or(DEFAULT_PAGE_SIZE);
+    let page = query_integer(&values, "page", DEFAULT_PAGE, &mut issues);
+    let page_size = query_integer(&values, "page_size", DEFAULT_PAGE_SIZE, &mut issues);
     let query = TagDailyQuery {
         tags: values.get("tags").cloned(),
         start_date: values.get("start_date").cloned(),
@@ -56,67 +56,64 @@ pub fn decode_tag_query(bytes: &[u8]) -> Result<TagDailyQuery, QueryIssues> {
     }
 }
 
-fn integer(
+fn query_integer(
     values: &BTreeMap<String, String>,
     name: &'static str,
+    default: i64,
     issues: &mut Vec<QueryIssue>,
-) -> Option<i64> {
-    let text = values.get(name)?;
-    let parsed = parse_int_text(text);
-    if parsed.is_none() {
+) -> i64 {
+    let Some(text) = values.get(name) else {
+        return default;
+    };
+    let Some(parsed) = parse_int_text(text) else {
         issues.push(QueryIssue {
             kind: "int_parsing",
             loc: ["query", name],
             msg: String::from(INT_MESSAGE),
         });
-    }
+        return default;
+    };
     parsed
 }
 
-// pydantic reads an int from text: surrounding whitespace, one sign, digits with single underscores between them, and a zero fraction past a dot
+// pydantic trims the text, takes one sign, reads digits joined by single underscores, and drops a zero fraction after the dot
 fn parse_int_text(text: &str) -> Option<i64> {
     let trimmed = text.trim();
-    let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
-        || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-        |rest| (true, rest),
-    );
-    let mut characters = unsigned.chars().peekable();
-    let mut magnitude = 0_u128;
-    let mut after_digit = false;
-    let mut fraction = false;
-    let mut fraction_zero = false;
-    while let Some(character) = characters.next() {
-        if fraction {
-            if character != '0' {
-                return None;
-            }
-            fraction_zero = true;
-            continue;
-        }
-        if character == '.' {
-            fraction = true;
-            continue;
-        }
-        if character == '_' && after_digit && characters.peek().is_some_and(char::is_ascii_digit) {
-            continue;
-        }
-        let digit = character.to_digit(10)?;
-        magnitude = magnitude
-            .saturating_mul(10_u128)
-            .saturating_add(u128::from(digit));
-        after_digit = true;
-    }
-    if !after_digit || (fraction && !fraction_zero) {
+    let (negative, unsigned) = match trimmed.as_bytes().first() {
+        Some(b'-') => (true, &trimmed[1..]),
+        Some(b'+') => (false, &trimmed[1..]),
+        _ => (false, trimmed),
+    };
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    let magnitude = decimal_underscored(whole)?;
+    if fraction.is_some_and(|digits| digits.is_empty() || !digits.bytes().all(|byte| byte == b'0'))
+    {
         return None;
     }
-    Some(int_from_magnitude(magnitude, negative))
-}
-
-// pydantic keeps the arbitrary-precision total; the query carries i64, so a value past the range saturates at its sign's edge
-fn int_from_magnitude(magnitude: u128, negative: bool) -> i64 {
-    if negative {
+    // pydantic keeps the arbitrary-precision total; the query carries i64, so a value past the range saturates at its sign's edge
+    Some(if negative {
         i64::try_from(magnitude).map_or(i64::MIN, i64::saturating_neg)
     } else {
         i64::try_from(magnitude).unwrap_or(i64::MAX)
+    })
+}
+
+// the digits pydantic joins before converting: single underscores only between digits
+fn decimal_underscored(text: &str) -> Option<u128> {
+    let mut magnitude = 0_u128;
+    for part in text.split('_') {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        for byte in part.bytes() {
+            magnitude = magnitude
+                .saturating_mul(10_u128)
+                .saturating_add(u128::from(byte - b'0'));
+        }
     }
+    Some(magnitude)
 }

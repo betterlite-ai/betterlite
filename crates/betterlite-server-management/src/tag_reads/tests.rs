@@ -285,11 +285,28 @@ async fn info_carries_the_linked_budget_record_with_zulu_dates() {
     assert!(text.contains(r#""budget_id":"budget-1""#));
     assert!(text.contains(r#""max_budget":10.5"#));
     assert!(text.contains(r#""created_at":"2025-12-01T00:00:00Z""#));
+    assert!(text.contains(r#""updated_at":"2025-12-01T00:00:00.500000Z""#));
+    assert!(text.contains(r#""budget_reset_at":"2025-11-01T00:00:00Z""#));
+    assert!(text.contains(r#""temp_budget_expiry":"2025-11-02T00:00:00Z""#));
 }
 
+// to_jsonb writes the linked budget's times as plain text; the response carries them the way pydantic does.
 fn budgeted_row() -> StoredTagRow {
-    let text = r#"{"tag_name": "budgeted", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-03T04:05:06Z", "litellm_budget_table": {"budget_id": "budget-1", "max_budget": 10.5, "created_at": "2025-12-01T00:00:00Z", "created_by": "admin", "updated_at": "2025-12-01T00:00:00Z", "updated_by": "admin"}}"#;
+    let text = r#"{"tag_name": "budgeted", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-03T04:05:06Z", "litellm_budget_table": {"budget_id": "budget-1", "max_budget": 10.5, "budget_reset_at": "2025-11-01T00:00:00+00:00", "temp_budget_expiry": "2025-11-02T00:00:00", "created_at": "2025-12-01T00:00:00", "created_by": "admin", "updated_at": "2025-12-01T00:00:00.5", "updated_by": "admin"}}"#;
     serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn info_answers_500_when_a_stored_budget_time_is_unreadable() {
+    let mut store = FakeTagStore::default();
+    let text = r#"{"tag_name": "budgeted", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-03T04:05:06Z", "litellm_budget_table": {"budget_id": "budget-1", "created_at": "soon", "created_by": "admin", "updated_at": "2025-12-01T00:00:00", "updated_by": "admin"}}"#;
+    store.stored.push(serde_json::from_str(text).unwrap());
+
+    let error = info_tags(&store, vec![String::from("budgeted")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.to_string(), "the stored time soon is not readable");
 }
 
 #[tokio::test]

@@ -9,15 +9,13 @@ use axum::{Json, Router};
 use betterlite_auth::admitted_key;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::tag_reads::decode::{decode_tag_list_query, decode_tag_query};
 use betterlite_server_management::tag_reads::error::TagReadError;
 use betterlite_server_management::tag_reads::scope::TagReadCaller;
 use betterlite_server_management::tag_reads::service::{info_tags, list_tags, tag_daily_activity};
 use betterlite_server_management::tag_writes::decode::tag_info_from_value;
 use betterlite_server_management::tag_writes::records::TagInfoRequest;
-use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues};
+use betterlite_server_management::user_activity::query::QueryIssue;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
@@ -70,9 +68,19 @@ async fn info_route(
     if caller_auth(authenticated.as_ref()).is_none() {
         return unauthenticated();
     }
-    let request: TagInfoRequest = match decode_value(&body, tag_info_from_value) {
-        Ok(request) => request,
+    // FastAPI answers a body that is not JSON with the json_invalid issue and a model failure as value_error.
+    let document = match decode_json(&body) {
+        Ok(value) => value,
         Err(response) => return *response,
+    };
+    let request: TagInfoRequest = match tag_info_from_value(&document) {
+        Ok(request) => request,
+        Err(error) => {
+            return validation_error(
+                "value_error",
+                format!("Value error, {}", contract_message(error)),
+            );
+        }
     };
     let Some(store) = state.store.as_deref() else {
         return TagReadError::DatabaseNotConnected.into_response();
@@ -119,7 +127,13 @@ async fn daily_route(
     let caller = tag_caller(&context, auth);
     let query = match decode_tag_query(raw_query.as_deref().unwrap_or("").as_bytes()) {
         Ok(query) => query,
-        Err(issues) => return validation(issues),
+        Err(issues) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ValidationBody { detail: issues.0 }),
+            )
+                .into_response();
+        }
     };
     let Some(store) = state.store.as_deref() else {
         return TagReadError::DatabaseNotConnected.into_response();
@@ -133,29 +147,7 @@ async fn daily_route(
     }
 }
 
-// FastAPI answers a body that is not JSON with the json_invalid issue and a model failure as value_error.
-fn decode_value<T>(
-    body: &[u8],
-    from_value: fn(&JsonValue) -> Result<T, ContractError>,
-) -> Result<T, Box<Response>> {
-    let value = decode_json(body)?;
-    from_value(&value).map_err(|error| {
-        Box::new(validation_error(
-            "value_error",
-            format!("Value error, {}", contract_message(error)),
-        ))
-    })
-}
-
 #[derive(Serialize)]
 struct ValidationBody {
     detail: Vec<QueryIssue>,
-}
-
-fn validation(issues: QueryIssues) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues.0 }),
-    )
-        .into_response()
 }

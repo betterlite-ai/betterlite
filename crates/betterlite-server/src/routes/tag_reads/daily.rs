@@ -81,25 +81,21 @@ impl TagDailyActivity for DatabaseTagDailyActivity {
             entity_metadata: None,
             callbacks: PageCallbacks::default(),
         };
+        // get_daily_activity's except block wraps every failure; only its explicit date range stays a bare reason.
         get_daily_activity(&repository, &page_request)
             .await
-            .map_err(pages_failure)
-    }
-}
-
-// get_daily_activity's except block wraps every failure; only its explicit date range stays a bare reason.
-fn pages_failure(error: PagesError) -> DailyActivityFailure {
-    match error {
-        PagesError::DateRange(range) => DailyActivityFailure::InvalidDate {
-            reason: range.reason,
-        },
-        other @ (PagesError::Scope(_)
-        | PagesError::Repository(_)
-        | PagesError::Date { .. }
-        | PagesError::Overflow
-        | PagesError::Task { .. }
-        | PagesError::TaskMissing) => DailyActivityFailure::Failed {
-            message: format!("Failed to fetch analytics: {other}"),
-        },
+            .map_err(|error| match error {
+                PagesError::DateRange(range) => DailyActivityFailure::InvalidDate {
+                    reason: range.reason,
+                },
+                other @ (PagesError::Scope(_)
+                | PagesError::Repository(_)
+                | PagesError::Date { .. }
+                | PagesError::Overflow
+                | PagesError::Task { .. }
+                | PagesError::TaskMissing) => DailyActivityFailure::Failed {
+                    message: format!("Failed to fetch analytics: {other}"),
+                },
+            })
     }
 }

@@ -8,7 +8,7 @@ use crate::tag_reads::error::TagReadError;
 
 mod budget;
 
-pub use self::budget::{BudgetTableRecord, StoredBudgetRow};
+pub use self::budget::BudgetTableRecord;
 
 // The one sentence list_tags writes for a tag that only appears in the daily spend table.
 pub const DYNAMIC_TAG_DESCRIPTION: &str = "This is just a spend tag that was passed dynamically in a request. It does not control any LLM models.";
@@ -28,7 +28,7 @@ pub struct StoredTagRow {
     #[serde(default)]
     pub created_by: Option<String>,
     #[serde(default)]
-    pub litellm_budget_table: Option<StoredBudgetRow>,
+    pub litellm_budget_table: Option<BudgetTableRecord>,
 }
 
 // One group_by(by=["tag"], min=created_at, max=updated_at) row of LiteLLM_DailyTagSpend.
@@ -86,7 +86,10 @@ impl StoredTagRow {
             created_at: utc_isoformat(self.created_at),
             updated_at: utc_isoformat(self.updated_at),
             created_by: self.created_by,
-            litellm_budget_table: self.litellm_budget_table.map(StoredBudgetRow::into_record),
+            litellm_budget_table: self
+                .litellm_budget_table
+                .map(BudgetTableRecord::with_zulu_dates)
+                .transpose()?,
         })
     }
 }
