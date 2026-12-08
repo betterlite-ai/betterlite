@@ -42,6 +42,7 @@ impl TeamModelDeletion for PostgresModelDeletion<'_> {
         };
         delete_models_for_teams(team_ids, &mut effects)
             .await
-            .map_err(TeamDeleteError::from)
+            .map_err(TeamDeleteError::from)?;
+        Ok(())
     }
 }

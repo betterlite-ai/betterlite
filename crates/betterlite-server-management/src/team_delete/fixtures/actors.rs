@@ -25,11 +25,11 @@ type TeamKeys = Result<Vec<LiteLLMVerificationToken>, TeamDeleteError>;
 fn record_and_fail(
     state: &mut World,
     event: &str,
-    stage: Stage,
+    failure_stage: Stage,
     team_ids: &[String],
 ) -> Result<(), TeamDeleteError> {
     state.record_joined(event, team_ids);
-    state.fail_database(stage)
+    state.fail_database(failure_stage)
 }
 
 pub struct FakeTables {
