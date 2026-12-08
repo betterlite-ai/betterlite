@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(
     clippy::too_many_lines,
     reason = "each name states one LiteLLM behavior and asserts it end to end"
@@ -189,7 +190,9 @@ async fn email_lookup_error() {
         r#"{"organizations":["org-1"]}"#,
         MemberFaults {
             email_lookup_error: true,
-            ..MemberFaults::default()
+            membership_lookup_error: false,
+            insert_returns_none: false,
+            final_read_missing: false,
         },
     );
     let defaults = member_defaults();
@@ -261,8 +264,10 @@ async fn missing_insert_result() {
     let store = seeded(
         r#"{"organizations":["org-1"]}"#,
         MemberFaults {
+            email_lookup_error: false,
+            membership_lookup_error: false,
             insert_returns_none: true,
-            ..MemberFaults::default()
+            final_read_missing: false,
         },
     );
     let defaults = member_defaults();
@@ -291,8 +296,10 @@ async fn missing_final_member() {
         r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
             "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user"}]}"#,
         MemberFaults {
+            email_lookup_error: false,
+            membership_lookup_error: false,
+            insert_returns_none: false,
             final_read_missing: true,
-            ..MemberFaults::default()
         },
     );
     let caller = member_caller("proxy_admin");
@@ -324,8 +331,10 @@ async fn membership_lookup_error() {
         r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
             "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user"}]}"#,
         MemberFaults {
+            email_lookup_error: false,
             membership_lookup_error: true,
-            ..MemberFaults::default()
+            insert_returns_none: false,
+            final_read_missing: false,
         },
     );
     let caller = member_caller("proxy_admin");
