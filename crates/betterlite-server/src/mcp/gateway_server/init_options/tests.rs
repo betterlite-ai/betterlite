@@ -104,6 +104,21 @@ fn initialize_result_echoes_a_configured_handshake_revision() {
 }
 
 #[test]
+fn initialize_result_applies_the_instructions_and_server_name_overrides() {
+    let default = policy(&HANDSHAKE_VERSIONS);
+    let overrides = InitOverrides {
+        instructions: Some(String::from("test instructions")),
+        server_name: Some(String::from("test-server-name")),
+        proxy_mode: false,
+    };
+    let result = initialize_result(&default, &params(INITIALIZE_JUNE), &overrides)
+        .expect("a configured revision is accepted");
+    assert_eq!(result.instructions.as_deref(), Some("test instructions"));
+    assert_eq!(result.server_info.name, "test-server-name");
+    assert_eq!(result.server_info.version, LITELLM_MCP_SERVER_VERSION);
+}
+
+#[test]
 fn initialize_result_answers_the_latest_handshake_for_a_newer_revision() {
     let default = policy(&HANDSHAKE_VERSIONS);
     let result = initialize_result(

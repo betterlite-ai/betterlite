@@ -469,6 +469,20 @@ async fn calls_tools_passes_mcp_errors_through() {
 }
 
 #[tokio::test]
+async fn narrows_an_mcp_error_code_outside_i32_to_zero() {
+    let mut session = start();
+    session.set_reply(Reply::Error(GatewayError::Mcp {
+        code: 2_147_483_648_i64,
+        message: String::from("test overflow"),
+    }));
+    let response = session.call(TOOLS_CALL).await;
+    let failure = response.error.expect("the MCP error passes through");
+    assert_eq!(failure.code, 0);
+    assert_eq!(failure.message, "test overflow");
+    session.close().await;
+}
+
+#[tokio::test]
 async fn calls_tools_passes_http_errors_through() {
     let mut session = start();
     session.set_reply(Reply::Error(http_error(r#"{"error":"test detail"}"#)));
