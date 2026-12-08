@@ -3,7 +3,7 @@
     reason = "a database scenario reads as one sequence of statements"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -25,11 +25,13 @@ use tokio_postgres::types::ToSql;
 
 use super::support;
 use crate::bulk_user_write::assignments::assignments_by_team;
-use crate::bulk_user_write::contracts::{PreparedUser, RowFailure, TeamAssignment};
+use crate::bulk_user_write::contracts::{PreparedUser, RowFailure, TeamAssignment, UserCreateData};
 use crate::bulk_user_write::detach::detach_failed_teams;
 use crate::bulk_user_write::error::BulkWriteError;
 use crate::bulk_user_write::insert::insert_users;
-use crate::bulk_user_write::ports::{MemberBudgetResolver, NewMemberBudget, RosterTransaction};
+use crate::bulk_user_write::ports::{
+    MemberBudgetResolver, NewMemberBudget, RosterTransaction, UserTableActions,
+};
 use crate::bulk_user_write::postgres::{PostgresTeamRoster, PostgresUserTable};
 use crate::bulk_user_write::roster::write_team;
 use crate::proxy_request_contracts::user::TeamUserRole;
@@ -783,6 +785,37 @@ async fn detach_keeps_stale_teams(pool: &Pool) {
     assert_eq!(membership_count(pool, "t-refused").await, 0);
 }
 
+async fn single_create(pool: &Pool) {
+    let users = PostgresUserTable { store: store(pool) };
+    let payload = UserCreateData {
+        user_id: "u-single".to_owned(),
+        user_email: Some("single@example.com".to_owned()),
+        user_alias: None,
+        user_role: None,
+        team_id: None,
+        max_budget: None,
+        spend: Amount(Decimal::ZERO),
+        models: Vec::new(),
+        metadata: "null".to_owned(),
+        max_parallel_requests: None,
+        tpm_limit: None,
+        rpm_limit: None,
+        budget_duration: None,
+        budget_reset_at: None,
+        allowed_cache_controls: Vec::new(),
+        sso_user_id: None,
+        object_permission_id: None,
+        teams: Vec::new(),
+        model_max_budget: "{}".to_owned(),
+    };
+    users.create(&payload).await.expect("the single row insert");
+    let landed = users
+        .find_user_ids(&["u-single".to_owned()])
+        .await
+        .expect("the single row readback");
+    assert_eq!(landed, BTreeSet::from(["u-single".to_owned()]));
+}
+
 async fn duplicate_conflict(pool: &Pool) {
     let users = PostgresUserTable { store: store(pool) };
     let fixture = support::fixture();
@@ -821,6 +854,7 @@ pub(super) async fn failure_effects() {
     seed_pinned_rows(&pool).await;
     seed_failure_teams(&pool).await;
     foreign_key_failure(&pool).await;
+    single_create(&pool).await;
     roster_rollback(&pool).await;
     detach_keeps_stale_teams(&pool).await;
     duplicate_conflict(&pool).await;
