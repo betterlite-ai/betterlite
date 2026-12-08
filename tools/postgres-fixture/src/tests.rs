@@ -192,6 +192,37 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         );
     }
 }
+#[test]
+fn key_rows_compare_by_every_field() {
+    let base = KeyRow {
+        token: url("first-token"),
+        user_id: "user".to_owned(),
+        team_id: Some("team".to_owned()),
+        role: Some(CallerRole::InternalUser),
+        blocked: Some(true),
+        expires: DateTime::from_timestamp(1_577_836_800, 0),
+    };
+    assert_eq!(base, base.clone());
+    let mut token = base.clone();
+    token.token = url("second-token");
+    assert_ne!(base, token);
+    let mut user = base.clone();
+    user.user_id = "other-user".to_owned();
+    assert_ne!(base, user);
+    let mut team = base.clone();
+    team.team_id = Some("other-team".to_owned());
+    assert_ne!(base, team);
+    let mut role = base.clone();
+    role.role = Some(CallerRole::ProxyAdmin);
+    assert_ne!(base, role);
+    let mut blocked = base.clone();
+    blocked.blocked = Some(false);
+    assert_ne!(base, blocked);
+    let mut expires = base.clone();
+    expires.expires = DateTime::from_timestamp(1_577_836_801, 0);
+    assert_ne!(base, expires);
+}
+
 #[tokio::test]
 async fn key_rows_write_blocked_and_expires() {
     let mut seed = fixture_seed("key-state-user", "open-token");
