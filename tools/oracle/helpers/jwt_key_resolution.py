@@ -81,7 +81,6 @@ class FoundRow(NamedTuple):
     token: str
 
 
-# the cache the scenario seeds; every read and write is an event, as on the Rust side
 class ScriptedMemory(InMemoryCache):
     def __init__(
         self, values: dict[str, str], keys: dict[str, KeyRow], events: list[JsonValue]
@@ -114,7 +113,6 @@ class ScriptedCache(UserApiKeyCache):
         self.memory = memory
 
 
-# IdentityStore over the scenario's key rows, with the store's resolve and key_from_principal
 class ScriptedIdentity(IdentityStore):
     def __init__(
         self,
@@ -147,7 +145,6 @@ def row_matches(row: MappingRow, where: Mapping[str, JsonValue]) -> bool:
     )
 
 
-# the Prisma client and its mapping/token tables, with the winner appearing on a conflict
 class Client(PrismaClient):
     def __init__(self, scenario: Scenario, events: list[JsonValue]) -> None:
         mappings = scenario.get("mappings")
@@ -193,7 +190,6 @@ class Client(PrismaClient):
             raise ScriptedError("delete refused")
 
 
-# stands in for generate_key_helper_fn, which _auto_register_jwt_mapping imports at call time
 class KeyGenerator:
     def __init__(self, events: list[JsonValue]) -> None:
         self.events = events

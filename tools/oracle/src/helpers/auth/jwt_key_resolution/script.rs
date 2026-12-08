@@ -15,7 +15,6 @@ use tokio::sync::Mutex;
 
 use super::case::{self, Delete, Mapping, Scenario, Write};
 
-// The scripted cache, mapping table, identity store and key writers the case drives, recording every read and write.
 pub(super) struct Script {
     rows: Mutex<Vec<Mapping>>,
     winner: Option<Mapping>,
@@ -151,9 +150,8 @@ impl MappingWrite for Script {
         match self.write {
             Write::Ok => Ok(()),
             Write::Unique => {
-                // the concurrent winner's row exists only after this request's blocked insert
                 if let Some(winner) = &self.winner {
-                    self.rows.lock().await.push(winner.clone());
+                    self.rows.lock().await.push(winner.clone()); // appears after this insert fails
                 }
                 Err(MappingWriteError::message(
                     "Unique constraint failed on the fields: (`jwt_issuer`,`jwt_claim_name`,`jwt_claim_value`)"

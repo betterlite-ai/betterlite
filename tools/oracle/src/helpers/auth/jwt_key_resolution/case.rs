@@ -9,7 +9,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use serde::Deserialize;
 use serde_json::Value;
 
-// the mapping write the scenario scripts: a race conflict answers the unique-constraint branch
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Write {
@@ -31,12 +30,10 @@ pub(super) enum Delete {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Scenario {
     pub(super) fields: Fields,
-    // the verified claims _resolve_jwt_to_virtual_key receives
     pub(super) claims: Option<Value>,
     pub(super) database: Option<bool>,
     pub(super) managed_agent: Option<bool>,
     pub(super) mappings: Vec<Mapping>,
-    // the mapping a concurrent request inserts between this request's miss and its own insert
     pub(super) winner: Option<Mapping>,
     pub(super) cache: BTreeMap<String, String>,
     pub(super) identity: BTreeMap<String, KeyRow>,
@@ -54,7 +51,6 @@ pub(super) struct Fields {
     pub(super) unregistered_behavior: Option<UnregisteredClientBehavior>,
 }
 
-// one row of "LiteLLM_JWTKeyMapping"; an absent is_active keeps the true every fresh row is written with
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Mapping {
@@ -62,10 +58,9 @@ pub(super) struct Mapping {
     pub(super) jwt_claim_name: String,
     pub(super) jwt_claim_value: String,
     pub(super) token: String,
-    pub(super) is_active: Option<bool>,
+    pub(super) is_active: Option<bool>, // absent means active, as every fresh row is written
 }
 
-// the key row IdentityStore.resolve reads, keyed by the hash it was seeded under
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct KeyRow {

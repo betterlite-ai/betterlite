@@ -20,7 +20,6 @@ use self::case::Scenario;
 use self::script::Script;
 
 pub(crate) struct Op;
-// _resolve_jwt_to_virtual_key, then the caller's _auto_register_jwt_mapping once the policy validation is scripted.
 impl Helper for Op {
     type Input = Scenario;
 
@@ -93,7 +92,6 @@ fn key_fields(key: &UserAPIKeyAuth) -> Value {
         "api_key": rendered.get("api_key"),
     })
 }
-// B757's public shape for an auth failure: type, param and the status as the code string
 fn error_fields(failure: &AuthFailure) -> Value {
     let exception = as_proxy_exception(failure).exception().clone();
     json!({
