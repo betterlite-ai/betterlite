@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::identity_rows::Payload;
 use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
@@ -132,11 +133,6 @@ impl TagRequest {
     }
 }
 
-// The untyped dict TagNewRequest accepts for model_max_budget.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
-pub struct Payload(pub BTreeMap<String, JsonData>);
-
 // TagConfig: the tag row both write routes answer with, and its model_info read from this request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TagConfig {
@@ -186,7 +182,7 @@ pub struct TagRecord {
     pub created_by: Option<String>,
 }
 
-// pydantic dumps a float; a Decimal too large for one is omitted like any other null.
+// pydantic dumps a float and nulls an oversized Decimal; sharing spend's money_value needs betterlite-server-base.
 fn amount_value(amount: Amount) -> JsonData {
     amount.0.to_f64().map_or(JsonData::Null, |value| {
         Number::from_f64(value).map_or(JsonData::Null, JsonData::Number)
