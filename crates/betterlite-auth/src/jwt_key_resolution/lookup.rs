@@ -55,13 +55,13 @@ pub async fn resolve_jwt_to_virtual_key(
             if policy.behavior == UnregisteredClientBehavior::AutoRegister {
                 return Ok(Resolution::Fallback);
             }
-            fresh(&policy, &claim_text, &cache_key, deps).await
+            missing_mapping(&policy, &claim_text, &cache_key, Miss::Fresh, deps).await
         }
         Some(NO_MAPPING_SENTINEL) => {
-            no_match(&policy, &claim_text, &cache_key, Miss::Cached, deps).await
+            missing_mapping(&policy, &claim_text, &cache_key, Miss::Cached, deps).await
         }
         Some(token_hash) => resolve_identity(token_hash, deps).await,
-        None => fresh(&policy, &claim_text, &cache_key, deps).await,
+        None => missing_mapping(&policy, &claim_text, &cache_key, Miss::Fresh, deps).await,
     }
 }
 // get_virtual_key_claim_field: a policy with no claim field configured never maps anything.
@@ -93,15 +93,23 @@ fn missing_claim(policy: &Policy) -> Result<Resolution, AuthFailure> {
     }
     Ok(Resolution::Fallback)
 }
-// The no-match policy: REJECT caches a fresh miss and denies, AUTO_REGISTER evicts a cached one
-// and defers, FALLBACK caches a fresh miss and lets team auth run.
-async fn no_match(
+// The claim has no mapping yet: a fresh miss looks the issuer tier up, and the no-match policy answers either way.
+async fn missing_mapping(
     policy: &Policy,
     claim_text: &str,
     cache_key: &str,
     miss: Miss,
     deps: &LookupDependencies<'_>,
 ) -> Result<Resolution, AuthFailure> {
+    if matches!(miss, Miss::Fresh) {
+        if let Some(source) = deps.source {
+            let mapped =
+                lookup_jwt_mapping_token_hash(policy, claim_text, cache_key, source, deps).await?;
+            if let Some(token_hash) = mapped {
+                return resolve_identity(&token_hash, deps).await;
+            }
+        }
+    }
     match policy.behavior {
         UnregisteredClientBehavior::Reject => {
             if matches!(miss, Miss::Fresh) {
@@ -124,21 +132,6 @@ async fn no_match(
             }
             Ok(Resolution::Fallback)
         }
-    }
-}
-// No cache entry: the issuer-scoped row wins, then the global row, and the no-match policy answers the rest.
-async fn fresh(
-    policy: &Policy,
-    claim_text: &str,
-    cache_key: &str,
-    deps: &LookupDependencies<'_>,
-) -> Result<Resolution, AuthFailure> {
-    let Some(source) = deps.source else {
-        return no_match(policy, claim_text, cache_key, Miss::Fresh, deps).await;
-    };
-    match lookup_jwt_mapping_token_hash(policy, claim_text, cache_key, source, deps).await? {
-        Some(mapped) => resolve_identity(&mapped, deps).await,
-        None => no_match(policy, claim_text, cache_key, Miss::Fresh, deps).await,
     }
 }
 // _lookup_jwt_mapping_token_hash: each tier caches under its own key, so a global hit never lands under an issuer.
