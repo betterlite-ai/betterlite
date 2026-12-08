@@ -1,0 +1,46 @@
+name: team-delete-empty-and-null
+config: |
+  general_settings:
+    master_key: oracle-team-delete-empty
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  # team_ids is required, and a missing field is the one 422 FastAPI reports for the body
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-empty, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # null is not a list of strings
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-empty, content-type: application/json}
+      body: {team_ids: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # an empty list is valid and deletes nothing
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-empty, content-type: application/json}
+      body: {team_ids: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

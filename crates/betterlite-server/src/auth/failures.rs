@@ -11,6 +11,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use std::fmt::{self, Debug, Formatter};
 use std::mem::discriminant;
 
+use crate::auth::auth_identity::credential_stages::CredentialStage;
 use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response};
 use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
@@ -21,6 +22,7 @@ pub(crate) enum StageFailure {
     JwtVerification(Box<ProxyException>),
     JwtTeamSelection(Box<ProxyException>),
     JwtDbTeams(Box<ProxyException>),
+    Credential(CredentialStage, Box<ProxyException>),
     Authentication(Box<AuthenticationFailure>),
     KeyLookup(Box<ProxyException>),
     ModelAccess(Box<ModelAccessRejection>),
@@ -59,9 +61,12 @@ pub(crate) enum StageFailure {
 
 impl Debug for StageFailure {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StageFailure")
-            .field("kind", &discriminant(self))
-            .finish()
+        let mut failure = f.debug_struct("StageFailure");
+        failure.field("kind", &discriminant(self));
+        if let Self::Credential(stage, _) = self {
+            failure.field("stage", stage);
+        }
+        failure.finish()
     }
 }
 
@@ -103,7 +108,8 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::ModelGrants(exception) | StageFailure::AuthContextSources(exception)
         | StageFailure::OauthTokens(exception) | StageFailure::AuthCommonChecks(exception)
         | StageFailure::AuthAdmission(exception) | StageFailure::CentralAuthChecks(exception)
-        | StageFailure::KeyContext(exception) | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
+        | StageFailure::KeyContext(exception) | StageFailure::BudgetAdmissionHandoff(exception)
+        | StageFailure::Credential(_, exception) => denial_response(exception),
         StageFailure::Unhandled => UNHANDLED_ERROR.into_response(),
     }
 }
