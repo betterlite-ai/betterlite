@@ -22,8 +22,9 @@ use betterlite_secrets::secret_codec::CALLBACK_VAR_ENCRYPTED_PREFIX;
 use betterlite_server_base::key_fields::values::Amount;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use serde_json::json;
+use tokio::task::yield_now;
 
+use self::support::json;
 use super::assignments::{assignments_by_team, row_teams};
 use super::bounded::bounded;
 use super::contracts::{BULK_NEW_USER_CONCURRENCY, RowFailure, TeamAssignment, UserCreateData};
@@ -64,7 +65,7 @@ fn conflict(user_id: &str, index: usize) -> RowFailure {
 
 async fn yield_times(count: usize) {
     for _ in 0..count {
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
 }
 
@@ -73,7 +74,7 @@ fn row_contract_defaults_and_ignored_extras() {
     let parsed = support::row(json!({
         "user_id": "u1",
         "future_field": {"nested": [1, 2]},
-        "another_extra": true,
+        "another_extra": true
     }));
     assert_eq!(parsed, support::blank("u1"));
     assert_eq!(parsed.spend, Some(Amount(Decimal::ZERO)));
@@ -113,7 +114,7 @@ fn payload_all_fields_and_defaults() {
         "tag_rpm_limit": {"tag": 4},
         "guardrails": ["g1", "g2"],
         "policies": ["p1"],
-        "prompts": ["pr1"],
+        "prompts": ["pr1"]
     }));
     let teams = vec![
         support::request_team("t2", TeamUserRole::Admin),
@@ -169,7 +170,7 @@ fn payload_callback_encryption_and_original_fallback() {
     let fixture = support::fixture();
     let document = json!({
         "user_id": "u1",
-        "metadata": {"logging": [{"callback_vars": {"api_key": "sk-secret"}}]},
+        "metadata": {"logging": [{"callback_vars": {"api_key": "sk-secret"}}]}
     });
     let prepared = support::prepared(support::row(document), 0, vec![]);
     let encrypted = user_create_payload(
@@ -257,7 +258,7 @@ fn assignment_first_seen_order() {
     let second = support::blank("u2");
     let priced = NewUserRequestTeam {
         team_id: "t1".to_owned(),
-        max_budget_in_team: Some(Amount(Decimal::from(7))),
+        max_budget_in_team: Some(Amount(Decimal::from(7_i32))),
         user_role: TeamUserRole::User,
     };
     let users = vec![
@@ -286,7 +287,7 @@ fn assignment_first_seen_order() {
         user_id: "u1".to_owned(),
         user_email: Some("u1@example.com".to_owned()),
         role: TeamUserRole::User,
-        max_budget_in_team: Some(Amount(Decimal::from(7))),
+        max_budget_in_team: Some(Amount(Decimal::from(7_i32))),
     };
     let second_member = TeamAssignment {
         user_id: "u2".to_owned(),

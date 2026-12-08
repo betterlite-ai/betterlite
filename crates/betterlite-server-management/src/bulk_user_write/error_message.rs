@@ -21,7 +21,7 @@ fn http_detail_message(detail: &JsonData) -> String {
     };
     fields
         .get("error")
-        .map_or_else(|| value_text(detail), |error| value_text(error))
+        .map_or_else(|| value_text(detail), value_text)
 }
 
 // Python's str() on a non-string value is runtime text; betterlite renders the same value as standard JSON

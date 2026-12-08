@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
@@ -18,19 +19,20 @@ use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
-use super::support;
+use super::support::{self, json};
 use crate::bulk_user_write::assignments::assignments_by_team;
-use crate::bulk_user_write::contracts::{PreparedUser, RowFailure, TeamAssignment, UserCreateData};
+use crate::bulk_user_write::contracts::{
+    PreparedUser, RowFailure, TeamAssignment, TeamWrite, UserCreateData,
+};
 use crate::bulk_user_write::detach::detach_failed_teams;
 use crate::bulk_user_write::error::BulkWriteError;
 use crate::bulk_user_write::insert::insert_users;
 use crate::bulk_user_write::ports::{
-    MemberBudgetResolver, NewMemberBudget, RosterTransaction, UserTableActions,
+    MemberBudgetResolver, NewMemberBudget, RosterTransaction, UserTableActions as _,
 };
 use crate::bulk_user_write::postgres::roster::PostgresTeamRoster;
 use crate::bulk_user_write::postgres::user_table::PostgresUserTable;
@@ -301,7 +303,7 @@ impl MemberBudgetResolver for DatabaseBudgets {
     ) -> Result<Option<String>, BulkWriteError> {
         self.entries().push(RecordedRequest {
             max_budget: request.max_budget_in_team,
-            allowed_models: request.allowed_models.map(|models| models.to_vec()),
+            allowed_models: request.allowed_models.map(<[String]>::to_vec),
             budget_duration: request.budget_duration.map(str::to_owned),
             default_team_budget_id: request.default_team_budget_id.map(str::to_owned),
         });
@@ -421,7 +423,7 @@ async fn insert_pinned_users(pool: &Pool) -> Vec<PreparedUser> {
         "allowed_cache_controls": ["cooldown"],
         "sso_user_id": "sso-u1",
         "object_permission_id": "op-u1",
-        "model_max_budget": {"gpt-4": 9.5},
+        "model_max_budget": {"gpt-4": 9.5}
     }));
     let prepared = vec![
         support::prepared(
@@ -451,12 +453,17 @@ async fn insert_pinned_users(pool: &Pool) -> Vec<PreparedUser> {
 }
 
 async fn assert_pinned_users(pool: &Pool) {
+    assert_pinned_profile(pool).await;
+    assert_pinned_defaults(pool).await;
+}
+
+async fn assert_pinned_profile(pool: &Pool) {
     let stored = pinned_user(pool, "u1").await;
     assert_eq!(stored.email, Some("u1@example.com".to_owned()));
     assert_eq!(stored.alias, Some("alias".to_owned()));
     assert_eq!(stored.role, Some("internal_user".to_owned()));
-    assert_eq!(stored.cap, Some(12.5));
-    assert_eq!(stored.used, 3.5);
+    assert_eq!(stored.cap, Some(12.5_f64));
+    assert_eq!(stored.used.to_bits(), 3.5_f64.to_bits());
     assert_eq!(stored.models, vec!["gpt-4".to_owned()]);
     assert_eq!(stored.metadata, Some(r#""{\"pinned\":true}""#.to_owned()));
     assert_eq!(
@@ -469,8 +476,11 @@ async fn assert_pinned_users(pool: &Pool) {
         stored.model_max_budget,
         Some(r#""{\"gpt-4\":9.5}""#.to_owned())
     );
+}
+
+async fn assert_pinned_defaults(pool: &Pool) {
     let defaults = pinned_user(pool, "u2").await;
-    assert_eq!(defaults.used, 0.0);
+    assert_eq!(defaults.used.to_bits(), 0.0_f64.to_bits());
     assert_eq!(defaults.budget_reset_at, None);
     assert_eq!(defaults.metadata, Some(r#""null""#.to_owned()));
     assert_eq!(defaults.model_max_budget, Some(r#""{}""#.to_owned()));
@@ -487,10 +497,23 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
         TeamUserRole::User,
         None,
     ));
+    let mut second_members = grouped["t2"].clone();
+    second_members.push(grouped["t2"][1].clone());
+    let first = pinned_first_write(pool, &session, &first_members).await;
+    pinned_repeat_write(pool, &session, &first_members, &first.after).await;
+    pinned_second_write(pool, &session, &second_members).await;
+    pinned_capped_write(pool, &session).await;
+}
+
+async fn pinned_first_write(
+    pool: &Pool,
+    session: &PostgresTeamRoster,
+    members: &[TeamAssignment],
+) -> TeamWrite {
     let first = write_team(
-        &session,
+        session,
         &support::team("t1", &[("u0", MemberRole::Admin)]),
-        &first_members,
+        members,
         &DatabaseBudgets::new(),
     )
     .await;
@@ -518,25 +541,37 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
         membership_budgets(pool, "t1").await,
         vec![("u1".to_owned(), None), ("u2".to_owned(), None)]
     );
+    first
+}
 
+async fn pinned_repeat_write(
+    pool: &Pool,
+    session: &PostgresTeamRoster,
+    members: &[TeamAssignment],
+    after: &[Member],
+) {
     let repeat = write_team(
-        &session,
+        session,
         &support::team("t1", &[("u0", MemberRole::Admin)]),
-        &first_members,
+        members,
         &DatabaseBudgets::new(),
     )
     .await;
     assert!(repeat.failed.is_empty());
-    assert_eq!(repeat.after, first.after);
-    assert_eq!(roster(pool, "t1").await, first.after);
+    assert_eq!(repeat.after, after);
+    assert_eq!(roster(pool, "t1").await, after);
     assert_eq!(membership_count(pool, "t1").await, 2);
+}
 
-    let mut second_members = grouped["t2"].clone();
-    second_members.push(grouped["t2"][1].clone());
+async fn pinned_second_write(
+    pool: &Pool,
+    session: &PostgresTeamRoster,
+    members: &[TeamAssignment],
+) {
     let second = write_team(
-        &session,
+        session,
         &support::team("t2", &[]),
-        &second_members,
+        members,
         &DatabaseBudgets::new(),
     )
     .await;
@@ -554,10 +589,12 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
         membership_budgets(pool, "t2").await,
         vec![("u1".to_owned(), None), ("u2".to_owned(), None)]
     );
+}
 
+async fn pinned_capped_write(pool: &Pool, session: &PostgresTeamRoster) {
     let capped = DatabaseBudgets::new();
     let third = write_team(
-        &session,
+        session,
         &support::team_with(
             "t3",
             json!({"team_member_budget_id": "b-existing"}),
@@ -601,7 +638,7 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
     assert_eq!(
         budget_fields(pool, &created_budget).await,
         (
-            5.0,
+            5.0_f64,
             vec!["gpt-4".to_owned()],
             "b1201".to_owned(),
             "b1201".to_owned()
@@ -815,6 +852,11 @@ async fn detach_keeps_stale_teams(pool: &Pool) {
         .await
         .expect("the detach is best effort");
     drop(guard);
+    let text = support::logged_text(&log);
+    assert_stale_teams(pool, &text).await;
+}
+
+async fn assert_stale_teams(pool: &Pool, log_text: &str) {
     assert_eq!(
         user_teams(pool, "u-detach").await,
         vec!["t-detach".to_owned(), "t-refused".to_owned()]
@@ -823,7 +865,7 @@ async fn detach_keeps_stale_teams(pool: &Pool) {
         user_teams(pool, "u-keep").await,
         vec!["t-detach".to_owned()]
     );
-    assert!(support::logged_text(&log).contains("could not detach failed teams from user"));
+    assert!(log_text.contains("could not detach failed teams from user"));
     assert_eq!(membership_count(pool, "t-detach").await, 2);
     assert_eq!(membership_count(pool, "t-refused").await, 0);
 }

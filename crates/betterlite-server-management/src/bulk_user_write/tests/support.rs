@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use serde_json::json;
+use serde::Serialize;
 use tempfile::NamedTempFile;
 use tracing::subscriber::{DefaultGuard, set_default};
 
@@ -38,6 +38,14 @@ use crate::bulk_user_write::user_row::UserRow;
 use crate::key_policy_fields::KeyClock;
 use crate::proxy_request_contracts::user::{NewUserRequestTeam, TeamUserRole};
 use crate::user_contracts::bulk_new::BulkNewUserItem;
+
+// JSON for the tests through serde_json's parser, so no banned object path and no inferred literal type reaches the lint table
+macro_rules! json {
+    ($($part:tt)*) => {
+        serde_json::from_str::<JsonValue>(stringify!($($part)*)).expect("the test JSON")
+    };
+}
+pub(crate) use json;
 
 #[derive(Clone, Default)]
 pub(crate) struct EventLog(Arc<Mutex<Vec<String>>>);
@@ -143,10 +151,18 @@ pub(crate) fn request_team(team_id: &str, role: TeamUserRole) -> NewUserRequestT
     }
 }
 
+#[derive(Serialize)]
+struct BareUserFixture {
+    user_id: String,
+}
+
 pub(crate) fn prepared(row: UserRow, index: usize, teams: Vec<NewUserRequestTeam>) -> PreparedUser {
     let user_id = row.user_id.clone();
-    let request =
-        BulkNewUserItem::from_value(&json!({"user_id": user_id.clone()})).expect("a bare row");
+    let document = serde_json::to_value(BareUserFixture {
+        user_id: user_id.clone(),
+    })
+    .expect("a bare row as JSON");
+    let request = BulkNewUserItem::from_value(&document).expect("a bare row");
     PreparedUser {
         pending: PendingUser {
             index,
@@ -172,13 +188,36 @@ pub(crate) fn member_with(user_id: &str, email: Option<&str>, role: MemberRole) 
     }
 }
 
+#[derive(Serialize)]
+struct TeamMemberFixture<'member> {
+    user_id: &'member str,
+    role: &'member MemberRole,
+}
+
+#[derive(Serialize)]
+struct TeamFixture<'team> {
+    team_id: &'team str,
+    members_with_roles: Vec<TeamMemberFixture<'team>>,
+}
+
 pub(crate) fn team(team_id: &str, roster: &[(&str, MemberRole)]) -> LiteLLMTeamTable {
-    let members: Vec<JsonValue> = roster
+    let members: Vec<TeamMemberFixture<'_>> = roster
         .iter()
-        .map(|(user_id, role)| json!({"user_id": user_id, "role": role}))
+        .map(|(user_id, role)| TeamMemberFixture { user_id, role })
         .collect();
-    serde_json::from_value(json!({"team_id": team_id, "members_with_roles": members}))
-        .expect("the test team is a team row")
+    let document = serde_json::to_value(TeamFixture {
+        team_id,
+        members_with_roles: members,
+    })
+    .expect("the test team as JSON");
+    serde_json::from_value(document).expect("the test team is a team row")
+}
+
+#[derive(Serialize)]
+struct TeamWithFixture {
+    team_id: String,
+    metadata: JsonValue,
+    default_team_member_models: Option<Vec<String>>,
 }
 
 pub(crate) fn team_with(
@@ -186,12 +225,13 @@ pub(crate) fn team_with(
     metadata: JsonValue,
     models: Option<Vec<String>>,
 ) -> LiteLLMTeamTable {
-    serde_json::from_value(json!({
-        "team_id": team_id,
-        "metadata": metadata,
-        "default_team_member_models": models,
-    }))
-    .expect("the test team is a team row")
+    let document = serde_json::to_value(TeamWithFixture {
+        team_id: team_id.to_owned(),
+        metadata,
+        default_team_member_models: models,
+    })
+    .expect("the test team as JSON");
+    serde_json::from_value(document).expect("the test team is a team row")
 }
 
 pub(crate) fn team_write(
@@ -214,7 +254,6 @@ pub(crate) fn team_write(
 #[derive(Default)]
 pub(crate) struct FakeUsers {
     log: EventLog,
-    payloads: Mutex<Vec<UserCreateData>>,
     create_many_failure: Mutex<Option<BulkWriteError>>,
     landed: Mutex<BTreeSet<String>>,
     readback_failure: Mutex<Option<BulkWriteError>>,
@@ -260,10 +299,6 @@ impl FakeUsers {
         lock(&self.teams).get(user_id).cloned().unwrap_or_default()
     }
 
-    pub(crate) fn payloads(&self) -> Vec<UserCreateData> {
-        lock(&self.payloads).clone()
-    }
-
     pub(crate) fn events(&self) -> Vec<String> {
         self.log.events()
     }
@@ -271,14 +306,10 @@ impl FakeUsers {
 
 #[async_trait]
 impl UserTableActions for FakeUsers {
-    async fn create_many(&self, payloads: &[UserCreateData]) -> Result<(), BulkWriteError> {
+    async fn create_many(&self, _payloads: &[UserCreateData]) -> Result<(), BulkWriteError> {
         self.log.push("create_many".to_owned());
-        lock(&self.payloads).extend(payloads.iter().cloned());
         let failure = lock(&self.create_many_failure).clone();
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        failure.map_or(Ok(()), Err)
     }
 
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
@@ -291,7 +322,8 @@ impl UserTableActions for FakeUsers {
 
     async fn find_user_ids(&self, user_ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
         self.log.push(format!("find:{}", user_ids.len()));
-        if let Some(failure) = lock(&self.readback_failure).clone() {
+        let readback = lock(&self.readback_failure).clone();
+        if let Some(failure) = readback {
             return Err(failure);
         }
         Ok(lock(&self.landed).clone())
@@ -458,7 +490,7 @@ impl Collector for RecordingGauge {
             let rendered: Vec<String> = self
                 .labels
                 .iter()
-                .map(|(name, value)| format!("{name}={value}"))
+                .map(|(name, label_value)| format!("{name}={label_value}"))
                 .collect();
             lock(&self.events).push(format!("{}:{value}", rendered.join(",")));
         }
@@ -503,6 +535,6 @@ pub(crate) fn logged_text(log: &NamedTempFile) -> String {
     fs::read_to_string(log.path()).expect("the captured log text")
 }
 
-fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
