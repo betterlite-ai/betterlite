@@ -519,10 +519,24 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
         vec![("u1".to_owned(), None), ("u2".to_owned(), None)]
     );
 
+    let repeat = write_team(
+        &session,
+        &support::team("t1", &[("u0", MemberRole::Admin)]),
+        &first_members,
+        &DatabaseBudgets::new(),
+    )
+    .await;
+    assert!(repeat.failed.is_empty());
+    assert_eq!(repeat.after, first.after);
+    assert_eq!(roster(pool, "t1").await, first.after);
+    assert_eq!(membership_count(pool, "t1").await, 2);
+
+    let mut second_members = grouped["t2"].clone();
+    second_members.push(grouped["t2"][1].clone());
     let second = write_team(
         &session,
         &support::team("t2", &[]),
-        &grouped["t2"],
+        &second_members,
         &DatabaseBudgets::new(),
     )
     .await;
@@ -532,9 +546,14 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
         vec![
             support::member_with("u1", Some("u1@example.com"), MemberRole::Admin),
             support::member("u2", MemberRole::User),
+            support::member("u2", MemberRole::User),
         ]
     );
     assert_eq!(roster(pool, "t2").await, second.after);
+    assert_eq!(
+        membership_budgets(pool, "t2").await,
+        vec![("u1".to_owned(), None), ("u2".to_owned(), None)]
+    );
 
     let capped = DatabaseBudgets::new();
     let third = write_team(
