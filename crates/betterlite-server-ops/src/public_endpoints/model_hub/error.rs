@@ -17,23 +17,33 @@ pub enum ModelHubError {
     Catalog(#[from] CatalogError),
 }
 
-#[must_use]
-pub(crate) fn no_router_problem() -> ProblemDetail {
-    ProblemDetail {
-        r#type: format!("{PROBLEM_TYPE_BASE}no-llm-router"),
-        title: "No models configured".to_owned(),
-        status: 400,
-        detail: NO_ROUTER_DETAIL.to_owned(),
-        allowed: None,
-    }
+// The two problem documents the hub answers: LiteLLM's no-llm-router 400 and the shared internal 500.
+#[derive(Clone, Copy)]
+pub(crate) enum HubProblem<'detail> {
+    NoRouter,
+    Internal { detail: &'detail str },
 }
 
 #[must_use]
-pub(crate) fn internal_problem(detail: &str) -> ProblemDetail {
+pub(crate) fn hub_problem(kind: HubProblem<'_>) -> ProblemDetail {
+    let (slug, title, status, detail) = match kind {
+        HubProblem::NoRouter => (
+            "no-llm-router",
+            "No models configured",
+            400,
+            NO_ROUTER_DETAIL,
+        ),
+        HubProblem::Internal { detail } => (
+            "internal-server-error",
+            "Internal server error",
+            500,
+            detail,
+        ),
+    };
     ProblemDetail {
-        r#type: format!("{PROBLEM_TYPE_BASE}internal-server-error"),
-        title: "Internal server error".to_owned(),
-        status: 500,
+        r#type: format!("{PROBLEM_TYPE_BASE}{slug}"),
+        title: title.to_owned(),
+        status,
         detail: detail.to_owned(),
         allowed: None,
     }

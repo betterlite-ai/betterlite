@@ -7,8 +7,7 @@ use betterlite_server_management::model_management::group_info::ModelGroupInfoPr
 use super::error::ModelHubError;
 use super::ports::ModelGroupCatalog;
 
-// _get_model_group_info: first occurrence order, a metadata record when the router has one, the
-// class defaults otherwise, and is_public_model_group marked on the row's own model_group.
+// _get_model_group_info: first occurrence order, the router record when it has one, class defaults otherwise, marked on its own model_group.
 pub(crate) fn published_rows(
     catalog: Option<&dyn ModelGroupCatalog>,
     public_groups: Option<&[String]>,
@@ -50,7 +49,12 @@ pub(crate) fn cells(row: &ModelGroupInfoProxy) -> Cells {
         String::from("model_group"),
         Cell::Text(row.model_group.clone()),
     );
-    cells.insert(String::from("mode"), optional_text(row.mode.as_deref()));
+    cells.insert(
+        String::from("mode"),
+        row.mode
+            .as_deref()
+            .map_or(Cell::Null, |text| Cell::Text(text.to_owned())),
+    );
     cells.insert(
         String::from("providers"),
         Cell::Repeated(text_cells(&row.providers)),
@@ -103,10 +107,6 @@ fn unique_names(names: &[String]) -> Vec<&str> {
         }
     }
     unique
-}
-
-fn optional_text(value: Option<&str>) -> Cell {
-    value.map_or(Cell::Null, |text| Cell::Text(text.to_owned()))
 }
 
 fn text_cells(values: &[String]) -> Vec<Cell> {

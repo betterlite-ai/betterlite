@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::error::{
-    FACET_FAILURE_DETAIL, LIST_FAILURE_DETAIL, ModelHubError, internal_problem, no_router_problem,
+    FACET_FAILURE_DETAIL, HubProblem, LIST_FAILURE_DETAIL, ModelHubError, hub_problem,
 };
 use super::health::{
     HealthCheck, HealthSnapshot, attach_legacy_health, health_enricher, legacy_health_map,
@@ -499,13 +499,15 @@ fn facet_names_map_to_cells() {
 
 #[test]
 fn problems_carry_the_source_documents() {
-    let absent = no_router_problem();
+    let absent = hub_problem(HubProblem::NoRouter);
     assert_eq!(absent.r#type, "urn:litellm:error:no-llm-router");
     assert_eq!(absent.title, "No models configured");
     assert_eq!(absent.status, 400);
     assert_eq!(absent.detail, "No models configured on proxy");
     assert_eq!(absent.allowed, None);
-    let failed = internal_problem(FACET_FAILURE_DETAIL);
+    let failed = hub_problem(HubProblem::Internal {
+        detail: FACET_FAILURE_DETAIL,
+    });
     assert_eq!(failed.r#type, "urn:litellm:error:internal-server-error");
     assert_eq!(failed.title, "Internal server error");
     assert_eq!(failed.status, 500);

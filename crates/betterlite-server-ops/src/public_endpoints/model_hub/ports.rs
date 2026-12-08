@@ -13,8 +13,7 @@ pub trait PublicModelGroups: Send + Sync {
     fn groups(&self) -> Option<Vec<String>>;
 }
 
-// get_all_latest_health_checks and get_latest_health_checks_for_models: B7640's fetches log a
-// store read failure and answer no rows, so a broken health table decorates nothing and never fails a list.
+// get_all_latest_health_checks and get_latest_health_checks_for_models: B7640's fetches log a store read failure and answer no rows.
 #[async_trait]
 pub trait HealthSnapshots: Send + Sync {
     async fn latest(&self) -> Vec<HealthCheck>;

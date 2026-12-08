@@ -6,7 +6,7 @@ from typing import Final, Literal, TypedDict
 
 import litellm
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from litellm.proxy import proxy_server
 from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.utils import PrismaClient
@@ -97,7 +97,6 @@ class UnexpectedContentTypeError(Exception):
 
 class FakeRouter(Router):
     def __init__(self, groups: dict[str, ModelGroupInfo]) -> None:
-        super().__init__()
         self._groups = groups
 
     @override
@@ -135,7 +134,7 @@ def group_record(record: GroupRecord, name: str) -> ModelGroupInfo:
         model_group = name
     return ModelGroupInfo(
         model_group=model_group,
-        providers=list(record["providers"]),
+        providers=record["providers"],
         max_input_tokens=record["max_input_tokens"],
         max_output_tokens=record["max_output_tokens"],
         input_cost_per_token=record["input_cost_per_token"],
@@ -249,7 +248,8 @@ def observe(call: ModelHubCall) -> AnswerJson:
     proxy_server.master_key = MASTER_KEY
     litellm.public_model_groups = call["public_model_groups"]
     try:
-        response = CLIENT.get(
+        response = CLIENT.request(
+            "GET",
             request_url(call),
             headers={"Authorization": f"Bearer {MASTER_KEY}"},
         )

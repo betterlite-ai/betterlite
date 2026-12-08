@@ -104,9 +104,12 @@ fn hub_state(input: &Input) -> ModelHubState {
         public_model_groups: Arc::new(Groups {
             groups: input.public_model_groups.clone(),
         }),
-        health: input
-            .database
-            .then(|| health_port(&input.health, input.health_mode)),
+        health: input.database.then(|| -> Arc<dyn HealthSnapshots> {
+            Arc::new(Health {
+                checks: input.health.iter().map(check).collect(),
+                mode: input.health_mode,
+            })
+        }),
     }
 }
 
@@ -116,11 +119,6 @@ fn catalog_port(groups: &BTreeMap<String, GroupInput>) -> Arc<dyn ModelGroupCata
         .map(|(name, record)| (name.clone(), record.info(name)))
         .collect();
     Arc::new(Catalog { groups: records })
-}
-
-fn health_port(rows: &[HealthInput], mode: HealthMode) -> Arc<dyn HealthSnapshots> {
-    let checks = rows.iter().map(check).collect();
-    Arc::new(Health { checks, mode })
 }
 
 fn check(row: &HealthInput) -> HealthCheck {

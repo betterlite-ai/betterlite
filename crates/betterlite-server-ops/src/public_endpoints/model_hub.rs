@@ -32,11 +32,11 @@ use betterlite_server_management::model_management::group_info::ModelGroupInfoPr
 use serde::Serialize;
 
 use self::error::FACET_FAILURE_DETAIL;
+use self::error::HubProblem;
 use self::error::LIST_FAILURE_DETAIL;
 use self::error::ModelHubError;
 use self::error::NO_ROUTER_DETAIL;
-use self::error::internal_problem;
-use self::error::no_router_problem;
+use self::error::hub_problem;
 use self::health::attach_legacy_health;
 use self::health::health_enricher;
 use self::ports::HealthSnapshots;
@@ -185,10 +185,10 @@ fn hub_rows(
 ) -> Result<Vec<ModelGroupInfoProxy>, ManagementProblem> {
     let groups = state.public_model_groups.groups();
     published_rows(state.catalog.as_deref(), groups.as_deref()).map_err(|error| match error {
-        ModelHubError::NoRouter => ManagementProblem(no_router_problem()),
+        ModelHubError::NoRouter => ManagementProblem(hub_problem(HubProblem::NoRouter)),
         ModelHubError::Catalog(source) => {
             tracing::error!(%source, "the public model group catalog failed");
-            ManagementProblem(internal_problem(failure))
+            ManagementProblem(hub_problem(HubProblem::Internal { detail: failure }))
         }
     })
 }
