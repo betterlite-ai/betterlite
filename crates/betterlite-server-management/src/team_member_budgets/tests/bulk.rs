@@ -495,3 +495,21 @@ async fn unique_budget_updated_in_place() {
         Some(amount(5))
     );
 }
+
+#[tokio::test]
+async fn invalidation_failure_keeps_writes() {
+    let fixture = team("t1", &[member(Some("u1"), None, MemberRole::User)]);
+    fixture.tables.join("t1", "u1", None);
+    fixture.invalidation.fail_next();
+
+    let members = [Patch::id("u1").max_budget(5).build()];
+    let error = run_bulk(&fixture, "t1", &members, &auth())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, TeamMemberBudgetError::Invalidation(_)));
+    assert_eq!(
+        fixture.tables.budget_id("t1", "u1").as_deref(),
+        Some("created-0")
+    );
+    assert!(fixture.audit.entries().is_empty());
+}

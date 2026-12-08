@@ -1,8 +1,10 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use rust_decimal::Decimal;
 
 use super::events::{EventLog, EventLogAccess as _};
 use super::rows;
@@ -147,6 +149,7 @@ impl TeamMembershipBackfill for FakeBackfill {
 pub(crate) struct FakeInvalidation {
     log: EventLog,
     calls: Mutex<Vec<(String, String)>>,
+    fail: AtomicBool,
 }
 
 impl FakeInvalidation {
@@ -154,7 +157,12 @@ impl FakeInvalidation {
         Self {
             log,
             calls: Mutex::new(Vec::new()),
+            fail: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn fail_next(&self) {
+        self.fail.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn calls(&self) -> Vec<(String, String)> {
@@ -173,6 +181,9 @@ impl MemberSpendInvalidation for FakeInvalidation {
             .lock()
             .expect("invalidation calls")
             .push((user_id.to_owned(), team_id.to_owned()));
+        if self.fail.swap(false, Ordering::Relaxed) {
+            return Err(InvalidationError::SpendOutOfRange(Decimal::ZERO));
+        }
         Ok(())
     }
 }
