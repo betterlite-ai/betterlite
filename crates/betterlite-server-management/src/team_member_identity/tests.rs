@@ -340,8 +340,16 @@ async fn self_join_identity_403(
     );
 }
 
+#[rstest]
+#[case::proxy_admin(None, Some("admin-user"), Some(UserRole::ProxyAdmin))]
+#[case::team_admin(None, Some("team-admin"), None)]
+#[case::org_admin(Some(("org-admin", "org-1")), Some("org-admin"), None)]
 #[tokio::test]
-async fn admin_scope_bypass() {
+async fn admin_scope_bypass(
+    #[case] org_admin: Option<(&str, &str)>,
+    #[case] caller_id: Option<&str>,
+    #[case] user_role: Option<UserRole>,
+) {
     let roster = vec![
         support::member(Some("team-admin"), None, MemberRole::Admin),
         support::member(Some("u1"), None, MemberRole::User),
@@ -354,19 +362,16 @@ async fn admin_scope_bypass() {
         None,
     );
     let unavailable = support::teams(&["team-2"]);
-    let proxy_admin = support::team_caller(Some("admin-user"), Some(UserRole::ProxyAdmin));
-    let team_admin = support::team_caller(Some("team-admin"), None);
-    let org_admin = support::team_caller(Some("org-admin"), None);
-    let admins = [
-        (support::access(None), proxy_admin),
-        (support::access(None), team_admin),
-        (support::access(Some(("org-admin", "org-1"))), org_admin),
-    ];
-    for (access, caller) in admins {
-        support::permissions(&access, &team, &request, &caller, Some(&unavailable))
-            .await
-            .unwrap();
-    }
+    let caller = support::team_caller(caller_id, user_role);
+    support::permissions(
+        &support::access(org_admin),
+        &team,
+        &request,
+        &caller,
+        Some(&unavailable),
+    )
+    .await
+    .unwrap();
 }
 
 #[test]
