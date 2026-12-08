@@ -1,0 +1,12 @@
+task: B8727
+deviations:
+  - what: "The session cleanup starts when start() is called at proxy startup, and stop() cancels the loop and closes every live stateful session; LiteLLM's initialize_session_managers starts the loop lazily on the first MCP request because its mounted sub app gets no lifespan."
+    why: "betterlite has a startup hook the mount task (B8728) calls. Nothing a client observes changes, and the transport can start and stop the same loop in its tests."
+    link: ""
+  - what: "The toolset id, proxy mode and initialize overrides travel as arguments and in McpContext instead of LiteLLM's ContextVars."
+    why: "The Rust rules forbid task locals; every value reaches the same consumer, the GatewayServer built for the request, through its constructor."
+    link: ""
+  - what: "A message's MessageTrace carries destinations None: no request level destinations carrier reaches the /mcp boundary yet, so only the live context and the transport span are captured and the operation keeps the destinations it inherited."
+    why: "B8971's RequestTraceContext has the destinations slot, but nothing in the inbound HTTP path installs it into a request's extensions today; None is the documented \"leave them alone\" value and matches LiteLLM when the request published no destinations."
+    link: ""
+kept_bugs: []

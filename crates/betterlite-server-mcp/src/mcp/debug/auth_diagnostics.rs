@@ -1,5 +1,7 @@
 mod tests;
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::request_context::McpContext;
 
@@ -70,11 +72,31 @@ impl MCPAuthDiagnostics {
     }
 }
 
+// The request-wide handle the transport shares between the operations and the response header
+pub type SharedAuthDiagnostics = Arc<Mutex<MCPAuthDiagnostics>>;
+
+// A fresh request context for one operation, carrying the transport's shared handle when it has one
+#[must_use]
+pub fn request_context(diagnostics: Option<&SharedAuthDiagnostics>) -> McpContext {
+    let mut context = McpContext::default();
+    if let Some(shared) = diagnostics {
+        context.request_scope.insert(Arc::clone(shared));
+    }
+    context
+}
+
 pub fn record_auth_resolution(
     context: &mut McpContext,
     server_id: &str,
     resolution: AuthResolution,
 ) {
+    if let Some(shared) = context.request_scope.get::<SharedAuthDiagnostics>() {
+        shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(server_id, resolution);
+        return;
+    }
     if let Some(diagnostics) = context.request_scope.get_mut::<MCPAuthDiagnostics>() {
         diagnostics.record(server_id, resolution);
     }

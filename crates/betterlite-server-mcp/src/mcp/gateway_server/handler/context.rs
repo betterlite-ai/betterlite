@@ -6,6 +6,7 @@ use rmcp::model::{ErrorData, ProtocolVersion};
 use rmcp::service::RequestContext;
 
 use super::results::error_code;
+use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::ops_gateway::context::{OperationContext, PrepareInput, prepare_context};
 use crate::mcp::ops_gateway::error::{METHOD_NOT_FOUND, PROXY_UNAVAILABLE};
 use crate::mcp::session_auth::SessionAuth;
@@ -37,7 +38,7 @@ pub(super) fn operation_context(
     protocol_version: &str,
 ) -> OperationContext {
     let user = auth.snapshot();
-    prepare_context(PrepareInput {
+    let mut context = prepare_context(PrepareInput {
         user_api_key_auth: user.user_api_key_auth,
         mcp_auth_header: user.mcp_auth_header,
         mcp_servers: user.mcp_servers,
@@ -48,7 +49,13 @@ pub(super) fn operation_context(
         mcp_proxy_mode: mcp_context.proxy_mode,
         wire_compat: wire_compat_for(protocol_version),
         protocol_version: Some(protocol_version.to_owned()),
-    })
+    });
+    // the transport's shared handle, so a resolution this request records reaches the debug response headers
+    context.diagnostics = mcp_context
+        .request_scope
+        .get::<SharedAuthDiagnostics>()
+        .cloned();
+    context
 }
 
 // _reject_mcp_proxy_operation: the prompt and resource handlers refuse before anything else runs
