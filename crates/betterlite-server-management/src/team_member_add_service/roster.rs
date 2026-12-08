@@ -14,7 +14,6 @@ use crate::member_identity::identity::{
 use crate::member_request_contracts::members::TeamMemberAddRequest;
 use crate::team_member_add_service::error::MemberAddError;
 
-#[cfg(test)]
 mod tests;
 
 const WRITE_ROSTER_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" team SET members_with_roles = $1::TEXT::JSONB, updated_at = CURRENT_TIMESTAMP WHERE team_id = $2 RETURNING row_to_json(team)::TEXT"#;
