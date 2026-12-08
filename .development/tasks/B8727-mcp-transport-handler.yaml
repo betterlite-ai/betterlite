@@ -45,6 +45,27 @@ description: >-
   Tests use fake TransportPorts and fake GatewayOperations through tower's oneshot over mcp_app_routes, with synthetic auths named test-.
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/tool_listing/tests/pipeline.rs"
+    - "crates/betterlite-server/src/mcp/tool_listing.rs"
+    - "crates/betterlite-server/src/mcp/ops_listing/tests/logging.rs"
+    - "crates/betterlite-server/src/mcp/ops_listing/tests/fixtures/support.rs"
+    - "crates/betterlite-server/src/mcp/ops_listing/tests/access.rs"
+    - "crates/betterlite-server/src/mcp/ops_listing.rs"
+    - "crates/betterlite-server/src/mcp/ops_listing/backend.rs"
+    - "crates/betterlite-server/src/mcp/ops_gateway/tests/fake.rs"
+    - "crates/betterlite-server/src/mcp/ops_gateway/dispatch/details.rs"
+    - "crates/betterlite-server/src/mcp/ops_gateway/context.rs"
+    - "crates/betterlite-server/src/mcp/ops_gateway/backend.rs"
+    - "crates/betterlite-server/src/mcp/ops_execution/types.rs"
+    - "crates/betterlite-server/src/mcp/ops_execution/tests/support.rs"
+    - "crates/betterlite-server/src/mcp/ops_execution/tests/logging.rs"
+    - "crates/betterlite-server/src/mcp/ops_execution/helpers.rs"
+    - "crates/betterlite-server/src/mcp/ops_execution/call.rs"
+    - "crates/betterlite-server/src/mcp/ops_auth/tests.rs"
+    - "crates/betterlite-server/src/mcp/ops_auth.rs"
+    - "crates/betterlite-server/src/mcp/gateway_server/handler/context.rs"
+    - "crates/betterlite-server/src/mcp/debug/auth_diagnostics.rs"
+    - "crates/betterlite-server/src/mcp/**"
     - crates/betterlite-server/src/mcp/transport_handler.rs
     - crates/betterlite-server/src/mcp/transport_handler/**
   lint_tables: false
