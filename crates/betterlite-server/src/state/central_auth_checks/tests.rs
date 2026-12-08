@@ -35,6 +35,7 @@ use betterlite_auth::spend_reseed::rows::{
     SpendAggregateRow, SpendCounterRows, WindowEntity, WindowSpendRow,
 };
 use betterlite_auth::spend_writes::source::SourceSpendCache;
+use betterlite_auth::team_budget_admission::sources::DefaultBudgetSource as _;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
@@ -351,6 +352,17 @@ async fn assert_default_budget(ports: &CentralPorts) {
         .expect("the seeded budget row exists");
     assert_eq!(default_budget.budget_id.as_deref(), Some("budget-1"));
     assert_eq!(default_budget.max_budget, Some(Decimal::new(5, 0)));
+    let member_default = ports
+        .member_checks
+        .defaults
+        .as_deref()
+        .expect("the team member default source is built over the fixture store")
+        .team_member_default("budget-1")
+        .await
+        .expect("the team member default budget reads")
+        .expect("the seeded budget row is the team member default");
+    assert_eq!(member_default.budget_id.as_deref(), Some("budget-1"));
+    assert_eq!(member_default.max_budget, Some(Decimal::new(5, 0)));
 }
 
 async fn assert_membership(ports: &CentralPorts) {
