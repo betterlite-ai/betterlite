@@ -182,7 +182,7 @@ pub struct TagRecord {
     pub created_by: Option<String>,
 }
 
-// pydantic dumps a float and nulls an oversized Decimal; sharing spend's money_value needs betterlite-server-base.
+// pydantic dumps a float and nulls an oversized Decimal; spend's money_value is this exact body, but spend already depends on this crate and betterlite-server-base is outside this task's scope.
 fn amount_value(amount: Amount) -> JsonData {
     amount
         .0
