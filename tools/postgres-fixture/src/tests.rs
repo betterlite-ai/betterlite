@@ -475,16 +475,35 @@ async fn unreachable_configured_url_fails() {
     assert!(matches!(result, Err(FixtureError::Connect(_))));
 }
 
+#[derive(Debug, Clone, Copy)]
+enum DuplicateSeed {
+    Member,
+    Grant,
+}
+
 #[rstest]
-#[case::user("user")]
-#[case::key("key")]
-#[case::membership("membership")]
-fn duplicate_identity_fails_before_connection(#[case] kind: &str) {
-    let mut seed = membership_seed();
+#[case::user(DuplicateSeed::Member, "user")]
+#[case::key(DuplicateSeed::Member, "key")]
+#[case::membership(DuplicateSeed::Member, "membership")]
+#[case::project(DuplicateSeed::Grant, "project")]
+#[case::access_group_id(DuplicateSeed::Grant, "access group id")]
+#[case::access_group_name(DuplicateSeed::Grant, "access group name")]
+fn duplicate_identities_fail(#[case] base: DuplicateSeed, #[case] kind: &str) {
+    let mut seed = match base {
+        DuplicateSeed::Member => membership_seed(),
+        DuplicateSeed::Grant => grant_seed(),
+    };
     match kind {
         "user" => seed.users.extend_from_within(..),
         "key" => seed.keys.extend_from_within(..),
         "membership" => seed.memberships.extend_from_within(..),
+        "project" => seed.projects.extend_from_within(..),
+        "access group id" => seed.access_groups.extend_from_within(..),
+        "access group name" => seed.access_groups.push(AccessGroupRow {
+            access_group_id: "other-group".to_owned(),
+            access_group_name: "Key Group".to_owned(),
+            access_model_names: Vec::new(),
+        }),
         _ => panic!("unknown identity"),
     }
     assert!(matches!(
@@ -555,28 +574,6 @@ fn missing_grant_reference_fails(
             kind: actual_kind,
             identity: actual_identity,
         }) if actual_relation == relation && actual_kind == kind && actual_identity == identity
-    ));
-}
-
-#[rstest]
-#[case::project("project")]
-#[case::access_group_id("access group id")]
-#[case::access_group_name("access group name")]
-fn duplicate_grant_identities_fail(#[case] kind: &str) {
-    let mut seed = grant_seed();
-    match kind {
-        "project" => seed.projects.extend_from_within(..),
-        "access group id" => seed.access_groups.extend_from_within(..),
-        "access group name" => seed.access_groups.push(AccessGroupRow {
-            access_group_id: "other-group".to_owned(),
-            access_group_name: "Key Group".to_owned(),
-            access_model_names: Vec::new(),
-        }),
-        _ => panic!("unknown identity"),
-    }
-    assert!(matches!(
-        seed.validate(),
-        Err(FixtureError::DuplicateIdentity { .. })
     ));
 }
 
