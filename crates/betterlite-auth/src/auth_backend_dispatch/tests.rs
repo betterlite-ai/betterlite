@@ -428,6 +428,22 @@ async fn mapped_key_claims_and_empty_token() {
     assert!(empty_answer.extra.api_key.0.is_none());
 }
 
+// a mapping lookup that finds nothing falls through to the standard JWT builder
+#[tokio::test]
+async fn no_mapping_falls_through_to_standard() {
+    let parts = Parts::new(token(&[("user_id", "user-1")]));
+    let answer = run_dispatch(&parts, &mapping_settings(300.0), false)
+        .await
+        .unwrap();
+    assert_eq!(answer.view.token.user_id.as_deref(), Some("user-1"));
+    assert_eq!(
+        parts.order.calls(),
+        vec![
+            "verify", "agents", "mapping", "backend", "models", "budgets"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn mapped_email_identity_match() {
     let matching = identity_claims("{\"sub\":\"user-1\",\"email\":\"user@example.com\"}");
