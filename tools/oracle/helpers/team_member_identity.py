@@ -131,13 +131,18 @@ def duplication(data: TeamMemberAddRequest, existing_members: list[MemberValue])
     )
     capture = LogCapture()
     logger = getLogger("LiteLLM Proxy")
+    previous_handlers = list(logger.handlers)
     previous_level = logger.level
+    previous_propagate = logger.propagate
+    # LiteLLM's shared handler writes INFO to stdout, which would break the helper's JSON protocol
+    logger.handlers = [capture]
+    logger.propagate = False
     logger.setLevel(INFO)
-    logger.addHandler(capture)
     try:
         DUPLICATE(data, team)
     finally:
-        logger.removeHandler(capture)
+        logger.handlers = previous_handlers
+        logger.propagate = previous_propagate
         logger.setLevel(previous_level)
     return {"logged": bool(capture.messages)}
 
