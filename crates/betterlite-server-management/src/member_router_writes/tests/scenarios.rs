@@ -10,7 +10,7 @@ use crate::member_router_writes::fixtures::scenario::outcome::Outcome;
 use crate::member_router_writes::fixtures::scenario::run::run_scenario;
 
 use super::support::{
-    Expect, create, granted, model, obj, stored, stored_public, update, with_alias, with_caller,
+    Expect, create, granted, obj, stored, stored_public, update, with_alias, with_caller,
     with_catalog, with_membership, with_organization, with_project, with_team, world,
 };
 
