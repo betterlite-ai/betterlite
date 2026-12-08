@@ -523,6 +523,7 @@ async fn new_users_before_team_audit() {
     assert_eq!(inserted[2].object_id, "team-1");
     assert_eq!(inserted[2].table_name, AuditTable::Team);
     assert_eq!(inserted[0].before_value, None);
+    assert_eq!(inserted[0].changed_by.as_deref(), Some("admin-user"));
     let created = inserted[0].updated_values.as_ref().unwrap();
     assert_eq!(
         created.get("user_id").and_then(|value| value.as_str()),
