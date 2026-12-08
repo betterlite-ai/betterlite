@@ -118,7 +118,7 @@ impl CredentialStep for JwtKeyResolutionStep {
 // _resolve_jwt_to_virtual_key, then _auto_register_jwt_mapping once the validated identity is in hand.
 async fn prefetch(input: &mut JwtKeyResolutionStageInput) -> Result<(), StageFailure> {
     if input.managed_agent {
-        return Err(credential_failure(managed_agent_denial()));
+        return Err(credential_failure(&managed_agent_denial()));
     }
     let services: &Services = &input.services;
     let lookup = LookupDependencies {
@@ -137,14 +137,14 @@ async fn prefetch(input: &mut JwtKeyResolutionStageInput) -> Result<(), StageFai
     };
     let resolved = resolve_or_register(&input.claims, &lookup, &register, &input.identity)
         .await
-        .map_err(credential_failure)?;
+        .map_err(|failure| credential_failure(&failure))?;
     input.resolution = Some(resolved.map_or(Resolution::Fallback, Resolution::Key));
     Ok(())
 }
-fn credential_failure(failure: AuthFailure) -> StageFailure {
+fn credential_failure(failure: &AuthFailure) -> StageFailure {
     StageFailure::Credential(
         CredentialStage::JwtKeyResolution,
-        Box::new(as_proxy_exception(&failure).exception().clone()),
+        Box::new(as_proxy_exception(failure).exception().clone()),
     )
 }
 // the shared stage-input default answers this until the stage is filled; a rule without its handover keeps that answer

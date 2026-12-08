@@ -19,7 +19,7 @@ pub async fn resolve_or_register(
     lookup: &LookupDependencies<'_>,
     registration: &AutoRegisterDependencies<'_>,
     identity: &RegistrationIdentity,
-) -> Result<Option<Box<UserAPIKeyAuth>>, AuthFailure> {
+) -> Result<Option<Box<UserAPIKeyAuth>>, Box<AuthFailure>> {
     match resolve_jwt_to_virtual_key(claims, lookup).await? {
         Resolution::Key(key) => Ok(Some(key)),
         Resolution::Fallback => Ok(None),
@@ -35,7 +35,7 @@ pub async fn auto_register_jwt_mapping(
     pending: &PendingAutoRegister,
     identity: &RegistrationIdentity,
     deps: &AutoRegisterDependencies<'_>,
-) -> Result<Box<UserAPIKeyAuth>, AuthFailure> {
+) -> Result<Box<UserAPIKeyAuth>, Box<AuthFailure>> {
     let plaintext = deps
         .keys
         .create(NewKey {
@@ -75,9 +75,9 @@ async fn race_winner(
     pending: &PendingAutoRegister,
     orphan_hash: &str,
     deps: &AutoRegisterDependencies<'_>,
-) -> Result<String, AuthFailure> {
+) -> Result<String, Box<AuthFailure>> {
     tracing::debug!(
-        "JWT Key Mapping (auto_register): unique conflict on create — deleting orphaned virtual key and fetching winner's mapping for {}='{}'.",
+        "JWT Key Mapping (auto_register): unique conflict on create: deleting orphaned virtual key and fetching winner's mapping for {}='{}'.",
         pending.claim_field,
         pending.claim_value
     );
@@ -97,20 +97,17 @@ async fn race_winner(
         source,
     )
     .await
-    .map_err(mapping_failure)?;
-    match winner {
-        Some(token_hash) => Ok(token_hash),
-        None => Err(race_lost()),
-    }
+    .map_err(|cause| mapping_failure(&cause))?;
+    winner.map_or_else(|| Err(race_lost()), Ok)
 }
 // The winner's mapping vanished before the re-fetch; answering with team auth would be less restrictive than configured.
-fn race_lost() -> AuthFailure {
-    AuthFailure::Http {
-        detail: "JWT Key Mapping: AUTO_REGISTER race resolution failed — winner's mapping was concurrently removed. Retry the request.".to_owned(),
+fn race_lost() -> Box<AuthFailure> {
+    Box::new(AuthFailure::Http {
+        detail: "JWT Key Mapping: AUTO_REGISTER race resolution failed: winner's mapping was concurrently removed. Retry the request.".to_owned(),
         param: None,
         status_code: RACE_LOST_STATUS,
         invalid_virtual_key: false,
-    }
+    })
 }
 // The hash is cached for the configured TTL, and only then is the new key resolved and stamped with the validated identity.
 async fn finish(
@@ -118,7 +115,7 @@ async fn finish(
     identity: &RegistrationIdentity,
     token_hash: &str,
     deps: &AutoRegisterDependencies<'_>,
-) -> Result<Box<UserAPIKeyAuth>, AuthFailure> {
+) -> Result<Box<UserAPIKeyAuth>, Box<AuthFailure>> {
     deps.cache
         .set(
             &pending.cache_key,
@@ -132,19 +129,19 @@ async fn finish(
         pending.claim_value
     );
     let mut key = deps.identity.resolve(token_hash).await?;
-    key.view.token.org_id = identity.org_id.clone();
-    key.view.end_user_id = identity.end_user_id.clone();
-    key.extra.api_key.0 = key.view.token.token.clone();
+    key.view.token.org_id.clone_from(&identity.org_id);
+    key.view.end_user_id.clone_from(&identity.end_user_id);
+    key.extra.api_key.0.clone_from(&key.view.token.token);
     Ok(Box::new(key))
 }
 // A non-race failure leaves the key that was already persisted; a database failure keeps B757's 401/503 mapping.
-fn mapping_write_failure(error: MappingWriteError) -> AuthFailure {
+fn mapping_write_failure(error: MappingWriteError) -> Box<AuthFailure> {
     let MappingWriteError { message, database } = error;
-    match database {
-        Some(source) => AuthFailure::Database(source),
-        None => AuthFailure::Other {
+    Box::new(database.map_or(
+        AuthFailure::Other {
             message,
             param: None,
         },
-    }
+        AuthFailure::Database,
+    ))
 }

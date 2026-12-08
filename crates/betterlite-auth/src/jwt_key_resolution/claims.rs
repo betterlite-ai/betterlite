@@ -12,15 +12,15 @@ const CLAIM_PATH_LIMITS: PathLimits = PathLimits {
 };
 
 // get_nested_value(...): a path that matches nothing and a present null are both a missing claim.
-pub fn claim_value(claims: &Document, field: &str) -> Result<Option<Document>, AuthFailure> {
+pub fn claim_value(claims: &Document, field: &str) -> Result<Option<Document>, Box<AuthFailure>> {
     match find(&CLAIM_PATH_LIMITS, claims, field) {
         Ok(Some(found)) if !found.json.is_null() => Ok(Some(found)),
         Ok(Some(_) | None) => Ok(None),
-        Err(source) => Err(AuthFailure::Other {
+        Err(source) => Err(Box::new(AuthFailure::Other {
             message: format!(
                 "the JWT claim path {field:?} is outside the dot-path limits: {source}"
             ),
             param: None,
-        }),
+        })),
     }
 }

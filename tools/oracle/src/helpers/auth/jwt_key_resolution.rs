@@ -50,7 +50,7 @@ async fn resolved(
     script: &Arc<Script>,
     settings: &Settings,
     claims: &Document,
-) -> Result<Option<Box<UserAPIKeyAuth>>, AuthFailure> {
+) -> Result<Option<Box<UserAPIKeyAuth>>, Box<AuthFailure>> {
     let source: Option<&dyn JwtMappingSource> = if scenario.database.unwrap_or(true) {
         Some(script.as_ref())
     } else {
@@ -73,7 +73,7 @@ async fn resolved(
     resolve_or_register(claims, &lookup, &register, &scenario.validated).await
 }
 async fn report(
-    outcome: Result<Option<Box<UserAPIKeyAuth>>, AuthFailure>,
+    outcome: Result<Option<Box<UserAPIKeyAuth>>, Box<AuthFailure>>,
     script: &Script,
 ) -> HelperResult {
     let events = json!(script.events.lock().await.clone());

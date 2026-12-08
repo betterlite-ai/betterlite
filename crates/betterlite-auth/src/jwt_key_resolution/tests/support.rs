@@ -497,6 +497,7 @@ pub(super) fn exposed(secret: Option<&SecretString>) -> String {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CapturedLogs {
     pub(super) lines: Arc<Mutex<Vec<String>>>,
 }

@@ -51,7 +51,7 @@ pub struct MappingWriteError {
 }
 impl MappingWriteError {
     #[must_use]
-    pub fn message(message: String) -> Self {
+    pub const fn message(message: String) -> Self {
         Self {
             message,
             database: None,

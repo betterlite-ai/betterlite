@@ -240,7 +240,7 @@ async fn winner_disappeared() {
     assert_http(
         failure,
         503,
-        "JWT Key Mapping: AUTO_REGISTER race resolution failed — winner's mapping was concurrently removed. Retry the request.",
+        "JWT Key Mapping: AUTO_REGISTER race resolution failed: winner's mapping was concurrently removed. Retry the request.",
     );
     assert_eq!(
         recorded(&events),
@@ -273,7 +273,7 @@ async fn mapping_insert_failed_leaves_the_key() {
             .await
             .unwrap_err();
     assert!(
-        matches!(&failure, AuthFailure::Other { message, param: None } if message.as_str() == "insert failed")
+        matches!(*failure, AuthFailure::Other { message, param: None } if message.as_str() == "insert failed")
     );
     assert_eq!(
         recorded(&events),
@@ -303,7 +303,7 @@ async fn cache_write_failed_leaves_both_rows() {
         auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
             .await
             .unwrap_err();
-    assert_eq!(failure, cache_failure());
+    assert_eq!(*failure, cache_failure());
     assert_eq!(
         recorded(&events),
         vec![

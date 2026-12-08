@@ -22,15 +22,16 @@ use self::support::{
 fn cache_key(issuer: Option<&str>) -> String {
     jwt_key_mapping_cache_key("role", "admin", issuer)
 }
-fn assert_http(failure: AuthFailure, status: u16, detail: &str) {
+fn assert_http(failure: Box<AuthFailure>, status: u16, detail: &str) {
+    let denial = *failure;
     let AuthFailure::Http {
         detail: found,
         param,
         status_code,
         invalid_virtual_key,
-    } = failure
+    } = denial
     else {
-        panic!("the policy answers an HTTP auth failure, got {failure:?}");
+        panic!("the policy answers an HTTP auth failure, got {denial:?}");
     };
     assert_eq!(status_code, status);
     assert_eq!(param, None);
@@ -45,10 +46,10 @@ fn issued_settings() -> betterlite_config::sections::jwt_settings::Settings {
     settings.routing.issuers = Some(vec![issuer("https://idp", None, None)]);
     settings
 }
-async fn resolve_with<'deps>(
+async fn resolve_with(
     text: &str,
-    deps: &LookupDependencies<'deps>,
-) -> Result<Resolution, AuthFailure> {
+    deps: &LookupDependencies<'_>,
+) -> Result<Resolution, Box<AuthFailure>> {
     let claims = document(text);
     resolve_jwt_to_virtual_key(&claims, deps).await
 }
@@ -123,7 +124,7 @@ async fn inactive_mapping() {
 }
 async fn missing_claim_answer(
     behavior: UnregisteredClientBehavior,
-) -> (Result<Resolution, AuthFailure>, Vec<String>) {
+) -> (Result<Resolution, Box<AuthFailure>>, Vec<String>) {
     let events = events();
     let settings = settings(behavior, Some("role"));
     let cache = TestCache::new(&events);
@@ -601,7 +602,7 @@ async fn mapped_key_resolution_never_bypasses_a_missing_key() {
     let failure = resolve_with(r#"{"role":"admin"}"#, &deps)
         .await
         .unwrap_err();
-    assert_eq!(failure, identity_failure());
+    assert_eq!(*failure, identity_failure());
     assert_eq!(
         recorded(&events),
         vec![
@@ -623,7 +624,7 @@ async fn mapping_read_failure_keeps_the_database_failure() {
     let failure = resolve_with(r#"{"role":"admin"}"#, &deps)
         .await
         .unwrap_err();
-    assert!(matches!(failure, AuthFailure::Database(_)));
+    assert!(matches!(*failure, AuthFailure::Database(_)));
 }
 #[tokio::test]
 async fn cache_write_failure_propagates() {
@@ -636,7 +637,7 @@ async fn cache_write_failure_propagates() {
     let failure = resolve_with(r#"{"role":"admin"}"#, &deps)
         .await
         .unwrap_err();
-    assert_eq!(failure, cache_failure());
+    assert_eq!(*failure, cache_failure());
 }
 #[tokio::test]
 async fn cache_delete_failure_propagates() {
@@ -650,7 +651,7 @@ async fn cache_delete_failure_propagates() {
     let failure = resolve_with(r#"{"role":"admin"}"#, &deps)
         .await
         .unwrap_err();
-    assert_eq!(failure, cache_failure());
+    assert_eq!(*failure, cache_failure());
 }
 #[tokio::test]
 async fn postgres_pinned_rows() {
@@ -796,7 +797,7 @@ async fn postgres_failure_effects() {
     )
     .await
     .unwrap_err();
-    let AuthFailure::Other { message, param } = failure else {
+    let AuthFailure::Other { message, param } = *failure else {
         panic!("a rejected mapping insert is an auth error");
     };
     assert_eq!(param, None);
