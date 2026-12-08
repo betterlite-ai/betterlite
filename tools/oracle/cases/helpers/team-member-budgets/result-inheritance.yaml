@@ -1,0 +1,59 @@
+kind: helper
+name: team-member-budgets-result-inheritance
+call:
+  team_member_budgets:
+    op: result
+    patch:
+      user_id: u1
+    user_id: u1
+    error: null
+    budgets:
+      u1:
+        budget_id: b1
+        max_budget: null
+        tpm_limit: 3
+        rpm_limit: 4
+        budget_duration: 1d
+        allowed_models: [gpt-4o]
+    team_default_max_budget: 10.0
+calls:
+  - team_member_budgets:
+      op: result
+      patch:
+        user_id: u2
+      user_id: u2
+      error: null
+      budgets:
+        u2:
+          budget_id: b2
+          max_budget: 0.0
+          tpm_limit: null
+          rpm_limit: null
+          budget_duration: null
+          allowed_models: []
+      team_default_max_budget: 10.0
+  - team_member_budgets:
+      op: result
+      patch:
+        user_id: u3
+      user_id: u3
+      error: null
+      budgets: {}
+      team_default_max_budget: 0.0
+  - team_member_budgets:
+      op: result
+      patch:
+        user_id: u4
+      user_id: u4
+      error: null
+      budgets:
+        u4:
+          budget_id: b4
+          max_budget: 7.0
+          tpm_limit: null
+          rpm_limit: null
+          budget_duration: null
+          allowed_models: []
+      team_default_max_budget: null
+env: {}
+compare: {ignore: []}
