@@ -13,6 +13,7 @@ use crate::tag_reads::records::{
 use crate::tag_reads::scope::{
     TagApiKeyFilter, TagReadCaller, daily_api_key_filter, tag_list_scope,
 };
+use crate::team_activity::scope::split_team_filter;
 use crate::ui_settings_routes::decode::list_repr;
 
 const DATE_PAIR_MESSAGE: &str = "start_date and end_date must be provided together";
@@ -111,7 +112,7 @@ pub async fn tag_daily_activity(
         });
     }
     let request = TagDailyActivityRequest {
-        tags: split_tags(query.tags.as_deref()),
+        tags: split_team_filter(query.tags.as_deref()),
         start_date: query.start_date,
         end_date: query.end_date,
         model: query.model,
@@ -128,12 +129,6 @@ pub async fn tag_daily_activity(
             }
             DailyActivityFailure::Failed { message } => TagReadError::ActivityFailed { message },
         })
-}
-
-// Python's `tags.split(",") if tags else None`: no trim, no deduplication, no dropped empty segment.
-fn split_tags(tags: Option<&str>) -> Option<Vec<String>> {
-    tags.filter(|text| !text.is_empty())
-        .map(|text| text.split(',').map(str::to_owned).collect())
 }
 
 // _validate_tag_list_date_range: both dates or neither, YYYY-MM-DD, start on or before end.
