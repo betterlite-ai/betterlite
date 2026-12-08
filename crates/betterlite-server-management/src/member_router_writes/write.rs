@@ -142,18 +142,6 @@ fn update_config(
     validate_member_config(&config_object(&raw_config)?)
 }
 
-// a patch's default model wins; otherwise the stored one is decrypted and kept
-fn update_default_model(
-    params: &JsonObject,
-    stored_params: &JsonObject,
-    cipher: &DbCipher,
-) -> Result<Option<String>, MemberRouterError> {
-    let written = request_text(params.get(DEFAULT_MODEL_FIELD), DEFAULT_MODEL_LOCATION)?;
-    let stored = text(stored_params.get(DEFAULT_MODEL_FIELD))
-        .map(|model| decrypted_text(cipher, model, DEFAULT_MODEL_LOCATION));
-    Ok(written.map_or_else(|| stored, |model| Some(model.to_owned())))
-}
-
 // an update's two bodies: the patch the caller sends and the stored row it edits
 pub(super) struct UpdateBodies<'body> {
     pub patch: &'body JsonObject,
@@ -179,7 +167,11 @@ pub(super) async fn update_write(
     update_model(params, &stored.params, services.cipher)?;
     let public_name = update_public_name(patch, &stored)?;
     let config = update_config(params, &stored.params)?;
-    let default_model = update_default_model(params, &stored.params, services.cipher)?;
+    // a patch's default model wins; otherwise the stored one is decrypted and kept
+    let written = request_text(params.get(DEFAULT_MODEL_FIELD), DEFAULT_MODEL_LOCATION)?;
+    let stored_default = text(stored.params.get(DEFAULT_MODEL_FIELD))
+        .map(|model| decrypted_text(services.cipher, model, DEFAULT_MODEL_LOCATION));
+    let default_model = written.map_or_else(|| stored_default, |model| Some(model.to_owned()));
     authorize_router_dependencies(&config, default_model.as_deref(), profile, team, services)
         .await?;
     Ok(MemberAutoRouterWrite {

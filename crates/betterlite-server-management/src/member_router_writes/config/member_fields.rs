@@ -17,17 +17,38 @@ fn whole_at_least(value: &Json, minimum: f64) -> bool {
 
 // the base model's own field constraints for the five nested settings, in its field order
 pub(super) fn validate(raw: &JsonObject) -> Result<(), MemberRouterError> {
-    let checks: [(&str, fn(&Json) -> Result<(), MemberRouterError>); 5] = [
-        ("tier_definitions", check_tier_definitions),
-        ("classifier_llm_config", check_llm_config),
-        ("keyword_tier_rules", check_keyword_rules),
-        ("context_compaction", check_compaction),
-        ("reminder_markers", check_reminder_markers),
-    ];
-    for (key, check) in checks {
-        if let Some(value) = raw.get(key) {
-            check(value)?;
+    if let Some(value) = raw.get("tier_definitions") {
+        check_list(value, "tier_definitions", check_definition)?;
+    }
+    if let Some(value) = raw.get("classifier_llm_config") {
+        check_llm_config(value)?;
+    }
+    if let Some(value) = raw.get("keyword_tier_rules") {
+        check_list(value, "keyword_tier_rules", check_keyword_rule)?;
+    }
+    if let Some(value) = raw.get("context_compaction") {
+        check_compaction(value)?;
+    }
+    if let Some(value) = raw.get("reminder_markers") {
+        check_marker_pairs(value)?;
+    }
+    Ok(())
+}
+
+// a field holding a list of entries, where null is absent and every other type is the field's error
+fn check_list(
+    value: &Json,
+    field: &str,
+    check: fn(&Json, usize) -> Result<(), MemberRouterError>,
+) -> Result<(), MemberRouterError> {
+    let Json::List(items) = value else {
+        if matches!(value, Json::Null) {
+            return Ok(());
         }
+        return Err(invalid(field));
+    };
+    for (index, item) in items.iter().enumerate() {
+        check(item, index)?;
     }
     Ok(())
 }
@@ -66,65 +87,54 @@ fn check_llm_config(value: &Json) -> Result<(), MemberRouterError> {
 }
 
 // KeywordTierRule: keywords that are text and at least one not blank, and a tier name
-fn check_keyword_rules(value: &Json) -> Result<(), MemberRouterError> {
-    let Json::List(rules) = value else {
-        if matches!(value, Json::Null) {
-            return Ok(());
-        }
-        return Err(invalid("keyword_tier_rules"));
+fn check_keyword_rule(value: &Json, index: usize) -> Result<(), MemberRouterError> {
+    let Json::Object(fields) = value else {
+        return Err(invalid(&format!("keyword_tier_rules.{index}")));
     };
-    for (index, rule) in rules.iter().enumerate() {
-        let Json::Object(fields) = rule else {
-            return Err(invalid(&format!("keyword_tier_rules.{index}")));
+    let location = format!("keyword_tier_rules.{index}.keywords");
+    let Some(Json::List(items)) = fields.get("keywords") else {
+        return Err(invalid(&location));
+    };
+    if items.is_empty() {
+        return Err(invalid(&location));
+    }
+    let mut named = false;
+    for (position, item) in items.iter().enumerate() {
+        let Json::Text(text) = item else {
+            return Err(invalid(&format!(
+                "keyword_tier_rules.{index}.keywords.{position}"
+            )));
         };
-        let location = format!("keyword_tier_rules.{index}.keywords");
-        let Some(Json::List(items)) = fields.get("keywords") else {
-            return Err(invalid(&location));
-        };
-        if items.is_empty() {
-            return Err(invalid(&location));
-        }
-        let mut named = false;
-        for (position, item) in items.iter().enumerate() {
-            let Json::Text(text) = item else {
-                return Err(invalid(&format!(
-                    "keyword_tier_rules.{index}.keywords.{position}"
-                )));
-            };
-            named |= !text.trim().is_empty();
-        }
-        if !matches!(fields.get("tier"), Some(Json::Text(_))) {
-            return Err(invalid(&format!("keyword_tier_rules.{index}.tier")));
-        }
-        if !named {
-            return Err(invalid(&format!("keyword_tier_rules.{index}")));
-        }
+        named |= !text.trim().is_empty();
+    }
+    if !matches!(fields.get("tier"), Some(Json::Text(_))) {
+        return Err(invalid(&format!("keyword_tier_rules.{index}.tier")));
+    }
+    if !named {
+        return Err(invalid(&format!("keyword_tier_rules.{index}")));
     }
     Ok(())
 }
 
 // ReminderMarkerPair: two delimiters that are neither blank nor equal once both are lowered
-fn check_reminder_markers(value: &Json) -> Result<(), MemberRouterError> {
-    let Json::List(pairs) = value else {
-        if matches!(value, Json::Null) {
-            return Ok(());
-        }
-        return Err(invalid("reminder_markers"));
+fn check_marker_pair(value: &Json, index: usize) -> Result<(), MemberRouterError> {
+    let Json::Object(fields) = value else {
+        return Err(invalid(&format!("reminder_markers.{index}")));
     };
-    if pairs.is_empty() {
-        return Err(invalid("reminder_markers"));
-    }
-    for (index, pair) in pairs.iter().enumerate() {
-        let Json::Object(fields) = pair else {
-            return Err(invalid(&format!("reminder_markers.{index}")));
-        };
-        let open = marker(fields.get("open"), index, "open")?;
-        let close = marker(fields.get("close"), index, "close")?;
-        if open.is_empty() || close.is_empty() || open == close {
-            return Err(invalid(&format!("reminder_markers.{index}")));
-        }
+    let open = marker(fields.get("open"), index, "open")?;
+    let close = marker(fields.get("close"), index, "close")?;
+    if open.is_empty() || close.is_empty() || open == close {
+        return Err(invalid(&format!("reminder_markers.{index}")));
     }
     Ok(())
+}
+
+// ReminderMarkerPair list: the base model's min_length=1, so an empty list is the field's error
+fn check_marker_pairs(value: &Json) -> Result<(), MemberRouterError> {
+    if matches!(value, Json::List(items) if items.is_empty()) {
+        return Err(invalid("reminder_markers"));
+    }
+    check_list(value, "reminder_markers", check_marker_pair)
 }
 
 // a marker is a declared string, stripped and lowered the way the pair normalizes it
@@ -170,19 +180,6 @@ fn compaction_field_ok(key: &str, value: &Json) -> bool {
 }
 
 // TierDefinition: a name and, unless it is a built-in tier, a non-empty description
-fn check_tier_definitions(value: &Json) -> Result<(), MemberRouterError> {
-    let Json::List(definitions) = value else {
-        if matches!(value, Json::Null) {
-            return Ok(());
-        }
-        return Err(invalid("tier_definitions"));
-    };
-    for (index, definition) in definitions.iter().enumerate() {
-        check_definition(definition, index)?;
-    }
-    Ok(())
-}
-
 fn check_definition(value: &Json, index: usize) -> Result<(), MemberRouterError> {
     let location = format!("tier_definitions.{index}");
     let Json::Object(fields) = value else {
