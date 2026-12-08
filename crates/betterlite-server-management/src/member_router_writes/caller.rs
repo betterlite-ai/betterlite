@@ -60,6 +60,8 @@ impl MemberRouterCaller {
         aliases: &BTreeMap<String, String>,
     ) -> Result<UserAPIKeyAuth, MemberRouterError> {
         let mut fields = self.fields.clone();
+        // a null field means its default, and the view's decimal fields refuse an explicit null
+        fields.retain(|_, value| !matches!(value, JsonData::Null));
         fields.remove("api_key");
         fields.insert(
             "team_id".to_owned(),
