@@ -139,16 +139,23 @@ def cached_team(team: TeamInput) -> LiteLLM_TeamTableCachedObj:
     return LiteLLM_TeamTableCachedObj.model_validate(fields)
 
 
+def copy_fields(fields: dict[str, JsonValue]) -> dict[str, object]:
+    copied: dict[str, object] = {}
+    for key, value in fields.items():
+        copied[key] = value
+    return copied
+
+
 def typed_kwargs(raw: dict[str, JsonValue]) -> dict[str, object]:
     channel = "litellm_metadata" if "litellm_metadata" in raw else "metadata"
-    kwargs: dict[str, object] = {key: value for key, value in raw.items()}
+    kwargs = copy_fields(raw)
     metadata = raw.get(channel)
     if not isinstance(metadata, dict):
         return kwargs
     actor = metadata.get("user_api_key_auth")
     if not isinstance(actor, dict):
         return kwargs
-    typed: dict[str, object] = {key: value for key, value in metadata.items()}
+    typed = copy_fields(metadata)
     typed["user_api_key_auth"] = ACTOR.validate_python(actor)
     kwargs[channel] = typed
     return kwargs
