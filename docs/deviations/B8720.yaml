@@ -23,4 +23,12 @@ deviations:
       B8199's ReadResource operation carries a parsed Url, so the handler is the last place that
       can answer a malformed uri as a params error.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L3046-L3047
+  - what: >-
+      An MCP error whose JSON-RPC code does not fit rmcp's i32 ErrorCode is answered with code 0;
+      LiteLLM re-raises the Python int and the wire carries it unchanged.
+    why: >-
+      rmcp's ErrorCode wraps i32, so an out-of-range code has no representable model value and
+      the handler narrows it the way the dispatcher answers a non-MCP failure. Every code
+      LiteLLM raises itself fits, so no working setup sees the difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L852-L853
 kept_bugs: []
