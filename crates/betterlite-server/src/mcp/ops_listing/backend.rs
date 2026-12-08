@@ -1,5 +1,6 @@
 use super::Request;
 use crate::mcp::catalog_guard::types::MCPTool;
+use crate::mcp::debug::auth_diagnostics::request_context;
 use crate::mcp::ops_auth::{PreparedHeaders, ServerAuth};
 use crate::mcp::tool_listing::catalog::CatalogLogging;
 use crate::mcp::tool_listing::error::{Failure, ListingError, map_failure};
@@ -93,6 +94,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
             },
             oauth2_headers: call.request.headers.oauth,
             logging: self.logging,
+            diagnostics: call.request.headers.diagnostics,
         };
         let tools = self
             .tools
@@ -119,7 +121,7 @@ impl<Fetch: ToolFetcher, Instructions: ServerInstructions + Sync, Factory: Clien
                 root_path: call.request.root_path,
             },
         };
-        let mut context = McpContext::default();
+        let mut context = request_context(call.request.headers.diagnostics);
         let mut result = DiscoveryItems::default();
         match kind {
             DiscoveryKind::Prompts => {

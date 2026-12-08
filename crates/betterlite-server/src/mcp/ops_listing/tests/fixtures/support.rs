@@ -219,6 +219,7 @@ pub(in crate::mcp::ops_listing::tests) const REQUEST: Request<'static> = Request
         oauth: None,
         raw: &[],
         auth: None,
+        diagnostics: None,
     },
     names: None,
     client_ip: None,

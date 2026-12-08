@@ -14,6 +14,7 @@ use self::error::{Failure, ListingError, map_failure};
 use self::fetch::ToolFetcher;
 use self::names::prefix_tools;
 use self::prepare::prepare;
+use crate::mcp::debug::auth_diagnostics::{SharedAuthDiagnostics, request_context};
 use crate::mcp::outbound_credentials::WallClock;
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
@@ -42,6 +43,7 @@ pub struct ListingRequest<'call> {
     pub caller: Caller<'call>,
     pub oauth2_headers: Option<&'call Headers>,
     pub logging: Option<&'call dyn CatalogLogging>,
+    pub diagnostics: Option<&'call SharedAuthDiagnostics>,
 }
 
 impl Clone for ListingRequest<'_> {
@@ -58,6 +60,7 @@ impl Clone for ListingRequest<'_> {
             },
             oauth2_headers: self.oauth2_headers,
             logging: self.logging,
+            diagnostics: self.diagnostics,
         }
     }
 }
@@ -76,6 +79,7 @@ impl Default for ListingRequest<'_> {
             },
             oauth2_headers: None,
             logging: None,
+            diagnostics: None,
         }
     }
 }
@@ -132,7 +136,7 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         let mut input = request.clone();
         input.mcp_auth_header = specific.as_ref().or(request.mcp_auth_header);
         match self
-            .server_tools(&record, &input, &mut McpContext::default())
+            .server_tools(&record, &input, &mut request_context(request.diagnostics))
             .await
         {
             Ok(tools) => tools,

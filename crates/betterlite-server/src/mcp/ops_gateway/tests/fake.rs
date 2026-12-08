@@ -275,6 +275,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: call.headers.oauth,
                 raw_headers: call.headers.raw,
                 client_ip: call.client_ip,
+                diagnostics: call.headers.diagnostics,
             }),
         });
         self.script.list_tools.clone()
@@ -297,6 +298,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: call.headers.oauth,
                 raw_headers: call.headers.raw,
                 client_ip: call.client_ip,
+                diagnostics: call.headers.diagnostics,
             }),
         });
         match kind {
@@ -382,6 +384,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: None,
                 raw_headers: call.raw_headers,
                 client_ip: call.client_ip,
+                diagnostics: None,
             }),
         });
         self.script.virtual_reply.clone()
@@ -397,6 +400,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: None,
                 raw_headers: call.raw_headers,
                 client_ip: call.client_ip,
+                diagnostics: None,
             }),
         });
         if let Some(error) = &self.script.enrich_error {
@@ -452,6 +456,7 @@ fn sourced_forwarded(
         oauth2_headers: None,
         raw_headers,
         client_ip,
+        diagnostics: None,
     })
 }
 

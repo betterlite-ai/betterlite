@@ -45,6 +45,7 @@ pub(super) const fn header_input<'call>(call: &'call Call<'_>) -> HeaderInput<'c
         raw: call.raw_headers,
         auth: call.auth,
         scope: Some(call.allowed_servers),
+        diagnostics: call.diagnostics,
     }
 }
 

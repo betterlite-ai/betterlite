@@ -141,6 +141,7 @@ pub(super) fn tool_call_request<'call>(
         request_data,
         wire_compat: WireCompat::Legacy,
         start_time: Utc::now().fixed_offset(),
+        diagnostics: None,
     }
 }
 

@@ -4,7 +4,7 @@ pub mod oauth;
 pub mod subject;
 mod tests;
 
-use crate::mcp::debug::auth_diagnostics::record_auth_resolution;
+use crate::mcp::debug::auth_diagnostics::{SharedAuthDiagnostics, record_auth_resolution};
 use crate::mcp::upstream_auth::{
     AuthError, Headers, RawHeaders, caller_auth_fans_out, client_forwarded_auth_headers,
     should_strip_caller_auth, without_header,
@@ -30,6 +30,7 @@ pub struct HeaderInput<'request> {
     pub raw: &'request RawHeaders,
     pub auth: Option<&'request UserAPIKeyAuth>,
     pub scope: Option<&'request [MCPServer]>,
+    pub diagnostics: Option<&'request SharedAuthDiagnostics>,
 }
 
 #[derive(Debug)]

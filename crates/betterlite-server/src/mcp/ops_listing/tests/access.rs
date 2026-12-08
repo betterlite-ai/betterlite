@@ -106,6 +106,7 @@ fn request<'call>(auth: &'call UserAPIKeyAuth, names: Option<&'call [String]>) -
             raw: &[],
             auth: Some(auth),
             scope: None,
+            diagnostics: None,
         },
         names,
         client_ip: None,

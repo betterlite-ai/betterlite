@@ -30,6 +30,7 @@ async fn concurrent_order_and_headers() {
         },
         oauth2_headers: None,
         logging: None,
+        diagnostics: None,
     };
     let headers = BTreeMap::from([(
         "first".to_owned(),
@@ -66,6 +67,7 @@ async fn static_headers_and_stdio_gate() {
         },
         oauth2_headers: None,
         logging: None,
+        diagnostics: None,
     };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())
@@ -239,6 +241,7 @@ async fn openapi_names_guarded_once(#[case] add_prefix: bool, #[case] expected: 
         },
         oauth2_headers: None,
         logging: None,
+        diagnostics: None,
     };
     let tools = service
         .server_tools(&server, &request, &mut McpContext::default())

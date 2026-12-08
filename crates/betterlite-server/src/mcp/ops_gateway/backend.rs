@@ -13,6 +13,7 @@ use secrecy::SecretString;
 use url::Url;
 
 use crate::mcp::catalog_guard::types::MCPTool;
+use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_auth::{HeaderInput, PreparedHeaders};
 use crate::mcp::ops_execution::types::RequestData;
@@ -55,6 +56,7 @@ pub struct RequestCredentials<'call> {
     pub oauth2_headers: Option<&'call Headers>,
     pub raw_headers: &'call RawHeaders,
     pub client_ip: Option<&'call str>,
+    pub diagnostics: Option<&'call SharedAuthDiagnostics>,
 }
 
 // call_mcp_tool's execute_mcp_tool call once the caller has resolved the allowed servers
@@ -160,6 +162,7 @@ impl<'call> RequestCredentials<'call> {
             oauth2_headers: context.oauth2_headers.as_ref(),
             raw_headers: context.raw_headers.as_slice(),
             client_ip: context.client_ip.as_deref(),
+            diagnostics: context.diagnostics.as_ref(),
         }
     }
 }
@@ -201,5 +204,6 @@ pub const fn context_headers(context: &OperationContext) -> HeaderInput<'_> {
         raw: context.raw_headers.as_slice(),
         auth: context.user_api_key_auth.as_ref(),
         scope: None,
+        diagnostics: context.diagnostics.as_ref(),
     }
 }

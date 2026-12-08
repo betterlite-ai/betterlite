@@ -92,6 +92,7 @@ fn headers(input: &Input) -> HelperResult {
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let result =
         prepare_headers(&input.server, &request, &mut McpContext::default()).or_value_error()?;

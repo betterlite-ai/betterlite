@@ -135,6 +135,7 @@ fn request<'call>(
             oauth: None,
             raw: headers,
             auth,
+            diagnostics: None,
         },
         names: Some(names),
         client_ip: None,

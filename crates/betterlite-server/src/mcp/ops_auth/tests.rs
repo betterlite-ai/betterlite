@@ -55,6 +55,7 @@ fn header_modes(#[case] mode: &str, #[case] forwarded: bool) {
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let mut context = McpContext::default();
     context.request_scope.insert(MCPAuthDiagnostics::default());
@@ -91,6 +92,7 @@ fn per_server_isolation() {
         raw: &[],
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let mut context = McpContext::default();
     let result = prepare_headers(&first, &input, &mut context).unwrap();
@@ -134,6 +136,7 @@ fn fanout_cannot_recopy_auth(#[case] fanout: bool) {
         raw: &raw,
         auth: None,
         scope: Some(&scope),
+        diagnostics: None,
     };
     let result = prepare_headers(&target, &input, &mut McpContext::default()).unwrap();
     let expected = if fanout {
@@ -167,6 +170,7 @@ fn protected_tokens_win(#[case] fields: &str) {
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let result = prepare_headers(&target, &input, &mut McpContext::default()).unwrap();
     let mut expected = headers(&[("X-Trace", "trace")]);
@@ -187,6 +191,7 @@ fn missing_extra_headers_collapse() {
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let PreparedHeaders { auth, extra } =
         prepare_headers(&target, &input, &mut McpContext::default()).unwrap();
@@ -301,6 +306,7 @@ fn subject_challenge(
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let scope = SubjectScope {
         server: Some(&target),
@@ -341,6 +347,7 @@ fn diagnostics_are_request_scoped() {
         raw: &[],
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let mut context = McpContext::default();
     context.request_scope.insert(MCPAuthDiagnostics::default());
@@ -385,6 +392,7 @@ fn delegated_oauth_preserves_extra() {
         raw: &raw,
         auth: None,
         scope: None,
+        diagnostics: None,
     };
     let result = prepare_headers(&target, &input, &mut McpContext::default()).unwrap();
     let Some(ServerAuth::Headers(values)) = result.auth else {
