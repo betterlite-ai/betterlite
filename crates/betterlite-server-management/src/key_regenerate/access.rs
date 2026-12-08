@@ -25,8 +25,7 @@ use crate::key_policy_fields::key_type::handle_key_type;
 
 use super::error::{NOT_AUTHORIZED, http_error, team_access_failure, team_failure};
 
-// _check_allowed_routes_caller_permission, _check_passthrough_routes_caller_permission and
-// _check_permissions_caller_permission in the route's order, then the key_type preset recheck.
+// the route's parameter, passthrough and permission checks in order, then the key_type preset recheck
 pub(super) fn route_guards(
     data: &RegenerateKeyRequest,
     caller: &CreateCaller,

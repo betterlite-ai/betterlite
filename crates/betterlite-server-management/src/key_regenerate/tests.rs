@@ -23,7 +23,7 @@ use tokio_util::task::TaskTracker;
 
 use super::flow::regenerate_key;
 use super::ports::{
-    DatabaseDeps, EarlyDeps, KeyRowError, KeyRows, MasterKeyRotation, ResourceGrants,
+    DatabaseDeps, EarlyDeps, GrantContext, KeyRowError, KeyRows, MasterKeyRotation, ResourceGrants,
 };
 use crate::key_create_caller::CreateCaller;
 use crate::key_info::access_support::{empty_team_lookup, team_lookup};
@@ -52,7 +52,15 @@ fn caller(user_id: &str, role: Option<UserRole>) -> CreateCaller {
     CreateCaller {
         user_id: Some(user_id.to_owned()),
         user_role: role,
-        ..CreateCaller::default()
+        team_id: None,
+        is_session_token: false,
+        max_budget: None,
+        user_max_budget: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
+        team_service_account: false,
     }
 }
 
@@ -224,36 +232,30 @@ impl ResourceGrants for World {
         _is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
         self.state().grants.push("mcp");
-        if self.normalize_mcp {
-            if let Some(JsonData::Object(fields)) = permission {
-                fields.insert(
-                    String::from("mcp_servers"),
-                    JsonData::Array(vec![text("srv-1")]),
-                );
-            }
+        if !self.normalize_mcp {
+            return Ok(());
+        }
+        if let Some(JsonData::Object(fields)) = permission {
+            fields.insert(
+                String::from("mcp_servers"),
+                JsonData::Array(vec![text("srv-1")]),
+            );
         }
         Ok(())
     }
 
-    async fn search_tools(
-        &self,
-        permission: Option<&JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        let saw = matches!(permission, Some(JsonData::Object(fields)) if fields.contains_key("mcp_servers"));
+    async fn search_tools(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
+        let saw = matches!(
+            grants.permission,
+            Some(JsonData::Object(fields)) if fields.contains_key("mcp_servers")
+        );
         let mut state = self.state();
         state.grants.push("search");
         state.search_saw_normalized = saw;
         Ok(())
     }
 
-    async fn vector_stores(
-        &self,
-        _permission: Option<&JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
+    async fn vector_stores(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
         self.state().grants.push("vector");
         Ok(())
     }

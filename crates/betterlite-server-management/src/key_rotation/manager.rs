@@ -118,7 +118,11 @@ impl KeyRotationManager<'_> {
     // _rotate_key: one regenerate call, the new token's schedule, then the hook, which only a typed response reaches
     async fn rotate_key(&self, key: &LiteLLMVerificationToken) -> Result<(), RotationKeyError> {
         let request = self.regenerate_request(key)?;
-        let caller = internal_jobs_caller().map_err(RotationKeyError::Identity)?;
+        // UserAPIKeyAuth.get_litellm_internal_jobs_user_api_key_auth, read as B800's caller fields
+        let principal = system_principal(&SystemPrincipal::Jobs)
+            .map_err(|error| RotationKeyError::Identity(IdentityError::Principal(error)))?;
+        let caller = CreateCaller::from_auth(&principal)
+            .map_err(|error| RotationKeyError::Identity(IdentityError::Caller(error)))?;
         let response = self
             .regenerator
             .regenerate(&request, key, &caller, INTERNAL_JOBS_SERVICE_ACCOUNT)
@@ -211,12 +215,6 @@ impl KeyRotationManager<'_> {
             .await
             .map_err(RotationKeyError::Schedule)
     }
-}
-
-// UserAPIKeyAuth.get_litellm_internal_jobs_user_api_key_auth, read as B800's caller fields
-fn internal_jobs_caller() -> Result<CreateCaller, IdentityError> {
-    let principal = system_principal(&SystemPrincipal::Jobs).map_err(IdentityError::Principal)?;
-    CreateCaller::from_auth(&principal).map_err(IdentityError::Caller)
 }
 
 // LiteLLM logs the first eight token characters when a key has no name; betterlite names the alias instead.

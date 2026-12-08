@@ -12,7 +12,7 @@ use crate::resource_delegation::gates::{GateError, validate_search_tools, valida
 use crate::resource_delegation::server_validation::{KeyServersError, validate_key_servers};
 
 use super::error::exception;
-use super::ports::ResourceGrants;
+use super::ports::{GrantContext, ResourceGrants};
 
 // B818's three grant gates over the writer, the in-process MCP registry and the team grant rows
 pub struct ServerResourceGrants<'deps> {
@@ -40,23 +40,15 @@ impl ResourceGrants for ServerResourceGrants<'_> {
             .map_err(|error| servers_failure(&error))
     }
 
-    async fn search_tools(
-        &self,
-        permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        validate_search_tools(permission, team, is_proxy_admin)
-            .map_err(|error| gate_failure(&error))
+    async fn search_tools(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
+        match validate_search_tools(grants.permission, grants.team, grants.is_proxy_admin) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(gate_failure(&error)),
+        }
     }
 
-    async fn vector_stores(
-        &self,
-        permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        validate_vector_stores(permission, team, is_proxy_admin)
+    async fn vector_stores(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
+        validate_vector_stores(grants.permission, grants.team, grants.is_proxy_admin)
             .map_err(|error| gate_failure(&error))
     }
 }
@@ -68,9 +60,10 @@ fn denial_failure(denial: &Denial) -> CaughtFailure {
     }
 }
 
-fn servers_failure(
-    error: &KeyServersError<impl std::error::Error + Send + Sync + 'static>,
-) -> CaughtFailure {
+fn servers_failure<E>(error: &KeyServersError<E>) -> CaughtFailure
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
     match error {
         KeyServersError::Denied(denial) => denial_failure(denial),
         other => exception(other.to_string()),

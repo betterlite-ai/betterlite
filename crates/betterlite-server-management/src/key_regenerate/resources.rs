@@ -13,7 +13,7 @@ use crate::key_management::error::CaughtFailure;
 
 use super::access::object_permission;
 use super::error::{team_access_failure, team_failure};
-use super::ports::{DatabaseDeps, ResourceGrants};
+use super::ports::{DatabaseDeps, GrantContext, ResourceGrants};
 
 // The access_group_ids or object_permission branch: the EXISTING team, group delegation, then MCP, search tools and vector stores.
 pub(super) async fn validate_resources<G: ResourceGrants + ?Sized>(
@@ -58,37 +58,24 @@ pub(super) async fn validate_resources<G: ResourceGrants + ?Sized>(
     deps.grants
         .mcp_servers(permission.as_mut(), team_fields, is_proxy_admin)
         .await?;
-    match permission {
+    // _object_permission_to_dict always answers an object; another shape still reaches the two gates as it is
+    let granted = match permission {
         Some(JsonData::Object(fields)) => {
-            let normalized = JsonData::Object(fields.clone());
             let parsed: LiteLLMObjectPermissionBase =
                 decode_group(&fields).map_err(CaughtFailure::from)?;
             data.base.base.object_permission = Some(Some(parsed));
-            deps.grants
-                .search_tools(Some(&normalized), team_fields, is_proxy_admin)
-                .await?;
-            deps.grants
-                .vector_stores(Some(&normalized), team_fields, is_proxy_admin)
-                .await
+            Some(JsonData::Object(fields))
         }
-        Some(other) => {
-            // _object_permission_to_dict always answers an object, so another shape is not a permission
-            deps.grants
-                .search_tools(Some(&other), team_fields, is_proxy_admin)
-                .await?;
-            deps.grants
-                .vector_stores(Some(&other), team_fields, is_proxy_admin)
-                .await
-        }
-        None => {
-            deps.grants
-                .search_tools(None, team_fields, is_proxy_admin)
-                .await?;
-            deps.grants
-                .vector_stores(None, team_fields, is_proxy_admin)
-                .await
-        }
-    }
+        Some(other) => Some(other),
+        None => None,
+    };
+    let grants = GrantContext {
+        permission: granted.as_ref(),
+        team: team_fields,
+        is_proxy_admin,
+    };
+    deps.grants.search_tools(grants).await?;
+    deps.grants.vector_stores(grants).await
 }
 
 // data.access_group_ids or data.object_permission is not None: an empty group list alone skips the branch

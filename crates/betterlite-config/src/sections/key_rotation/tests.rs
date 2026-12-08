@@ -58,14 +58,29 @@ fn rotation_env_defaults(#[case] environment: &[(&str, &str)], #[case] expected:
 #[case::mixed_case("True", true)]
 #[case::padded(" true ", true)]
 #[case::false_text("false", false)]
-#[case::one("1", false)]
-#[case::yes("yes", false)]
-#[case::on("on", false)]
+#[case::one("1", true)]
+#[case::zero("0", false)]
+#[case::yes("yes", true)]
+#[case::no("no", false)]
+#[case::on("on", true)]
+#[case::off("off", false)]
 #[case::empty("", false)]
-#[case::other_text("enabled", false)]
 fn rotation_true_only(#[case] value: &'static str, #[case] expected: bool) {
     let settings = load(&[(ENABLED_VARIABLE, value)]).expect("the flag loads");
     assert_eq!(settings.enabled, expected);
+}
+
+#[rstest]
+#[case::unknown_word("enabled")]
+#[case::truthy_word("yes please")]
+fn unrecognized_enabled_stops_startup(#[case] value: &'static str) {
+    let error = load(&[(ENABLED_VARIABLE, value)]).expect_err("unknown bool text stops startup");
+    assert!(matches!(
+        error,
+        ConfigError::Environment {
+            source: EnvError::Bool { ref name }
+        } if name.as_str() == ENABLED_VARIABLE
+    ));
 }
 
 #[rstest]
@@ -99,14 +114,9 @@ fn invalid_interval_stops_startup(#[case] value: &'static str) {
 #[case::suffixed("600s")]
 fn invalid_lock_ttl_stops_startup(#[case] value: &'static str) {
     let error = load(&[(LOCK_TTL_VARIABLE, value)]).expect_err("invalid text stops startup");
-    let ConfigError::Environment { source } = error else {
-        panic!("an invalid lock TTL is an environment error, got a different category");
-    };
     assert_eq!(
-        source,
-        EnvError::Number {
-            name: LOCK_TTL_VARIABLE.to_owned()
-        }
+        error.to_string(),
+        format!("environment variable {LOCK_TTL_VARIABLE} must be a number")
     );
 }
 

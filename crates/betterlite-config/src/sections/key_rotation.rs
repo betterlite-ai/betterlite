@@ -1,7 +1,7 @@
 #[path = "key_rotation/tests.rs"]
 mod tests;
 
-use betterlite_env::{EnvError, number};
+use betterlite_env::{EnvError, flag, number};
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -50,10 +50,11 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         Ok(Settings {
-            // str_to_bool reads only a trimmed literal true, so "1", "yes" and any other text stay off
-            enabled: lookup
-                .lookup(ENABLED_VARIABLE)
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+            // docs/compatibility.md: the shared env parser reads true/false, 1/0 and yes/no/on/off, and other text stops startup
+            enabled: match lookup.lookup(ENABLED_VARIABLE) {
+                Some(value) => flag(ENABLED_VARIABLE, &value)?.unwrap_or(false),
+                None => false,
+            },
             check_interval_seconds: import_integer(
                 lookup.lookup(CHECK_INTERVAL_VARIABLE),
                 CHECK_INTERVAL_VARIABLE,

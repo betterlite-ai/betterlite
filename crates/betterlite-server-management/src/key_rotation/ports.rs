@@ -16,7 +16,7 @@ use crate::key_regenerate::ports::Regenerated;
 #[derive(Debug, thiserror::Error)]
 pub enum RotationStoreError {
     #[error("the database session could not be opened")]
-    Session(#[source] DbError),
+    Session(#[from] DbError),
     #[error("the key rotation query failed")]
     Query(#[source] DbError<Infallible>),
     #[error("a stored key row is invalid")]

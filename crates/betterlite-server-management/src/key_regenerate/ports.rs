@@ -28,6 +28,14 @@ pub trait KeyRows: Send + Sync {
     async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError>;
 }
 
+// The permission, team and admin facts the two read-only resource gates check.
+#[derive(Debug, Clone, Copy)]
+pub struct GrantContext<'a> {
+    pub permission: Option<&'a JsonData>,
+    pub team: Option<&'a TeamFields>,
+    pub is_proxy_admin: bool,
+}
+
 // B818's MCP, search-tool and vector-store grants, in the order the route runs them.
 #[async_trait]
 pub trait ResourceGrants: Send + Sync {
@@ -38,19 +46,9 @@ pub trait ResourceGrants: Send + Sync {
         is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure>;
 
-    async fn search_tools(
-        &self,
-        permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure>;
+    async fn search_tools(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure>;
 
-    async fn vector_stores(
-        &self,
-        permission: Option<&JsonData>,
-        team: Option<&TeamFields>,
-        is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure>;
+    async fn vector_stores(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure>;
 }
 
 // B785's master-key rotation, as regenerate_key_fn's master branch reaches it.

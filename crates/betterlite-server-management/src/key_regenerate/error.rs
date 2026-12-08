@@ -48,15 +48,13 @@ pub fn exception(message: String) -> CaughtFailure {
 
 // get_team_object answers 404 for a missing and for an unreadable team; only a missing database is a plain exception
 pub fn team_failure(error: &TeamLookupError) -> CaughtFailure {
-    match error {
-        TeamLookupError::NoDatabase | TeamLookupError::CacheRead(_) => exception(error.to_string()),
-        TeamLookupError::NotInCache { .. }
-        | TeamLookupError::TeamNotFound { .. }
-        | TeamLookupError::TeamUnavailable { .. }
-        | TeamLookupError::AliasNotFound { .. }
-        | TeamLookupError::AliasAmbiguous { .. }
-        | TeamLookupError::AliasFailure { .. } => http_error(404, error.to_string()),
+    if matches!(
+        error,
+        TeamLookupError::NoDatabase | TeamLookupError::CacheRead(_)
+    ) {
+        return exception(error.to_string());
     }
+    http_error(404, error.to_string())
 }
 
 // TeamAccessError keeps its ProxyException for the 401 member checks and its string detail for the 403 gates.

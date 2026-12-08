@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod postgres;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,19 +10,16 @@ use std::time::Duration as StdDuration;
 use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_rotation::Settings;
-use betterlite_config::sections::key_rotation_write::Settings as KeyRotationSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::{
     AutoRotateFlag, DefaultFilledList, PydanticBool, ZeroRotationCount,
 };
-use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::sync::CancellationToken;
@@ -29,27 +28,16 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::fixtures::{
-    DEPRECATED_TOKENS_SQL, INSERT_DEPRECATED_ROW_SQL, INSERT_ROTATING_KEY_SQL,
-    ROTATION_SCHEDULE_SQL,
-};
 use super::manager::KeyRotationManager;
 use super::ports::{
     DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotatedHook, RotationClock, RotationLock,
     RotationScheduleWrites, RotationStoreError,
 };
-use super::postgres::PostgresRotationStore;
 use super::registration::{Registration, SetupError, register, spawn_rotation};
 use crate::key_create_caller::CreateCaller;
 use crate::key_events::types::RotatedEvent;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
-use crate::key_rotation_write::service::{
-    Regeneration, Rotation, RotationSettings, RotationTime, execute_regeneration,
-};
-use crate::key_rotation_write::tests::fixtures::database::TestDatabase;
-use crate::key_rotation_write::tests::fixtures::database::effects::DbEffects;
-use crate::key_rotation_write::tests::fixtures::support::{FixedRandom, TestPolicy};
 
 fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -150,29 +138,33 @@ struct Fake {
     state: Mutex<Recorded>,
 }
 
-impl Default for Fake {
-    fn default() -> Self {
-        Self {
-            now: now(),
-            due: Vec::new(),
-            due_error: false,
-            cleanup_error: false,
-            deprecated_rows: 0,
-            has_cache: true,
-            acquire_answer: Some(true),
-            typed: true,
-            token_id: Some(String::from("new-hash")),
-            fail_on: None,
-            schedule_error: false,
-            hook_error: false,
-            state: Mutex::new(Recorded::default()),
-        }
+fn default_fake() -> Fake {
+    Fake {
+        now: now(),
+        due: Vec::new(),
+        due_error: false,
+        cleanup_error: false,
+        deprecated_rows: 0,
+        has_cache: true,
+        acquire_answer: Some(true),
+        typed: true,
+        token_id: Some(String::from("new-hash")),
+        fail_on: None,
+        schedule_error: false,
+        hook_error: false,
+        state: Mutex::new(Recorded::default()),
     }
 }
 
 impl Fake {
     fn recorded(&self) -> std::sync::MutexGuard<'_, Recorded> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, call: &'static str) -> std::sync::MutexGuard<'_, Recorded> {
+        let mut state = self.recorded();
+        state.calls.push(call);
+        state
     }
 
     fn response(&self) -> GenerateKeyResponse {
@@ -205,11 +197,7 @@ impl DueKeys for Fake {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<LiteLLMVerificationToken>, RotationStoreError> {
-        {
-            let mut state = self.recorded();
-            state.calls.push("find_due");
-            state.due_at.push(now);
-        }
+        self.note("find_due").due_at.push(now);
         if self.due_error {
             return Err(RotationStoreError::Session(DbError::NoDbConnected));
         }
@@ -220,11 +208,7 @@ impl DueKeys for Fake {
 #[async_trait]
 impl ExpiredDeprecatedRows for Fake {
     async fn delete_before(&self, now: DateTime<Utc>) -> Result<u64, RotationStoreError> {
-        {
-            let mut state = self.recorded();
-            state.calls.push("delete_before");
-            state.cleanup_at.push(now);
-        }
+        self.note("delete_before").cleanup_at.push(now);
         if self.cleanup_error {
             return Err(RotationStoreError::Session(DbError::NoDbConnected));
         }
@@ -365,7 +349,7 @@ async fn null_schedule_due() {
     key.key_rotation_at = None;
     let fake = Fake {
         due: vec![key],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -384,7 +368,7 @@ async fn no_redis_runs() {
     let fake = Fake {
         has_cache: false,
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -405,7 +389,7 @@ async fn lock_denied_skips() {
     let fake = Fake {
         acquire_answer: Some(false),
         due_error: true,
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -422,7 +406,7 @@ async fn lock_denied_skips() {
 
 #[tokio::test]
 async fn acquired_lock_released() {
-    let fake = Fake::default();
+    let fake = default_fake();
     let (settled, reset, database) = (
         rotation_settings(None),
         BudgetResetSettings::default(),
@@ -438,7 +422,7 @@ async fn acquired_lock_released() {
 
 #[tokio::test]
 async fn empty_cycle_releases() {
-    let fake = Fake::default();
+    let fake = default_fake();
     let (settled, reset, database) = (
         rotation_settings(None),
         BudgetResetSettings::default(),
@@ -455,7 +439,7 @@ async fn empty_cycle_releases() {
 async fn query_failure_releases() {
     let fake = Fake {
         due_error: true,
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -472,7 +456,7 @@ async fn query_failure_releases() {
 
 #[tokio::test]
 async fn cleanup_before_select() {
-    let fake = Fake::default();
+    let fake = default_fake();
     let (settled, reset, database) = (
         rotation_settings(None),
         BudgetResetSettings::default(),
@@ -492,7 +476,7 @@ async fn cleanup_failure_continues() {
     let fake = Fake {
         cleanup_error: true,
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -516,7 +500,7 @@ async fn key_failure_continues() {
             rotating("hash-second", Some("30d"), 0),
         ],
         fail_on: Some(String::from("hash-first")),
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -537,7 +521,7 @@ async fn key_failure_continues() {
 async fn new_token_schedule() {
     let fake = Fake {
         due: vec![rotating("hash-plain", Some("30d"), 2)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -561,7 +545,7 @@ async fn new_token_schedule() {
 async fn missing_interval_skips_write() {
     let fake = Fake {
         due: vec![rotating("hash-plain", None, 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -581,7 +565,7 @@ async fn untyped_response_skips_hook() {
     let fake = Fake {
         typed: false,
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -600,7 +584,7 @@ async fn untyped_response_skips_hook() {
 async fn internal_jobs_principal() {
     let fake = Fake {
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -627,7 +611,7 @@ async fn internal_jobs_principal() {
 async fn grace_empty_to_none() {
     let unset = Fake {
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (off, reset, database) = (
         rotation_settings(None),
@@ -646,7 +630,7 @@ async fn grace_empty_to_none() {
     );
     let set = Fake {
         due: vec![rotating("hash-plain", Some("30d"), 0)],
-        ..Fake::default()
+        ..default_fake()
     };
     let (on, reset, database) = (
         rotation_settings(Some("1h")),
@@ -665,7 +649,7 @@ async fn grace_empty_to_none() {
 
 #[tokio::test]
 async fn lock_ttl_floor_passes_through() {
-    let fake = Fake::default();
+    let fake = default_fake();
     let mut settled = rotation_settings(None);
     settled.lock_ttl_seconds = 100;
     let (reset, database) = (BudgetResetSettings::default(), TimeZoneDatabase::from_env());
@@ -675,9 +659,7 @@ async fn lock_ttl_floor_passes_through() {
     assert_eq!(fake.recorded().acquire_ttls, [300]);
 }
 
-// ---------------------------------------------------------------------------
 // scheduler registration
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -794,7 +776,7 @@ async fn rotation_log_redaction() {
     let unnamed = rotating("secret-hash-unnamed", Some("30d"), 0);
     let fake = Fake {
         due: vec![named, aliased, unnamed],
-        ..Fake::default()
+        ..default_fake()
     };
     let (settled, reset, database) = (
         rotation_settings(None),
@@ -812,343 +794,4 @@ async fn rotation_log_redaction() {
     assert!(!text.contains("secret-hash-named"));
     assert!(!text.contains("secret-hash-aliased"));
     assert!(!text.contains("secret-hash-unnamed"));
-}
-
-// ---------------------------------------------------------------------------
-// Postgres-backed scheduler facts
-// ---------------------------------------------------------------------------
-
-fn stamp(instant: DateTime<Utc>) -> NaiveDateTime {
-    instant.naive_utc()
-}
-
-async fn seed_rotating(
-    database: &TestDatabase,
-    token: &str,
-    interval: Option<&str>,
-    count: i32,
-    rotation_at: Option<DateTime<Utc>>,
-    auto_rotate: bool,
-) {
-    database
-        .client()
-        .await
-        .execute(
-            INSERT_ROTATING_KEY_SQL,
-            &[
-                &token,
-                &None::<String>,
-                &None::<String>,
-                &None::<String>,
-                &None::<String>,
-                &auto_rotate,
-                &interval,
-                &count,
-                &rotation_at.map(stamp),
-                &None::<NaiveDateTime>,
-            ],
-        )
-        .await
-        .expect("the scheduled key row inserts");
-}
-
-async fn find_due(database: &TestDatabase, at: DateTime<Utc>) -> Vec<String> {
-    let store = database.store();
-    PostgresRotationStore { store: &store }
-        .find_due(at)
-        .await
-        .expect("the due select runs")
-        .into_iter()
-        .map(|key| {
-            key.token
-                .as_ref()
-                .map(|token| token.expose_secret().to_owned())
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn rotation_not_due() {
-    let database = TestDatabase::start().await;
-    seed_rotating(
-        &database,
-        "hash-future",
-        Some("30d"),
-        0,
-        Some(now() + TimeDelta::hours(1)),
-        true,
-    )
-    .await;
-    assert!(find_due(&database, now()).await.is_empty());
-}
-
-#[tokio::test]
-async fn equality_is_due() {
-    let database = TestDatabase::start().await;
-    seed_rotating(&database, "hash-equal", Some("30d"), 0, Some(now()), true).await;
-    assert_eq!(find_due(&database, now()).await, ["hash-equal"]);
-}
-
-#[tokio::test]
-async fn auto_rotate_required() {
-    let database = TestDatabase::start().await;
-    seed_rotating(
-        &database,
-        "hash-manual",
-        Some("30d"),
-        0,
-        Some(now() - TimeDelta::hours(1)),
-        false,
-    )
-    .await;
-    assert!(find_due(&database, now()).await.is_empty());
-}
-
-#[tokio::test]
-async fn revoke_equality_retained() {
-    let database = TestDatabase::start().await;
-    let client = database.client().await;
-    let active = "active";
-    for (id, token, revoke_at) in [
-        ("row-equal", "token-equal", now()),
-        ("row-past", "token-past", now() - TimeDelta::seconds(1)),
-    ] {
-        client
-            .execute(
-                INSERT_DEPRECATED_ROW_SQL,
-                &[&id, &token, &active, &stamp(revoke_at)],
-            )
-            .await
-            .expect("the deprecated row inserts");
-    }
-    let store = database.store();
-    let deleted = PostgresRotationStore { store: &store }
-        .delete_before(now())
-        .await
-        .expect("the cleanup runs");
-    assert_eq!(deleted, 1);
-    let remaining: Vec<String> = client
-        .query(DEPRECATED_TOKENS_SQL, &[])
-        .await
-        .expect("the remaining deprecated rows read")
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert_eq!(remaining, ["token-equal"]);
-}
-
-#[tokio::test]
-async fn postgres_pinned_rows() {
-    let database = TestDatabase::start().await;
-    seed_rotating(&database, "hash-due", Some("30d"), 4, None, true).await;
-    seed_rotating(
-        &database,
-        "hash-future",
-        Some("30d"),
-        0,
-        Some(now() + TimeDelta::days(1)),
-        true,
-    )
-    .await;
-    let due = find_due(&database, now()).await;
-    assert_eq!(due, ["hash-due"]);
-    let store = database.store();
-    PostgresRotationStore { store: &store }
-        .record("hash-due", 5, now(), now() + TimeDelta::days(30))
-        .await
-        .expect("the schedule write lands");
-    let row = database
-        .client()
-        .await
-        .query_one(ROTATION_SCHEDULE_SQL, &[&"hash-due"])
-        .await
-        .expect("the schedule row reads");
-    let count: Option<i32> = row.get(0);
-    let last: Option<NaiveDateTime> = row.get(1);
-    let next: Option<NaiveDateTime> = row.get(2);
-    assert_eq!(count, Some(5));
-    assert_eq!(last, Some(stamp(now())));
-    assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
-}
-
-#[tokio::test]
-async fn postgres_failure_effects() {
-    let database = TestDatabase::start().await;
-    seed_rotating(&database, "hash-due", Some("30d"), 2, None, true).await;
-    let key = {
-        let store = database.store();
-        PostgresRotationStore { store: &store }
-            .find_due(now())
-            .await
-            .expect("the due select runs")
-            .into_iter()
-            .next()
-            .expect("the due row is there")
-    };
-    let fake = Fake {
-        due: vec![key],
-        token_id: Some(String::from("hash-that-was-never-stored")),
-        ..Fake::default()
-    };
-    let store = database.store();
-    let settled = rotation_settings(None);
-    let reset = BudgetResetSettings::default();
-    let database_tz = TimeZoneDatabase::from_env();
-    let mut rotation = manager(&fake, &settled, &reset, &database_tz);
-    let schedule = PostgresRotationStore { store: &store };
-    rotation.schedule = &schedule;
-    rotation.process_rotations().await;
-    let state = fake.recorded();
-    assert!(state.hooks.is_empty());
-    assert_eq!(state.releases, 1);
-    let row = database
-        .client()
-        .await
-        .query_one(ROTATION_SCHEDULE_SQL, &[&"hash-due"])
-        .await
-        .expect("the untouched schedule row reads");
-    let count: Option<i32> = row.get(0);
-    let last: Option<NaiveDateTime> = row.get(1);
-    assert_eq!(count, Some(2));
-    assert_eq!(last, None);
-}
-
-// ---------------------------------------------------------------------------
-// scheduled_due_key: the production scheduler with the real regeneration service
-// ---------------------------------------------------------------------------
-
-struct RealRegenerator {
-    store: PostgresStore,
-    now: DateTime<Utc>,
-}
-
-#[async_trait]
-impl KeyRegenerator for RealRegenerator {
-    async fn regenerate(
-        &self,
-        request: &RegenerateKeyRequest,
-        existing: &LiteLLMVerificationToken,
-        caller: &CreateCaller,
-        changed_by: &str,
-    ) -> Result<Regenerated, CaughtFailure> {
-        let effects = DbEffects::new(self.store.clone(), self.now);
-        let hashed = existing
-            .token
-            .as_ref()
-            .map(|token| token.expose_secret().to_owned())
-            .unwrap_or_default();
-        let config = KeyRotationSettings::default();
-        let reset = BudgetResetSettings::default();
-        let database = TimeZoneDatabase::from_env();
-        let policy = TestPolicy { allow: true };
-        let randomness = FixedRandom { byte: 7 };
-        let event_caller = caller.key_event_caller();
-        let identity = caller.identity();
-        let delegation = caller.delegation_caller(false);
-        let settings = RotationSettings {
-            config: &config,
-            upperbounds: None,
-            policy: &policy,
-            randomness: &randomness,
-        };
-        let time = RotationTime {
-            now: self.now,
-            reset: &reset,
-            timezone: None,
-            database: &database,
-        };
-        let regeneration = Regeneration {
-            existing,
-            key: &hashed,
-            hashed_key: &hashed,
-            data: Some(request),
-            caller: delegation,
-            event_caller: &event_caller,
-            identity: &identity,
-            changed_by: Some(changed_by),
-        };
-        let rotation = Rotation {
-            effects: &effects,
-            settings: &settings,
-            time: &time,
-            input: &regeneration,
-        };
-        match execute_regeneration(&rotation).await {
-            Ok(response) => Ok(Regenerated::Typed(response)),
-            Err(error) => Err(CaughtFailure::from(error)),
-        }
-    }
-}
-
-async fn read_row(database: &TestDatabase, token: &str) -> LiteLLMVerificationToken {
-    let stored = database
-        .client()
-        .await
-        .query_one(
-            r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."token" = $1"#,
-            &[&token],
-        )
-        .await
-        .expect("the seeded row reads");
-    let text: String = stored.get(0);
-    decode_token_record(text.as_bytes()).expect("the seeded row decodes")
-}
-
-#[tokio::test]
-async fn scheduled_due_key() {
-    let database = TestDatabase::start().await;
-    seed_rotating(&database, "hash-due", Some("30d"), 2, None, true).await;
-    let existing = read_row(&database, "hash-due").await;
-    let store = database.store();
-    let fake = Fake {
-        due: vec![existing],
-        ..Fake::default()
-    };
-    let settled = rotation_settings(None);
-    let reset = BudgetResetSettings::default();
-    let database_tz = TimeZoneDatabase::from_env();
-    let regenerator = RealRegenerator {
-        store: store.clone(),
-        now: now(),
-    };
-    let adapter = PostgresRotationStore { store: &store };
-    let rotation = KeyRotationManager {
-        due_keys: &adapter,
-        deprecated: &adapter,
-        schedule: &adapter,
-        lock: None,
-        regenerator: &regenerator,
-        hook: &fake,
-        clock: &fake,
-        settings: &settled,
-        reset: &reset,
-        database: &database_tz,
-    };
-    rotation.process_rotations().await;
-    let active = database
-        .client()
-        .await
-        .query_opt(
-            r#"SELECT "active_token_id" FROM "LiteLLM_DeprecatedVerificationToken" WHERE "token" = $1"#,
-            &[&"hash-due"],
-        )
-        .await
-        .expect("the deprecated row reads")
-        .expect("the old key was deprecated");
-    let active_id: String = active.get(0);
-    assert_ne!(active_id, "hash-due");
-    let schedule = database
-        .client()
-        .await
-        .query_one(ROTATION_SCHEDULE_SQL, &[&active_id])
-        .await
-        .expect("the new token's schedule reads");
-    let count: Option<i32> = schedule.get(0);
-    let last: Option<NaiveDateTime> = schedule.get(1);
-    let next: Option<NaiveDateTime> = schedule.get(2);
-    assert_eq!(count, Some(3));
-    assert_eq!(last, Some(stamp(now())));
-    assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
-    assert_eq!(fake.recorded().hooks.len(), 1);
 }
