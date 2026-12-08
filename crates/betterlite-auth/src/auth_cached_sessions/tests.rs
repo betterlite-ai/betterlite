@@ -131,7 +131,10 @@ async fn team_cache_refresh() {
     );
     assert!(token.view.team_blocked);
     assert!(token.view.team_metadata.is_some());
-    assert_eq!(token.view.team_object_permission_id.as_deref(), Some("op-team"));
+    assert_eq!(
+        token.view.team_object_permission_id.as_deref(),
+        Some("op-team")
+    );
     assert!(token.extra.team_object_permission.is_some());
     assert!(token.view.team_model_max_budget.is_some());
     assert_eq!(*harness.team_calls.lock().unwrap(), vec!["t1".to_owned()]);
@@ -144,7 +147,12 @@ async fn resolved_key_skips_cache() {
     let resolved = plain();
     let key = presented("sk-test-key-abcdef1234");
     let deps = dependencies(&harness);
-    let call = request(&key, Some(&resolved), None, now_at("2026-06-01T12:00:00+00:00"));
+    let call = request(
+        &key,
+        Some(&resolved),
+        None,
+        now_at("2026-06-01T12:00:00+00:00"),
+    );
     let token = ok_token(cached_session(&deps, &call).await);
     assert_eq!(token.view.token.user_id.as_deref(), Some("u1"));
     assert!(harness.cached_calls.lock().unwrap().is_empty());
@@ -198,9 +206,8 @@ async fn end_user_region_budget() {
 #[tokio::test]
 async fn absent_end_user_default_budget() {
     let harness = Harness::default();
-    *harness.default_budget.lock().unwrap() = DefaultScript::Row(Box::new(budget_row(
-        r#"{"budget_id":"b1","tpm_limit":9}"#,
-    )));
+    *harness.default_budget.lock().unwrap() =
+        DefaultScript::Row(Box::new(budget_row(r#"{"budget_id":"b1","tpm_limit":9}"#)));
     let key = presented("sk-test-key-abcdef1234");
     let mut deps = dependencies(&harness);
     deps.max_end_user_budget_id = Some("b1");
@@ -223,7 +230,10 @@ async fn end_user_budget_429() {
     let deps = dependencies(&harness);
     let call = request(&key, None, Some("e1"), now_at("2026-06-01T12:00:00+00:00"));
     let error = failure(cached_session(&deps, &call).await);
-    assert_eq!(error.error_type, ProxyErrorTypes::BudgetExceeded.to_string());
+    assert_eq!(
+        error.error_type,
+        ProxyErrorTypes::BudgetExceeded.to_string()
+    );
     assert_eq!(error.param, None);
     assert_eq!(error.code, "429");
     assert_eq!(error.message, "budget gone");
@@ -238,10 +248,7 @@ async fn end_user_failure_keeps_id() {
     deps.max_end_user_budget_id = Some("b1");
     let call = request(&key, None, Some("e1"), now_at("2026-06-01T12:00:00+00:00"));
     let outcome = cached_session(&deps, &call).await.unwrap();
-    assert_eq!(
-        outcome.end_user_params.end_user_id.as_deref(),
-        Some("e1")
-    );
+    assert_eq!(outcome.end_user_params.end_user_id.as_deref(), Some("e1"));
     assert!(outcome.token.is_none());
     assert_eq!(harness.default_calls.load(Ordering::Relaxed), 0);
 }
@@ -350,9 +357,7 @@ async fn admin_result(expires: Option<&str>) -> Result<CachedSessionOutcome, Box
     let harness = Harness::default();
     let fields = expires.map_or_else(
         || r#"{"token":"tok-admin","user_role":"proxy_admin"}"#.to_owned(),
-        |text| {
-            format!(r#"{{"token":"tok-admin","user_role":"proxy_admin","expires":"{text}"}}"#)
-        },
+        |text| format!(r#"{{"token":"tok-admin","user_role":"proxy_admin","expires":"{text}"}}"#),
     );
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(&fields)));
     let key = presented("sk-test-key-abcdef1234");
@@ -506,8 +511,14 @@ async fn refreshed_alias(token_stamp: Option<f64>, team_stamp: Option<f64>) -> O
 
 #[tokio::test]
 async fn team_refresh_timestamp_matrix() {
-    assert_eq!(refreshed_alias(None, Some(200.0)).await, Some("old".to_owned()));
-    assert_eq!(refreshed_alias(Some(100.0), None).await, Some("old".to_owned()));
+    assert_eq!(
+        refreshed_alias(None, Some(200.0)).await,
+        Some("old".to_owned())
+    );
+    assert_eq!(
+        refreshed_alias(Some(100.0), None).await,
+        Some("old".to_owned())
+    );
     assert_eq!(
         refreshed_alias(Some(100.0), Some(99.0)).await,
         Some("old".to_owned())
@@ -519,6 +530,16 @@ async fn team_refresh_timestamp_matrix() {
     assert_eq!(
         refreshed_alias(Some(100.0), Some(101.0)).await,
         Some("new".to_owned())
+    );
+}
+
+// equal fractional stamps are equal floats: an exact decimal reading would call this team newer
+#[tokio::test]
+async fn team_refresh_fractional_equality() {
+    let stamp = 1_712_345_678.123_456_7;
+    assert_eq!(
+        refreshed_alias(Some(stamp), Some(stamp)).await,
+        Some("old".to_owned())
     );
 }
 

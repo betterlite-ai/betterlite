@@ -2,7 +2,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
-use rust_decimal::Decimal;
 
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
@@ -28,15 +27,18 @@ pub(super) async fn refresh(deps: &CachedSessionDependencies<'_>, token: &mut Us
     apply(&team, token);
 }
 
-// the source compares strictly greater, and only when both joint views carry a timestamp
+// the source compares two pydantic floats with strictly greater, and only when both joint views
+// carry a timestamp; the token's decimal text is read back as the same f64 Python parsed
 fn is_newer(team: &LiteLLMTeamTableCachedObj, token: &UserAPIKeyAuth) -> bool {
     let (Some(team_refreshed), Some(token_refreshed)) =
         (team.last_refreshed_at, token.view.last_refreshed_at)
     else {
         return false;
     };
-    Decimal::from_f64_retain(team_refreshed)
-        .is_some_and(|team_time| team_time > token_refreshed)
+    token_refreshed
+        .to_string()
+        .parse::<f64>()
+        .is_ok_and(|token_time| team_refreshed > token_time)
 }
 
 // every team_{k} field the token declares that the team row has, nulls included; the loop names the
