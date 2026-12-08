@@ -1,0 +1,30 @@
+kind: helper
+name: model-hub-v1-list-default-page
+call:
+  b3193:
+    function: model_hub_list
+    groups:
+      "gpt":
+        model_group: "gpt"
+        providers: ["openai"]
+        mode: "chat"
+        max_input_tokens: 128000.0
+        max_output_tokens: 16384.0
+        input_cost_per_token: 5e-06
+        output_cost_per_token: 1.5e-05
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: ["vision", "function_calling"]
+        supports_fast_mode: true
+        supported_openai_params: ["temperature", "max_tokens"]
+    public_model_groups: ["gpt", "ghost"]
+    database: false
+    health_mode: ok
+    health: []
+    query: ""
+    facet: "providers"
+env: {}
+compare: {ignore: []}

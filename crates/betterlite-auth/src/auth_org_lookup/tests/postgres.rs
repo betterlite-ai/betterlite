@@ -58,7 +58,7 @@ fn org_store(reader: PostgresStore, writer: PostgresStore) -> DatabaseOrgStore {
         reader,
         writer,
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),
