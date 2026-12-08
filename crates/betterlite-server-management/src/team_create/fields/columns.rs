@@ -49,16 +49,16 @@ pub(super) fn copy_columns(
 // the TeamBase and LiteLLM_TeamTable defaults model_dump keeps, since they are never None
 pub(super) fn insert_defaults(fields: &mut BTreeMap<String, JsonData>) {
     for name in ["admins", "members", "models"] {
-        if !fields.contains_key(name) {
-            fields.insert(name.to_owned(), JsonData::Array(Vec::new()));
-        }
+        fields
+            .entry(name.to_owned())
+            .or_insert_with(|| JsonData::Array(Vec::new()));
     }
-    if !fields.contains_key("blocked") {
-        fields.insert("blocked".to_owned(), JsonData::Bool(false));
-    }
-    if !fields.contains_key("model_spend") {
-        fields.insert("model_spend".to_owned(), JsonData::Object(BTreeMap::new()));
-    }
+    fields
+        .entry("blocked".to_owned())
+        .or_insert_with(|| JsonData::Bool(false));
+    fields
+        .entry("model_spend".to_owned())
+        .or_insert_with(|| JsonData::Object(BTreeMap::new()));
     if !matches!(fields.get("model_max_budget"), Some(JsonData::Object(_))) {
         fields.insert(
             "model_max_budget".to_owned(),

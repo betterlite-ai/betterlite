@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod audit;
+mod invalidation;
 mod native;
 mod postgres;
 mod postgres_failures;

@@ -59,6 +59,14 @@ async fn text_of(response: Response) -> String {
 }
 
 #[tokio::test]
+async fn engine_builds_the_local_invalidation_stack() {
+    let state = state_for(&empty_config());
+    let engine = super::engine::build(&state);
+    assert!(engine.invalidation.is_some());
+    assert!(engine.audit.is_none(), "the empty config has no database");
+}
+
+#[tokio::test]
 async fn missing_caller_is_unauthorized() {
     let response = call(Bytes::from_static(b"{}"), None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -336,6 +344,7 @@ async fn selection_without_a_database_reports_the_access_failure() {
         clock: reset_clock(&settings, &database),
     };
     assert!(selection.find_unique("budget-9").await.is_err());
+    assert!(selection.create(BTreeMap::new()).await.is_err());
     assert!(selection.update("budget-9", BTreeMap::new()).await.is_err());
     let allowed: Vec<String> = Vec::new();
     let request = MemberBudgetRequest {

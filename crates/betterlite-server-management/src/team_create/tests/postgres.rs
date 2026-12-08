@@ -468,6 +468,12 @@ pub(super) async fn pinned_rows() {
     audit_snapshot_double_encoded().await;
     audit_disabled_skips_event().await;
     mit_audit_enabled_still_no_storage().await;
+    text_array_columns_keep_their_values().await;
+    supplied_router_settings_are_stored().await;
+    second_alias_gets_its_own_row().await;
+    existing_team_id_is_refused().await;
+    organization_ceiling_is_enforced().await;
+    all_proxy_grant_is_admin_only().await;
 }
 
 async fn alias_actor_and_json() {
@@ -846,6 +852,193 @@ async fn mit_audit_enabled_still_no_storage() {
         .expect("the create succeeds");
     let rows: i64 = fixture.database.one(COUNT_AUDIT, NO_PARAMETERS).await;
     assert_eq!(rows, 0, "the MIT audit path stores no row");
+    fixture.close().await;
+}
+
+async fn text_array_columns_keep_their_values() {
+    let fixture = Fixture::open().await;
+    let team = request(
+        r#"{"team_id":"array-team","admins":["alpha"],"members":["member-a"],"models":["gpt-4"],"policies":["policy-a"]}"#,
+    );
+    let caller = admin();
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    fixture
+        .run_case(&case(&team, &caller, &crypto, &fakes))
+        .await
+        .expect("the create");
+    let stored: String = fixture
+        .database
+        .one(SELECT_TEAM_JSON, &[&"array-team"])
+        .await;
+    let JsonData::Object(fields) = decoded_json(stored) else {
+        panic!("the team row is an object");
+    };
+    for (name, value) in [
+        ("admins", "alpha"),
+        ("members", "member-a"),
+        ("models", "gpt-4"),
+        ("policies", "policy-a"),
+    ] {
+        assert_eq!(
+            fields.get(name),
+            Some(&JsonData::Array(vec![JsonData::String(String::from(
+                value
+            ))])),
+            "{name}: {fields:?}"
+        );
+    }
+    fixture.close().await;
+}
+
+async fn supplied_router_settings_are_stored() {
+    let fixture = Fixture::open().await;
+    let team = request(r#"{"team_id":"router-set-team","router_settings":{"num_retries":2}}"#);
+    let caller = admin();
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    fixture
+        .run_case(&case(&team, &caller, &crypto, &fakes))
+        .await
+        .expect("the create");
+    let stored: Option<String> = fixture
+        .database
+        .optional(SELECT_ROUTER, &[&"router-set-team"])
+        .await;
+    let JsonData::Object(settings) = decoded_json(stored.expect("a router_settings column")) else {
+        panic!("router_settings is an object");
+    };
+    assert_eq!(
+        settings.get("num_retries"),
+        Some(&JsonData::Number(serde_json::Number::from(2_i64))),
+        "{settings:?}"
+    );
+    fixture.close().await;
+}
+
+async fn second_alias_gets_its_own_row() {
+    let fixture = Fixture::open().await;
+    let first =
+        request(r#"{"team_id":"first-alias-team","model_aliases":{"gpt-4":"deployment-a"}}"#);
+    let second =
+        request(r#"{"team_id":"second-alias-team","model_aliases":{"gpt-4":"deployment-b"}}"#);
+    let caller = admin();
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    fixture
+        .run_case(&case(&first, &caller, &crypto, &fakes))
+        .await
+        .expect("the first create");
+    fixture
+        .run_case(&case(&second, &caller, &crypto, &fakes))
+        .await
+        .expect("the second create");
+    let model_id: Option<i64> = fixture
+        .database
+        .optional(SELECT_MODEL_ID, &[&"second-alias-team"])
+        .await;
+    let model_id = model_id.expect("the second team points at its alias row");
+    let id = i32::try_from(model_id).expect("the alias row id");
+    let aliases: String = fixture.database.one(SELECT_ALIASES, &[&id]).await;
+    assert!(aliases.contains("deployment-b"), "{aliases}");
+    assert!(!aliases.contains("deployment-a"), "{aliases}");
+    fixture.close().await;
+}
+
+async fn existing_team_id_is_refused() {
+    let fixture = Fixture::open().await;
+    let team = request(r#"{"team_id":"taken-team"}"#);
+    let caller = admin();
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    fixture
+        .run_case(&case(&team, &caller, &crypto, &fakes))
+        .await
+        .expect("the first create");
+    let error = fixture
+        .run_case(&case(&team, &caller, &crypto, &fakes))
+        .await
+        .unwrap_err();
+    let (status, message) = match &error {
+        TeamCreateError::Http { status, message } => (*status, message.clone()),
+        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
+            panic!("expected an HTTPException, got {error:?}")
+        }
+    };
+    assert_eq!(status, 400);
+    assert!(
+        message.contains("Team id = taken-team already exists"),
+        "{message}"
+    );
+    fixture.close().await;
+}
+
+async fn organization_ceiling_is_enforced() {
+    let fixture = Fixture::open().await;
+    fixture
+        .database
+        .exec(
+            r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id","max_budget","created_by","updated_by") VALUES ('org-budget',100,'seed','seed')"#,
+            NO_PARAMETERS,
+        )
+        .await;
+    fixture
+        .database
+        .exec(
+            r#"INSERT INTO "LiteLLM_OrganizationTable" ("organization_id","organization_alias","budget_id","models","created_by","updated_by") VALUES ('org-1','org-one','org-budget',ARRAY[]::TEXT[],'seed','seed')"#,
+            NO_PARAMETERS,
+        )
+        .await;
+    let team = request(r#"{"team_id":"org-team","organization_id":"org-1","max_budget":200}"#);
+    let caller = admin();
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    let error = fixture
+        .run_case(&case(&team, &caller, &crypto, &fakes))
+        .await
+        .unwrap_err();
+    let (status, message) = match &error {
+        TeamCreateError::Http { status, message } => (*status, message.clone()),
+        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
+            panic!("expected an HTTPException, got {error:?}")
+        }
+    };
+    assert_eq!(status, 400);
+    assert!(message.contains("max_budget"), "{message}");
+    fixture.close().await;
+}
+
+async fn all_proxy_grant_is_admin_only() {
+    let fixture = Fixture::open().await;
+    let team = request(
+        r#"{"team_id":"grant-team","object_permission":{"mcp_servers":["all-proxy-mcpservers"]}}"#,
+    );
+    let fakes = Fakes::new();
+    let crypto = cipher();
+    let error = fixture
+        .run_case(&case(
+            &team,
+            &super::support::ordinary("creator"),
+            &crypto,
+            &fakes,
+        ))
+        .await
+        .unwrap_err();
+    let (status, message) = match &error {
+        TeamCreateError::Http { status, message } => (*status, message.clone()),
+        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
+            panic!("expected an HTTPException, got {error:?}")
+        }
+    };
+    assert_eq!(status, 403);
+    assert!(message.contains("Only a proxy admin"), "{message}");
+    let allowed = request(
+        r#"{"team_id":"grant-team-admin","object_permission":{"mcp_servers":["all-proxy-mcpservers"]}}"#,
+    );
+    fixture
+        .run_case(&case(&allowed, &admin(), &crypto, &fakes))
+        .await
+        .expect("a proxy admin may grant the sentinel");
     fixture.close().await;
 }
 

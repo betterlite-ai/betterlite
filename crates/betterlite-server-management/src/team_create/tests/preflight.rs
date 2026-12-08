@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::team_create::{Settings as LegacyDefaults, TeamDefaultSettings};
 use betterlite_config::sections::team_fields::ValidationTimeout;
 use betterlite_config::sections::team_limits::DefaultTeamParams;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -546,4 +548,230 @@ async fn invalid_router_weights() {
         detail.contains("Invalid router weights. Replace or clear router_settings.weights."),
         "{detail}"
     );
+}
+
+#[tokio::test]
+async fn soft_budget_below_max_is_allowed() {
+    let environment = standard();
+    let team = request(r#"{"max_budget":10,"soft_budget":9}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a soft budget strictly below the maximum");
+}
+
+#[tokio::test]
+async fn row_defaults_for_absent_columns() {
+    let environment = standard();
+    let team = request(r#"{"team_alias":"defaults"}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with no optional columns");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(
+        inserted.get("admins"),
+        Some(&JsonData::Array(Vec::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("members"),
+        Some(&JsonData::Array(Vec::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("models"),
+        Some(&JsonData::Array(Vec::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("blocked"),
+        Some(&JsonData::Bool(false)),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("model_spend"),
+        Some(&JsonData::Object(BTreeMap::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("model_max_budget"),
+        Some(&JsonData::Object(BTreeMap::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("allow_team_guardrail_config"),
+        Some(&JsonData::Bool(false)),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("members_with_roles"),
+        Some(&JsonData::Array(Vec::new())),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("router_settings"),
+        Some(&JsonData::Object(BTreeMap::new())),
+        "{inserted:?}"
+    );
+}
+
+#[tokio::test]
+async fn defaults_fill_each_unset_field() {
+    let mut environment = standard();
+    environment.team_limits.default_team_params = Some(DefaultTeamParams {
+        models: None,
+        max_budget: None,
+        budget_duration: None,
+        tpm_limit: Some(5_i64),
+        rpm_limit: Some(6_i64),
+        team_member_permissions: Some(vec![String::from("can_manage")]),
+        organization_id: Some(String::from("org-1")),
+    });
+    environment.backend.organization = Some(organization_json());
+    let team = request(r#"{"team_alias":"filled"}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team filled from the configured defaults");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(
+        inserted.get("organization_id"),
+        Some(&JsonData::String(String::from("org-1"))),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("tpm_limit"),
+        Some(&JsonData::Number(serde_json::Number::from(5_i64))),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("rpm_limit"),
+        Some(&JsonData::Number(serde_json::Number::from(6_i64))),
+        "{inserted:?}"
+    );
+    assert_eq!(
+        inserted.get("team_member_permissions"),
+        Some(&JsonData::Array(vec![JsonData::String(String::from(
+            "can_manage"
+        ))])),
+        "{inserted:?}"
+    );
+}
+
+#[tokio::test]
+async fn default_budget_beats_the_legacy_list() {
+    let mut environment = standard();
+    environment.team_limits.default_team_params =
+        Some(duration_default(None, Some(Decimal::from(5_i32))));
+    environment.legacy = LegacyDefaults {
+        default_team_settings: vec![TeamDefaultSettings {
+            team_id: String::from("legacy-team"),
+            max_budget: Some(Decimal::from(7_i32)),
+        }],
+    };
+    let team = request(r#"{"team_alias":"default-budget"}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with the configured default budget");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(
+        inserted.get("max_budget"),
+        Some(&JsonData::Number(serde_json::Number::from(5_i32))),
+        "{inserted:?}"
+    );
+}
+
+#[tokio::test]
+async fn legacy_budget_applies_when_unset() {
+    let mut environment = standard();
+    environment.legacy = LegacyDefaults {
+        default_team_settings: vec![TeamDefaultSettings {
+            team_id: String::from("legacy-team"),
+            max_budget: Some(Decimal::from(7_i32)),
+        }],
+    };
+    let team = request(r#"{"team_alias":"legacy-budget"}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with the legacy budget");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(
+        inserted.get("max_budget"),
+        Some(&JsonData::Number(serde_json::Number::from(7_i32))),
+        "{inserted:?}"
+    );
+}
+
+#[tokio::test]
+async fn system_managed_metadata_keys_are_stripped() {
+    let environment = standard();
+    let team = request(r#"{"metadata":{"team_member_budget_id":"spoofed","owner":"ops"}}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with metadata");
+    let inserted = environment.backend.inserted_team();
+    let Some(JsonData::Object(metadata)) = inserted.get("metadata") else {
+        panic!("the row carries its metadata");
+    };
+    assert_eq!(
+        metadata.get("owner"),
+        Some(&JsonData::String(String::from("ops")))
+    );
+    assert!(
+        !metadata.contains_key("team_member_budget_id"),
+        "{metadata:?}"
+    );
+}
+
+#[tokio::test]
+async fn explicit_null_member_budget_duration_suppresses_the_team_duration() {
+    let environment = standard();
+    let team = request(
+        r#"{"team_member_budget":5,"team_member_budget_duration":null,"budget_duration":"1d"}"#,
+    );
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with a member budget");
+    let requests = environment.budget_writes.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].budget_duration, None,
+        "an explicit null sends no member budget duration"
+    );
+}
+
+#[tokio::test]
+async fn output_estimates_in_metadata_are_admin_only() {
+    let environment = standard();
+    let team = request(r#"{"metadata":{"default_estimated_output_tokens":100}}"#);
+    let error = environment
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
+        .await
+        .unwrap_err();
+    let (status, _) = http_failure(&error);
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn admin_without_organization_skips_the_user_ceiling() {
+    let mut environment = standard();
+    environment.cache = Arc::new(super::support::RecordingCache::with_user(Some(user_row(
+        Some(Decimal::from(10_i32)),
+    ))));
+    let team = request(r#"{"max_budget":20}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a proxy admin team skips the user ceiling");
+    assert_eq!(environment.cache.read_count(), 0);
 }

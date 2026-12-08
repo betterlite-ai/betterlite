@@ -129,7 +129,6 @@ pub fn finish(
     apply_budget_reset(fields, &mut image.fields, reset)?;
     initialize_windows(fields, reset)?;
     initialize_windows(&mut image.fields, reset)?;
-    empty_roster(fields, &mut image.fields);
     apply_router_settings(fields, request, &mut image.fields);
     encrypt_metadata(fields, cipher)?;
     Ok(image)
@@ -159,11 +158,6 @@ fn apply_budget_reset(
         JsonData::String(zulu_datetime(microsecond_precision(reset_at))),
     );
     Ok(())
-}
-
-fn empty_roster(fields: &mut BTreeMap<String, JsonData>, image: &mut BTreeMap<String, JsonData>) {
-    fields.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
-    image.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
 }
 
 // the row always carries an object; the snapshot only carries one the caller sent
