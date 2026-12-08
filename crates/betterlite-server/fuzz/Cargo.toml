@@ -15,13 +15,10 @@ axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
-betterlite-models = { path = "../../betterlite-models" }
 betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-management = { path = "../../betterlite-server-management" }
-chrono.workspace = true
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
-secrecy.workspace = true
 serde_json = "1.0.154"
 
 [[bin]]
@@ -53,20 +50,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "mcp_jsonrpc_message"
-path = "fuzz_targets/mcp_jsonrpc_message.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_routing_peek"
-path = "fuzz_targets/mcp_routing_peek.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "route_pattern"
 path = "fuzz_targets/route_pattern.rs"
 test = false
@@ -90,13 +73,6 @@ bench = false
 [[bin]]
 name = "ui_asset_path"
 path = "fuzz_targets/ui_asset_path.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "token_response"
-path = "fuzz_targets/token_response.rs"
 test = false
 doc = false
 bench = false
@@ -193,20 +169,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "passthrough_frames"
-path = "fuzz_targets/passthrough_frames.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "passthrough_request_data"
-path = "fuzz_targets/passthrough_request_data.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "compliance_request"
 path = "fuzz_targets/compliance_request.rs"
 test = false
@@ -284,13 +246,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "refresh_grant_body"
-path = "fuzz_targets/refresh_grant_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "lens_admin_parsers"
 path = "fuzz_targets/lens_admin_parsers.rs"
 test = false
@@ -307,13 +262,6 @@ bench = false
 [[bin]]
 name = "scoped_report_query"
 path = "fuzz_targets/scoped_report_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sso_refresh_response"
-path = "fuzz_targets/sso_refresh_response.rs"
 test = false
 doc = false
 bench = false
@@ -361,41 +309,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "protected_resource_body"
-path = "fuzz_targets/protected_resource_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_user_env_vars_body"
-path = "fuzz_targets/mcp_user_env_vars_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_session_cookie"
-path = "fuzz_targets/mcp_session_cookie.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dcr_registration_body"
-path = "fuzz_targets/dcr_registration_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_oauth_cookie_header"
-path = "fuzz_targets/mcp_oauth_cookie_header.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "tinyfish_body_fields"
 path = "fuzz_targets/tinyfish_body_fields.rs"
 test = false
@@ -405,41 +318,6 @@ bench = false
 [[bin]]
 name = "fine_tuning_create"
 path = "fuzz_targets/fine_tuning_create.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "inspect_request"
-path = "fuzz_targets/inspect_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "enrich_request"
-path = "fuzz_targets/enrich_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_session_selectors"
-path = "fuzz_targets/mcp_session_selectors.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_user_credential_body"
-path = "fuzz_targets/mcp_user_credential_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_oauth_user_credential_body"
-path = "fuzz_targets/mcp_oauth_user_credential_body.rs"
 test = false
 doc = false
 bench = false

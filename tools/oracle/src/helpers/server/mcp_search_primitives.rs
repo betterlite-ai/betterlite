@@ -1,15 +1,15 @@
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
-use betterlite_server::mcp::tool_search::identity::{
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::tool_search::identity::{
     MCPProxySchemaResult, MCPProxySearchResult, proxy_schema_result, proxy_search_result,
     with_mcp_proxy_identity,
 };
-use betterlite_server::mcp::tool_search::settings::MCPToolSearchSettings;
-use betterlite_server::mcp::tool_search::virtual_tools::{
+use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
+use betterlite_server_mcp::mcp::tool_search::virtual_tools::{
     MCP_PROXY_TOOL_DEFINITIONS, VIRTUAL_TOOL_DEFINITIONS,
 };
-use betterlite_server::mcp::tool_search::{
+use betterlite_server_mcp::mcp::tool_search::{
     MCPToolSearchHit, search_mcp_tools, split_core_tools, top_hits,
 };
 use serde::{Deserialize, Serialize};

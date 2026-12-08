@@ -35,7 +35,6 @@ use crate::guardrails::callback_caps::errors::{
 };
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
-use crate::passthrough::EndpointType;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
 use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
@@ -43,6 +42,7 @@ use crate::proxy_logging::ports::batch::{
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
 use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource, callbacks, route_hooks};
 use crate::proxy_logging::testing;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 #[tokio::test]
 async fn pre_call_hook_forwards_to_the_installed_service() {

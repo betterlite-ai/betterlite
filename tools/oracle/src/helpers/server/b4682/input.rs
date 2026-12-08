@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_server::mcp::catalog_guard::guard::GuardrailFailure;
+use betterlite_server_mcp::mcp::catalog_guard::guard::GuardrailFailure;
 use serde::Deserialize;
 use serde_json::Value;
 

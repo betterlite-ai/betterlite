@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use betterlite_mcp::oauth_resource::base_url::RequestOrigin;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::admission_fallback::challenge::{
+use betterlite_server_mcp::mcp::admission_fallback::challenge::{
     ChallengeContext, ChallengeResponse, McpAuthHeaders, bridge_invalid_token_challenge,
     gateway_dcr_challenge, has_client_supplied_mcp_auth, is_dcr_challenge_scope,
 };
-use betterlite_server::mcp::admission_fallback::targets::TargetQuery;
+use betterlite_server_mcp::mcp::admission_fallback::targets::TargetQuery;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -17,7 +17,7 @@ use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_server::mcp::sampling_handler::ports::{
+use betterlite_server_mcp::mcp::sampling_handler::ports::{
     SamplingBudgetCheck, SamplingBudgetRequest, SamplingCallError, SamplingEntities,
     SamplingEntityError, SamplingPipeline,
 };

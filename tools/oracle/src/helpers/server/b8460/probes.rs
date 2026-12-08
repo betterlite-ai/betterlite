@@ -3,10 +3,10 @@ use betterlite_mcp::credentials::{CredentialError, Request, ResolvedAuth};
 use betterlite_mcp::faults::list_outcomes::{ListFailure, ListFailureKind, UpstreamResponseView};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_redact::secret::Redactor;
-use betterlite_server::mcp::debug::preview::upstream::{
+use betterlite_server_mcp::mcp::debug::preview::upstream::{
     BodyState, UpstreamFailure, UpstreamResponse,
 };
-use betterlite_server::mcp::upstream_auth::failures::{
+use betterlite_server_mcp::mcp::upstream_auth::failures::{
     materialize_auth_headers, upstream_auth_failure, upstream_failure_suffix,
 };
 use http::{HeaderMap, StatusCode};

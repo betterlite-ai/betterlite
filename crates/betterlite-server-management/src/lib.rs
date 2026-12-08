@@ -1,3 +1,4 @@
+pub mod access_group_member_effects;
 pub mod access_group_models;
 pub mod access_group_read;
 pub mod access_group_sync;
@@ -62,7 +63,9 @@ pub mod login_return;
 pub mod login_routes;
 pub mod login_throttle;
 pub mod management_display_names;
+pub mod management_effects;
 pub mod management_envelopes;
+pub mod management_payload;
 pub mod master_key_rotation;
 pub mod master_rotation;
 pub mod mcp_permission_ids;

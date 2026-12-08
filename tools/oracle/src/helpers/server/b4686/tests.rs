@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_server::mcp::tool_search::identity::mcp_proxy_tool_id;
+use betterlite_server_mcp::mcp::tool_search::identity::mcp_proxy_tool_id;
 use serde_json::Value as JsonValue;
 use serde_json::json;
 

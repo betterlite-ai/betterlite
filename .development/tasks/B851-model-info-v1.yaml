@@ -78,6 +78,12 @@ description: >-
   The seven owned functions contain 207 nonblank noncomment lines excluding docstrings. Allow 230
   production, 330 tests, 65 route wiring and 45 config lines, 670 within 750.
   B1100 registers routes/model_info_v1.rs as a stub, so fill only crates/betterlite-server/src/routes/model_info_v1.rs and leave routes.rs and state.rs as they are.
+
+
+  Rows and enrichment come from the proxy router, never from a copy. Build one ProxyRouter when the routes mount, the way ConfigCatalog in crates/betterlite-server/src/api/file_content_route/catalog.rs does: RouterParts::from_config(&state.config, false), then lay this route's per-deployment keys over parts.entries by index (model_info team_id, team_public_model_name, discoverable and base_model, and litellm_params litellm_credential_name, from the model_info_v1 section; litellm_params default_api_key_tpm_limit and default_api_key_rpm_limit from config.sections.auth_limit_inputs), then ProxyRouter::build, which runs LiteLLM's set_model_list since B10259. llm_router.model_list is catalog_snapshot().models, get_model_list_from_model_alias is list_from_alias through catalog_queries(&snapshot).lookup, and get_deployment is the same lookup's get_deployment. Every listed row is the router's row, so its id comes from generate_model_id, and its litellm_params carry the five false defaults (allow_client_keepalive_override, use_in_pass_through, use_litellm_proxy, use_xai_oauth, merge_reasoning_content_in_choices) and its model_info db_model and member_auto_router false, as LiteLLM's Deployment dump has them. Enrich each row through B849's enrich_model_info with EnrichContext { registry: the router's registry, catalog and router: B10260's ProxyRouterModelInfo }. Hide unhealthy names with B842's hidden_unhealthy_model_names over the router health the server holds (none yet, so the list fails open as LiteLLM's does without health state) and callback-hidden names with B8598's ListingFilters over the server's callback capabilities. Delete world.rs's config_row, config_params, alias_rows, row_by_id and deployment_set, effects.rs's CostMapCatalog and its three empty-set stubs, and rows 1, 2 and 3 of docs/deviations/B851.yaml (the random id, health and callbacks that never hide, user_model never set). Row 4 (an os.environ credential name naming an unset variable fails the load) stays, as docs/compatibility.md L13 says.
+
+
+  Two branches stay unit-tested only. user_model is set only by the CLI's --model flag, which B121 builds, and the oracle boots both proxies from a config file, so user_model_answers_before_router_checks covers that branch. The 500s for a missing model list or router can't happen after a config boot: the proxy always builds its Router with ignore_invalid_deployments=True (proxy_server.py L6992-L7003) and llm_model_list is router.get_model_list(), a list; model_list_missing and router_missing cover them. Listing callbacks that hide names have no production registration yet, so id_hidden_by_callbacks and callback_hidden_names_hide_rows cover them.
 scope:
   paths:
     - crates/betterlite-server-management/src/model_info_v1.rs
@@ -117,20 +123,14 @@ references:
 dod:
   - text: public_name_no_mutation, public_name_prefix_gate, malformed_public_metadata and internal_name_first preserve the shared projection contract.
     proof: [behavior-tests]
-  - text: 'Implement the owned behavior and ordered failure effects; named tests: v1_info, team_public_name,
-      key_model_allowlist, wildcard_expansion, db_deployment, secret_free_model_info.'
-    proof:
-      - behavior-tests
-  - text: HTTP oracle cases prove the route or middleware success/failure contract, permissions and headers
-      against the real MIT server.
-    proof:
-      - oracle
-      - behavior-tests
-  - text: Every named setting loads through the production config boundary with its pinned default, precedence
-      and invalid-value behavior.
-    proof:
-      - config-tests
-      - config-corpus
+  - text: 'Implement the owned behavior and ordered failure effects; named tests: v1_info, team_public_name, key_model_allowlist, wildcard_expansion, db_deployment, secret_free_model_info, user_model_answers_before_router_checks, model_list_missing, router_missing, id_hidden_by_callbacks, callback_hidden_names_hide_rows.'
+    proof: [behavior-tests]
+  - text: The route lists and enriches the rows of a ProxyRouter built once at mount with the section's keys laid over its entries, through B849's enrich_model_info and B10260's ports, and keeps no copy of the router rows, the alias list, the id lookup or the cost map lookup.
+    proof: [server-tests, router-rows]
+  - text: HTTP oracle cases prove the route's success and failure contract for the master key, an unresolvable provider and a config without model_list against the real MIT server; the non-admin key cases are B10261's.
+    proof: [oracle, behavior-tests, server-tests]
+  - text: Every named setting loads through the production config boundary with its pinned default, precedence and invalid-value behavior, including the model_info and litellm_params keys the route lays over the router's entries.
+    proof: [config-tests, config-corpus]
 checks:
   optional:
     - mutants
@@ -138,44 +138,43 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_info_v1::tests::/)
-        - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_info_v1::tests::/) - test(/replays_the_/)'
+    - id: server-tests
+      why: The route's state, its ProxyRouter rows or the enrichment wiring is untested or fails.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::tests::/)'
+    - id: router-rows
+      why: The route builds its rows by hand again instead of reading the ProxyRouter.
+      run: grep -rq 'ProxyRouter::build' crates/betterlite-server/src/routes/model_info_v1.rs crates/betterlite-server/src/routes/model_info_v1 && test -z "$(grep -rn -e 'fn config_row' -e 'fn alias_rows' -e 'fn row_by_id' -e 'CostMapCatalog' -e 'Uuid::new_v4' crates/betterlite-server/src/routes/model_info_v1.rs crates/betterlite-server/src/routes/model_info_v1)"
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
-      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::model_info_v1::tests::/)
-        - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::model_info_v1::tests::/) - test(/replays_the_/)'
     - id: config-corpus
       why: The task added no new configuration seed or production config replay fails.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/model-info-v1-*")"
-        && grep -rlq "infer_model_from_keys" crates/betterlite-config/fuzz/corpus/config_yaml/model-info-v1-*
-        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/model-info-v1-*")" && grep -rlq "infer_model_from_keys" crates/betterlite-config/fuzz/corpus/config_yaml/model-info-v1-* && grep -rlq "team_public_model_name" crates/betterlite-config/fuzz/corpus/config_yaml/model-info-v1-* && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/model-info-v1/both-aliases-missing-bearer.yaml
   - tools/oracle/cases/management/model-info-v1/query-defaults.yaml
-  - tools/oracle/cases/management/model-info-v1/user-model-object-before-router-db.yaml
-  - tools/oracle/cases/management/model-info-v1/user-model-metadata-failure.yaml
-  - tools/oracle/cases/management/model-info-v1/model-list-missing-500.yaml
-  - tools/oracle/cases/management/model-info-v1/router-missing-500.yaml
   - tools/oracle/cases/management/model-info-v1/database-optional-unless-team-filter.yaml
-  - tools/oracle/cases/management/model-info-v1/id-missing-or-callback-hidden-400.yaml
+  - tools/oracle/cases/management/model-info-v1/id-missing-400.yaml
   - tools/oracle/cases/management/model-info-v1/id-skips-list-health-discoverability.yaml
   - tools/oracle/cases/management/model-info-v1/id-filtered-to-empty.yaml
   - tools/oracle/cases/management/model-info-v1/aliases-and-wildcard-order.yaml
-  - tools/oracle/cases/management/model-info-v1/empty-grants-unrestricted.yaml
-  - tools/oracle/cases/management/model-info-v1/infer-setting-restricted-grants-win.yaml
-  - tools/oracle/cases/management/model-info-v1/foreign-byok-hidden.yaml
   - tools/oracle/cases/management/model-info-v1/annotations-without-filter.yaml
-  - tools/oracle/cases/management/model-info-v1/team-id-trim-denied-missing.yaml
-  - tools/oracle/cases/management/model-info-v1/health-discovery-callback-order.yaml
+  - tools/oracle/cases/management/model-info-v1/team-id-trim-missing.yaml
+  - tools/oracle/cases/management/model-info-v1/healthy-only-fails-open.yaml
   - tools/oracle/cases/management/model-info-v1/credential-name-and-rate-limits-retained.yaml
   - tools/oracle/cases/management/model-info-v1/v1-info.yaml
   - tools/oracle/cases/management/model-info-v1/team-public-name.yaml
-  - tools/oracle/cases/management/model-info-v1/key-model-allowlist.yaml
   - tools/oracle/cases/management/model-info-v1/wildcard-expansion.yaml
   - tools/oracle/cases/management/model-info-v1/db-deployment.yaml
   - tools/oracle/cases/management/model-info-v1/secret-free-model-info.yaml
+  - tools/oracle/cases/management/model-info-v1/unknown-provider-skipped.yaml
+  - tools/oracle/cases/management/model-info-v1/no-model-list-empty-data.yaml
 deviations: []
 out_of_scope:
+  - "Router construction (set_model_list, the provider check, deployment pricing registration): B10259. litellm.get_model_info over the router and B849's ports: B10260."
+  - "The /model/info cases for non-admin seeded keys (grants, BYOK rows, discoverability, team annotations, the teamId 403): B10261, after the key authenticator, B10258's pinned schema and B10109's seeded models."
+  - "The --model flag that sets user_model: B121. Background health checks that mark deployments unhealthy: their owners; B842's read fails open until then."
   - 'litellm/proxy/proxy_server.py owners by area: scheduler B8370, cleanup schedule B8371, background jobs and _gateway_request_redis_buffer B8372, startup checks B8373, lifespan, shutdown and _setup_prisma_client B8374, update_cache B8376, coordination and buffer Redis B8377, deployment checks B8378, routing plugin resolution B8587, config reload, database overlay and the settings stores B8379, config state, saves, should_load_db_object and its ProxyConfig wrapper B8380, deployment sync, database callbacks and subscribers B8381, model rows, secret decryption and _log_ignored_cost_map_copy B8382, database settings reloads B8383, database object loaders and search tool parsing B8384, periodic cost map and beta header reloads B8385, model metrics routes B8386, onboarding, logo, image and favicon routes B8387, health results into router state B8388, admin settings routes and denial log B8389, dangling span close B10156, general_settings_view B8380 (its general_settings store, no code), environment variables with _BLOCKED_ENV_KEYS, misplaced JWT keys, credential list, non-LLM configs with worker_registry, policy engine, alerting settings, initialize_secret_manager and load_from_azure_key_vault B8590, exception handlers, CORS and UI folder B8591, MCP path routes B8592, spend counter increments B8593, /config/update B8594, config audit redaction B10137, /config/field and /config/list routes B8595, callback config routes and /config/yaml B8596, manual reload and schedule routes B8586, /adaptive_router/state and the root route B8597, /utils routes and listing callback filters B8598, invitation, queue and fallback login routes B8599, config file read B002 with includes B4142, the response cache in _init_cache B5630 with B8377, switch_on_llm_response_caching B8612 (CacheReinit of B8502), router settings hierarchy B881, _blocked_response_usage B3663, _preserve_redacted_plugin_keys B8230, cost_tracking and _drain_spend_event_producer_on_shutdown B069, on_backoff B8397, current spend and floors B2321, spend counter reads B3014, spend counter writes B3015, background health loop and its save B4444, adaptive flusher B341, OpenAPI and Swagger B123, streaming chunk shaping and SSE frames B8602, stream keepalive B8603 and async_data_generator B8604 behind the selector of B7324, async_assistants_data_generator B089, data_generator not built (no caller at the pin), run_ollama_serve B4175, _get_process_rss_mb B4442, load_config B002 and B4142 with each key in its config section task, the other route handlers their route tasks (model list B007, realtime B1125, assistants B1085 and B1086, audio B083, model info B848 to B851, login B899); not built: showwarning, cleanup_router_config_variables, _initialize_shared_aiohttp_session, _init_dd_tracer and _init_pyroscope (Python runtime glue with no betterlite counterpart), the TypeError retry ladder in _run_direct_health_check_with_instrumentation (Python signature probing), CheckBatchCost and CheckResponsesCost (enterprise only), _resolve_typed_dict_type, _resolve_pydantic_type and giveup (no caller at the pin), _config_param_table and the row Protocols (Prisma typing glue), the LITELLM_LICENSE premium recheck (no paid tier). Functions: showwarning (L195-L198), generate_feedback_box (L236-L260),
     _redact_worker_config_for_logging (L997-L1015), cleanup_router_config_variables (L1055-L1092), flush_spend_counters_on_shutdown
     (L1095-L1103), _flush_spend_logs_queue_on_shutdown (L1106-L1119), proxy_shutdown_event (L1122-L1167),
@@ -532,6 +531,9 @@ pitfalls:
   - The user_model branch returns data as an object and precedes all router, database and query handling.
   - A single-id request bypasses the list's health and discoverability filters but still invokes listing callbacks.
   - infer_model_from_keys is passed only when nonempty key/team grants already suppress inference.
+  - "Case deployments use openai/<name> with api_base at the oracle's mock provider, like about 1,375 other cases; pinned LiteLLM can't resolve oracle/<name>, drops the deployment and lists {\"data\": []}."
+  - "Every model_info key a case sets must be read by a config section; the loader refuses any key no section reads, so the case fails on betterlite's load before the request."
+  - "The route's ProxyRouter is built once when the routes mount, never per request; it is the second one after the file content catalog's until the shared router handle lands."
 budget:
   max_changed_lines: 1500
   max_new_expects: 0
