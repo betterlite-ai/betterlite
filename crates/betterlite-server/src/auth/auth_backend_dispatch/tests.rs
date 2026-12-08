@@ -1,18 +1,27 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::Extension;
-use axum::http::{Extensions, HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::extract::{ConnectInfo, Extension};
+use axum::http::Extensions;
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
-use betterlite_auth::auth_backend_dispatch::ports::BACKEND_MISSING;
+use betterlite_auth::agent_identity::error::AgentIdentityError;
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AuthBackend as JwtBackend, AuthenticatedKey, BACKEND_MISSING, Ports, RequestContext,
+};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use secrecy::SecretString;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use super::run;
@@ -23,6 +32,7 @@ use crate::auth::auth_identity::{
 use crate::auth::auth_key_lookup::master_key_context;
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 const ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
@@ -57,22 +67,26 @@ fn broken_introspection_config() -> Config {
         .expect("the introspection config loads")
 }
 
-fn bearer(token: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {token}")).expect("the bearer header is valid"),
-    );
-    headers
+fn parts_for(token: &str) -> Parts {
+    Request::post(ROUTE)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("the request builds")
+        .into_parts()
+        .0
 }
 
-fn application(config: &Config) -> Router {
+fn application_on(state: Arc<ServerState>) -> Router {
     routes::router(
-        state_for(config),
+        state,
         Arc::new(AtomicBool::new(false)),
         Router::new().route(ROUTE, post(downstream)),
         Router::new(),
     )
+}
+
+fn application(config: &Config) -> Router {
+    application_on(state_for(config))
 }
 
 async fn downstream(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static str {
@@ -84,9 +98,9 @@ async fn downstream(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static 
 #[tokio::test]
 async fn jwt_without_license() {
     let state = state_for(&jwt_config());
-    let headers = bearer(IDP_JWT);
-    let request_extensions = Extensions::new();
-    let Err(failure) = run(&state, &headers, ROUTE, &request_extensions).await else {
+    let parts = parts_for(IDP_JWT);
+    let credential = SecretString::from(IDP_JWT.to_owned());
+    let Err(failure) = run(&state, &parts, &JsonObject::new(), Some(&credential)).await else {
         panic!("the enabled JWT branch without an installed backend refuses the request");
     };
     let StageFailure::Credential(CredentialStage::BackendDispatch, exception) = failure else {
@@ -102,9 +116,9 @@ async fn jwt_without_license() {
 #[tokio::test]
 async fn oauth_without_license() {
     let state = state_for(&oauth_config());
-    let headers = bearer(OPAQUE);
-    let request_extensions = Extensions::new();
-    let Err(failure) = run(&state, &headers, ROUTE, &request_extensions).await else {
+    let parts = parts_for(OPAQUE);
+    let credential = SecretString::from(OPAQUE.to_owned());
+    let Err(failure) = run(&state, &parts, &JsonObject::new(), Some(&credential)).await else {
         panic!("the enabled OAuth branch without an endpoint refuses the request");
     };
     let StageFailure::Credential(CredentialStage::BackendDispatch, exception) = failure else {
@@ -183,4 +197,92 @@ async fn failure_stops_downstream() {
         "{text}"
     );
     assert!(!reached.load(Ordering::Acquire));
+}
+
+// the proxy branches read the socket peer, never a forwarded header
+#[test]
+fn direct_peer_reads_connect_info() {
+    let mut extensions = Extensions::new();
+    assert_eq!(super::direct_peer(&extensions), None);
+    extensions.insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 7], 4242))));
+    assert_eq!(
+        super::direct_peer(&extensions).as_deref(),
+        Some("203.0.113.7")
+    );
+}
+
+// the standard JWT operation receives the credential and the request's body, route, safe headers, query and method
+struct EchoBackend;
+
+#[async_trait]
+impl JwtBackend for EchoBackend {
+    async fn jwt(
+        &self,
+        token: SecretString,
+        request: RequestContext<'_>,
+    ) -> Result<AuthenticatedKey, AgentIdentityError> {
+        let message = format!(
+            "{token}|{route}|{method}|{flow}|{model}|{authorization}",
+            token = token.expose_secret(),
+            route = request.route,
+            method = request.method.unwrap_or_default(),
+            flow = request.query.get("model").map_or("none", text_value),
+            model = request.body.get("model").map_or("none", text_value),
+            authorization = request
+                .headers
+                .get("authorization")
+                .map_or("none", String::as_str),
+        );
+        Err(AgentIdentityError {
+            status: 401_u16,
+            message,
+        })
+    }
+}
+
+fn text_value(value: &Json) -> &str {
+    match value {
+        Json::Text(text) => text.as_str(),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => "other",
+    }
+}
+
+fn echo_ports() -> Ports {
+    Ports {
+        backend: Some(Arc::new(EchoBackend)),
+        mapping: None,
+        agents: None,
+        verification: None,
+        users: None,
+        projects: None,
+        models: None,
+        budgets: None,
+    }
+}
+
+#[tokio::test]
+async fn standard_jwt_receives_request_facts() {
+    let state = state_for(&jwt_config());
+    state
+        .auth_backend_dispatch
+        .install(echo_ports())
+        .expect("the standard JWT backend installs");
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("{ROUTE}?model=query-model"))
+        .header(header::AUTHORIZATION, format!("Bearer {IDP_JWT}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"model":"gpt-4o"}"#))
+        .expect("the request builds");
+    let response = application_on(state)
+        .oneshot(request)
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the response body is readable");
+    let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
+    let expected = format!("{IDP_JWT}|{ROUTE}|POST|query-model|gpt-4o|Bearer {IDP_JWT}");
+    assert!(text.contains(&expected), "{text}");
 }

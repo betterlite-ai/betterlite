@@ -9,6 +9,8 @@ use secrecy::ExposeSecret as _;
 
 use crate::state::shared::Shared;
 
+mod tests;
+
 // The switches, the mapping settings and the installed ports this stage reads, pinned before the first request.
 pub struct Slot {
     pub(crate) settings: DispatchSettings,

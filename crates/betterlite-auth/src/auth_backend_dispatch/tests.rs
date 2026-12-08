@@ -17,7 +17,7 @@ use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt}
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
 use crate::auth_backend_dispatch::ports::{
     AccountEmail, BUDGETS_MISSING, LookupFailure, MappingOutcome, ModelFacts, PendingAutoRegister,
-    Ports, RequestContext,
+    Ports, PortsError, RequestContext,
 };
 use crate::auth_backend_dispatch::settings::DispatchSettings;
 use crate::auth_backend_dispatch::standard::ADMIN_SENTINEL;
@@ -362,6 +362,30 @@ fn nonjwt_fallthrough() {
         selected(dispatch, None, ROUTE, None),
         SelectedValidator::Key
     );
+}
+
+// a configured validator or mapping without its implementation refuses to start
+#[test]
+fn missing_ports_refuse_startup() {
+    let empty = Ports::default();
+    assert_eq!(
+        empty.require(&settings(true, false, false)),
+        Err(PortsError::Backend)
+    );
+    // with the JWT switch off nothing is required
+    empty.require(&settings(false, false, false)).unwrap();
+    // a configured mapping needs its three implementations
+    assert_eq!(
+        empty.require(&mapping_settings(300.0)),
+        Err(PortsError::Agents)
+    );
+    // the complete set passes every requirement
+    let parts = Parts::new(token(&[("user_id", "user-1")]));
+    parts
+        .ports()
+        .require(&settings(true, false, false))
+        .unwrap();
+    parts.ports().require(&mapping_settings(300.0)).unwrap();
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Extensions, HeaderMap, Request};
+use axum::http::{Extensions, HeaderMap, Parts, Request};
 use betterlite_auth::auth_admission::destinations::safe_headers;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
@@ -29,7 +29,7 @@ use crate::auth::auth_identity::credential_stages::{
 use crate::auth::auth_identity::{
     AuthContext, CarriedStageInput, StageFailure, StageInput, carried_stage_input,
 };
-use crate::auth::auth_key_lookup::key_headers::extract_key;
+use crate::auth::query_json;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
@@ -40,20 +40,15 @@ mod tests;
 // _user_api_key_auth_builder.backend_dispatch: OAuth2, then the proxy, then the JWT builder, then the key path.
 pub(crate) async fn run(
     state: &ServerState,
-    headers: &HeaderMap,
-    path: &str,
-    extensions: &Extensions,
+    parts: &Parts,
+    body: &JsonObject,
+    credential: Option<&SecretString>,
 ) -> Result<Option<AuthContext>, StageFailure> {
     let slot = &state.auth_backend_dispatch;
     let dispatch = slot.settings;
-    if !dispatch.any_enabled() {
-        return Ok(None);
-    }
+    let path = parts.uri.path();
     let route = decoded_route_path(path).unwrap_or_else(|| path.to_owned());
-    let token = extract_key(headers);
-    let presented = token
-        .as_ref()
-        .map_or("", |credential| credential.expose_secret());
+    let presented = credential.map_or("", |token| token.expose_secret());
     let selected = select_mode(
         presented,
         &route,
@@ -62,9 +57,11 @@ pub(crate) async fn run(
     );
     match selected {
         SelectedValidator::Key => Ok(None),
-        SelectedValidator::Oauth2 => oauth2(state, headers, token).await.map(Some),
-        SelectedValidator::Oauth2Proxy => proxy(state, headers, extensions).map(Some),
-        SelectedValidator::Jwt => jwt(state, headers, extensions, &route, token)
+        SelectedValidator::Oauth2 => oauth2(state, &parts.headers, credential.cloned())
+            .await
+            .map(Some),
+        SelectedValidator::Oauth2Proxy => proxy(state, &parts.headers, &parts.extensions).map(Some),
+        SelectedValidator::Jwt => jwt(state, parts, &route, body, credential.cloned())
             .await
             .map(Some),
     }
@@ -118,22 +115,23 @@ fn proxy(
 // The JWT half of the builder: mapping first, then the standard builder with its budget sequence.
 async fn jwt(
     state: &ServerState,
-    headers: &HeaderMap,
-    extensions: &Extensions,
+    parts: &Parts,
     route: &str,
-    token: Option<SecretString>,
+    body: &JsonObject,
+    credential: Option<SecretString>,
 ) -> Result<AuthContext, StageFailure> {
-    let Some(credential) = token else {
+    let Some(credential) = credential else {
         return Err(StageFailure::from(AuthenticationFailure::Missing));
     };
-    let request_headers = safe_headers(Some(headers));
-    let empty = JsonObject::new();
+    let request_headers = safe_headers(Some(&parts.headers));
+    let query = query_json(parts.uri.query());
+    let method = parts.method.as_str().to_uppercase();
     let stage_request = RequestContext {
         route,
-        method: None,
+        method: Some(method.as_str()),
         headers: &request_headers,
-        query: &empty,
-        body: &empty,
+        query: &query,
+        body,
     };
     let slot = &state.auth_backend_dispatch;
     let outcome = dispatch_jwt(
@@ -153,11 +151,11 @@ async fn jwt(
         )
     })?;
     let Outcome::Authenticated(authenticated) = outcome;
-    let peer_address = direct_peer(extensions);
+    let peer_address = direct_peer(&parts.extensions);
     let principal_request = PrincipalRequest {
         peer: peer_address.as_deref(),
         scheme: "http",
-        headers,
+        headers: &parts.headers,
         trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
     };
     Ok(AuthContext {

@@ -83,13 +83,9 @@ impl Builder<'_> {
         if let Some(resolved) = self.public_route()? {
             return Ok(resolved);
         }
-        let dispatched = auth_backend_dispatch::run(
-            self.state,
-            &self.parts.headers,
-            self.parts.uri.path(),
-            &self.parts.extensions,
-        )
-        .await?;
+        let dispatched =
+            auth_backend_dispatch::run(self.state, self.parts, &*self.body, selected.as_ref())
+                .await?;
         if let Some(context) = dispatched {
             return self.dispatched(context);
         }

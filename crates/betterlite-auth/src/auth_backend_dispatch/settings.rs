@@ -19,12 +19,3 @@ impl Default for DispatchSettings {
         }
     }
 }
-
-impl DispatchSettings {
-    #[must_use]
-    pub const fn any_enabled(&self) -> bool {
-        self.flags.enable_jwt_auth.0
-            || self.flags.enable_oauth2_auth.0
-            || self.flags.enable_oauth2_proxy_auth.0
-    }
-}
