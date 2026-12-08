@@ -22,7 +22,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;"#;
 
-const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "metadata", "members_with_roles") VALUES ($1, $2::text::jsonb, $3::text::jsonb)"#;
+const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "metadata", "members_with_roles", "admins", "members", "models") VALUES ($1, $2::text::jsonb, $3::text::jsonb, ARRAY[]::TEXT[], ARRAY[]::TEXT[], ARRAY[]::TEXT[])"#;
 const INSERT_BUDGET: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ($1, 'test', 'test')"#;
 const INSERT_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "budget_id") VALUES ($1, $2, $3)"#;
 const SELECT_BUDGET: &str =

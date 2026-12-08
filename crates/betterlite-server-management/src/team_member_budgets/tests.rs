@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 
 use self::fixtures::rows::member;
 use crate::team_member_budgets::backfill::backfill_team_member_budget_entries;
+use crate::team_member_budgets::error::{MembershipDatabaseError, TeamMemberBudgetError};
 use crate::team_member_budgets::input::RosterMember;
 use crate::team_member_budgets::ports::{MemberBudgetTeamSource as _, TeamMembershipBackfill as _};
 use crate::team_member_budgets::postgres::PostgresMemberBudgetTables;
@@ -155,11 +156,10 @@ async fn postgres_failure_effects() {
     let result = backfill_team_member_budget_entries(&tables, "team-1", &roster, "default-1").await;
 
     let failure = result.unwrap_err();
-    assert!(
-        failure
-            .to_string()
-            .contains("injected failure at membership")
-    );
+    assert!(matches!(
+        failure,
+        TeamMemberBudgetError::Database(MembershipDatabaseError::Query(_))
+    ));
     assert_eq!(
         harness.budget_id("team-1", "u2").await.as_deref(),
         Some("default-1")
