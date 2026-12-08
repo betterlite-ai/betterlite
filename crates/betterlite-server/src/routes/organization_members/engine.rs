@@ -173,6 +173,8 @@ impl MemberBudgetWrite for RouteBudget<'_> {
 pub(crate) fn facts(error: &MemberError) -> ExceptionFacts {
     let (class_name, status) = match error {
         MemberError::AccessDenied | MemberError::GlobalAdminProtected => ("HTTPException", 403),
+        // the endpoint raises this one itself, so it keeps HTTPException's own class
+        MemberError::DatabaseNotConnected => ("HTTPException", 500),
         MemberError::OrganizationNotFound(_)
         | MemberError::MultipleEmailUsers
         | MemberError::EmailLookup { .. }
