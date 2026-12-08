@@ -1,20 +1,13 @@
 mod tests;
 
 use axum::body::Body;
-use axum::http::Extensions;
-use axum::http::Method;
-use axum::http::Request;
-use axum::http::Response;
 use axum::http::request::Parts;
+use axum::http::{Extensions, Method, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::wire_compat::capabilities::policy::GatewayVersionPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 
-use super::AdmitRequest;
-use super::McpTransport;
-use super::TransportPorts;
-use super::errors::failure_result;
 use super::shared::AuthInputs;
 use super::shared::ChallengeInputs;
 use super::shared::RequestFacts;
@@ -25,6 +18,7 @@ use super::shared::run_challenges;
 use super::shared::secret_headers;
 use super::shared::secret_server_headers;
 use super::shared::view_scope;
+use super::{McpTransport, TransportPorts};
 use crate::mcp::auth_challenge::RequestScope;
 use crate::mcp::auth_challenge::init_scope::InitializeOptions;
 use crate::mcp::auth_challenge::init_scope::initialize_overrides;
@@ -34,17 +28,15 @@ use crate::mcp::request_admission::Admitted;
 use crate::mcp::session_auth::SessionAuth;
 use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::gates::reject_disallowed_client;
-use crate::mcp::transport_checks::gates::reject_disallowed_origin;
-use crate::mcp::transport_checks::routing::owner_fingerprint;
-use crate::mcp::transport_checks::routing::servers_in_path;
+use crate::mcp::transport_checks::routing::{owner_fingerprint, servers_in_path};
 
 // the request once the gates passed: what the challenges, the fields and the transport read
-struct SseRequest {
-    parts: Parts,
-    body: Body,
-    facts: RequestFacts,
-    client_ip: Option<String>,
-    admitted: Admitted,
+pub(super) struct SseRequest {
+    pub(super) parts: Parts,
+    pub(super) body: Body,
+    pub(super) facts: RequestFacts,
+    pub(super) client_ip: Option<String>,
+    pub(super) admitted: Admitted,
 }
 
 struct SseScope {
@@ -61,140 +53,100 @@ struct SseSession {
     owner: String,
 }
 
-impl<Ports: TransportPorts> McpTransport<Ports> {
-    // handle_sse_mcp: the streamable gates and challenges, then the legacy SSE transport
-    pub async fn handle_sse(&self, request: Request<Body>) -> Result<Response<Body>, McpHttpError> {
-        let (parts, body) = request.into_parts();
-        let cors = self.ports.cors_origins();
-        reject_disallowed_origin(&cors, &parts.headers)?;
-        let configured = match self.checked_versions(&parts.headers) {
-            Ok(versions) => versions,
-            Err(response) => return Ok(response),
-        };
-        let facts = self.ports.request_facts(&parts);
-        let client_ip = self.ports.client_ip(&parts);
-        let admitted = match self
-            .ports
-            .admit(AdmitRequest {
-                parts: &parts,
-                route: &facts.route_path,
-            })
-            .await
-        {
-            Ok(admitted) => admitted,
-            Err(failure) => {
-                let original = parts.uri.path().to_owned();
-                return failure_result(
-                    failure,
-                    &facts.base_url,
-                    Some(&original),
-                    &facts.route_path,
-                );
-            }
-        };
-        let request = SseRequest {
-            parts,
-            body,
-            facts,
-            client_ip,
-            admitted,
-        };
-        self.serve_sse(request, configured).await
-    }
-
-    async fn serve_sse(
-        &self,
-        request: SseRequest,
-        configured: Vec<SpecVersion>,
-    ) -> Result<Response<Body>, McpHttpError> {
-        let SseRequest {
-            mut parts,
-            body,
-            facts,
-            client_ip,
-            admitted,
-        } = request;
-        let scope = sse_scope(&admitted, &facts, client_ip);
-        let allowlist = self.ports.client_allowlist();
-        reject_disallowed_client(allowlist.as_ref(), &parts.headers, Some(&scope.auth))?;
-        parts.headers.remove(TOOLSET_ID_HEADER);
-        self.challenge_sse(&parts, &facts, &admitted, &scope)
-            .await?;
-        let session = SseSession {
-            auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&admitted, &scope))),
-            owner: owner_fingerprint(
-                Some(&scope.auth),
-                Some(&admitted.oauth2_headers),
-                scope.client_ip.as_deref(),
-            ),
-            scope,
-        };
-        if parts.method == Method::POST {
-            let query = parts.uri.query();
-            let response = self
-                .sse
-                .post(query, &parts.headers, &session.owner, body)
-                .await;
-            return Ok(response);
-        }
-        self.connect_sse(&facts, session, configured).await
-    }
-
-    // _raise_preemptive_401_for_unauthenticated_servers then _check_passthrough_upstream_auth
-    async fn challenge_sse(
-        &self,
-        parts: &Parts,
-        facts: &RequestFacts,
-        admitted: &Admitted,
-        scope: &SseScope,
-    ) -> Result<(), McpHttpError> {
-        let oauth2 = secret_headers(&admitted.oauth2_headers);
-        let server_auth = secret_server_headers(&admitted.mcp_server_auth_headers);
-        let raw = header_map(&admitted.raw_headers);
-        let view = view_scope(
-            facts,
-            &parts.headers,
-            &scope.auth,
-            scope.servers.as_deref(),
+// handle_sse_mcp after the streamable gates: the allowlist, the challenges, then POST or GET
+pub(super) async fn serve_sse<Ports: TransportPorts>(
+    transport: &McpTransport<Ports>,
+    request: SseRequest,
+    configured: Vec<SpecVersion>,
+) -> Result<Response<Body>, McpHttpError> {
+    let SseRequest {
+        mut parts,
+        body,
+        facts,
+        client_ip,
+        admitted,
+    } = request;
+    let scope = sse_scope(&admitted, &facts, client_ip);
+    let allowlist = transport.ports.client_allowlist();
+    reject_disallowed_client(allowlist.as_ref(), &parts.headers, Some(&scope.auth))?;
+    parts.headers.remove(TOOLSET_ID_HEADER);
+    challenge_sse(transport, &parts, &facts, &admitted, &scope).await?;
+    let session = SseSession {
+        auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&admitted, &scope))),
+        owner: owner_fingerprint(
+            Some(&scope.auth),
+            Some(&admitted.oauth2_headers),
             scope.client_ip.as_deref(),
-        );
-        let inputs = ChallengeInputs {
-            view_scope: view,
-            oauth2: Some(&oauth2).filter(|headers| !headers.is_empty()),
-            server_auth: Some(&server_auth),
-            raw: Some(&raw),
-            allowed: None,
-        };
-        run_challenges(&self.ports, &inputs).await
+        ),
+        scope,
+    };
+    if parts.method == Method::POST {
+        let query = parts.uri.query();
+        let response = transport
+            .sse
+            .post(query, &parts.headers, &session.owner, body)
+            .await;
+        return Ok(response);
     }
+    connect_sse(transport, &facts, session, configured).await
+}
 
-    // GET: the gateway initialize scope wraps a fresh SSE stream for this caller
-    async fn connect_sse(
-        &self,
-        facts: &RequestFacts,
-        session: SseSession,
-        configured: Vec<SpecVersion>,
-    ) -> Result<Response<Body>, McpHttpError> {
-        let request_scope = RequestScope {
-            auth: Some(&session.scope.auth),
-            mcp_servers: session.scope.servers.as_deref(),
-            client_ip: session.scope.client_ip.as_deref(),
-        };
-        let options = InitializeOptions {
-            scoped_server_endpoint: session.scope.scoped_server_endpoint,
-            is_initialize: true,
-        };
-        let (instructions, server_name) =
-            initialize_overrides(&self.ports, &request_scope, options).await?;
-        let handler = sse_gateway(
-            self.ports.operations(),
-            session.auth,
-            instructions,
-            server_name,
-            configured,
-        );
-        Ok(self.sse.connect(&facts.root_path, &session.owner, handler))
-    }
+// _raise_preemptive_401_for_unauthenticated_servers then _check_passthrough_upstream_auth
+async fn challenge_sse<Ports: TransportPorts>(
+    transport: &McpTransport<Ports>,
+    parts: &Parts,
+    facts: &RequestFacts,
+    admitted: &Admitted,
+    scope: &SseScope,
+) -> Result<(), McpHttpError> {
+    let oauth2 = secret_headers(&admitted.oauth2_headers);
+    let server_auth = secret_server_headers(&admitted.mcp_server_auth_headers);
+    let raw = header_map(&admitted.raw_headers);
+    let view = view_scope(
+        facts,
+        &parts.headers,
+        &scope.auth,
+        scope.servers.as_deref(),
+        scope.client_ip.as_deref(),
+    );
+    let inputs = ChallengeInputs {
+        view_scope: view,
+        oauth2: Some(&oauth2).filter(|headers| !headers.is_empty()),
+        server_auth: Some(&server_auth),
+        raw: Some(&raw),
+        allowed: None,
+    };
+    run_challenges(&transport.ports, &inputs).await
+}
+
+// GET: the gateway initialize scope wraps a fresh SSE stream for this caller
+async fn connect_sse<Ports: TransportPorts>(
+    transport: &McpTransport<Ports>,
+    facts: &RequestFacts,
+    session: SseSession,
+    configured: Vec<SpecVersion>,
+) -> Result<Response<Body>, McpHttpError> {
+    let request_scope = RequestScope {
+        auth: Some(&session.scope.auth),
+        mcp_servers: session.scope.servers.as_deref(),
+        client_ip: session.scope.client_ip.as_deref(),
+    };
+    let options = InitializeOptions {
+        scoped_server_endpoint: session.scope.scoped_server_endpoint,
+        is_initialize: true,
+    };
+    let (instructions, server_name) =
+        initialize_overrides(&transport.ports, &request_scope, options).await?;
+    let handler = sse_gateway(
+        transport.ports.operations(),
+        session.auth,
+        instructions,
+        server_name,
+        configured,
+    );
+    Ok(transport
+        .sse
+        .connect(&facts.root_path, &session.owner, handler))
 }
 
 fn sse_scope(admitted: &Admitted, facts: &RequestFacts, client_ip: Option<String>) -> SseScope {

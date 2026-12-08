@@ -13,6 +13,7 @@ use axum::routing::get;
 use axum::routing::post;
 use serde::Serialize;
 
+use super::McpForwardScope;
 use super::McpTransport;
 use super::TransportPorts;
 use super::errors::http_exception_response;
@@ -63,7 +64,9 @@ where
     let path = request.uri().path().to_owned();
     let streamable = matched.as_str() == MCP_ROOT_PATH || matched.as_str() == MCP_WILDCARD_PATH;
     let handled = if streamable {
-        transport.handle(request, &path, None, false, None).await
+        transport
+            .handle(request, &path, None, McpForwardScope::None)
+            .await
     } else {
         transport.handle_sse(request).await
     };

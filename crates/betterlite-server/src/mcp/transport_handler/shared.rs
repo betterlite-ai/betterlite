@@ -125,25 +125,25 @@ where
 pub(super) fn header_map(pairs: &[(String, String)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in pairs {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Ok(parsed_name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
         };
-        let Ok(value) = HeaderValue::from_str(value) else {
+        let Ok(parsed_value) = HeaderValue::from_str(value) else {
             continue;
         };
-        headers.append(name, value);
+        headers.append(parsed_name, parsed_value);
     }
     headers
 }
 
 pub(super) fn apply_headers(response: &mut Response<Body>, headers: &[(String, String)]) {
     for (name, value) in headers {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Ok(parsed_name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
         };
-        let Ok(value) = HeaderValue::from_str(value) else {
+        let Ok(parsed_value) = HeaderValue::from_str(value) else {
             continue;
         };
-        response.headers_mut().append(name, value);
+        response.headers_mut().append(parsed_name, parsed_value);
     }
 }

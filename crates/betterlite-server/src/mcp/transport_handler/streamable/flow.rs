@@ -8,11 +8,9 @@ use axum::http::{Extensions, Method, Request, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::wire_compat::capabilities::policy::GatewayVersionPolicy;
-use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use opentelemetry::Context;
 
-use super::RequestInfo;
-use super::Scoped;
+use super::{RequestInfo, Scoped};
 use crate::mcp::auth_challenge::RequestScope;
 use crate::mcp::auth_challenge::init_scope::{InitializeOptions, initialize_overrides};
 use crate::mcp::auth_user::McpAuthFields;
@@ -32,14 +30,11 @@ use crate::mcp::transport_checks::peek::is_initialize_request;
 use crate::mcp::transport_checks::peek::peek_routing_body;
 use crate::mcp::transport_checks::routing::owner_fingerprint;
 use crate::mcp::transport_checks::routing::session_id_header;
-use crate::mcp::transport_handler::McpTransport;
-use crate::mcp::transport_handler::TransportPorts;
 use crate::mcp::transport_handler::errors;
-use crate::mcp::transport_handler::shared::AuthInputs;
-use crate::mcp::transport_handler::shared::apply_headers;
-use crate::mcp::transport_handler::shared::auth_fields;
+use crate::mcp::transport_handler::shared::{AuthInputs, apply_headers, auth_fields};
+use crate::mcp::transport_handler::{McpTransport, TransportPorts};
 
-pub(super) struct Flow<'transport, Ports: TransportPorts> {
+pub(in crate::mcp::transport_handler) struct Flow<'transport, Ports: TransportPorts> {
     pub(super) transport: &'transport McpTransport<Ports>,
     pub(super) parts: Parts,
     pub(super) peek: Bytes,
@@ -49,34 +44,20 @@ pub(super) struct Flow<'transport, Ports: TransportPorts> {
     pub(super) scoped: Scoped,
     pub(super) debug_headers: Option<Vec<(String, String)>>,
     pub(super) diagnostics: Option<Arc<Mutex<MCPAuthDiagnostics>>>,
-    pub(super) configured: Vec<SpecVersion>,
 }
 
 // handle_streamable_http_mcp after the checks: owner binding, the stale id, then the chosen manager
 impl<Ports: TransportPorts> Flow<'_, Ports> {
-    pub(super) async fn serve(mut self, body: Body) -> Result<Response<Body>, McpHttpError> {
-        let owner = self.owner();
-        let mut session_id = session_id_header(&self.parts.headers);
-        if let Some(id) = session_id.as_deref() {
-            let bound = self.transport.registry.owner_of(id);
-            if bound.is_some_and(|expected| expected != owner) {
-                return Ok(self.answer(errors::session_refusal_response(
-                    errors::SessionRefusal::ForeignOwner,
-                )));
-            }
-        }
-        if let Some(id) = session_id.as_deref() {
-            match self.transport.registry.check_stale(id, &self.parts.method) {
-                StaleOutcome::Done(response) => return Ok(self.answer(response)),
-                StaleOutcome::Continue => {}
-                StaleOutcome::StripHeader => {
-                    self.parts.headers.remove(wire::MCP_SESSION_ID_HEADER);
-                    session_id = None;
-                }
-            }
-        }
+    pub(in crate::mcp::transport_handler) async fn serve(
+        mut self,
+        body: Body,
+    ) -> Result<Response<Body>, McpHttpError> {
+        let (owner, session_id) = match self.check_session() {
+            Ok(answer) => answer,
+            Err(response) => return Ok(response),
+        };
         // _read_request_body_for_routing: only a POST is peeked, and the replayed body reaches the manager
-        let body = if self.parts.method == Method::POST {
+        let replayed = if self.parts.method == Method::POST {
             let (replayed, peek) = peek_routing_body(body).await;
             self.peek = peek;
             replayed
@@ -85,7 +66,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         };
         let is_initialize = self.parts.method == Method::POST && is_initialize_request(&self.peek);
         if takes_modern_path(&self.parts.headers) {
-            return self.serve_modern(body).await;
+            return self.serve_modern(replayed).await;
         }
         if is_initialize
             && session_id.is_none()
@@ -95,19 +76,45 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
                 errors::SessionRefusal::OverCap,
             )));
         }
-        self.execute(session_id, &owner, is_initialize, body).await
+        dispatch::execute(dispatch::Execution {
+            flow: self,
+            session_id,
+            owner,
+            is_initialize,
+            body: replayed,
+        })
+        .await
+    }
+
+    // step 6: the owner binding, then the stale id that is answered or stripped
+    fn check_session(&mut self) -> Result<(String, Option<String>), Response<Body>> {
+        let owner = self.owner();
+        let mut session_id = session_id_header(&self.parts.headers);
+        if let Some(id) = session_id.as_deref() {
+            let bound = self.transport.registry.owner_of(id);
+            if bound.is_some_and(|expected| expected != owner) {
+                return Err(self.answer(errors::session_refusal_response(
+                    errors::SessionRefusal::ForeignOwner,
+                )));
+            }
+            match self.transport.registry.check_stale(id, &self.parts.method) {
+                StaleOutcome::Done(response) => return Err(self.answer(response)),
+                StaleOutcome::Continue => {}
+                StaleOutcome::StripHeader => {
+                    self.parts.headers.remove(wire::MCP_SESSION_ID_HEADER);
+                    session_id = None;
+                }
+            }
+        }
+        Ok((owner, session_id))
     }
 
     async fn serve_modern(&self, body: Body) -> Result<Response<Body>, McpHttpError> {
         let session_auth = SessionAuth::new(self.fields());
         let (instructions, server_name) = self.init_overrides(false).await?;
         let handler = self.gateway(session_auth, instructions, server_name);
-        let response = self
-            .transport
-            .modern
-            .handle(self.request(body), handler)
-            .await;
-        Ok(self.answer(response))
+        let response = self.transport.modern.handle(self.request(body), handler);
+        Ok(self.answer(response.await))
     }
 
     async fn init_overrides(
@@ -120,7 +127,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
             client_ip: self.info.client_ip.as_deref(),
         };
         let options = InitializeOptions {
-            scoped_server_endpoint: self.scoped.scoped_server_endpoint,
+            scoped_server_endpoint: self.scoped.single_server_endpoint,
             is_initialize,
         };
         initialize_overrides(&self.transport.ports, &scope, options).await
@@ -156,7 +163,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
             context,
         );
         server.with_version_policy(GatewayVersionPolicy {
-            versions: self.configured.clone(),
+            versions: self.info.configured.clone(),
         })
     }
 
@@ -183,8 +190,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
 
     fn owner(&self) -> String {
         let oauth2 = Some(&self.admitted.oauth2_headers);
-        let client_ip = self.info.client_ip.as_deref();
-        owner_fingerprint(Some(&self.auth), oauth2, client_ip)
+        owner_fingerprint(Some(&self.auth), oauth2, self.info.client_ip.as_deref())
     }
 
     // MCPDebug.wrap_send_with_debug_headers: appended whatever the status, diagnostics only for POST
@@ -192,19 +198,19 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         let Some(debug_headers) = self.debug_headers.as_ref() else {
             return response;
         };
-        let headers = {
-            let held = if self.parts.method == Method::POST {
-                self.diagnostics
-                    .as_ref()
-                    .map(|diagnostics| diagnostics.lock().unwrap_or_else(PoisonError::into_inner))
-            } else {
-                None
-            };
-            let send = DebugSendHeaders {
-                debug_headers: debug_headers.clone(),
-                diagnostics: held.as_deref(),
-            };
-            send.headers()
+        let headers = if self.parts.method == Method::POST {
+            self.diagnostics.as_ref().map_or_else(
+                || debug_headers.clone(),
+                |shared| {
+                    DebugSendHeaders {
+                        debug_headers: debug_headers.clone(),
+                        diagnostics: Some(&*shared.lock().unwrap_or_else(PoisonError::into_inner)),
+                    }
+                    .headers()
+                },
+            )
+        } else {
+            debug_headers.clone()
         };
         apply_headers(&mut response, &headers);
         response
