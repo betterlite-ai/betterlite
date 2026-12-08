@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -117,20 +118,27 @@ impl OperationsPort for FakeOperations {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("execute".to_owned());
-        match operation {
-            GatewayOperation::ListTools => Ok(GatewayResult::ListTools(list_tools())),
-            GatewayOperation::CallTool(_params) => tool_call_answer(context),
-            GatewayOperation::Discover
-            | GatewayOperation::Authorized(_)
-            | GatewayOperation::ListPrompts
-            | GatewayOperation::GetPrompt(_)
-            | GatewayOperation::ListResources
-            | GatewayOperation::ListResourceTemplates
-            | GatewayOperation::ReadResource(_) => Err(GatewayError::Other {
-                error_type: "test-unexpected-operation".to_owned(),
-                message: "the test expected no operation here".to_owned(),
-            }),
-        }
+        answer(operation, context)
+    }
+}
+
+fn answer(
+    operation: GatewayOperation,
+    context: &OperationContext,
+) -> Result<GatewayResult, GatewayError> {
+    match operation {
+        GatewayOperation::ListTools => Ok(GatewayResult::ListTools(list_tools())),
+        GatewayOperation::CallTool(_params) => tool_call_answer(context),
+        GatewayOperation::Discover
+        | GatewayOperation::Authorized(_)
+        | GatewayOperation::ListPrompts
+        | GatewayOperation::GetPrompt(_)
+        | GatewayOperation::ListResources
+        | GatewayOperation::ListResourceTemplates
+        | GatewayOperation::ReadResource(_) => Err(GatewayError::Other {
+            error_type: "test-unexpected-operation".to_owned(),
+            message: "the test expected no operation here".to_owned(),
+        }),
     }
 }
 
@@ -215,140 +223,131 @@ impl TestPorts {
 }
 
 impl ChallengePorts for TestPorts {
-    async fn server_by_name(
+    fn server_by_name(
         &self,
         name: &str,
         _client_ip: Option<&str>,
-    ) -> Result<Option<MCPServer>, McpHttpError> {
+    ) -> impl Future<Output = Result<Option<MCPServer>, McpHttpError>> + Send {
         self.record(format!("server_by_name:{name}"));
-        Ok(self
+        ready(Ok(self
             .servers
             .iter()
             .find(|server| server.fields.name == name)
-            .cloned())
+            .cloned()))
     }
 
-    async fn ensure_discovered(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
+    fn ensure_discovered(
+        &self,
+        server: MCPServer,
+    ) -> impl Future<Output = Result<MCPServer, McpHttpError>> + Send {
         self.record("ensure_discovered".to_owned());
-        Ok(server)
+        ready(Ok(server))
     }
 
-    async fn has_user_oauth_token(
+    fn has_user_oauth_token(
         &self,
         _server: &MCPServer,
         _auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<bool, McpHttpError> {
+    ) -> impl Future<Output = Result<bool, McpHttpError>> + Send {
         self.record("has_user_oauth_token".to_owned());
-        Ok(false)
+        ready(Ok(false))
     }
 
-    async fn preflight_token_exchange(
+    fn preflight_token_exchange(
         &self,
         _server: &MCPServer,
         _oauth2_headers: Option<&BTreeMap<String, SecretString>>,
         _auth: Option<&UserAPIKeyAuth>,
         _raw_headers: Option<&HeaderMap>,
-    ) -> Result<(), McpHttpError> {
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         self.record("preflight_token_exchange".to_owned());
-        Ok(())
+        ready(Ok(()))
     }
 
-    async fn token_exchange_challenge(
+    fn token_exchange_challenge(
         &self,
         _server: &MCPServer,
         _root_path: &str,
-    ) -> McpHttpError {
+    ) -> impl Future<Output = McpHttpError> + Send {
         self.record("token_exchange_challenge".to_owned());
-        McpHttpError {
+        ready(McpHttpError {
             status: 401,
             detail: JsonValue::String("Unauthorized".to_owned()),
             headers: Vec::new(),
-        }
+        })
     }
 
-    async fn allowed_servers(
+    fn allowed_servers(
         &self,
         scope: &RequestScope<'_>,
-    ) -> Result<Vec<MCPServer>, McpHttpError> {
+    ) -> impl Future<Output = Result<Vec<MCPServer>, McpHttpError>> + Send {
         self.scope_event("allowed_servers", scope);
         if self.fail_allowed.load(Ordering::Relaxed) {
-            return Err(McpHttpError {
+            return ready(Err(McpHttpError {
                 status: 503,
                 detail: JsonValue::String("allowed servers failed".to_owned()),
                 headers: Vec::new(),
-            });
+            }));
         }
-        Ok(self.allowed.clone())
+        ready(Ok(self.allowed.clone()))
     }
 
-    async fn refuse_empty_initialize(
+    fn refuse_empty_initialize(
         &self,
         _allowed: &[MCPServer],
         _scope: &RequestScope<'_>,
-    ) -> Result<(), McpHttpError> {
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         self.record("refuse_empty_initialize".to_owned());
-        Ok(())
+        ready(Ok(()))
     }
 
-    async fn cache_instructions(&self, _server: &MCPServer) -> Result<(), McpHttpError> {
+    fn cache_instructions(
+        &self,
+        _server: &MCPServer,
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         self.record("cache_instructions".to_owned());
-        Ok(())
+        ready(Ok(()))
     }
 
-    async fn merge_instructions(
+    fn merge_instructions(
         &self,
         _allowed: &[MCPServer],
-    ) -> Result<Option<String>, McpHttpError> {
+    ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
         self.record("merge_instructions".to_owned());
-        Ok(self.instructions.clone())
+        ready(Ok(self.instructions.clone()))
     }
 
-    async fn probe(
+    fn probe(
         &self,
         _url: &str,
         _authorization: &SecretString,
         _timeout: Duration,
-    ) -> ProbeAnswer {
+    ) -> impl Future<Output = ProbeAnswer> + Send {
         self.record("probe".to_owned());
-        ProbeAnswer {
+        ready(ProbeAnswer {
             status: 200,
             www_authenticate: None,
-        }
+        })
     }
 }
 
 impl TransportPorts for TestPorts {
     type Operations = FakeOperations;
 
-    async fn admit(&self, request: AdmitRequest<'_>) -> Result<Admitted, Failure> {
+    fn admit(
+        &self,
+        request: AdmitRequest<'_>,
+    ) -> impl Future<Output = Result<Admitted, Failure>> + Send {
         self.record("admit".to_owned());
         if let Some(failure) = self.admit_mode.failure() {
-            return Err(failure);
+            return ready(Err(failure));
         }
-        let api_key = request
-            .parts
-            .headers
-            .get(API_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or(DEFAULT_API_KEY);
-        let servers = request
-            .parts
-            .headers
-            .get(SERVERS_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(server_names);
-        let oauth2_headers = request
-            .parts
-            .headers
-            .get("x-test-oauth2")
-            .and_then(|value| value.to_str().ok())
+        let api_key = header_text(&request, API_KEY_HEADER).unwrap_or(DEFAULT_API_KEY);
+        let servers = header_text(&request, SERVERS_HEADER).map(server_names);
+        let oauth2_headers = header_text(&request, "x-test-oauth2")
             .map(|value| BTreeMap::from([("authorization".to_owned(), value.to_owned())]))
             .unwrap_or_default();
-        let mcp_server_auth_headers = request
-            .parts
-            .headers
-            .get("x-test-server-auth")
-            .and_then(|value| value.to_str().ok())
+        let mcp_server_auth_headers = header_text(&request, "x-test-server-auth")
             .map(|value| {
                 BTreeMap::from([(
                     "team-one".to_owned(),
@@ -356,14 +355,14 @@ impl TransportPorts for TestPorts {
                 )])
             })
             .unwrap_or_default();
-        Ok(Admitted {
+        ready(Ok(Admitted {
             auth: auth(api_key),
             mcp_auth_header: None,
             mcp_servers: servers,
             mcp_server_auth_headers,
             oauth2_headers,
             raw_headers: raw_headers(&request.parts.headers),
-        })
+        }))
     }
 
     fn client_ip(&self, _parts: &Parts) -> Option<String> {
@@ -378,26 +377,26 @@ impl TransportPorts for TestPorts {
         }
     }
 
-    async fn apply_toolset_scope(
+    fn apply_toolset_scope(
         &self,
         auth: &UserAPIKeyAuth,
         toolset_id: &str,
-    ) -> Result<UserAPIKeyAuth, ToolsetScopeError> {
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, ToolsetScopeError>> + Send {
         self.record(format!("apply_toolset_scope:{toolset_id}"));
         if self.toolset_forbidden {
-            return Err(ToolsetScopeError::Forbidden(
+            return ready(Err(ToolsetScopeError::Forbidden(
                 "the toolset is not permitted".to_owned(),
-            ));
+            )));
         }
-        Ok(auth.clone())
+        ready(Ok(auth.clone()))
     }
 
-    async fn toolset_server_ids(
+    fn toolset_server_ids(
         &self,
         toolset_id: &str,
-    ) -> Result<BTreeSet<String>, ToolsetScopeError> {
+    ) -> impl Future<Output = Result<BTreeSet<String>, ToolsetScopeError>> + Send {
         self.record(format!("toolset_server_ids:{toolset_id}"));
-        Ok(self.toolset_ids.clone())
+        ready(Ok(self.toolset_ids.clone()))
     }
 
     fn client_allowlist(&self) -> Option<McpClientAllowlist> {
@@ -415,6 +414,14 @@ impl TransportPorts for TestPorts {
     fn operations(&self) -> Self::Operations {
         self.operations.clone()
     }
+}
+
+fn header_text<'route>(request: &AdmitRequest<'route>, name: &str) -> Option<&'route str> {
+    request
+        .parts
+        .headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
 }
 
 fn server_names(value: &str) -> Vec<String> {

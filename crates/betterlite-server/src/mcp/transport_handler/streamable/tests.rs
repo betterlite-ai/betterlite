@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::io::Error;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -11,8 +12,8 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use futures_util::stream;
-use secrecy::ExposeSecret as _;
-use tokio::time::timeout;
+use secrecy::ExposeSecret;
+use tokio::time::{sleep, timeout};
 
 use super::{Prepared, RequestInfo};
 use crate::mcp::session_registry::MAX_SESSIONS_PER_OWNER;
@@ -21,6 +22,7 @@ use crate::mcp::session_registry::report::Reporting as _;
 use crate::mcp::session_registry::tracking::RequestGuard;
 use crate::mcp::session_registry::tracking::Tracking as _;
 use crate::mcp::transport_checks::peek::PEEK_LIMIT;
+use crate::mcp::transport_handler::McpForwardScope;
 use crate::mcp::transport_handler::shared::RequestFacts;
 use crate::mcp::transport_handler::tests::support;
 use crate::mcp::transport_handler::tests::support::{
@@ -40,6 +42,7 @@ fn info(rewritten_path: &str) -> RequestInfo {
             route_path: rewritten_path.to_owned(),
             root_path: String::new(),
         },
+        configured: SpecVersion::ALL.to_vec(),
     }
 }
 
@@ -166,10 +169,14 @@ async fn the_toolset_scopes_the_auth_before_the_challenges() {
     request
         .headers_mut()
         .insert("x-mcp-servers", HeaderValue::from_static("team-one"));
-    let response = transport
-        .handle(request, "/mcp/", None, false, Some("toolset-a".to_owned()))
-        .await
-        .expect("the request is handled");
+    let response = Box::pin(transport.handle(
+        request,
+        "/mcp/",
+        None,
+        McpForwardScope::Toolset("toolset-a".to_owned()),
+    ))
+    .await
+    .expect("the request is handled");
     assert_eq!(response.status(), StatusCode::OK);
     let _body = support::body_text(response).await;
     let recorded = support::events(&events);
@@ -194,10 +201,14 @@ async fn the_toolset_server_ids_filter_the_challenge() {
     request
         .headers_mut()
         .insert("x-mcp-servers", HeaderValue::from_static("team-one"));
-    let response = transport
-        .handle(request, "/mcp/", None, false, Some("toolset-a".to_owned()))
-        .await
-        .expect("the request is handled");
+    let response = Box::pin(transport.handle(
+        request,
+        "/mcp/",
+        None,
+        McpForwardScope::Toolset("toolset-a".to_owned()),
+    ))
+    .await
+    .expect("the request is handled");
     assert_eq!(response.status(), StatusCode::OK);
     let _body = support::body_text(response).await;
     let recorded = support::events(&events);
@@ -219,10 +230,14 @@ async fn a_forbidden_toolset_is_refused() {
     ports.toolset_forbidden = true;
     let transport = support::transport(ports);
     let request = support::post("/mcp/", INITIALIZE_BODY);
-    let error = transport
-        .handle(request, "/mcp/", None, false, Some("forged".to_owned()))
-        .await
-        .expect_err("a forbidden toolset refuses the request");
+    let error = Box::pin(transport.handle(
+        request,
+        "/mcp/",
+        None,
+        McpForwardScope::Toolset("forged".to_owned()),
+    ))
+    .await
+    .expect_err("a forbidden toolset refuses the request");
     assert_eq!(error.status, 403);
     assert_eq!(
         error.detail,
@@ -244,16 +259,15 @@ async fn the_client_cannot_scope_the_request_with_a_toolset_header() {
         .headers_mut()
         .insert("x-mcp-servers", HeaderValue::from_static("team-one"));
     let (request_parts, body) = request.into_parts();
-    let prepared = transport
-        .prepare(
-            request_parts,
-            body,
-            support::admitted(DEFAULT_API_KEY),
-            info("/mcp/"),
-            SpecVersion::ALL.to_vec(),
-        )
-        .await
-        .expect("the request is prepared");
+    let prepared = Box::pin(super::prepare(
+        &transport,
+        request_parts,
+        body,
+        support::admitted(DEFAULT_API_KEY),
+        info("/mcp/"),
+    ))
+    .await
+    .expect("the request is prepared");
     let Prepared::Flow(flow, _replayed) = prepared else {
         panic!("the request reaches the transport");
     };
@@ -275,7 +289,7 @@ async fn the_owner_check_runs_before_the_body_is_read() {
     let (request_parts, _body) =
         support::post_with("/mcp/", TOOLS_LIST_BODY, Some(&id), "sk-other").into_parts();
     // a body that never yields proves the 403 comes before the peek reads anything
-    let unreadable = stream::pending::<Result<Vec<u8>, std::io::Error>>();
+    let unreadable = stream::pending::<Result<Vec<u8>, Error>>();
     let refused = timeout(
         Duration::from_secs(1),
         support::send(
@@ -459,9 +473,7 @@ async fn the_session_auth_carries_the_admitted_caller() {
     assert_eq!(stored.client_ip.as_deref(), Some(TEST_IP));
     let oauth2 = stored.oauth2_headers.expect("the oauth2 headers");
     assert_eq!(
-        oauth2
-            .get("authorization")
-            .map(|value| value.expose_secret()),
+        oauth2.get("authorization").map(ExposeSecret::expose_secret),
         Some("Bearer oauth")
     );
     let server = stored
@@ -469,9 +481,7 @@ async fn the_session_auth_carries_the_admitted_caller() {
         .get("team-one")
         .expect("the server auth headers");
     assert_eq!(
-        server
-            .get("authorization")
-            .map(|value| value.expose_secret()),
+        server.get("authorization").map(ExposeSecret::expose_secret),
         Some("Bearer server")
     );
 }
@@ -604,9 +614,9 @@ async fn the_session_lock_serializes_post_and_delete() {
     let response = post.await;
     assert_eq!(response.status(), StatusCode::OK);
     let _post_body = support::body_text(response).await;
-    let response = deletion.await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let _delete_body = support::body_text(response).await;
+    let deleted = deletion.await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let _delete_body = support::body_text(deleted).await;
 }
 
 #[tokio::test]
@@ -619,7 +629,7 @@ async fn in_flight_requests_and_last_seen_settle_on_success() {
     let fresh = registry.sessions_report(registry.clock.now());
     let fresh_row = fresh.sessions.first().expect("the session in the report");
     assert_eq!(fresh_row.in_flight_requests, 0);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    sleep(Duration::from_millis(200)).await;
     let success = support::send(
         &router,
         support::post_with("/mcp/", TOOLS_LIST_BODY, Some(&id), DEFAULT_API_KEY),
@@ -630,7 +640,7 @@ async fn in_flight_requests_and_last_seen_settle_on_success() {
     let report = registry.sessions_report(registry.clock.now());
     let row = report.sessions.first().expect("the session in the report");
     assert_eq!(row.in_flight_requests, 0);
-    assert!(row.idle_seconds < 0.15, "{}", row.idle_seconds);
+    assert!(row.idle_seconds < 0.15_f64, "{}", row.idle_seconds);
 }
 
 #[tokio::test]
@@ -641,7 +651,7 @@ async fn in_flight_requests_and_last_seen_settle_on_error() {
     let router = support::router(&transport);
     let id = support::initialize(&router, DEFAULT_API_KEY).await;
     let registry = transport.registry();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    sleep(Duration::from_millis(200)).await;
     fail_allowed.store(true, Ordering::Relaxed);
     let failure = support::send(
         &router,
@@ -656,5 +666,5 @@ async fn in_flight_requests_and_last_seen_settle_on_error() {
     let report = registry.sessions_report(registry.clock.now());
     let row = report.sessions.first().expect("the session in the report");
     assert_eq!(row.in_flight_requests, 0);
-    assert!(row.idle_seconds < 0.15, "{}", row.idle_seconds);
+    assert!(row.idle_seconds < 0.15_f64, "{}", row.idle_seconds);
 }

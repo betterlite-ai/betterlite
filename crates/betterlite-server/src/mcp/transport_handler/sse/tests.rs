@@ -84,7 +84,7 @@ async fn the_gates_refuse_before_admission() {
     assert_eq!(version_response.status(), StatusCode::BAD_REQUEST);
     let body: JsonValue = serde_json::from_str(&support::body_text(version_response).await)
         .expect("the version refusal");
-    assert_eq!(body["error"]["code"], JsonValue::from(-32600));
+    assert_eq!(body["error"]["code"], JsonValue::from(-32_600_i32));
     assert!(
         body["error"]["message"].as_str().is_some_and(
             |message| message.starts_with("Unsupported MCP-Protocol-Version 1999-01-01")
@@ -146,8 +146,7 @@ async fn a_disallowed_client_is_refused_before_the_challenges() {
     request
         .headers_mut()
         .insert("x-mcp-client-id", HeaderValue::from_static("bad-client"));
-    let error = transport
-        .handle_sse(request)
+    let error = Box::pin(transport.handle_sse(request))
         .await
         .expect_err("the client is refused");
     assert_eq!(error.status, 403);
@@ -169,8 +168,7 @@ async fn a_get_streams_initialize_results_for_the_scoped_server() {
     let transport = support::transport(ports);
     let router = support::router(&transport);
     let request = support::get("/mcp/team-one", DEFAULT_API_KEY);
-    let response = transport
-        .handle_sse(request)
+    let response = Box::pin(transport.handle_sse(request))
         .await
         .expect("the stream opens");
     let (mut stream, uri) = stream_of(response).await;

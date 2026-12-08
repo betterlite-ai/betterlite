@@ -211,11 +211,15 @@ async fn a_forbidden_toolset_is_an_http_failure_and_a_port_failure_is_unknown() 
             assert_eq!(error.status, 403);
             assert_eq!(error.detail, detail("toolset denied"));
         }
-        _ => panic!("a forbidden toolset is an HTTP failure"),
+        Failure::UpstreamAuth(_) | Failure::Proxy { .. } | Failure::Other(_) => {
+            panic!("a forbidden toolset is an HTTP failure");
+        }
     }
     let port = toolset_failure(ToolsetScopeError::Port("port failed".to_owned()));
     match port {
         Failure::Other(message) => assert_eq!(message, "port failed"),
-        _ => panic!("a port failure is an unknown failure"),
+        Failure::Http(_) | Failure::UpstreamAuth(_) | Failure::Proxy { .. } => {
+            panic!("a port failure is an unknown failure");
+        }
     }
 }

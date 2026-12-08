@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use rstest::rstest;
+use tokio::task::yield_now;
 use tokio::time::advance;
 
 use crate::mcp::session_registry::IDLE_TIMEOUT;
@@ -15,8 +16,8 @@ use crate::mcp::transport_handler::tests::support::{DEFAULT_API_KEY, INITIALIZE_
 
 // with time paused the aborted cleanup can only be observed once every task has run
 async fn settle() {
-    for _turn in 0..32 {
-        tokio::task::yield_now().await;
+    for _turn in 0_i32..32_i32 {
+        yield_now().await;
     }
 }
 
