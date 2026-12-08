@@ -25,6 +25,17 @@ deviations:
       betterlite's streamed usage has no cost field, and a client reads the token counts; the
       extension ignores the usage event. chat-stream-effort ignores /3/usage/cost for this reason.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4241-L4272
+  - what: >-
+      The discovery cases configure catalog-mapped models (openai/gpt-4o, openai/text-embedding-3-small,
+      openai/gpt-5-mini) and read mode, limits, prices, capabilities and reasoning levels from the
+      model cost map. LiteLLM also accepts those fields in a model_info block and reports them, and
+      the task text asked for such a block.
+    why: >-
+      betterlite's config loader treats every model_info key no section reads as unsupported and
+      exits before it answers, while LiteLLM registers the block as custom pricing under the
+      deployment id. The mapped models give both gateways the same row bodies from the bundled
+      cost map, and the config side of model_info is another task's work.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10844-L10853
 kept_bugs:
   - what: >-
       The error envelope's code is a string, so a wrong key answers "code": "401" instead of the

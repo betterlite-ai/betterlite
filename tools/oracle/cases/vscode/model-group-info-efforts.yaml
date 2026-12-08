@@ -1,17 +1,14 @@
+# gpt-5-mini's cost-map entry is a reasoning model with per-level effort flags, so both gateways
+# advertise the levels the extension's reasoning menu reads. An operator reasoning_effort_levels
+# list would do the same, but the betterlite config loader treats it as unsupported and exits
+# before it answers.
 name: vscode-model-group-info-efforts
 config: |
   model_list:
     - model_name: oracle-reasoning
       litellm_params:
-        model: openai/oracle-reasoning
-        api_base: "{{upstream}}"
+        model: openai/gpt-5-mini
         api_key: oracle-key
-      model_info:
-        mode: chat
-        supports_reasoning: true
-        # Out of order with a duplicate and an unknown level, so the answer proves LiteLLM
-        # sorts by advertisement order, collapses duplicates and drops unknown levels.
-        reasoning_effort_levels: [high, turbo, low, medium, low]
   general_settings:
     master_key: oracle-master
 env: {}

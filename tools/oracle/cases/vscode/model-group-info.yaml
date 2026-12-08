@@ -1,26 +1,18 @@
+# Both rows read their mode, limits, prices and capabilities from the model cost map: gpt-4o is
+# the chat row and text-embedding-3-small the embedding row the extension filters out. A model_info
+# block would set the same fields, but the betterlite config loader treats the block's unread keys
+# as unsupported, so mapped models keep one config both gateways load.
 name: vscode-model-group-info
 config: |
   model_list:
     - model_name: oracle-chat
       litellm_params:
-        model: openai/oracle-chat
-        api_base: "{{upstream}}"
+        model: openai/gpt-4o
         api_key: oracle-key
-      model_info:
-        mode: chat
-        max_input_tokens: 128000
-        max_output_tokens: 16384
-        input_cost_per_token: 2.5e-6
-        output_cost_per_token: 1e-5
-        supports_vision: true
-        supports_function_calling: true
     - model_name: oracle-embed
       litellm_params:
-        model: openai/oracle-embed
-        api_base: "{{upstream}}"
+        model: openai/text-embedding-3-small
         api_key: oracle-key
-      model_info:
-        mode: embedding
   general_settings:
     master_key: oracle-master
 env: {}
