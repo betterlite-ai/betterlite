@@ -133,7 +133,7 @@ impl ErrorPayload {
             kind: failure.class,
             message: failure.message.clone(),
             status_code: Some(failure.status),
-            llm_provider: text(provider),
+            llm_provider: (!provider.is_empty()).then(|| provider.to_owned()),
             model: None,
             headers: BTreeMap::new(),
         }
@@ -145,7 +145,7 @@ impl ErrorPayload {
             kind: sdk_class(&class),
             message: class_message(&class),
             status_code: Some(class.metadata().status_code),
-            llm_provider: text(&error.provider),
+            llm_provider: (!error.provider.is_empty()).then(|| error.provider.to_owned()),
             model: None,
             headers: BTreeMap::new(),
         }
@@ -162,8 +162,8 @@ impl ErrorPayload {
             kind: failure.class,
             message: failure.message,
             status_code: Some(failure.status),
-            llm_provider: text(provider),
-            model: text(model),
+            llm_provider: (!provider.is_empty()).then(|| provider.to_owned()),
+            model: (!model.is_empty()).then(|| model.to_owned()),
             headers: BTreeMap::new(),
         }
     }
@@ -179,15 +179,11 @@ impl ErrorPayload {
             kind: class,
             message,
             status_code: Some(status_code),
-            llm_provider: text(provider),
-            model: text(model),
+            llm_provider: (!provider.is_empty()).then(|| provider.to_owned()),
+            model: (!model.is_empty()).then(|| model.to_owned()),
             headers: BTreeMap::new(),
         }
     }
-}
-
-fn text(value: &str) -> Option<String> {
-    (!value.is_empty()).then(|| value.to_owned())
 }
 
 // exception_type's exception names, as _completion/errors.py's table spells them.

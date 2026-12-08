@@ -17,7 +17,6 @@ use betterlite_models::controls::call_params::CallParams;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_events::{ReplyBody, ResponsesReply};
 use betterlite_openai::response_resources::response::TypedReply;
-use serde::Serialize;
 
 use super::convert::{self, LaxAnswer, ResponseAnswer};
 use super::error::Failure;
@@ -76,7 +75,7 @@ pub(crate) async fn list_input_items(core: &LifecycleCore, text: &str) -> Result
         .list_input_items(&call, log)
         .await
         .map_err(|failure| read_failure(failure, &provider))?;
-    encode(&page)
+    serde_json::to_string(&page).map_err(|source| Failure::Encode { source })
 }
 
 // alist_input_items: the async twin decodes the id before the same list runs.
@@ -94,7 +93,7 @@ pub(crate) async fn alist_input_items(core: &LifecycleCore, text: &str) -> Resul
         .alist_input_items(call, log)
         .await
         .map_err(|failure| read_failure(failure, &provider))?;
-    encode(&page)
+    serde_json::to_string(&page).map_err(|source| Failure::Encode { source })
 }
 
 // delete_responses: the deletion record LiteLLM answers, not a response body.
@@ -105,7 +104,7 @@ pub(crate) async fn delete_response(core: &LifecycleCore, text: &str) -> Result<
     let mut logging = core.logging(None, CALL_TYPE)?;
     let env = core.pre_post();
     let record = service.delete_responses(&call, &mut logging, &env).await?;
-    encode(&record)
+    serde_json::to_string(&record).map_err(|source| Failure::Encode { source })
 }
 
 // adelete_responses: the async twin decodes first and awaits the same sync entry once.
@@ -116,7 +115,7 @@ pub(crate) async fn adelete_response(core: &LifecycleCore, text: &str) -> Result
     let mut logging = core.logging(None, CALL_TYPE)?;
     let env = core.pre_post();
     let record = service.adelete_responses(&call, &mut logging, &env).await?;
-    encode(&record)
+    serde_json::to_string(&record).map_err(|source| Failure::Encode { source })
 }
 
 // cancel_responses: the cancelled response, with the same hidden provider stamp the get entry carries.
@@ -194,10 +193,11 @@ fn read_failure(failure: Box<LifecycleFailure>, provider: &str) -> Failure {
 }
 
 fn read_answer(reply: &TypedReply, provider: &str) -> Result<String, Failure> {
-    encode(&ResponseAnswer {
+    serde_json::to_string(&ResponseAnswer {
         response: &reply.response,
         hidden_params: convert::hidden_params(provider),
     })
+    .map_err(|source| Failure::Encode { source })
 }
 
 fn write_service<'core>(
@@ -250,20 +250,15 @@ fn compact_failure(error: CompactResponsesError, provider: &str, model: &str) ->
 fn compact_answer(reply: &ResponsesReply, provider: &str) -> Result<String, Failure> {
     let hidden = convert::hidden_params(provider);
     match &reply.response {
-        ReplyBody::Typed(response) => encode(&ResponseAnswer {
+        ReplyBody::Typed(response) => serde_json::to_string(&ResponseAnswer {
             response: response.as_ref(),
             hidden_params: hidden,
-        }),
-        ReplyBody::Lax(fields) => encode(&LaxAnswer {
+        })
+        .map_err(|source| Failure::Encode { source }),
+        ReplyBody::Lax(fields) => serde_json::to_string(&LaxAnswer {
             response: Json::Object(fields.clone()),
             hidden_params: hidden,
-        }),
+        })
+        .map_err(|source| Failure::Encode { source }),
     }
-}
-
-fn encode<T>(answer: &T) -> Result<String, Failure>
-where
-    T: Serialize,
-{
-    serde_json::to_string(answer).map_err(|source| Failure::Encode { source })
 }

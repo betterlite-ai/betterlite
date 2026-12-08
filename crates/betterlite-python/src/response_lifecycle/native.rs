@@ -27,6 +27,7 @@ impl NativeResponseLifecycleSession {
         })
     }
 
+    // the sync route: one call on the runtime, blocking this thread with the GIL released
     #[cfg_attr(test, mutants::skip)]
     fn get_response(
         &self,
@@ -34,9 +35,13 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        blocking(py, self, Operation::Get, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        py.detach(move || get_runtime().block_on(run(&core, Operation::Get, &owned)))
+            .map_err(|failure| native_error(&failure, &self.core.redactor))
     }
 
+    // the awaitable route, handed back as a coroutine the caller awaits
     #[cfg_attr(test, mutants::skip)]
     fn aget_response<'py>(
         &self,
@@ -44,7 +49,9 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        awaiting(py, self, Operation::AGet, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        future_into_py(py, answer(core, Operation::AGet, owned))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -54,7 +61,10 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        blocking(py, self, Operation::Delete, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        py.detach(move || get_runtime().block_on(run(&core, Operation::Delete, &owned)))
+            .map_err(|failure| native_error(&failure, &self.core.redactor))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -64,7 +74,9 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        awaiting(py, self, Operation::ADelete, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        future_into_py(py, answer(core, Operation::ADelete, owned))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -74,7 +86,10 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        blocking(py, self, Operation::Cancel, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        py.detach(move || get_runtime().block_on(run(&core, Operation::Cancel, &owned)))
+            .map_err(|failure| native_error(&failure, &self.core.redactor))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -84,7 +99,9 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        awaiting(py, self, Operation::ACancel, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        future_into_py(py, answer(core, Operation::ACancel, owned))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -94,7 +111,10 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        blocking(py, self, Operation::InputItems, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        py.detach(move || get_runtime().block_on(run(&core, Operation::InputItems, &owned)))
+            .map_err(|failure| native_error(&failure, &self.core.redactor))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -104,7 +124,9 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        awaiting(py, self, Operation::AInputItems, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        future_into_py(py, answer(core, Operation::AInputItems, owned))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -114,7 +136,10 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        blocking(py, self, Operation::Compact, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        py.detach(move || get_runtime().block_on(run(&core, Operation::Compact, &owned)))
+            .map_err(|failure| native_error(&failure, &self.core.redactor))
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -124,7 +149,9 @@ impl NativeResponseLifecycleSession {
         payload: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        awaiting(py, self, Operation::ACompact, payload)
+        let owned = payload.to_owned();
+        let core = Arc::clone(&self.core);
+        future_into_py(py, answer(core, Operation::ACompact, owned))
     }
 }
 
@@ -140,32 +167,6 @@ enum Operation {
     AInputItems,
     Compact,
     ACompact,
-}
-
-// The sync route: one call on the runtime, blocking this thread with the GIL released.
-#[cfg_attr(test, mutants::skip)]
-fn blocking(
-    py: Python<'_>,
-    session: &NativeResponseLifecycleSession,
-    operation: Operation,
-    payload: &str,
-) -> PyResult<String> {
-    let owned = payload.to_owned();
-    let core = Arc::clone(&session.core);
-    py.detach(move || get_runtime().block_on(run(&core, operation, &owned)))
-        .map_err(|failure| native_error(&failure, &session.core.redactor))
-}
-
-// The awaitable route, handed back as a coroutine the caller awaits.
-#[cfg_attr(test, mutants::skip)]
-fn awaiting<'py>(
-    py: Python<'py>,
-    session: &NativeResponseLifecycleSession,
-    operation: Operation,
-    payload: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    let owned = payload.to_owned();
-    future_into_py(py, answer(Arc::clone(&session.core), operation, owned))
 }
 
 #[cfg_attr(test, mutants::skip)]

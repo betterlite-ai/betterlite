@@ -12,7 +12,6 @@ use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 mod tests;
@@ -37,26 +36,25 @@ pub(crate) enum ConvertError {
     },
 }
 
-fn parse<T>(text: &str) -> Result<T, ConvertError>
-where
-    T: DeserializeOwned,
-{
-    serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
-}
-
 // get_responses' payload: the response id, the headers and body it forwards and the litellm_params it reads
 pub(crate) fn read_retrieve(text: &str) -> Result<ResponsesRetrieveCall, ConvertError> {
-    parse(text)
+    let call = serde_json::from_str::<ResponsesRetrieveCall>(text)
+        .map_err(|source| ConvertError::Json { source })?;
+    Ok(call)
 }
 
 // list_input_items' payload: the same identity fields plus the five query arguments
 pub(crate) fn read_input_items(text: &str) -> Result<ResponsesInputItemsCall, ConvertError> {
-    parse(text)
+    let call = serde_json::from_str::<ResponsesInputItemsCall>(text)
+        .map_err(|source| ConvertError::Json { source })?;
+    Ok(call)
 }
 
 // delete_responses' and cancel_responses' payload: the operation, the id and the nested litellm_params
 pub(crate) fn write_call(text: &str) -> Result<ResponsesLifecycleWriteCall, ConvertError> {
-    parse(text)
+    let call = serde_json::from_str::<ResponsesLifecycleWriteCall>(text)
+        .map_err(|source| ConvertError::Json { source })?;
+    Ok(call)
 }
 
 // The flat compact payload; every field the call does not name is an optional request parameter.
@@ -115,7 +113,9 @@ impl From<CompactPayload> for CompactResponsesCall {
 
 // compact_responses' payload: the named arguments and every optional request parameter as a kwarg
 pub(crate) fn compact_call(text: &str) -> Result<CompactResponsesCall, ConvertError> {
-    parse::<CompactPayload>(text).map(CompactResponsesCall::from)
+    let payload = serde_json::from_str::<CompactPayload>(text)
+        .map_err(|source| ConvertError::Json { source })?;
+    Ok(CompactResponsesCall::from(payload))
 }
 
 // The provider Python would have decoded from the response id, which the id wins over the argument.

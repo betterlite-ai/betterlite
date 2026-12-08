@@ -3,6 +3,7 @@ mod convert;
 mod error;
 mod native;
 mod operations;
+mod ports;
 mod session;
 
 use error::NativeResponseLifecycleError;
