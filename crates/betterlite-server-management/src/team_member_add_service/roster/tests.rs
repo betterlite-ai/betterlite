@@ -19,7 +19,7 @@ use crate::member_row_write::fixtures::rows::stored_user;
 
 use super::{update_team_members_list, write_members_with_roles};
 
-const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
+const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "admins", "members", "models", "updated_at") VALUES ($1, $2::text::jsonb, ARRAY[]::TEXT[], ARRAY[]::TEXT[], ARRAY[]::TEXT[], TIMESTAMP '2000-01-01 00:00:00')"#;
 const SELECT_STORED_ROSTER: &str =
     r#"SELECT "members_with_roles"::text FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
 const SELECT_STAMPED: &str = r#"SELECT ("updated_at" > TIMESTAMP '2001-01-01 00:00:00') FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;

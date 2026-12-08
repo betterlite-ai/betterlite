@@ -43,7 +43,7 @@ use crate::team_member_add_service::{
     MEMBER_ADD_TX_TIMEOUT, TeamMemberAddDeps, add_team_members_to_team,
 };
 
-const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
+const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "admins", "members", "models", "updated_at") VALUES ($1, $2::text::jsonb, ARRAY[]::TEXT[], ARRAY[]::TEXT[], ARRAY[]::TEXT[], TIMESTAMP '2000-01-01 00:00:00')"#;
 const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
 const SELECT_ROSTER: &str =
     r#"SELECT "members_with_roles"::text FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
