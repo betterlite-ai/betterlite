@@ -21,6 +21,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
@@ -206,15 +207,18 @@ async fn exchange_count(
     state: &Arc<ServerState>,
     model: &str,
 ) -> ((String, String, String), (StatusCode, Vec<u8>)) {
-    tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::join!(
-            serve_count(listener, acceptor, response.0, response.1),
-            post_counter(state, model)
+    let deadline = Duration::from_secs(30);
+    let (served, answered) = tokio::join!(
+        timeout(
+            deadline,
+            serve_count(listener, acceptor, response.0, response.1)
         ),
+        timeout(deadline, post_counter(state, model)),
+    );
+    (
+        served.expect("the count exchange ends"),
+        answered.expect("the count exchange ends"),
     )
-    .await
-    .expect("the count exchange ends")
 }
 
 #[tokio::test]
@@ -277,20 +281,24 @@ async fn supplied_contents_skip_the_message_conversion() {
     let body = Body::from(
         r#"{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hello"}],"contents":[{"role":"user","parts":[{"text":"from contents"}]}],"tools":[{"type":"function","function":{"name":"f"}}],"system":"be nice"}"#,
     );
-    let (served, answered) = tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::join!(
+    let deadline = Duration::from_secs(30);
+    let (served_outcome, answered_outcome) = tokio::join!(
+        timeout(
+            deadline,
             serve_count(
                 &listener,
                 &acceptor,
                 "HTTP/1.1 200 OK",
                 r#"{"totalTokens":3}"#
-            ),
+            )
+        ),
+        timeout(
+            deadline,
             post_body(&state, "/utils/token_counter?call_endpoint=true", body)
         ),
-    )
-    .await
-    .expect("the count exchange ends");
+    );
+    let served = served_outcome.expect("the count exchange ends");
+    let answered = answered_outcome.expect("the count exchange ends");
     let (line, _head, sent) = served;
     assert_eq!(line, count_url("us-central1"));
     assert!(sent.contains(r#""text":"from contents""#), "{sent}");
@@ -337,7 +345,7 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
         "model_list:\n  - model_name: claude-3-5-sonnet-v2@20241022\n    litellm_params:\n      model: vertex_ai/claude-3-5-sonnet-v2@20241022\n      api_base: http://{address}\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n"
     ));
     let state = state_for(&config);
-    let (status, body) = tokio::time::timeout(
+    let (status, body) = timeout(
         Duration::from_secs(30),
         post_counter(&state, "claude-3-5-sonnet-v2@20241022"),
     )
