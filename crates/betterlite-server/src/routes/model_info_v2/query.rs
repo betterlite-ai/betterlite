@@ -95,11 +95,11 @@ fn flag(
     let Some(text) = values.get(name).map(String::as_str) else {
         return false;
     };
-    let parsed = boolean(text);
-    if parsed.is_none() {
-        issues.push(issue("bool_parsing", name, BOOL_MESSAGE));
+    if let Some(parsed) = boolean(text) {
+        return parsed;
     }
-    parsed.unwrap_or_default()
+    issues.push(issue("bool_parsing", name, BOOL_MESSAGE));
+    false
 }
 
 fn integer(value: Option<&str>, name: &'static str, issues: &mut Vec<QueryIssue>) -> Option<i64> {

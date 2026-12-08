@@ -86,11 +86,15 @@ impl World {
 
     // ProxyConfig's decryption inputs, shared with B1216's stored-row read.
     pub(super) fn decryption(&self) -> Decryption {
+        let cipher = Arc::clone(&self.cipher);
+        let secrets = Arc::clone(&self.secrets);
+        let environment = Arc::clone(&self.environment);
+        let warnings = Arc::clone(&self.warnings);
         Decryption {
-            cipher: Arc::clone(&self.cipher),
-            secrets: Arc::clone(&self.secrets),
-            environment: Arc::clone(&self.environment),
-            warnings: Arc::clone(&self.warnings),
+            cipher,
+            secrets,
+            environment,
+            warnings,
             tasks: self.tasks.clone(),
         }
     }

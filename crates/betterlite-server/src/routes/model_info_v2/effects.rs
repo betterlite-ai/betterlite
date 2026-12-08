@@ -8,6 +8,7 @@ use betterlite_router::deployment_model_info::discovery::{
     CatalogSnapshot, get_discovered_model_info,
 };
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_scope::compose::{
     ScopeCaller, non_admin_all_models, read_caller_rows, read_user_models,
 };
@@ -81,6 +82,69 @@ fn team_scope_error(error: TeamScopeError) -> ModelInfoV2Error {
     }
 }
 
+// Which stored-row read a scope pass runs, and the access rule it keeps the rows with.
+enum ScopePass {
+    UserModels,
+    CallerRows,
+}
+
+// The rows a scope pass keeps, converted back to the handler's JSON.
+type ScopeRows = Result<Vec<JsonObject>, ModelInfoV2Error>;
+
+impl World {
+    // The caller's scope inputs over the proxy's store, answered as a missing database before any read.
+    fn scope_inputs(
+        &self,
+        caller: &UserAPIKeyAuth,
+    ) -> Result<(ManagementScopeReads<'_>, ScopeCaller), ModelInfoV2Error> {
+        let Some(client) = self.client() else {
+            return Err(ModelInfoV2Error::database_not_connected());
+        };
+        let scope_caller = ScopeCaller::from_auth(caller).map_err(management_scope_error)?;
+        Ok((ManagementScopeReads { client }, scope_caller))
+    }
+
+    fn loaded_router(&self) -> Result<&ProxyRouter, ModelInfoV2Error> {
+        let router = self.router.as_deref().ok_or_else(|| {
+            ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
+        })?;
+        Ok(router)
+    }
+
+    async fn scope(
+        &self,
+        pass: ScopePass,
+        models: Vec<JsonObject>,
+        caller: &UserAPIKeyAuth,
+    ) -> ScopeRows {
+        let router = self.loaded_router()?;
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        let (reads, scope_caller) = self.scope_inputs(caller)?;
+        let specs = models
+            .iter()
+            .map(spec_of_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let scoped = match pass {
+            ScopePass::UserModels => {
+                let stored = read_user_models(specs, &scope_caller, Some(&reads))
+                    .await
+                    .map_err(management_scope_error)?;
+                non_admin_all_models(stored, &queries.lookup).map_err(management_scope_error)?
+            }
+            ScopePass::CallerRows => {
+                let rows = read_caller_rows(&scope_caller, &reads)
+                    .await
+                    .map_err(management_scope_error)?;
+                scope_caller
+                    .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
+                    .map_err(management_scope_error)?
+            }
+        };
+        Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
+    }
+}
+
 #[async_trait]
 impl Effects for World {
     fn database_connected(&self) -> bool {
@@ -138,28 +202,7 @@ impl Effects for World {
         models: Vec<JsonObject>,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        let Some(client) = self.client() else {
-            return Err(ModelInfoV2Error::database_not_connected());
-        };
-        let reads = ManagementScopeReads { client };
-        let scope_caller = ScopeCaller::from_auth(caller).map_err(management_scope_error)?;
-        let specs = models
-            .iter()
-            .map(spec_of_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        let stored = read_user_models(specs, &scope_caller, Some(&reads))
-            .await
-            .map_err(management_scope_error)?;
-        let Some(router) = &self.router else {
-            return Err(ModelInfoV2Error::Internal(
-                "the model info router is not loaded".to_owned(),
-            ));
-        };
-        let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
-        let scoped =
-            non_admin_all_models(stored, &queries.lookup).map_err(management_scope_error)?;
-        Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
+        self.scope(ScopePass::UserModels, models, caller).await
     }
 
     async fn team_and_direct(
@@ -167,37 +210,11 @@ impl Effects for World {
         models: Vec<JsonObject>,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        let Some(client) = self.client() else {
-            return Err(ModelInfoV2Error::database_not_connected());
-        };
-        let reads = ManagementScopeReads { client };
-        let scope_caller = ScopeCaller::from_auth(caller).map_err(management_scope_error)?;
-        let rows = read_caller_rows(&scope_caller, &reads)
-            .await
-            .map_err(management_scope_error)?;
-        let specs = models
-            .iter()
-            .map(spec_of_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some(router) = &self.router else {
-            return Err(ModelInfoV2Error::Internal(
-                "the model info router is not loaded".to_owned(),
-            ));
-        };
-        let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
-        let scoped = scope_caller
-            .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
-            .map_err(management_scope_error)?;
-        Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
+        self.scope(ScopePass::CallerRows, models, caller).await
     }
 
     async fn enrich(&self, model: JsonObject, debug: bool) -> Result<JsonObject, ModelInfoV2Error> {
-        let Some(router) = &self.router else {
-            return Err(ModelInfoV2Error::Internal(
-                "the model info router is not loaded".to_owned(),
-            ));
-        };
+        let router = self.loaded_router()?;
         let enriched = {
             let registry = router
                 .registry

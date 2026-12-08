@@ -12,6 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use rstest::rstest;
 use serde_json::Number;
 use tower::ServiceExt as _;
 
@@ -47,12 +48,10 @@ fn text(value: &str) -> Json {
 }
 
 fn fields_of(row: &Json) -> &JsonObject {
-    match row {
-        Json::Object(fields) => fields,
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-            panic!("row object")
-        }
-    }
+    let Json::Object(fields) = row else {
+        panic!("row object");
+    };
+    fields
 }
 
 fn object_field<'fields>(fields: &'fields JsonObject, field: &str) -> &'fields JsonObject {
@@ -76,13 +75,10 @@ fn data_rows(body: &JsonObject) -> &[Json] {
 }
 
 fn name_of(row: &Json) -> String {
-    match fields_of(row).get("model_name") {
-        Some(Json::Text(name)) => name.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            String::new()
-        }
-    }
+    let Some(Json::Text(name)) = fields_of(row).get("model_name") else {
+        return String::new();
+    };
+    name.clone()
 }
 
 fn names(body: &JsonObject) -> Vec<String> {
@@ -141,22 +137,13 @@ async fn call(
     (status, serde_json::from_slice(&bytes).expect("json body"))
 }
 
-fn body_fields(body: &Json) -> &JsonObject {
-    match body {
-        Json::Object(fields) => fields,
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-            panic!("object body")
-        }
-    }
-}
-
 #[tokio::test]
 async fn v2_answers_the_listing() {
     let state = state_of(CONFIG);
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
     assert_eq!(status, StatusCode::OK);
-    let fields = body_fields(&body);
+    let fields = fields_of(&body);
     assert_eq!(names(fields), vec!["first", "second"]);
     assert_eq!(number(fields, "total_count"), 2);
     assert_eq!(number(fields, "current_page"), 1);
@@ -185,7 +172,7 @@ async fn v2_page_size_and_sort() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let fields = body_fields(&body);
+    let fields = fields_of(&body);
     assert_eq!(names(fields), vec!["first"]);
     assert_eq!(number(fields, "total_count"), 2);
     assert_eq!(number(fields, "current_page"), 2);
@@ -198,7 +185,7 @@ async fn v2_page_size_and_sort() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["first", "second"]);
+    assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
 }
 
 #[tokio::test]
@@ -212,12 +199,12 @@ async fn v2_model_id_bypasses_the_name_filter() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let fields = body_fields(&body);
+    let fields = fields_of(&body);
     assert_eq!(names(fields), vec!["second"]);
     assert_eq!(number(fields, "total_count"), 1);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?modelId=missing").await;
     assert_eq!(status, StatusCode::OK);
-    let fields = body_fields(&body);
+    let fields = fields_of(&body);
     assert!(names(fields).is_empty());
     assert_eq!(number(fields, "total_count"), 0);
     assert_eq!(number(fields, "total_pages"), 0);
@@ -229,15 +216,15 @@ async fn v2_search_and_filters() {
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info?search=first").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["first"]);
-    assert_eq!(number(body_fields(&body), "total_count"), 1);
+    assert_eq!(names(fields_of(&body)), vec!["first"]);
+    assert_eq!(number(fields_of(&body), "total_count"), 1);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?access_group=group-a").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["first"]);
+    assert_eq!(names(fields_of(&body)), vec!["first"]);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?wildcard_only=true").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(names(body_fields(&body)).is_empty());
-    assert_eq!(number(body_fields(&body), "total_count"), 0);
+    assert!(names(fields_of(&body)).is_empty());
+    assert_eq!(number(fields_of(&body), "total_count"), 0);
     let (status, body) = call(
         &state,
         Some(&master),
@@ -245,7 +232,7 @@ async fn v2_search_and_filters() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["first", "second"]);
+    assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
 }
 
 #[tokio::test]
@@ -254,7 +241,7 @@ async fn v2_team_filter_requires_membership() {
     let caller = key_caller();
     let (status, body) = call(&state, Some(&caller), "/v2/model/info?teamId=team-a").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let detail = object_field(body_fields(&body), "detail");
+    let detail = object_field(fields_of(&body), "detail");
     assert_eq!(
         detail.get("error"),
         Some(&text("Not authorized to view this team's models"))
@@ -306,7 +293,7 @@ async fn v2_missing_caller_answers_401() {
     let state = state_of(CONFIG);
     let (status, body) = call(&state, None, "/v2/model/info").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let error = object_field(body_fields(&body), "error");
+    let error = object_field(fields_of(&body), "error");
     assert_eq!(error.get("type"), Some(&text("auth_error")));
     assert_eq!(error.get("code"), Some(&text("401")));
 }
@@ -317,7 +304,7 @@ async fn v2_without_database_answers_500() {
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let detail = object_field(body_fields(&body), "detail");
+    let detail = object_field(fields_of(&body), "detail");
     assert_eq!(
         detail.get("error"),
         Some(&text(CommonProxyErrors::DbNotConnectedError.as_str()))
@@ -335,7 +322,7 @@ async fn v2_empty_router_answers_before_database() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let fields = body_fields(&body);
+    let fields = fields_of(&body);
     assert!(names(fields).is_empty());
     assert_eq!(number(fields, "total_count"), 0);
     assert_eq!(number(fields, "current_page"), 3);
@@ -349,10 +336,16 @@ async fn v2_debug_marks_the_client() {
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info?debug=true").await;
     assert_eq!(status, StatusCode::OK);
-    for row in data_rows(body_fields(&body)) {
-        let fields = fields_of(row);
-        assert_eq!(fields.get("openai_client"), Some(&text("None")));
-    }
+    let rows = data_rows(fields_of(&body));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        fields_of(&rows[0]).get("openai_client"),
+        Some(&text("None"))
+    );
+    assert_eq!(
+        fields_of(&rows[1]).get("openai_client"),
+        Some(&text("None"))
+    );
 }
 
 #[tokio::test]
@@ -361,12 +354,12 @@ async fn v2_repeated_parameters_keep_the_last_value() {
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info?page=9&page=1&size=1").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(body_fields(&body), "current_page"), 1);
-    assert_eq!(number(body_fields(&body), "size"), 1);
+    assert_eq!(number(fields_of(&body), "current_page"), 1);
+    assert_eq!(number(fields_of(&body), "size"), 1);
 }
 
 fn first_issue_type(body: &Json) -> String {
-    let fields = body_fields(body);
+    let fields = fields_of(body);
     let items = match fields.get("detail") {
         Some(Json::List(items)) => items,
         None
@@ -393,8 +386,8 @@ async fn v2_parses_int_parameters_like_pydantic() {
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info?page=2.0&size=1").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(body_fields(&body), "current_page"), 2);
-    assert_eq!(number(body_fields(&body), "size"), 1);
+    assert_eq!(number(fields_of(&body), "current_page"), 2);
+    assert_eq!(number(fields_of(&body), "size"), 1);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?page=2.5").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(first_issue_type(&body), "int_parsing");
@@ -403,11 +396,11 @@ async fn v2_parses_int_parameters_like_pydantic() {
     assert_eq!(first_issue_type(&body), "int_parsing");
     let (status, body) = call(&state, Some(&master), "/v2/model/info?page=123&size=10").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(body_fields(&body), "current_page"), 123);
-    assert_eq!(number(body_fields(&body), "size"), 10);
+    assert_eq!(number(fields_of(&body), "current_page"), 123);
+    assert_eq!(number(fields_of(&body), "size"), 10);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?page=1_0&size=2").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(body_fields(&body), "current_page"), 10);
+    assert_eq!(number(fields_of(&body), "current_page"), 10);
 }
 
 #[tokio::test]
@@ -421,25 +414,23 @@ async fn v2_parses_boolean_parameters_like_pydantic() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["first", "second"]);
+    assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?wildcard_only=yes").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(names(body_fields(&body)).is_empty());
+    assert!(names(fields_of(&body)).is_empty());
 }
 
+#[rstest]
+#[case::user_models_only("/v2/model/info?user_models_only=true")]
+#[case::include_team_models("/v2/model/info?include_team_models=true")]
 #[tokio::test]
-async fn v2_scope_filters_need_the_database() {
+async fn v2_scope_filters_need_the_database(#[case] uri: &str) {
     let state = state_of(CONFIG);
     let master = master_caller();
-    for uri in [
-        "/v2/model/info?user_models_only=true",
-        "/v2/model/info?include_team_models=true",
-    ] {
-        let (status, body) = call(&state, Some(&master), uri).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        let fields = body_fields(&body);
-        assert!(matches!(fields.get("detail"), Some(Json::Text(_))));
-    }
+    let (status, body) = call(&state, Some(&master), uri).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let fields = fields_of(&body);
+    assert!(matches!(fields.get("detail"), Some(Json::Text(_))));
 }
 
 #[tokio::test]
@@ -457,7 +448,7 @@ model_list:
     let master = master_caller();
     let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(body_fields(&body)), vec!["public-model"]);
+    assert_eq!(names(fields_of(&body)), vec!["public-model"]);
 }
 
 // B845's discovery read through the route's router source: a stored record answers limits only while the catalog holds its index.
