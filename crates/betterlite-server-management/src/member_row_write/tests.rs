@@ -526,6 +526,10 @@ async fn transaction_create_jsonifies() {
         "teams".to_owned(),
         JsonData::Array(vec![JsonData::String("team".to_owned())]),
     );
+    create.insert(
+        "max_budget".to_owned(),
+        JsonData::Number(Number::from_f64(7.5).expect("the budget")),
+    );
     let mut metadata = BTreeMap::new();
     metadata.insert("source".to_owned(), JsonData::String("sso".to_owned()));
     create.insert("metadata".to_owned(), JsonData::Object(metadata));
@@ -544,6 +548,7 @@ async fn transaction_create_jsonifies() {
         .expect("the created row")
         .expect("the returned row");
     assert_eq!(user.user_id, "tx-user");
+    assert_eq!(user.max_budget, Some(money("7.5")));
     let payload = user.metadata.expect("the metadata payload");
     assert!(matches!(
         payload.0.get("source"),
