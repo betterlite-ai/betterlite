@@ -20,7 +20,6 @@ use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_headers;
 use crate::auth::auth_key_budgets::{self, KeyBudgetStageInput};
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
-use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::auth_model_budgets::{self, ModelBudgetStageInput};
 use crate::auth::auth_model_grants::{self, AgentModelGrantsStageInput};
 use crate::auth::auth_model_patterns::ModelPatternStageInput;
@@ -60,6 +59,7 @@ use crate::auth::trusted_network::{self, TrustedNetworkStageInput};
 use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::extract_key;
 #[derive(Clone)]
 pub(crate) struct PipelineCredential(pub(crate) Exemption);
 #[derive(Clone, Debug)]

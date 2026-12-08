@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
 
-use super::super::tests::fault;
+use super::super::testing::fault;
 #[rstest]
 #[case::missing(KeyLookupError::MissingKey { key: "hash".to_owned() })]
 #[case::token(KeyLookupError::Read(KeyReadError::MissingToken))]

@@ -1,7 +1,6 @@
 #![cfg(test)]
 use super::super::{
-    AdmissionRejection, INVALID_CREDENTIAL_DETAIL, LiveAdmissionSettings,
-    tests::{key, live},
+    AdmissionRejection, INVALID_CREDENTIAL_DETAIL, LiveAdmissionSettings, testing::key, tests::live,
 };
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_models::key_digest::hashing::hash_token;
@@ -14,7 +13,7 @@ async fn reload_master_without_database() {
     admission.settings.master_key = Some(SecretString::from("master"));
     admission.settings.admin_name = "chosen-admin".to_owned();
     admission.store.database = false;
-    admission.store.key = key(r#"{"blocked":true}"#);
+    admission.store.key = key(r#"{"blocked":true}"#).unwrap();
     let result = admission
         .reload_admitted_key(&hash_token("master"), true)
         .await
@@ -62,7 +61,7 @@ async fn reload_other_keeps_cause() {
 #[tokio::test]
 async fn reload_inactive_skips_owner(#[case] fields: &str) {
     let mut admission = live();
-    admission.store.key = key(fields);
+    admission.store.key = key(fields).unwrap();
     assert!(
         matches!(admission.reload_admitted_key("hash", true).await, Err(AdmissionRejection::Http { status: 401, detail }) if detail == INVALID_CREDENTIAL_DETAIL)
     );

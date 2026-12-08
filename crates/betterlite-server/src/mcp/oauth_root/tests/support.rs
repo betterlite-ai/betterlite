@@ -35,8 +35,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 
-use crate::auth::parse_key_header;
 use crate::failure_hook::ports::Clock;
+use crate::key_headers::parse_key_header;
 use crate::mcp::auth_flows::{RequestBase, no_cache_headers};
 use crate::mcp::dcr_flows::tests::testing::{FakeClock, PROXY_BASE, fixed_now};
 use crate::mcp::oauth_root::{JwtSigner, OauthRoot};

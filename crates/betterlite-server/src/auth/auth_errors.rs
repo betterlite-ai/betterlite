@@ -21,10 +21,10 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
-use super::auth_resource_grants::denial_response;
 use super::extract_key;
 use crate::auth::failures::StageFailure;
 use crate::error_body::AuthenticationFailure;
+use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 

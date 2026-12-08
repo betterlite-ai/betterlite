@@ -7,7 +7,7 @@ use betterlite_auth::request_body_safety::SafetyError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::health_access_and_connections::connection_state::ConnectionProbeError;
 use crate::health_access_and_connections::credential_scope::EnvironmentReference;
 use crate::health_access_and_connections::visibility::CallerError;

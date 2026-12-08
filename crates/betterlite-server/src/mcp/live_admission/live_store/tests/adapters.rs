@@ -1,4 +1,4 @@
-use super::super::super::{AdmittedKeyStore as _, KeyReadFailure, tests::key};
+use super::super::super::{AdmittedKeyStore as _, KeyReadFailure, testing::key};
 use super::super::LiveAdmittedKeyStore;
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
@@ -48,7 +48,7 @@ impl KeyCache for Backend {
             .lock()
             .unwrap()
             .push(format!("cache:{hashed_token}"));
-        Some(key(r#"{"user_id":"cached"}"#))
+        Some(key(r#"{"user_id":"cached"}"#).unwrap())
     }
 }
 #[async_trait]

@@ -15,8 +15,8 @@ use betterlite_logging::exporter_options::health::HealthState;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_resource_grants::denial_response;
 use crate::auth::route_match::decoded_route_path;
+use crate::error_body::denial_response;
 use crate::failure_hook::ports::Clock;
 use crate::health_services::alert_tests::{AlertActions, AlertSetup};
 use crate::health_services::mock_requests::MockRequests;

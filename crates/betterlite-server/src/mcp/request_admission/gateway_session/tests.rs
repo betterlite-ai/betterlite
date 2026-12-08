@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
-use crate::mcp::live_admission::live_gates::mapping::GateRejection;
+use crate::mcp::live_admission::gate_rejection::GateRejection;
 use crate::mcp::live_admission::{
     AdmissionGates, AdmissionRejection, AdmissionRequest, GateFailure,
 };
