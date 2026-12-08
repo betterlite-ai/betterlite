@@ -132,12 +132,9 @@ fn collaborator_parts<'build>(
         team_lookup: Arc::clone(&parts.team_lookup),
         org: Arc::clone(&parts.org),
         users: Arc::clone(&parts.users),
-        memberships: memberships::lookup(
-            &parts.cache,
-            parts.store,
-            parts.deadline_seconds,
-            parts.tasks,
-        ),
+        memberships: parts.store.map(|writer| {
+            memberships::lookup(&parts.cache, writer, parts.deadline_seconds, parts.tasks)
+        }),
         defaults,
         deadline_seconds: parts.deadline_seconds,
         tasks: parts.tasks,

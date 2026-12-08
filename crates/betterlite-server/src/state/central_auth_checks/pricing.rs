@@ -68,7 +68,7 @@ impl PricingCatalog for RouterPricing {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
+        let Some(router) = views.as_ref().and_then(|held| held.current()) else {
             return Ok(Vec::new());
         };
         let snapshot = router.router.catalog_snapshot();
@@ -100,7 +100,7 @@ impl PricingCatalog for RouterPricing {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        match views.as_ref().and_then(|views| views.current()) {
+        match views.as_ref().and_then(|held| held.current()) {
             Some(router) => Ok(source::deployment_model_info(
                 &router.router,
                 model_id,

@@ -572,7 +572,7 @@ fn state_with_agent_source(config: &Config) -> Arc<ServerState> {
     state
 }
 
-fn policy_for(state: &Arc<ServerState>, store: Arc<PostgresStore>) -> ProductionPolicy {
+fn policy_for(state: &Arc<ServerState>, store: &Arc<PostgresStore>) -> ProductionPolicy {
     let request = Request::post(CHAT_ROUTE)
         .body(Body::empty())
         .expect("the request builds");
@@ -588,7 +588,7 @@ fn policy_for(state: &Arc<ServerState>, store: Arc<PostgresStore>) -> Production
     let ports = state
         .virtual_key_auth
         .central_ports
-        .install(state, || Some(Arc::clone(&store)), &tasks)
+        .install(state, || Some(Arc::clone(store)), &tasks)
         .expect("the shared ports build over the fixture store");
     ProductionPolicy {
         state: Arc::clone(state),
@@ -646,7 +646,7 @@ async fn common_rule_fills_every_optional_collaborator() {
         pool: Some(pool.clone()),
     });
     let state = state_with_agent_source(&config());
-    let production = policy_for(&state, store);
+    let production = policy_for(&state, &store);
     let mut body: JsonObject =
         serde_json::from_str(r#"{"model":"gpt-4"}"#).expect("a request body");
     let headers = HeaderMap::new();
@@ -712,7 +712,7 @@ async fn common_rule_team_organization_reaches_the_route_body() {
         pool: Some(pool.clone()),
     });
     let state = state_with_agent_source(&config());
-    let production = policy_for(&state, store);
+    let production = policy_for(&state, &store);
     let body: JsonObject = serde_json::from_str(r#"{"team_id":"team-1"}"#).expect("a request body");
     let lookup = CatchingTeamOrganization {
         port: production.ports.collaborators.team_org.as_ref(),

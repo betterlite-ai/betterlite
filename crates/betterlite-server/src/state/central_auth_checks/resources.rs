@@ -51,10 +51,10 @@ impl ResourceGrantPort for ObjectPermissions {
             AuthReadAdapter::ObjectPermission,
             read_context(self.deadline_seconds, &self.tasks),
         );
-        let body = database_body(body);
+        let projected = database_body(body);
         let request = VectorStoreRequest {
             database: true,
-            body: &body,
+            body: &projected,
             key: token,
             team,
         };

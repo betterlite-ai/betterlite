@@ -30,7 +30,7 @@ pub(super) struct StoreRows<Table> {
     deadline_seconds: f64,
     tasks: TaskTracker,
 }
-impl<Table: Clone> StoreRows<Table> {
+impl<Table: Clone + Send + Sync> StoreRows<Table> {
     #[must_use]
     pub(super) fn new(
         store: Option<Arc<PostgresStore>>,

@@ -689,6 +689,11 @@ fn install_budget_cell(state: &Arc<ServerState>) {
 }
 
 async fn assert_router_reads(collaborators: &CheckCollaborators) {
+    assert_router_model_reads(collaborators).await;
+    assert_router_pricing_reads(collaborators).await;
+}
+
+async fn assert_router_model_reads(collaborators: &CheckCollaborators) {
     let list = collaborators
         .pricing
         .model_list("chat")
@@ -718,6 +723,9 @@ async fn assert_router_reads(collaborators: &CheckCollaborators) {
             .iter()
             .any(|name| name == "chat")
     );
+}
+
+async fn assert_router_pricing_reads(collaborators: &CheckCollaborators) {
     let group = collaborators
         .pricing
         .model_group_info("chat")
@@ -874,10 +882,12 @@ async fn assert_budget_rows(ports: &CentralPorts) {
         .expect("the access group registry reads")
         .expect("the registry lists the seeded group");
     assert!(registry.contains("group-a"));
-    assert_membership_and_organization(collaborators).await;
+    assert_membership_and_team_rows(collaborators).await;
+    assert_grant_objects(collaborators).await;
+    assert_team_organization(collaborators).await;
 }
 
-async fn assert_membership_and_organization(collaborators: &CheckCollaborators) {
+async fn assert_membership_and_team_rows(collaborators: &CheckCollaborators) {
     let membership = collaborators
         .grants
         .membership("user-1", "team-1")
@@ -885,18 +895,15 @@ async fn assert_membership_and_organization(collaborators: &CheckCollaborators) 
         .expect("the seeded membership reads")
         .expect("the seeded membership exists");
     assert_eq!(membership.team_id, "team-1");
-    let organization = collaborators
-        .team_org
-        .team_organization_id("team-1")
-        .await
-        .expect("the seeded team reads");
-    assert_eq!(organization.as_deref(), Some("org-1"));
     let team = collaborators
         .grants
         .team_object("team-1")
         .await
         .expect("the seeded team reads through the grant sources");
     assert_eq!(team.team.fields.base.team_id, "team-1");
+}
+
+async fn assert_grant_objects(collaborators: &CheckCollaborators) {
     let user = collaborators
         .grants
         .user_object("user-1")
@@ -918,6 +925,15 @@ async fn assert_membership_and_organization(collaborators: &CheckCollaborators) 
         .expect("the seeded organization reads through the grant sources")
         .expect("the seeded organization exists");
     assert_eq!(organization_row.organization_id.as_deref(), Some("org-1"));
+}
+
+async fn assert_team_organization(collaborators: &CheckCollaborators) {
+    let organization = collaborators
+        .team_org
+        .team_organization_id("team-1")
+        .await
+        .expect("the seeded team reads");
+    assert_eq!(organization.as_deref(), Some("org-1"));
     match collaborators
         .team_org
         .team_organization_id("team-missing")

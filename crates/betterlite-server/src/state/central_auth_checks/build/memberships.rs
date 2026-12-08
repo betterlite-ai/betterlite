@@ -18,24 +18,22 @@ type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 // B2318's shared membership load over the same auth cache, so the negative entry stays and a known member skips the database
 pub(super) fn lookup(
     cache: &Arc<GatewayCache>,
-    store: Option<&Arc<PostgresStore>>,
+    store: &Arc<PostgresStore>,
     deadline_seconds: f64,
     tasks: &TaskTracker,
-) -> Option<Arc<dyn MembershipSource>> {
-    store.map(|writer| -> Arc<dyn MembershipSource> {
-        let inflight = MembershipInflight::<MembershipLoad>::default();
-        Arc::new(MembershipLookup {
-            cache: Arc::<GatewayCache>::clone(cache),
-            rows: Some(Arc::new(DatabaseTeamMembership {
-                writer: Arc::clone(writer),
-                reader: Arc::clone(writer),
-                availability: Arc::new(Availability::default()),
-                default_deadline_seconds: deadline_seconds,
-                tracker: Arc::new(super::tracker()),
-                tasks: tasks.clone(),
-            })),
-            index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
+) -> Arc<dyn MembershipSource> {
+    let inflight = MembershipInflight::<MembershipLoad>::default();
+    Arc::new(MembershipLookup {
+        cache: Arc::<GatewayCache>::clone(cache),
+        rows: Some(Arc::new(DatabaseTeamMembership {
+            writer: Arc::clone(store),
+            reader: Arc::clone(store),
+            availability: Arc::new(Availability::default()),
+            default_deadline_seconds: deadline_seconds,
+            tracker: Arc::new(super::tracker()),
             tasks: tasks.clone(),
-        })
+        })),
+        index: Arc::new(SharedMembershipIndex::new(Arc::new(inflight))),
+        tasks: tasks.clone(),
     })
 }

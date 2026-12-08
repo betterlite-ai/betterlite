@@ -22,7 +22,7 @@ pub(super) struct RouterDeployments {
 }
 impl RouterDeployments {
     #[must_use]
-    pub(super) fn new(
+    pub(super) const fn new(
         views: Arc<Mutex<Option<Arc<RouterViews>>>>,
         model_group_alias: IndexMap<String, ModelGroupAlias>,
     ) -> Self {
@@ -42,7 +42,7 @@ impl RouterDeployments {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
+        let Some(router) = views.as_ref().and_then(|held| held.current()) else {
             return view;
         };
         let snapshot = router.router.catalog_snapshot();

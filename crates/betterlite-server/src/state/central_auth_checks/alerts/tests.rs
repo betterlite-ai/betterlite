@@ -164,14 +164,8 @@ async fn schedule_spawns_the_proxy_budget_alert() {
 
 // B754's four alert sites: each forwards to budget_alerts with the kind and the CallInfo LiteLLM builds there
 #[tokio::test]
-async fn common_alerts_forward_each_budget_kind() {
-    let slack = Arc::new(RecordingSlack::default());
-    let alerts = Arc::new(Mutex::new(Some(Arc::new(proxy_alerts(Arc::clone(&slack))))));
-    let tasks = TaskTracker::new();
-    let sink = CommonAlerts {
-        alerts,
-        tasks: tasks.clone(),
-    };
+async fn common_alerts_forward_the_user_budget() {
+    let (slack, tasks, sink) = recording_alerts();
     sink.schedule_user_budget(UserBudgetAlert {
         spend: Decimal::new(75, 1),
         max_budget: Money::Finite(Decimal::new(10, 0)),
@@ -179,6 +173,19 @@ async fn common_alerts_forward_each_budget_kind() {
         user_email: Some("user@example.com".to_owned()),
         event_group: "user",
     });
+    let calls = recorded(&slack, tasks).await;
+    assert_eq!(calls.len(), 1_usize);
+    let (kind, info) = &calls[0];
+    assert_eq!(*kind, BudgetAlertKind::UserBudget);
+    assert_eq!(info.spend, Decimal::new(75, 1));
+    assert_eq!(info.max_budget, Some(Decimal::new(10, 0)));
+    assert_eq!(info.user_id.as_deref(), Some("user-1"));
+    assert_eq!(info.event_group, EntityType::User);
+}
+
+#[tokio::test]
+async fn common_alerts_forward_each_key_budget_kind() {
+    let (slack, tasks, sink) = recording_alerts();
     KeyBudgetAlertSink::schedule(
         &sink,
         key_alert(KeyAlertKind::TokenBudget, KeyEventGroup::TeamMember),
@@ -187,10 +194,38 @@ async fn common_alerts_forward_each_budget_kind() {
         &sink,
         key_alert(KeyAlertKind::SoftBudget, KeyEventGroup::TeamMember),
     );
+    let calls = recorded(&slack, tasks).await;
+    assert_eq!(calls.len(), 2_usize);
+    let key = forwarded(&calls, BudgetAlertKind::TokenBudget);
+    assert_eq!(key.event_group, EntityType::TeamMember);
+    assert_eq!(key.user_email.as_deref(), Some("user@example.com"));
+    assert_eq!(
+        key.max_budget_alert_emails,
+        Some(BTreeMap::from([(
+            "ops@example.com".to_owned(),
+            vec!["admin@example.com".to_owned()],
+        )]))
+    );
+    let soft = forwarded(&calls, BudgetAlertKind::SoftBudget);
+    assert_eq!(soft.event_group, EntityType::TeamMember);
+    assert_eq!(soft.key_alias.as_deref(), Some("key-alias"));
+}
+
+#[tokio::test]
+async fn common_alerts_forward_the_key_group_max_alert() {
+    let (slack, tasks, sink) = recording_alerts();
     KeyBudgetAlertSink::schedule(
         &sink,
         key_alert(KeyAlertKind::MaxBudgetAlert, KeyEventGroup::Key),
     );
+    let calls = recorded(&slack, tasks).await;
+    let alert = forwarded(&calls, BudgetAlertKind::MaxBudgetAlert);
+    assert_eq!(alert.event_group, EntityType::Key);
+}
+
+#[tokio::test]
+async fn common_alerts_forward_the_team_budget() {
+    let (slack, tasks, sink) = recording_alerts();
     TeamAlertSink::schedule(
         &sink,
         TeamAlert {
@@ -207,6 +242,19 @@ async fn common_alerts_forward_each_budget_kind() {
             alert_emails: Some(vec!["ops@example.com".to_owned()]),
         },
     );
+    let calls = recorded(&slack, tasks).await;
+    let team = forwarded(&calls, BudgetAlertKind::TeamBudget);
+    assert_eq!(team.spend, Decimal::new(45, 1));
+    assert_eq!(team.max_budget, Some(Decimal::new(5, 0)));
+    assert_eq!(team.team_id.as_deref(), Some("team-1"));
+    assert_eq!(team.key_alias.as_deref(), Some("key-alias"));
+    assert_eq!(team.event_group, EntityType::Team);
+    assert_eq!(team.alert_emails, Some(vec!["ops@example.com".to_owned()]));
+}
+
+#[tokio::test]
+async fn common_alerts_forward_the_tenant_budget() {
+    let (slack, tasks, sink) = recording_alerts();
     TenantAlertSink::schedule(
         &sink,
         TenantAlert {
@@ -222,66 +270,40 @@ async fn common_alerts_forward_each_budget_kind() {
             organization_id: Some("org-1".to_owned()),
         },
     );
+    let calls = recorded(&slack, tasks).await;
+    let tenant = forwarded(&calls, BudgetAlertKind::ProjectBudget);
+    assert_eq!(tenant.organization_id.as_deref(), Some("org-1"));
+    assert_eq!(tenant.event_group, EntityType::Project);
+}
+
+fn recording_alerts() -> (Arc<RecordingSlack>, TaskTracker, CommonAlerts) {
+    let slack = Arc::new(RecordingSlack::default());
+    let alerts = Arc::new(Mutex::new(Some(Arc::new(proxy_alerts(Arc::clone(&slack))))));
+    let tasks = TaskTracker::new();
+    let sink = CommonAlerts {
+        alerts,
+        tasks: tasks.clone(),
+    };
+    (slack, tasks, sink)
+}
+
+async fn recorded(
+    slack: &Arc<RecordingSlack>,
+    tasks: TaskTracker,
+) -> Vec<(BudgetAlertKind, CallInfo)> {
     tasks.close();
     tasks.wait().await;
-    let calls = slack
+    slack
         .calls
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    assert_eq!(calls.len(), 6_usize);
-    let kinds: Vec<BudgetAlertKind> = calls.iter().map(|(kind, _)| *kind).collect();
-    assert!(kinds.contains(&BudgetAlertKind::UserBudget));
-    assert!(kinds.contains(&BudgetAlertKind::TokenBudget));
-    assert!(kinds.contains(&BudgetAlertKind::SoftBudget));
-    assert!(kinds.contains(&BudgetAlertKind::MaxBudgetAlert));
-    assert!(kinds.contains(&BudgetAlertKind::TeamBudget));
-    assert!(kinds.contains(&BudgetAlertKind::ProjectBudget));
-    let user = calls
+        .clone()
+}
+
+fn forwarded(calls: &[(BudgetAlertKind, CallInfo)], kind: BudgetAlertKind) -> &CallInfo {
+    calls
         .iter()
-        .find(|(kind, _)| *kind == BudgetAlertKind::UserBudget)
+        .find(|(seen, _)| *seen == kind)
         .map(|(_, info)| info)
-        .expect("the user budget alert is forwarded");
-    assert_eq!(user.user_id.as_deref(), Some("user-1"));
-    assert_eq!(user.event_group, EntityType::User);
-    let key = calls
-        .iter()
-        .find(|(kind, _)| *kind == BudgetAlertKind::TokenBudget)
-        .map(|(_, info)| info)
-        .expect("the key budget alert is forwarded");
-    assert_eq!(key.event_group, EntityType::TeamMember);
-    assert_eq!(key.user_email.as_deref(), Some("user@example.com"));
-    assert_eq!(
-        key.max_budget_alert_emails,
-        Some(BTreeMap::from([(
-            "ops@example.com".to_owned(),
-            vec!["admin@example.com".to_owned()],
-        )]))
-    );
-    let key_group = calls
-        .iter()
-        .find(|(kind, info)| {
-            *kind == BudgetAlertKind::MaxBudgetAlert && info.event_group == EntityType::Key
-        })
-        .map(|(_, info)| info)
-        .expect("the Key group alert is forwarded");
-    assert_eq!(key_group.event_group, EntityType::Key);
-    let tenant = calls
-        .iter()
-        .find(|(kind, _)| *kind == BudgetAlertKind::ProjectBudget)
-        .map(|(_, info)| info)
-        .expect("the tenant budget alert is forwarded");
-    assert_eq!(tenant.organization_id.as_deref(), Some("org-1"));
-    assert_eq!(tenant.event_group, EntityType::Project);
-    let team = calls
-        .iter()
-        .find(|(kind, _)| *kind == BudgetAlertKind::TeamBudget)
-        .map(|(_, info)| info)
-        .expect("the team budget alert is forwarded");
-    assert_eq!(team.spend, Decimal::new(45, 1));
-    assert_eq!(team.max_budget, Some(Decimal::new(5, 0)));
-    assert_eq!(team.team_id.as_deref(), Some("team-1"));
-    assert_eq!(team.key_alias.as_deref(), Some("key-alias"));
-    assert_eq!(team.event_group, EntityType::Team);
-    assert_eq!(team.alert_emails, Some(vec!["ops@example.com".to_owned()]));
+        .expect("the alert is forwarded")
 }

@@ -82,7 +82,7 @@ fn spend_reader(
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     services
-        .and_then(|services| services.spend_counters())
+        .and_then(|shared| shared.spend_counters())
         .map(|counters| counters.reader)
         .ok_or_else(|| SpendReadError::Unverifiable {
             counter_key: counter_key.to_owned(),

@@ -122,7 +122,7 @@ impl TeamOrganizationPort for TeamOrganizations {
             team_id_upsert: false,
         };
         match get_team_object(&self.lookup, request).await {
-            Ok(team) => Ok(team.team.fields.base.organization_id.clone()),
+            Ok(team) => Ok(team.team.fields.base.organization_id),
             Err(error) if error.http().is_some() => Err(TeamOrganizationFailure::Http),
             Err(error) => Err(TeamOrganizationFailure::Other(error.to_string())),
         }
@@ -145,7 +145,7 @@ impl ServingGroups for RouterServing {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
+        let Some(router) = views.as_ref().and_then(|held| held.current()) else {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.router.catalog_snapshot();
