@@ -21,7 +21,7 @@ pub fn parse_key_header(name: &str, header_bytes: &[u8]) -> Option<SecretString>
     Some(token)
 }
 
-pub(crate) fn extract_key(headers: &HeaderMap) -> Option<SecretString> {
+pub fn extract_key(headers: &HeaderMap) -> Option<SecretString> {
     for name in [
         "x-litellm-api-key",
         header::AUTHORIZATION.as_str(),
@@ -40,7 +40,8 @@ pub(crate) fn extract_key(headers: &HeaderMap) -> Option<SecretString> {
     None
 }
 
-pub(crate) fn headers_json(headers: &HeaderMap) -> JsonObject {
+#[must_use]
+pub fn headers_json(headers: &HeaderMap) -> JsonObject {
     let mut object = JsonObject::new();
     if let Some(value) = headers.get(MODEL_ROUTING_HEADER_NAME) {
         // LiteLLM decodes header bytes as latin-1, and only this header feeds the model candidates

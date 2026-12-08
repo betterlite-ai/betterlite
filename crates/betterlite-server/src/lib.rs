@@ -5,7 +5,7 @@ pub(crate) use betterlite_server_base::{
     proxy_helpers, registry_read_through, request_host, route_read_through, router_dependencies,
     sse_error_frames, stream_chunks, team_access,
 };
-pub(crate) use betterlite_server_base::{multipart_parts, request_body, request_form};
+pub(crate) use betterlite_server_base::{key_headers, multipart_parts, request_body, request_form};
 pub(crate) use betterlite_server_guardrails::{failure_hook, guardrails};
 pub(crate) use betterlite_server_inference::{
     compaction_loopback, judge_targets, shadow_eval_job_loading, shadow_eval_models,
@@ -22,7 +22,9 @@ pub(crate) use betterlite_server_management::{
     sse_data_generator, sso_identity_bridge, sso_login_entry, stream_keepalive, team_fields,
     team_parent_limits, user_invitation,
 };
-pub(crate) use betterlite_server_management::{key_limit_policy, key_reassignment, model_alerts};
+pub(crate) use betterlite_server_management::{
+    key_create_caller, key_limit_policy, key_reassignment, model_alerts,
+};
 pub(crate) use betterlite_server_mcp::agent_endpoints;
 pub(crate) use betterlite_server_mcp::{
     agent_rows, cli_team_grants, lens_billing, lens_inference, proxy_config_state,
@@ -71,8 +73,6 @@ pub mod health_shared;
 pub mod health_status_routes;
 pub mod invitation_routes;
 pub mod key_create;
-pub mod key_create_caller;
-pub mod key_headers;
 pub mod key_list_filters;
 pub mod key_persistence;
 pub mod lens_access;

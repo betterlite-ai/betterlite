@@ -68,7 +68,7 @@ percent-encoding.workspace = true
 pyo3 = { version = "0.30.1", default-features = false }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 redis.workspace = true
-rust_decimal = { workspace = true, features = ["serde-with-float"] }
+rust_decimal.workspace = true
 scrypt = { version = "0.11.0", default-features = false }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
