@@ -1,0 +1,15 @@
+kind: helper
+name: member-row-write-email-and-fixed-role
+call:
+  member_row_write:
+    user_id: supplied-user
+    user_email: supplied@example.com
+    default_internal_user_params:
+      user_id: configured-user
+      user_role: proxy_admin
+      user_email: config@example.com
+      models: [gpt-4o]
+    max_internal_user_budget: null
+    internal_user_budget_duration: null
+env: {}
+compare: {ignore: []}
