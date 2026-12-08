@@ -1,11 +1,16 @@
+mod answer;
+mod types;
+
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+use self::types::Input;
 
 pub(crate) struct Op;
 
 impl Helper for Op {
-    type Input = serde_json::Value;
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("bulk_user_write")
+    fn run(input: &Self::Input) -> HelperResult {
+        answer::answer(input)
     }
 }

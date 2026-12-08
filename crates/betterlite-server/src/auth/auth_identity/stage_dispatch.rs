@@ -5,6 +5,7 @@ use secrecy::SecretString;
 
 use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
+use super::credential_stages;
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_admission;
 use crate::auth::auth_common_checks;
@@ -61,7 +62,7 @@ impl StageInput {
         if let Self::AuthTenantBudgets(stage) = self { return auth_tenant_budgets::prefetched(stage).await; }
         match self {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
-            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::AuthBackendDispatch(_) | Self::AuthCachedSessions(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
+            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::Credential(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
             | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
@@ -86,8 +87,7 @@ impl StageInput {
             Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) => {
                 AuthBackend::AuthKeyLookup
             }
-            Self::AuthBackendDispatch(_) => AuthBackend::AuthBackendDispatch,
-            Self::AuthCachedSessions(_) => AuthBackend::AuthCachedSessions,
+            Self::Credential(input) => AuthBackend::Credential(input.stage()),
             Self::JwtKeys(_) => AuthBackend::JwtKeys,
             Self::JwtVerification(_) => AuthBackend::JwtVerification,
             Self::JwtTeamSelection(_) => AuthBackend::JwtTeamSelection,
@@ -149,14 +149,13 @@ pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
         StageInput::AuthAdmission(stage) => Box::pin(auth_admission::prefetched(stage)),
         StageInput::CentralAuthChecks(stage) => Box::pin(central_auth_checks::prefetched(stage)),
         StageInput::KeyContext(stage) => Box::pin(key_context::prefetched(stage)),
+        StageInput::Credential(credential) => Box::pin(credential_stages::prefetched(credential)),
         budget @ (StageInput::AuthTagBudgets(_)
         | StageInput::AuthKeyBudgets(_)
         | StageInput::AuthModelBudgets(_)
         | StageInput::TeamBudgetAdmission(_)
         | StageInput::AuthTenantBudgets(_)) => Box::pin(budget.prefetch_budget()),
         other @ (Authenticated(_)
-        | StageInput::AuthBackendDispatch(_)
-        | StageInput::AuthCachedSessions(_)
         | StageInput::MasterKey(_)
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
@@ -173,12 +172,16 @@ pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
     }
 }
 
-// the master key stage forwards the identity key lookup already read, and the auth headers stage performs its check while its input is built; no other stage runs another stage's input
+// the master key stage forwards the identity key lookup already read, and the auth headers and credential stages perform their work while their input is built; no other stage runs another stage's input
 fn require_backend(backend: AuthBackend, input: &StageInput) -> Result<&StageInput, StageFailure> {
-    let key_pass_through = backend == MasterKey && matches!(input, Authenticated(_));
-    let headers_pass_through =
-        backend == AuthBackend::AuthHeaders && matches!(input, Authenticated(_));
-    if backend == input.backend() || key_pass_through || headers_pass_through {
+    let forwards = matches!(
+        (backend, input),
+        (
+            MasterKey | AuthBackend::AuthHeaders | AuthBackend::Credential(_),
+            Authenticated(_)
+        )
+    );
+    if backend == input.backend() || forwards {
         return Ok(input);
     }
     Err(StageFailure::from(Missing))
@@ -195,9 +198,7 @@ pub(crate) fn dispatch(
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
-        StageInput::AuthBackendDispatch(stage) | StageInput::AuthCachedSessions(stage) => {
-            Ok(stage.context.clone())
-        }
+        StageInput::Credential(credential) => credential_stages::run_stage(credential),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
