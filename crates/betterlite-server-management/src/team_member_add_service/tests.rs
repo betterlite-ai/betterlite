@@ -168,25 +168,6 @@ impl<'deps> MemberAddEnvironment<'deps> {
     }
 }
 
-// the member budget sees the caller's connection, so a missing session is this add's bug
-struct TransactionBudget;
-
-#[async_trait]
-impl MemberBudgetSelection for TransactionBudget {
-    async fn resolve<'call>(
-        &self,
-        _request: &'call MemberBudgetRequest<'call>,
-        session: Option<&'call DbSession<'call>>,
-    ) -> Result<Option<String>, MemberRowWriteError> {
-        if session.is_none() {
-            return Err(MemberRowWriteError::Budget(Box::new(Error::other(
-                "the budget needs the transaction",
-            ))));
-        }
-        Ok(None)
-    }
-}
-
 struct Harness {
     fixture: PostgresFixture,
     pool: Pool,
@@ -550,23 +531,28 @@ async fn add_reuses_the_user_registered_with_the_email() {
     harness.close().await;
 }
 
-// records the actor every member budget selection saw
+// the member budget records the actor it resolved and needs the add's own connection
 #[derive(Default)]
-struct ActorBudget {
+struct ObservedBudget {
     actors: Mutex<Vec<String>>,
 }
 
 #[async_trait]
-impl MemberBudgetSelection for ActorBudget {
+impl MemberBudgetSelection for ObservedBudget {
     async fn resolve<'call>(
         &self,
         request: &'call MemberBudgetRequest<'call>,
-        _session: Option<&'call DbSession<'call>>,
+        session: Option<&'call DbSession<'call>>,
     ) -> Result<Option<String>, MemberRowWriteError> {
         self.actors
             .lock()
             .expect("the actor list")
             .push(request.actor.to_owned());
+        if session.is_none() {
+            return Err(MemberRowWriteError::Budget(Box::new(Error::other(
+                "the budget needs the transaction",
+            ))));
+        }
         Ok(None)
     }
 }
@@ -577,7 +563,7 @@ async fn the_proxy_admin_name_falls_back_to_litellm_default() {
     let seeded = "[]".to_owned();
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
-    let budget = ActorBudget::default();
+    let budget = ObservedBudget::default();
     let anonymous =
         UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the caller");
     let mut first = team("test-team", &[]);
@@ -704,7 +690,7 @@ async fn add_resolves_the_member_budget_on_the_locked_transaction() {
     let seeded = "[]".to_owned();
     harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
     let environment = MemberAddEnvironment::new(&harness.store);
-    let budget = TransactionBudget;
+    let budget = ObservedBudget::default();
     let mut team_row = team("test-team", &[]);
     let call = request("test-team", vec![member(Some("test-added"), None)]);
     let result = add_team_members_to_team(
@@ -717,5 +703,7 @@ async fn add_resolves_the_member_budget_on_the_locked_transaction() {
     .await
     .expect("the member add");
     assert_eq!(result.updated_users[0].user_id, "test-added");
+    let actors = budget.actors.lock().expect("the actor list").clone();
+    assert_eq!(actors, vec!["test-admin".to_owned()]);
     harness.close().await;
 }
