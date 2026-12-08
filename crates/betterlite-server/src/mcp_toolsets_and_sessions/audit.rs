@@ -2,7 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 
 use crate::audit_events::identity::get_audit_log_changed_by;
-use crate::key_create::caller::CreateCaller;
+use crate::key_create_caller::CreateCaller;
 
 use super::error::RouteError;
 

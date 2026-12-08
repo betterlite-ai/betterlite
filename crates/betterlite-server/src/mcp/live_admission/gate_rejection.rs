@@ -1,4 +1,4 @@
-use super::super::GateFailure;
+use super::GateFailure;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_core::api::request_body::RequestBodyError;

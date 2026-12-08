@@ -37,6 +37,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "key_header"
+path = "fuzz_targets/key_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "request_body"
 path = "fuzz_targets/request_body.rs"
 test = false

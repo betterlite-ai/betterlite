@@ -10,6 +10,7 @@ pub mod first_byte_sse;
 pub mod json_body;
 pub mod keepalive_interval;
 pub mod key_fields;
+pub mod key_headers;
 pub mod management_admins;
 pub mod management_guards;
 pub mod management_rbac;

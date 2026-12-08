@@ -25,8 +25,8 @@ use serde::Serialize;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_resource_grants::denial_response;
 use crate::caller_identity::caller_identity;
+use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::json_body::decode_body;

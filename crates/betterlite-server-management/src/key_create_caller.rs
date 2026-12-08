@@ -6,10 +6,10 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use crate::audit_events::identity::CallerIdentity;
 use crate::key_delegation::caller::Caller;
 use crate::key_events::types::KeyEventCaller;
-use crate::team_access::caller::TeamCaller;
+use betterlite_server_base::audit_events::identity::CallerIdentity;
+use betterlite_server_base::team_access::caller::TeamCaller;
 
 // The UserAPIKeyAuth fields _common_key_generation_helper reads, taken once from the key's serde form.
 #[derive(Debug, Clone, Default, Deserialize)]

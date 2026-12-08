@@ -1,7 +1,7 @@
 #![cfg(test)]
 use self::adapters::pre_db_entry;
-use super::super::{GateFailure, tests::fault, tests::request};
-use super::mapping::{GateRejection, map_common_failure};
+use crate::mcp::live_admission::gate_rejection::{GateRejection, map_common_failure};
+use crate::mcp::live_admission::{GateFailure, testing::fault, testing::request};
 use crate::state::{auth_request_policy::Slot, request_body_safety::Slot as SafetySlot};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;

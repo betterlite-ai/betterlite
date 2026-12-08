@@ -30,7 +30,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use self::ports::{FlowError, OauthFlows, RequestParts, RouteAuth, SessionLookup};
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::failure_hook::ports::Clock;
 use crate::request_form::{FormError, ValidationBody};
 

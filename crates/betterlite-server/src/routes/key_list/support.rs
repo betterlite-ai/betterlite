@@ -21,13 +21,14 @@ use tokio_util::task::TaskTracker;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::{ErrorRequest, ProxyFailure, failure_facts};
+use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 // the request facts the local exception handler needs, the same ones LiteLLM's FastAPI handler reads
 #[derive(Clone, Copy)]

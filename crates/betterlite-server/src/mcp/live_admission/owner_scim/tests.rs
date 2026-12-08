@@ -1,8 +1,5 @@
 #![cfg(test)]
-use super::super::{
-    AdmissionRejection, INVALID_CREDENTIAL_DETAIL,
-    tests::{key, live},
-};
+use super::super::{AdmissionRejection, INVALID_CREDENTIAL_DETAIL, testing::key, tests::live};
 use rstest::rstest;
 
 #[rstest]
@@ -42,7 +39,7 @@ async fn owner_fail_open_and_absent() {
         .await
         .unwrap();
     admission
-        .reject_if_owner_scim_deactivated(&key("{}"))
+        .reject_if_owner_scim_deactivated(&key("{}").unwrap())
         .await
         .unwrap();
     assert_eq!(*admission.store.calls.lock().unwrap(), ["user:owner"]);

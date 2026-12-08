@@ -26,9 +26,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthBackend, AuthContext, INSTALLED_STAGES, dispatch};
-use crate::auth::{parse_key_header, resolver_for, stage_input};
+use crate::auth::{resolver_for, stage_input};
 use crate::auth_context::testing::MASTER_TEXT;
 pub(crate) use crate::auth_context::testing::master_caller;
+use crate::key_headers::parse_key_header;
 use crate::management_admins::scope::AdminCaller;
 use crate::routes;
 use crate::routes::tests::state_for;

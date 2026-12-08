@@ -23,7 +23,7 @@ use thiserror::Error;
 
 use super::super::state::{QueueCompletion, QueueFailureHook, QueueRouter, timeout_plan};
 use super::request::QueueRequest;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::sse_data_generator::types::StreamSource;
 
 mod tests;
