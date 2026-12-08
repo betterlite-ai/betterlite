@@ -44,7 +44,7 @@ pub fn caller_auth(spec: &CallerSpec) -> Result<UserAPIKeyAuth, String> {
 }
 
 fn insert(fields: &mut BTreeMap<String, JsonData>, name: &str, value: Option<&String>) {
-    if let Some(value) = value {
-        fields.insert(String::from(name), JsonData::String(value.clone()));
+    if let Some(text) = value {
+        fields.insert(String::from(name), JsonData::String(text.clone()));
     }
 }

@@ -38,11 +38,12 @@ fn unprocessable(problem: ValidationIssue) -> Response {
     };
     (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
 }
-pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Response> {
-    let value: Json = serde_json::from_slice(body).map_err(|_| unprocessable(invalid_json()))?;
+pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Box<Response>> {
+    let value: Json =
+        serde_json::from_slice(body).map_err(|_source| Box::new(unprocessable(invalid_json())))?;
     match DeleteTeamRequest::from_value(&value) {
         Ok(request) => Ok(request),
-        Err(_) => Err(unprocessable(issue_for(&value))),
+        Err(_) => Err(Box::new(unprocessable(issue_for(&value)))),
     }
 }
 fn issue_for(value: &Json) -> ValidationIssue {

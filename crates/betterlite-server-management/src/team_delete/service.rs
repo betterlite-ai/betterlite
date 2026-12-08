@@ -47,6 +47,35 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
             .await?;
         self.schedule_team_audits(team_ids, &caller, litellm_changed_by)
             .await?;
+        self.delete_team_keys(team_ids, &caller, litellm_changed_by)
+            .await?;
+        self.models.delete_team_models(team_ids).await?;
+        for team_id in team_ids {
+            self.tables.strip_user_reference(team_id).await?;
+        }
+        self.tables.delete_memberships(team_ids).await?;
+        let member_ids = self.resolve_member_user_ids(&teams).await?;
+        self.tables.delete_teams_and_resweep(team_ids).await?;
+        let result = TeamDeleteResult {
+            deleted_teams: team_ids.to_vec(),
+        };
+        let evictions = teams.iter().map(|team| {
+            self.cache.delete_team_object(
+                &team.fields.base.team_id,
+                team.fields.base.team_alias.as_deref(),
+            )
+        });
+        join_all(evictions).await;
+        self.invalidate_member_cache(&member_ids).await?;
+        self.emit_and_sync(&teams).await?;
+        Ok(result)
+    }
+    async fn delete_team_keys(
+        &self,
+        team_ids: &[String],
+        caller: &RemovalCaller,
+        litellm_changed_by: Option<&str>,
+    ) -> Result<(), TeamDeleteError> {
         let keys = self.tables.team_keys(team_ids).await?;
         let jwt_cache_keys = self.jwt.cache_keys(&key_tokens(&keys)).await?;
         if !keys.is_empty() {
@@ -65,20 +94,7 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
         }
         self.cache.delete_key_objects(&key_tokens(&keys)).await;
         self.cache.evict_jwt_keys(&jwt_cache_keys).await;
-        self.models.delete_team_models(team_ids).await?;
-        for team_id in team_ids {
-            self.tables.strip_user_reference(team_id).await?;
-        }
-        self.tables.delete_memberships(team_ids).await?;
-        let member_ids = self.resolve_member_user_ids(&teams).await?;
-        self.tables.delete_teams_and_resweep(team_ids).await?;
-        let result = TeamDeleteResult {
-            deleted_teams: team_ids.to_vec(),
-        };
-        self.invalidate_team_cache(&teams).await;
-        self.invalidate_member_cache(&member_ids).await?;
-        self.emit_and_sync(&teams).await?;
-        Ok(result)
+        Ok(())
     }
     async fn load_teams(
         &self,
@@ -178,15 +194,6 @@ impl<Gauge: Collector + Send + Sync> TeamDelete<'_, Gauge> {
             ));
         }
         Ok(resolved)
-    }
-    async fn invalidate_team_cache(&self, teams: &[LiteLLMTeamTable]) {
-        let evictions = teams.iter().map(|team| {
-            self.cache.delete_team_object(
-                &team.fields.base.team_id,
-                team.fields.base.team_alias.as_deref(),
-            )
-        });
-        join_all(evictions).await;
     }
     async fn invalidate_member_cache(
         &self,

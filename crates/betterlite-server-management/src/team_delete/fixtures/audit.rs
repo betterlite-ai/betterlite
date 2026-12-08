@@ -58,6 +58,7 @@ impl TeamDeleteAudit for FakeAudit {
             )));
         }
         state.key_audits.extend(key_tokens(keys));
+        drop(state);
         Ok(())
     }
 }

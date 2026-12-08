@@ -36,13 +36,11 @@ use betterlite_server_management::team_delete::models::PostgresModelDeletion;
 use betterlite_server_management::team_delete::postgres::PostgresTeamDelete;
 use betterlite_server_management::team_delete::service::{TeamDelete, TeamDeleteResult};
 use std::sync::Arc;
-const TEAM_DELETE_PATH: &str = "/team/delete";
-const FUNCTION_NAME: &str = "team_delete";
 static ARCHIVE_CLOCK: SystemArchiveClock = SystemArchiveClock;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
-        .route(TEAM_DELETE_PATH, post(delete_teams))
+        .route("/team/delete", post(delete_teams))
         .with_state(Arc::new(engine::build(state)))
 }
 fn source_key_of(
@@ -67,7 +65,7 @@ async fn delete_teams(
     };
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let presented = source_key.0;
     let auth = match default_management_auth(presented.as_ref()) {
@@ -79,7 +77,7 @@ async fn delete_teams(
     };
     let wiring = match wiring(&engine) {
         Ok(wiring) => wiring,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let changed_by = headers
         .get("litellm-changed-by")
@@ -105,27 +103,27 @@ struct Wiring<'engine> {
     invalidation: &'engine AuthInvalidation,
     audit: &'engine SinkTeamDeleteAudit,
 }
-fn wiring(engine: &Engine) -> Result<Wiring<'_>, Response> {
+fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
     let Some(store) = engine.store.as_deref() else {
-        return Err(respond::rejection_response(
+        return Err(Box::new(respond::rejection_response(
             &TeamDeleteRejection::NoDatabase,
-        ));
+        )));
     };
     let Some(access) = engine.access.as_ref() else {
         tracing::error!("the team delete route has no user lookup to authorize with");
-        return Err(respond::internal_error());
+        return Err(Box::new(respond::internal_error()));
     };
     let Some(jwt) = engine.jwt.as_deref() else {
-        return Err(respond::rejection_response(
+        return Err(Box::new(respond::rejection_response(
             &TeamDeleteRejection::NoDatabase,
-        ));
+        )));
     };
     let Some(invalidation) = engine.invalidation.as_ref() else {
-        return Err(respond::internal_error());
+        return Err(Box::new(respond::internal_error()));
     };
     let Some(audit) = engine.audit.as_deref() else {
         tracing::error!("the team delete route has no audit stack to record with");
-        return Err(respond::internal_error());
+        return Err(Box::new(respond::internal_error()));
     };
     Ok(Wiring {
         store,
@@ -196,7 +194,7 @@ async fn call_service(
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
     let call = ManagementCall {
-        function_name: FUNCTION_NAME,
+        function_name: "team_delete",
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: source_key,

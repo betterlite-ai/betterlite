@@ -19,6 +19,7 @@ impl TeamModelDeletion for FakeModels {
         if !state.should_fail(Stage::Models) {
             return Ok(());
         }
+        drop(state);
         Err(TeamDeleteError::Models(
             ModelTeamAssignmentError::NoDatabase,
         ))

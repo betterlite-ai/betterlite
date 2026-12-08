@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -155,6 +155,7 @@ impl World {
     }
 
     // the audit re-read falls back to the live rows unless the fixture seeds its own view
+    #[must_use]
     pub fn audit_view(&self, team_id: &str) -> Option<LiteLLMTeamTable> {
         if self.audit_teams.is_empty() {
             return self.teams.get(team_id).cloned();

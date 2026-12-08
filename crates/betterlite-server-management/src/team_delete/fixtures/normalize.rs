@@ -23,14 +23,12 @@ pub fn normalize_value(value: &mut JsonValue, encoded_text: bool) {
             }
         }
         JsonValue::String(text) if encoded_text => {
-            let parsed = serde_json::from_str::<JsonValue>(text);
-            if let Ok(mut parsed) = parsed {
-                normalize_value(&mut parsed, false);
-                *value = parsed;
+            if let Ok(mut decoded) = serde_json::from_str::<JsonValue>(text) {
+                normalize_value(&mut decoded, false);
+                *value = decoded;
             }
         }
-        JsonValue::String(_) => {}
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+        JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
     }
 }
 

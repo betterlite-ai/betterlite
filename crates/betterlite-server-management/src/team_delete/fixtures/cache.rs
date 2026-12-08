@@ -56,6 +56,7 @@ impl TeamDeleteCache for FakeCache {
                 BackendError::Unsupported("test"),
             )));
         }
+        drop(state);
         Ok(())
     }
 }

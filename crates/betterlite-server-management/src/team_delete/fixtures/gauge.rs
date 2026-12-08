@@ -33,5 +33,6 @@ impl Collector for JournalGauge {
             .collect::<Vec<String>>()
             .join(",");
         journal.push(format!("metric:{rendered}:{value}"));
+        drop(journal);
     }
 }

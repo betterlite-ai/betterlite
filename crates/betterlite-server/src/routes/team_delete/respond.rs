@@ -33,18 +33,13 @@ pub(super) fn rejection_response(rejection: &TeamDeleteRejection) -> Response {
         )
             .into_response();
     }
-    error_detail(status_code(rejection.status()), &rejection.to_string())
-}
-fn error_detail(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        Json(DetailBody {
-            detail: ErrorDetail {
-                error: message.to_owned(),
-            },
-        }),
-    )
-        .into_response()
+    let status = status_code(rejection.status());
+    let body = DetailBody {
+        detail: ErrorDetail {
+            error: rejection.to_string(),
+        },
+    };
+    (status, Json(body)).into_response()
 }
 pub(super) fn internal_error() -> Response {
     json_error(
@@ -58,14 +53,14 @@ pub(super) fn facts(error: &TeamDeleteError) -> ExceptionFacts {
     let TeamDeleteError::Rejection(rejection) = error else {
         return failure_facts("InternalServerError", error.to_string(), Some(500));
     };
-    let status = status_code(rejection.status());
+    let status = status_code(rejection.status()).as_u16();
     failure_facts("HTTPException", error.to_string(), Some(status))
 }
-const fn status_code(status: FailureStatus) -> u16 {
+const fn status_code(status: FailureStatus) -> StatusCode {
     match status {
-        FailureStatus::Internal => 500,
-        FailureStatus::BadRequest => 400,
-        FailureStatus::Forbidden => 403,
-        FailureStatus::NotFound => 404,
+        FailureStatus::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        FailureStatus::BadRequest => StatusCode::BAD_REQUEST,
+        FailureStatus::Forbidden => StatusCode::FORBIDDEN,
+        FailureStatus::NotFound => StatusCode::NOT_FOUND,
     }
 }

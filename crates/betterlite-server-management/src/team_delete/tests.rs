@@ -298,11 +298,11 @@ async fn delete_scope_matrix() {
 
 #[tokio::test]
 async fn archive_json() {
+    let other = team_from_json(&team("team-two", "alias-two", "[]")).unwrap();
     let team = team_from_json(&object(
         r#"{"team_id":"team-one","team_alias":"alias-one","organization_id":"org-one","members_with_roles":[{"user_id":"u1","user_email":"one@example.com","role":"admin"}],"metadata":{"cipher":"sealed-text"},"model_spend":{"m1":10.5},"model_max_budget":{"m1":20.5},"router_settings":{"num_retries":2},"budget_limits":[{"budget_duration":"1d","max_budget":1.5}],"default_team_member_models":["m1"],"model_id":7,"created_at":"2026-01-01T00:00:00","updated_at":"2026-01-02T00:00:00"}"#,
     ))
     .unwrap();
-    let other = team_from_json(&team("team-two", "alias-two", "[]")).unwrap();
     let deleted_at = DateTime::<Utc>::UNIX_EPOCH;
     let records = deleted_records(&[
         DeletedTeam {
@@ -336,9 +336,9 @@ async fn archive_json() {
     let spend: JsonValue =
         serde_json::from_str(records[0]["model_spend"].as_str().unwrap()).unwrap();
     assert_eq!(spend["m1"].as_f64(), Some(10.5));
-    let router: JsonValue =
+    let settings: JsonValue =
         serde_json::from_str(records[0]["router_settings"].as_str().unwrap()).unwrap();
-    assert_eq!(router["num_retries"], 2);
+    assert_eq!(settings["num_retries"], 2);
     assert!(records[0].get("litellm_model_table").is_none());
     assert!(records[0].get("object_permission").is_none());
     assert!(records[0].get("id").is_none());
@@ -374,7 +374,7 @@ async fn audit_archive_identity_difference() {
     assert_eq!(audit["updated_values"], "{}");
     assert_eq!(audit["before_value"]["metadata"]["audit_view"], true);
     assert!(audit["before_value"]["team_alias"].is_string());
-    assert_eq!(allowed.archives[0]["metadata"], row(r#"{}"#));
+    assert_eq!(allowed.archives[0]["metadata"], row("{}"));
 
     input.caller.metadata = None;
     let denied = run(&input).await.unwrap();

@@ -95,21 +95,17 @@ fn cache_clock() -> CacheClock {
             .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     })
 }
-fn dual_settings(state: &Arc<ServerState>) -> DualCacheSettings {
+fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     let settings = &state.config.sections.auth_cache;
-    DualCacheSettings {
+    let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
+    let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
+    let dual = DualCacheSettings {
         default_in_memory_ttl: Some(settings.gateway_memory_ttl),
         default_redis_ttl: settings.gateway_redis_ttl,
         batch_cache_expiry: None,
         max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
         redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    }
-}
-fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
-    let settings = &state.config.sections.auth_cache;
-    let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let dual = dual_settings(state);
+    };
     let cache = gateway_cache(
         Arc::new(ordinary),
         Arc::new(key_objects),

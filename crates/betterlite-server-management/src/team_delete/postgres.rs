@@ -53,12 +53,14 @@ impl PostgresTeamDelete<'_> {
             .map_err(|source| TeamQueryError::Database {
                 source: backend(source),
             })?;
-        let Some(row) = row else {
+        let Some(fetched) = row else {
             return Ok(None);
         };
-        let text: String = row.try_get(0).map_err(|source| TeamQueryError::Database {
-            source: backend(source),
-        })?;
+        let text: String = fetched
+            .try_get(0)
+            .map_err(|source| TeamQueryError::Database {
+                source: backend(source),
+            })?;
         let record = TeamRecord::parse(text.as_bytes())?;
         decode_team_record(record.as_ref()).map_err(TeamQueryError::from)
     }

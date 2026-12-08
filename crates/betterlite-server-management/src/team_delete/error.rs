@@ -48,10 +48,10 @@ pub enum TeamKeyAuditError {
     Audit(#[source] AuditRecordError),
 }
 impl From<DeletedAuditError> for TeamKeyAuditError {
-    fn from(source: DeletedAuditError) -> Self {
-        match source {
+    fn from(error: DeletedAuditError) -> Self {
+        match error {
             DeletedAuditError::Row(source) => Self::Row(source),
-            DeletedAuditError::Audit(source) => Self::Audit(source),
+            DeletedAuditError::Audit(record) => Self::Audit(record),
         }
     }
 }

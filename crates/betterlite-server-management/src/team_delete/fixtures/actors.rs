@@ -21,6 +21,17 @@ use crate::team_delete::ports::TeamDeleteTables;
 type TeamLookup = Result<Option<LiteLLMTeamTable>, TeamQueryError>;
 type TeamKeys = Result<Vec<LiteLLMVerificationToken>, TeamDeleteError>;
 
+// each delete stage records its event and then fails when the scenario asks for it
+fn record_and_fail(
+    state: &mut World,
+    event: &str,
+    stage: Stage,
+    team_ids: &[String],
+) -> Result<(), TeamDeleteError> {
+    state.record_joined(event, team_ids);
+    state.fail_database(stage)
+}
+
 pub struct FakeTables {
     pub state: Arc<Mutex<World>>,
 }
@@ -46,6 +57,7 @@ impl TeamDeleteTables for FakeTables {
         state.record_joined("archive", &record_team_ids(records));
         state.fail_database(Stage::Archive)?;
         state.archives.extend(records.iter().cloned());
+        drop(state);
         Ok(())
     }
 
@@ -72,14 +84,15 @@ impl TeamDeleteTables for FakeTables {
             }));
         }
         state.archived_keys.extend(tokens);
+        drop(state);
         Ok(())
     }
 
     async fn delete_team_keys(&self, team_ids: &[String]) -> Result<(), TeamDeleteError> {
         let mut state = lock(&self.state);
-        state.record_joined("key_delete", team_ids);
-        state.fail_database(Stage::KeyDelete)?;
+        record_and_fail(&mut state, "key_delete", Stage::KeyDelete, team_ids)?;
         state.drop_keys(team_ids);
+        drop(state);
         Ok(())
     }
 
@@ -88,14 +101,20 @@ impl TeamDeleteTables for FakeTables {
         state.events.push(format!("user_sweep:{team_id}"));
         state.fail_database(Stage::UserSweep)?;
         state.remove_team_from_users(team_id);
+        drop(state);
         Ok(())
     }
 
     async fn delete_memberships(&self, team_ids: &[String]) -> Result<(), TeamDeleteError> {
         let mut state = lock(&self.state);
-        state.record_joined("membership_delete", team_ids);
-        state.fail_database(Stage::MembershipDelete)?;
+        record_and_fail(
+            &mut state,
+            "membership_delete",
+            Stage::MembershipDelete,
+            team_ids,
+        )?;
         state.remove_memberships(team_ids);
+        drop(state);
         Ok(())
     }
 
@@ -129,13 +148,16 @@ impl TeamDeleteTables for FakeTables {
             state.remove_team_from_users(team_id);
         }
         state.remove_memberships(team_ids);
+        drop(state);
         Ok(())
     }
 
     async fn sync_access_groups(&self, team_id: &str) -> Result<(), TeamDeleteError> {
         let mut state = lock(&self.state);
         state.events.push(format!("sync:{team_id}"));
-        if state.should_fail(Stage::Sync) {
+        let failure = state.should_fail(Stage::Sync);
+        drop(state);
+        if failure {
             return Err(TeamDeleteError::Sync(TeamSyncError::Database(
                 DbError::NoDbConnected,
             )));
