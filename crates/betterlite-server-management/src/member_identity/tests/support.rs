@@ -17,6 +17,9 @@ use crate::member_row_write::fixtures::rows::stored_user;
 
 pub(crate) mod writes;
 
+type Row = Option<LiteLLMUserTable>;
+type Rows = Vec<LiteLLMUserTable>;
+
 fn from_json<T, Source>(source: Source) -> T
 where
     T: DeserializeOwned,
@@ -104,73 +107,49 @@ impl FakeIdentityTables {
     pub(crate) fn calls(&self) -> Vec<IdentityCall> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn record(&self, call: IdentityCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn matching_email(&self, email: &str) -> Vec<&LiteLLMUserTable> {
+        self.users
+            .iter()
+            .filter(|row| row.user_email.as_deref() == Some(email))
+            .collect()
+    }
 }
 
 #[async_trait]
 impl MemberIdentityTables for FakeIdentityTables {
-    async fn user_by_id(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(IdentityCall::UserById(user_id.to_owned()));
-        Ok(self
-            .users
-            .iter()
-            .find(|row| row.user_id == user_id)
-            .cloned())
+    async fn user_by_id(&self, user_id: &str) -> Result<Row, MemberIdentityError> {
+        self.record(IdentityCall::UserById(user_id.to_owned()));
+        let found = self.users.iter().find(|row| row.user_id == user_id);
+        Ok(found.cloned())
     }
 
-    async fn users_by_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(IdentityCall::UsersByIds(user_ids.to_vec()));
-        Ok(self
+    async fn users_by_ids(&self, user_ids: &[String]) -> Result<Rows, MemberIdentityError> {
+        self.record(IdentityCall::UsersByIds(user_ids.to_vec()));
+        let found = self
             .users
             .iter()
-            .filter(|row| user_ids.contains(&row.user_id))
-            .cloned()
-            .collect())
+            .filter(|row| user_ids.contains(&row.user_id));
+        Ok(found.cloned().collect())
     }
 
-    async fn users_by_email(
-        &self,
-        email: &str,
-    ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(IdentityCall::UsersByEmail(email.to_owned()));
-        Ok(self
-            .users
-            .iter()
-            .filter(|row| row.user_email.as_deref() == Some(email))
-            .cloned()
-            .collect())
+    async fn users_by_email(&self, email: &str) -> Result<Rows, MemberIdentityError> {
+        let matching = self.matching_email(email);
+        self.record(IdentityCall::UsersByEmail(email.to_owned()));
+        Ok(matching.into_iter().cloned().collect())
     }
 
-    async fn user_by_email_insensitive(
-        &self,
-        email: &str,
-    ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(IdentityCall::UserByEmailInsensitive(email.to_owned()));
-        Ok(self
-            .users
-            .iter()
-            .find(|row| {
-                row.user_email
-                    .as_deref()
-                    .is_some_and(|stored| stored.eq_ignore_ascii_case(email))
-            })
-            .cloned())
+    async fn user_by_email_insensitive(&self, email: &str) -> Result<Row, MemberIdentityError> {
+        self.record(IdentityCall::UserByEmailInsensitive(email.to_owned()));
+        let found = self.users.iter().find(|row| {
+            row.user_email
+                .as_deref()
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(email))
+        });
+        Ok(found.cloned())
     }
 }

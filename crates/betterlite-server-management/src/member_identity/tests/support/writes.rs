@@ -48,6 +48,20 @@ impl FakeWrites {
         self.calls.lock().unwrap().clone()
     }
 
+    fn record(&self, call: WriteCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    fn written_user(
+        &self,
+        named: fn(String) -> WriteCall,
+        create: &BTreeMap<String, JsonData>,
+    ) -> Option<LiteLLMUserTable> {
+        let row = Self::user_row(create);
+        self.record(named(row.user_id.clone()));
+        Some(row)
+    }
+
     fn user_row(create: &BTreeMap<String, JsonData>) -> LiteLLMUserTable {
         let user_id = text_field(create, "user_id").unwrap_or_default();
         stored_user(&user_id, text_field(create, "user_email"), Vec::new())
@@ -71,34 +85,21 @@ impl MemberTableWrites for FakeWrites {
         &self,
         create: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberRowWriteError> {
-        let row = Self::user_row(create);
-        self.calls
-            .lock()
-            .unwrap()
-            .push(WriteCall::UpsertUser(row.user_id.clone()));
-        Ok(Some(row))
+        Ok(self.written_user(WriteCall::UpsertUser, create))
     }
 
     async fn create_user(
         &self,
         create: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberRowWriteError> {
-        let row = Self::user_row(create);
-        self.calls
-            .lock()
-            .unwrap()
-            .push(WriteCall::CreateUser(row.user_id.clone()));
-        Ok(Some(row))
+        Ok(self.written_user(WriteCall::CreateUser, create))
     }
 
     async fn find_users_by_email(
         &self,
         email: &str,
     ) -> Result<Vec<LiteLLMUserTable>, MemberRowWriteError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(WriteCall::FindUsersByEmail(email.to_owned()));
+        self.record(WriteCall::FindUsersByEmail(email.to_owned()));
         if self.fail_email.lock().unwrap().as_deref() == Some(email) {
             return Err(MemberRowWriteError::MultipleUsers);
         }
@@ -110,7 +111,7 @@ impl MemberTableWrites for FakeWrites {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberRowWriteError> {
-        self.calls.lock().unwrap().push(WriteCall::AppendTeam {
+        self.record(WriteCall::AppendTeam {
             user_id: user_id.to_owned(),
             team_id: team_id.to_owned(),
         });
@@ -123,14 +124,11 @@ impl MemberTableWrites for FakeWrites {
         team_id: &str,
         budget_id: Option<&str>,
     ) -> Result<LiteLLMTeamMembership, MemberRowWriteError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(WriteCall::UpsertMembership {
-                user_id: user_id.to_owned(),
-                team_id: team_id.to_owned(),
-                budget_id: budget_id.map(str::to_owned),
-            });
+        self.record(WriteCall::UpsertMembership {
+            user_id: user_id.to_owned(),
+            team_id: team_id.to_owned(),
+            budget_id: budget_id.map(str::to_owned),
+        });
         Ok(LiteLLMTeamMembership {
             user_id: user_id.to_owned(),
             team_id: team_id.to_owned(),

@@ -17,7 +17,15 @@ pub async fn populate_member_identity(
             verify_supplied_identity(member, user_id, email, tables).await
         }
         (None, Some(email)) => fill_user_id(member, email, tables).await,
-        (Some(user_id), None) => fill_user_email(member, user_id, tables).await,
+        // an id-only member has no email to keep, so an unknown row leaves the field as it came
+        (Some(user_id), None) => {
+            let mut populated = member.clone();
+            let found = tables.user_by_id(user_id).await?;
+            if let Some(row) = found {
+                populated.base.user_email = row.user_email;
+            }
+            Ok(populated)
+        }
     }
 }
 
@@ -57,18 +65,5 @@ async fn fill_user_id(
     }
     let mut populated = member.clone();
     populated.base.user_id = Some(found.user_id);
-    Ok(populated)
-}
-
-async fn fill_user_email(
-    member: &Member,
-    user_id: &str,
-    tables: &dyn MemberIdentityTables,
-) -> Result<Member, MemberIdentityError> {
-    let Some(found) = tables.user_by_id(user_id).await? else {
-        return Ok(member.clone());
-    };
-    let mut populated = member.clone();
-    populated.base.user_email = found.user_email;
     Ok(populated)
 }

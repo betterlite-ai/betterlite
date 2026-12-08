@@ -39,11 +39,65 @@ pub struct PostgresMemberIdentity<'store> {
     pub store: &'store PostgresStore,
 }
 
-fn user_repository(client: &Client) -> UserRepository<'_, Client> {
+// Which of the four reads runs, so the query lives in one place and each trait method names its own.
+enum UserRead<'query> {
+    Id(&'query str),
+    Ids(Vec<String>),
+    Email(&'query str),
+    InsensitiveEmail(&'query str),
+}
+
+const fn user_repository(client: &Client) -> UserRepository<'_, Client> {
     UserRepository {
         db: Some(client),
         writer_db: None,
         use_writer: false,
+    }
+}
+
+impl PostgresMemberIdentity<'_> {
+    async fn read_users(
+        &self,
+        read: UserRead<'_>,
+    ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
+        match read {
+            UserRead::Id(user_id) => {
+                let client = self.session().await?;
+                let found = user_repository(&client)
+                    .find_by_id(user_id)
+                    .await
+                    .map_err(MemberIdentityError::UserQuery)?;
+                Ok(found.into_iter().collect())
+            }
+            UserRead::Ids(user_ids) => {
+                let client = self.session().await?;
+                Repository {
+                    client: Some(&client),
+                    table: USER_TABLE,
+                }
+                .find_many_in(KeyColumn::Id, user_ids)
+                .await
+                .map_err(MemberIdentityError::UserQuery)
+            }
+            UserRead::Email(email) => PostgresMemberTables::new(self.store)
+                .find_users_by_email(email)
+                .await
+                .map_err(MemberIdentityError::UserRead),
+            UserRead::InsensitiveEmail(email) => {
+                let client = self.session().await?;
+                user_repository(&client)
+                    .find_by_emails(&[email.to_owned()])
+                    .await
+                    .map_err(MemberIdentityError::UserQuery)
+            }
+        }
+    }
+
+    async fn session(&self) -> Result<Client, MemberIdentityError> {
+        self.store
+            .session()
+            .await
+            .map_err(MemberIdentityError::Store)
     }
 }
 
@@ -53,58 +107,30 @@ impl MemberIdentityTables for PostgresMemberIdentity<'_> {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberIdentityError::Store)?;
-        user_repository(&client)
-            .find_by_id(user_id)
-            .await
-            .map_err(MemberIdentityError::UserQuery)
+        Ok(self.read_users(UserRead::Id(user_id)).await?.pop())
     }
 
     async fn users_by_ids(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberIdentityError::Store)?;
-        Repository {
-            client: Some(&client),
-            table: USER_TABLE,
-        }
-        .find_many_in(KeyColumn::Id, user_ids.to_vec())
-        .await
-        .map_err(MemberIdentityError::UserQuery)
+        self.read_users(UserRead::Ids(user_ids.to_vec())).await
     }
 
     async fn users_by_email(
         &self,
         email: &str,
     ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
-        PostgresMemberTables::new(self.store)
-            .find_users_by_email(email)
-            .await
-            .map_err(MemberIdentityError::UserRead)
+        self.read_users(UserRead::Email(email)).await
     }
 
     async fn user_by_email_insensitive(
         &self,
         email: &str,
     ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberIdentityError::Store)?;
-        Ok(user_repository(&client)
-            .find_by_emails(&[email.to_owned()])
-            .await
-            .map_err(MemberIdentityError::UserQuery)?
+        Ok(self
+            .read_users(UserRead::InsensitiveEmail(email))
+            .await?
             .into_iter()
             .next())
     }
