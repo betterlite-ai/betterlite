@@ -141,7 +141,7 @@ impl ResponsesParamProvider for OpenAiCompactConfig {
         ))
     }
 
-    // OpenAIResponsesAPIConfig.map_openai_params leaves the request alone apart from the token minimum
+    // the sync trait cannot await the capability lookup; see docs/deviations/B7842.yaml
     #[cfg_attr(test, mutants::skip)]
     fn map_params(
         &self,
