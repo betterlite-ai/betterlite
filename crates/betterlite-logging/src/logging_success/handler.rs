@@ -84,8 +84,13 @@ async fn run_async_success(
             if !may_run_callback(logging, logger.as_ref()) {
                 continue;
             }
-            let details = (logger.reads_call_details() && !plan.stream_event)
-                .then(|| shared_success_call(&mut shared_call, logging, &plan));
+            let details = if plan.stream_event {
+                None
+            } else {
+                logger
+                    .reads_call_details()
+                    .then(|| shared_success_call(&mut shared_call, logging, &plan))
+            };
             if let Some(event) = callback_event(handler, logging, &plan, logger, SuccessMode::Async)
                 && let Err(failure) =
                     deliver_async(logger.as_ref(), event, plan.stream_event, details).await
