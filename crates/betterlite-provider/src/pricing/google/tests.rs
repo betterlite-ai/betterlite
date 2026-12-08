@@ -13,7 +13,6 @@ use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::token_cost::GenericCostResult;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
-use betterlite_models::usage_sum::Usage;
 
 use super::{GoogleLookup, call_type_name};
 use crate::pricing::ProviderPricing;
@@ -57,7 +56,10 @@ fn charges(result: Result<GenericCostResult, PolicyError>) -> (String, String) {
     )
 }
 
-fn unavailable<T: Debug>(result: Result<T, PolicyError>) -> String {
+fn unavailable<T>(result: Result<T, PolicyError>) -> String
+where
+    T: Debug,
+{
     match result.expect_err("the call has no price") {
         PolicyError::UnavailableAdapter(provider) => provider,
     }
@@ -194,7 +196,16 @@ fn a_vertex_model_outside_the_cost_map_stays_unavailable() {
     let extras = PromptExtras::default();
     let token = token_request("vertex_ai", "not-a-model", &usage, &extras, None);
     assert_eq!(unavailable(pricing.token_cost(&token)), "vertex_ai");
-    let character = character_request("vertex_ai", "not-a-model", (Some(1), None), &usage, &extras);
+    let character = CharacterPriceRequest {
+        provider: "vertex_ai",
+        model: "not-a-model",
+        prompt_characters: Some(1),
+        completion_characters: None,
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
     assert_eq!(unavailable(pricing.character_cost(&character)), "vertex_ai");
 }
 

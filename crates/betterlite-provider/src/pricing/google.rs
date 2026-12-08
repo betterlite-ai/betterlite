@@ -30,7 +30,7 @@ pub(super) fn token_cost(
     request: &TokenPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
     match request.provider {
-        "vertex_ai" | "vertex_ai_beta" => vertex_cost(VertexPrice::Token(request)),
+        "vertex_ai" | "vertex_ai_beta" => vertex_cost(&VertexPrice::Token(request)),
         "gemini" => studio_token_cost(request),
         provider => Err(PolicyError::UnavailableAdapter(provider.to_owned())),
     }
@@ -40,7 +40,7 @@ pub(super) fn character_cost(
     request: &CharacterPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
     require_vertex(request.provider)?;
-    vertex_cost(VertexPrice::Character(request))
+    vertex_cost(&VertexPrice::Character(request))
 }
 
 // only Vertex bills per character; every other provider has no character rate
@@ -82,7 +82,7 @@ struct GooglePriceInput<'request> {
     characters: Option<(Option<i64>, Option<i64>)>,
 }
 
-fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
+fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
     let input = prepare_input(price);
     let delegate = bundled_delegate(input.prompt_extras);
     let Some(entry) = record_entry(&delegate.lookup.catalog, input.model, Some(input.provider))
@@ -119,7 +119,7 @@ fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyEr
 }
 
 // both vertex formulas read the same request fields, so one conversion prepares their shared input
-fn prepare_input<'request>(price: VertexPrice<'_, 'request>) -> GooglePriceInput<'request> {
+fn prepare_input<'request>(price: &VertexPrice<'_, 'request>) -> GooglePriceInput<'request> {
     match price {
         VertexPrice::Token(request) => GooglePriceInput {
             model: request.model,
@@ -157,7 +157,7 @@ struct GoogleDelegate<'request> {
 }
 
 // The pricing seam hands the policy no lookup, so the delegate reads the bundled model cost map the server embeds.
-fn bundled_delegate<'request>(prompt_extras: &'request PromptExtras) -> GoogleDelegate<'request> {
+fn bundled_delegate(prompt_extras: &PromptExtras) -> GoogleDelegate<'_> {
     let mut bundled = BundledCatalog::default();
     GoogleDelegate {
         lookup: GoogleLookup {
