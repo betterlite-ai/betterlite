@@ -1,0 +1,28 @@
+name: vscode-model-group-info-efforts
+config: |
+  model_list:
+    - model_name: oracle-reasoning
+      litellm_params:
+        model: openai/oracle-reasoning
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        mode: chat
+        supports_reasoning: true
+        reasoning_effort_levels: [low, medium, high]
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /model_group/info
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    user-agent: betterlite-vscode/0.1.0
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

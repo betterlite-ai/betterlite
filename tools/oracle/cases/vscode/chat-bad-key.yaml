@@ -1,0 +1,38 @@
+# The chat half of the bad-key proof: the same database-backed config as model-group-info-bad-key,
+# so LiteLLM answers the wrong key with the 401 error envelope the extension shows.
+name: vscode-chat-bad-key
+config: |
+  # This case needs a database, which is why its config differs from the master-key chat cases.
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer wrong-key
+    user-agent: betterlite-vscode/0.1.0
+  body:
+    model: oracle-model
+    messages:
+      - role: user
+        content:
+          - {type: text, text: Say hello.}
+    stream: true
+    stream_options: {include_usage: true}
+database:
+  seed: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

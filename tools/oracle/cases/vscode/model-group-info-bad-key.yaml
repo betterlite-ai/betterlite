@@ -1,0 +1,30 @@
+# A connected database makes LiteLLM answer a wrong key with its 401 error envelope, not the
+# no-database 400; the extension reads that envelope's message field.
+name: vscode-model-group-info-bad-key
+config: |
+  # This case needs a database, which is why its config differs from the master-key chat cases.
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /model_group/info
+  headers:
+    content-type: application/json
+    authorization: Bearer wrong-key
+    user-agent: betterlite-vscode/0.1.0
+database:
+  seed: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

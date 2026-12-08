@@ -1,0 +1,39 @@
+name: vscode-model-group-info
+config: |
+  model_list:
+    - model_name: oracle-chat
+      litellm_params:
+        model: openai/oracle-chat
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        mode: chat
+        max_input_tokens: 128000
+        max_output_tokens: 16384
+        input_cost_per_token: 2.5e-6
+        output_cost_per_token: 1e-5
+        supports_vision: true
+        supports_function_calling: true
+    - model_name: oracle-embed
+      litellm_params:
+        model: openai/oracle-embed
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        mode: embedding
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /model_group/info
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    user-agent: betterlite-vscode/0.1.0
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
