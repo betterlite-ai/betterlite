@@ -12,7 +12,7 @@ use secrecy::SecretString;
 use tracing::Level;
 
 use crate::agent_policy::ManagedAgentContext;
-use crate::auth_backend_dispatch::VerifiedClaims;
+use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
 use crate::auth_backend_dispatch::ports::{
