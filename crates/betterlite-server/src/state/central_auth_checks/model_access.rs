@@ -100,7 +100,7 @@ impl ProviderInference for BundledProvider {
     }
 }
 
-fn text(info: &JsonObject, field: &str) -> Option<String> {
+pub(super) fn text(info: &JsonObject, field: &str) -> Option<String> {
     match info.get(field) {
         Some(Json::Text(value)) => Some(value.clone()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))

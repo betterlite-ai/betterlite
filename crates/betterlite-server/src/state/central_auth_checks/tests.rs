@@ -926,6 +926,14 @@ async fn assert_membership_and_organization(collaborators: &CheckCollaborators) 
         .expect("the seeded organization reads through the grant sources")
         .expect("the seeded organization exists");
     assert_eq!(organization_row.organization_id.as_deref(), Some("org-1"));
+    match collaborators
+        .team_org
+        .team_organization_id("team-missing")
+        .await
+    {
+        Err(TeamOrganizationFailure::Http) => {}
+        other => panic!("a missing team is an HTTP failure, got {other:?}"),
+    }
 }
 
 async fn assert_permission_rows(ports: &CentralPorts) {
@@ -953,6 +961,18 @@ async fn assert_permission_rows(ports: &CentralPorts) {
         }
         other => panic!("the fresh permission row denies vs-2, got {other:?}"),
     }
+}
+
+// the deployment view reads a team field only when it is text, never for any other JSON kind
+#[test]
+fn collaborators_read_text_model_info_fields() {
+    let info: JsonObject =
+        serde_json::from_str(r#"{"team_id":"team-1","id":7}"#).expect("a model info fixture");
+    assert_eq!(
+        super::model_access::text(&info, "team_id").as_deref(),
+        Some("team-1")
+    );
+    assert!(super::model_access::text(&info, "id").is_none());
 }
 
 fn key_with_object_permission(permission_id: &str) -> UserAPIKeyAuth {
