@@ -105,8 +105,13 @@ fn a_scoped_caller_carries_the_team_and_drops_its_key() {
     assert_eq!(profile.user_id.as_deref(), Some("user-1"));
     assert_eq!(profile.user_role, Some(UserRole::InternalUser));
     let table = team(&TeamSpec {
+        team_id: "team-1",
         models: &["gpt-4o-mini"],
-        ..TeamSpec::default()
+        members: &[],
+        permissions: Some(&["/auto_router/manage"]),
+        blocked: false,
+        organization_id: None,
+        aliases: &[],
     })
     .unwrap();
     let aliases = BTreeMap::from([("fast".to_owned(), "gpt-4o-mini".to_owned())]);

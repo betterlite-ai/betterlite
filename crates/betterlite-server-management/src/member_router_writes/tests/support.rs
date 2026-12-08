@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -110,9 +112,13 @@ pub(super) fn model(name: &str) -> ModelInput {
 
 pub(super) fn world(write: WriteInput) -> Scenario {
     let team = TeamInput {
+        team_id: "team-1".to_owned(),
         models: names(&["gpt-4o-mini", "router-target"]),
         members: names(&["user-1"]),
-        ..TeamInput::default()
+        permissions: Some(vec!["/auto_router/manage".to_owned()]),
+        blocked: false,
+        organization_id: None,
+        aliases: BTreeMap::new(),
     };
     Scenario {
         write,
