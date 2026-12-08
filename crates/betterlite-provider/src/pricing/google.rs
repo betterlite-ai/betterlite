@@ -7,6 +7,8 @@ use betterlite_core::cost::call_price::policy::{
 use betterlite_core::routes::CallType;
 use betterlite_models::catalog::{BundledCatalog, CatalogEntry, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::lookup::info::ModelQuery;
+use betterlite_models::lookup::resolve::find_info;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::generic_cost_per_token as calculate_generic_cost;
@@ -14,6 +16,7 @@ use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::token_cost::regional;
 use betterlite_models::token_cost::{GenericCostRequest, GenericCostResult};
 use betterlite_models::usage_sum::Usage;
+use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use betterlite_vertex::google_pricing::character::{CharacterRequest, cost_per_character};
 use betterlite_vertex::google_pricing::delegate::{GenericTokenPricing, GenericTokenRequest};
 use betterlite_vertex::google_pricing::error::GooglePricingError;
@@ -207,19 +210,15 @@ struct GoogleLookup {
     catalog: Arc<ModelCatalog>,
 }
 
-// get_model_info: the provider-prefixed key first, then the model as the call names it
+// get_model_info resolves the vertex aliases, the -NNN strip and the provider-filtered candidates before the cost map
 fn record_entry<'catalog>(
     catalog: &'catalog ModelCatalog,
     model: &str,
     provider: Option<&str>,
 ) -> Option<&'catalog CatalogEntry> {
-    let prefixed = provider.map(|custom| format!("{}/{model}", catalog_provider(custom)));
-    if let Some(key) = prefixed.as_deref()
-        && let Some(canonical) = catalog.lookup.get(key)
-    {
-        return catalog.entries.get(canonical.as_ref());
-    }
-    let canonical = catalog.lookup.get(model)?;
+    let query = ModelQuery { model, provider };
+    let resolved = find_info(catalog, &BEDROCK_NAMES, &query).ok().flatten()?;
+    let canonical = catalog.lookup.get(resolved.key.as_str())?;
     catalog.entries.get(canonical.as_ref())
 }
 
@@ -256,15 +255,6 @@ impl PriceLookup for GoogleLookup {
             off_peak_pricing: None,
             off_peak_cache_read_present: false,
         })
-    }
-}
-
-// get_model_info prices a vertex_ai_beta call from its vertex_ai record.
-fn catalog_provider(provider: &str) -> &str {
-    if provider == "vertex_ai_beta" {
-        "vertex_ai"
-    } else {
-        provider
     }
 }
 

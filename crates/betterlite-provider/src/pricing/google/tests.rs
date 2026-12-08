@@ -168,6 +168,62 @@ fn a_gemini_studio_call_prices_through_the_studio_delegate() {
     assert_eq!(tiered_completion, "0.00225");
 }
 
+// get_model_info strips the stable -NNN suffix before it reads the vertex cost map
+#[test]
+fn a_vertex_gemini_snapshot_name_prices_its_stripped_record() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request("vertex_ai", "gemini-2.0-flash-001", &usage, &extras, None);
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.00015");
+    assert_eq!(completion, "0.0003");
+}
+
+// get_model_info rewrites a vertex_ai mistral name to its @latest cost map key
+#[test]
+fn a_vertex_mistral_name_prices_its_latest_record() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request("vertex_ai", "mistral-large", &usage, &extras, None);
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.002");
+    assert_eq!(completion, "0.003");
+}
+
+// get_model_info adds the meta/ namespace a vertex_ai llama name carries in the cost map
+#[test]
+fn a_vertex_llama_name_prices_its_meta_record() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request(
+        "vertex_ai",
+        "llama-3.3-70b-instruct-maas",
+        &usage,
+        &extras,
+        None,
+    );
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.00072");
+    assert_eq!(completion, "0.00036");
+}
+
+// the Studio formula resolves a dated snapshot through its stripped gemini record
+#[test]
+fn a_studio_snapshot_name_prices_its_stripped_record() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request(
+        "gemini",
+        "gemini/gemini-2.5-flash-001",
+        &usage,
+        &extras,
+        None,
+    );
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.0003");
+    assert_eq!(completion, "0.00125");
+}
+
 #[test]
 fn a_non_google_call_stays_unavailable_for_both_formulas() {
     let usage = cost_usage(10, 5);
@@ -275,6 +331,12 @@ fn the_delegate_lookup_resolves_prefixed_and_bare_cost_map_keys() {
     assert!(
         lookup
             .effective_model_info("gemini", Some("vertex_ai"))
+            .is_none()
+    );
+    // a bare record priced for another provider is not a vertex price
+    assert!(
+        lookup
+            .effective_model_info("gpt-4o", Some("vertex_ai"))
             .is_none()
     );
     assert!(lookup.raw_cost_map_entry("vertex_ai/chirp").is_some());
