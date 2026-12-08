@@ -57,15 +57,13 @@ async fn resolve_user(
         None => None,
     };
     let email_rows = match (&member.base.user_email, &id_row) {
-        (Some(email), None) => match store.find_users_by_email(email).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                return Err(MemberError::EmailLookup {
-                    email: email.clone(),
-                    source: Box::new(error),
-                });
-            }
-        },
+        (Some(email), None) => {
+            let found = store.find_users_by_email(email).await;
+            found.map_err(|error| MemberError::EmailLookup {
+                email: email.clone(),
+                source: Box::new(error),
+            })?
+        }
         _ => Vec::new(),
     };
     if id_row.is_none() && email_rows.is_empty() {
