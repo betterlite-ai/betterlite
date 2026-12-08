@@ -66,7 +66,7 @@ impl PostgresMemberIdentity<'_> {
                 let found = user_repository(&client)
                     .find_by_id(user_id)
                     .await
-                    .map_err(MemberIdentityError::UserQuery)?;
+                    .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))?;
                 Ok(found.into_iter().collect())
             }
             UserRead::Ids(user_ids) => {
@@ -77,18 +77,18 @@ impl PostgresMemberIdentity<'_> {
                 }
                 .find_many_in(KeyColumn::Id, user_ids)
                 .await
-                .map_err(MemberIdentityError::UserQuery)
+                .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))
             }
             UserRead::Email(email) => PostgresMemberTables::new(self.store)
                 .find_users_by_email(email)
                 .await
-                .map_err(MemberIdentityError::UserRead),
+                .map_err(|source| MemberIdentityError::UserRead(Box::new(source))),
             UserRead::InsensitiveEmail(email) => {
                 let client = self.session().await?;
                 user_repository(&client)
                     .find_by_emails(&[email.to_owned()])
                     .await
-                    .map_err(MemberIdentityError::UserQuery)
+                    .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))
             }
         }
     }
@@ -97,7 +97,7 @@ impl PostgresMemberIdentity<'_> {
         self.store
             .session()
             .await
-            .map_err(MemberIdentityError::Store)
+            .map_err(|source| MemberIdentityError::Store(Box::new(source)))
     }
 }
 

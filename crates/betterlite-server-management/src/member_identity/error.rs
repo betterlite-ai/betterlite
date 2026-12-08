@@ -20,16 +20,16 @@ pub enum MemberIdentityError {
         identity: String,
         team_id: String,
         #[source]
-        source: MemberRowWriteError,
+        source: Box<MemberRowWriteError>,
     },
     #[error("the caller could not be read")]
     Caller(#[source] serde_json::Error),
     #[error("the database connection could not be opened")]
-    Store(#[source] DbError),
+    Store(#[source] Box<DbError>),
     #[error("the user row could not be read")]
-    UserQuery(#[source] DbError<RowDecodeError>),
+    UserQuery(#[source] Box<DbError<RowDecodeError>>),
     #[error("the user row could not be read")]
-    UserRead(#[source] MemberRowWriteError),
+    UserRead(#[source] Box<MemberRowWriteError>),
 }
 
 impl MemberIdentityError {

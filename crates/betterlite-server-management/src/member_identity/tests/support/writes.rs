@@ -56,15 +56,15 @@ impl FakeWrites {
         &self,
         named: fn(String) -> WriteCall,
         create: &BTreeMap<String, JsonData>,
-    ) -> Option<LiteLLMUserTable> {
+    ) -> LiteLLMUserTable {
         let row = Self::user_row(create);
         self.record(named(row.user_id.clone()));
-        Some(row)
+        row
     }
 
     fn user_row(create: &BTreeMap<String, JsonData>) -> LiteLLMUserTable {
         let user_id = text_field(create, "user_id").unwrap_or_default();
-        stored_user(&user_id, text_field(create, "user_email"), Vec::new())
+        stored_user(user_id, text_field(create, "user_email"), Vec::new())
     }
 }
 
@@ -85,14 +85,14 @@ impl MemberTableWrites for FakeWrites {
         &self,
         create: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberRowWriteError> {
-        Ok(self.written_user(WriteCall::UpsertUser, create))
+        Ok(Some(self.written_user(WriteCall::UpsertUser, create)))
     }
 
     async fn create_user(
         &self,
         create: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberRowWriteError> {
-        Ok(self.written_user(WriteCall::CreateUser, create))
+        Ok(Some(self.written_user(WriteCall::CreateUser, create)))
     }
 
     async fn find_users_by_email(

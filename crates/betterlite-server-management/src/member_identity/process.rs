@@ -93,7 +93,7 @@ fn add_failure(member: &Member, team_id: &str, source: MemberRowWriteError) -> M
     MemberIdentityError::AddMember {
         identity: member_identity_text(member),
         team_id: team_id.to_owned(),
-        source,
+        source: Box::new(source),
     }
 }
 
