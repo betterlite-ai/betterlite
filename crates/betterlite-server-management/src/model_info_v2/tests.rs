@@ -1,0 +1,842 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+
+use super::error::ModelInfoV2Error;
+use super::overlay::{ConfigOverlayPort, ConfigOverlayPortError};
+use super::pipeline::{Effects, InfoFilters, Page, PageCall, Query, Request, SearchCall, list};
+
+const NOT_AUTHORIZED: &str = "Not authorized to view this team's models";
+
+fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
+}
+
+fn object(entries: Vec<(&str, Json)>) -> JsonObject {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect()
+}
+
+fn row(name: &str, id: &str, info: Vec<(&str, Json)>) -> JsonObject {
+    params_row(name, id, vec![("model", text("openai/gpt-4o"))], info)
+}
+
+fn params_row(
+    name: &str,
+    id: &str,
+    params: Vec<(&str, Json)>,
+    info: Vec<(&str, Json)>,
+) -> JsonObject {
+    let mut model_info = object(info);
+    model_info.insert("id".to_owned(), text(id));
+    object(vec![
+        ("model_name", text(name)),
+        ("litellm_params", Json::Object(object(params))),
+        ("model_info", Json::Object(model_info)),
+    ])
+}
+
+fn team_row(name: &str, id: &str, team: &str, public: &str) -> JsonObject {
+    row(
+        name,
+        id,
+        vec![
+            ("team_id", text(team)),
+            ("team_public_model_name", text(public)),
+        ],
+    )
+}
+
+fn two_rows() -> Vec<JsonObject> {
+    vec![
+        row("first", "id-first", Vec::new()),
+        row("second", "id-second", Vec::new()),
+    ]
+}
+
+fn name_of_row(row: &JsonObject) -> String {
+    match row.get("model_name") {
+        Some(Json::Text(name)) => name.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            String::new()
+        }
+    }
+}
+
+fn name_of(row: &Json) -> String {
+    match row {
+        Json::Object(fields) => name_of_row(fields),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+            String::new()
+        }
+    }
+}
+
+fn fields_of(row: &Json) -> &JsonObject {
+    match row {
+        Json::Object(fields) => fields,
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+            panic!("row object")
+        }
+    }
+}
+
+fn object_field<'fields>(fields: &'fields JsonObject, field: &str) -> &'fields JsonObject {
+    match fields.get(field) {
+        Some(Json::Object(inner)) => inner,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("{field} object")
+        }
+    }
+}
+
+fn data_rows(body: &JsonObject) -> &[Json] {
+    match body.get("data") {
+        Some(Json::List(rows)) => rows,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+            panic!("data list")
+        }
+    }
+}
+
+fn names(body: &JsonObject) -> Vec<String> {
+    data_rows(body).iter().map(name_of).collect()
+}
+
+fn number(body: &JsonObject, key: &str) -> i64 {
+    match body.get(key) {
+        Some(Json::Number(value)) => value.as_i64().unwrap_or_default(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("{key} number")
+        }
+    }
+}
+
+fn internal_body() -> Json {
+    Json::Object(object(vec![(
+        "error",
+        Json::Object(object(vec![
+            ("message", text("Internal server error")),
+            ("type", text("internal_server_error")),
+        ])),
+    )]))
+}
+
+fn detail_text(message: &str) -> Json {
+    Json::Object(object(vec![("detail", text(message))]))
+}
+
+fn detail_error(message: &str) -> Json {
+    Json::Object(object(vec![(
+        "detail",
+        Json::Object(object(vec![("error", text(message))])),
+    )]))
+}
+
+fn caller() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::<String, JsonData>::new())).unwrap()
+}
+
+fn keep_names(models: Vec<JsonObject>, kept: Option<&Vec<String>>) -> Vec<JsonObject> {
+    let Some(names) = kept else {
+        return models;
+    };
+    models
+        .into_iter()
+        .filter(|model| names.contains(&name_of_row(model)))
+        .collect()
+}
+
+fn slice(models: Vec<JsonObject>, call: &PageCall<'_>) -> Page {
+    let skip = usize::try_from(call.page.saturating_sub(1).saturating_mul(call.size))
+        .unwrap_or(usize::MAX);
+    let take = usize::try_from(call.size).unwrap_or(0);
+    let data = models.into_iter().skip(skip).take(take).collect();
+    let total_pages = if call.total_count > 0 && call.size > 0 {
+        call.total_count
+            .saturating_sub(1)
+            .checked_div(call.size)
+            .unwrap_or(0)
+            .saturating_add(1)
+    } else {
+        0
+    };
+    Page {
+        data,
+        total_count: call.total_count,
+        current_page: call.page,
+        total_pages,
+        size: call.size,
+    }
+}
+
+struct FakeEffects {
+    database: bool,
+    calls: Mutex<Vec<String>>,
+    by_id_models: Vec<JsonObject>,
+    enrich_failure: bool,
+    team_forbidden: bool,
+    team_kept: Option<Vec<String>>,
+    users_only_kept: Option<Vec<String>>,
+}
+
+impl FakeEffects {
+    fn new() -> Self {
+        Self {
+            database: true,
+            calls: Mutex::new(Vec::new()),
+            by_id_models: Vec::new(),
+            enrich_failure: false,
+            team_forbidden: false,
+            team_kept: None,
+            users_only_kept: None,
+        }
+    }
+
+    fn record(&self, entry: String) {
+        self.calls.lock().unwrap().push(entry);
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Effects for FakeEffects {
+    fn database_connected(&self) -> bool {
+        self.database
+    }
+
+    async fn by_id(
+        &self,
+        model_id: &str,
+        search: Option<&str>,
+    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+        self.record(format!("by_id|{model_id}|{}", search.unwrap_or("None")));
+        Ok(self.by_id_models.clone())
+    }
+
+    async fn search(
+        &self,
+        models: Vec<JsonObject>,
+        _caller: &UserAPIKeyAuth,
+        call: &SearchCall<'_>,
+    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+        self.record(format!(
+            "search|{}|{}|{}|{}|{}",
+            call.search,
+            call.page,
+            call.size,
+            call.sort_by.unwrap_or("None"),
+            call.model_name.unwrap_or("None")
+        ));
+        Ok(models)
+    }
+
+    async fn user_models_only(
+        &self,
+        models: Vec<JsonObject>,
+        _caller: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+        self.record("user_models_only".to_owned());
+        Ok(keep_names(models, self.users_only_kept.as_ref()))
+    }
+
+    async fn team_and_direct(
+        &self,
+        models: Vec<JsonObject>,
+        _caller: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+        self.record(format!("team_and_direct|{}", models.len()));
+        Ok(models)
+    }
+
+    async fn enrich(
+        &self,
+        mut model: JsonObject,
+        debug: bool,
+    ) -> Result<JsonObject, ModelInfoV2Error> {
+        self.record(format!("enrich|{}|{debug}", name_of_row(&model)));
+        if self.enrich_failure {
+            return Err(ModelInfoV2Error::Internal("enrichment failed".to_owned()));
+        }
+        if let Some(Json::Object(params)) = model.get_mut("litellm_params") {
+            params.shift_remove("api_key");
+            params.shift_remove("api_base");
+        }
+        Ok(model)
+    }
+
+    async fn filter_by_team(
+        &self,
+        models: Vec<JsonObject>,
+        team_id: &str,
+        _caller: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+        self.record(format!("team|{team_id}"));
+        if self.team_forbidden {
+            return Err(ModelInfoV2Error::error(
+                StatusCode::FORBIDDEN,
+                NOT_AUTHORIZED,
+            ));
+        }
+        Ok(keep_names(models, self.team_kept.as_ref()))
+    }
+
+    fn sort(
+        &self,
+        models: Vec<JsonObject>,
+        sort_by: &str,
+        sort_order: Option<&str>,
+    ) -> Vec<JsonObject> {
+        self.record(format!("sort|{sort_by}|{}", sort_order.unwrap_or("None")));
+        models
+    }
+
+    fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {
+        self.record(format!(
+            "filters|{}|{}|{}",
+            filters.exclude_auto_routers,
+            filters.access_group.unwrap_or("None"),
+            filters.wildcard_only
+        ));
+        models
+    }
+
+    fn paginate(&self, models: Vec<JsonObject>, call: &PageCall<'_>) -> Page {
+        self.record(format!(
+            "paginate|{}|{}|{}|{}",
+            call.page,
+            call.size,
+            call.total_count,
+            call.search.unwrap_or("None")
+        ));
+        slice(models, call)
+    }
+}
+
+struct FixedOverlay(Result<(), ConfigOverlayPortError>);
+
+#[async_trait]
+impl ConfigOverlayPort for FixedOverlay {
+    async fn reload_config(&self) -> Result<(), ConfigOverlayPortError> {
+        self.0
+    }
+}
+
+async fn listing_with_overlay(
+    rows: Vec<JsonObject>,
+    query: Query,
+    effects: &FakeEffects,
+    overlay: &FixedOverlay,
+) -> Result<JsonObject, ModelInfoV2Error> {
+    let auth = caller();
+    let request = Request {
+        caller: &auth,
+        query: &query,
+    };
+    list(rows, &request, effects, overlay).await
+}
+
+async fn listing(
+    rows: Vec<JsonObject>,
+    query: Query,
+    effects: &FakeEffects,
+) -> Result<JsonObject, ModelInfoV2Error> {
+    listing_with_overlay(rows, query, effects, &FixedOverlay(Ok(()))).await
+}
+
+async fn response_parts(error: ModelInfoV2Error) -> (StatusCode, Json) {
+    let response = error.into_response();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn config_failure_stops_pipeline() {
+    let effects = FakeEffects::new();
+    let overlay = FixedOverlay(Err(ConfigOverlayPortError::Reload));
+    let error = listing_with_overlay(two_rows(), Query::default(), &effects, &overlay)
+        .await
+        .expect_err("a failed config reload stops the request");
+    assert!(effects.calls().is_empty());
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, internal_body());
+}
+
+#[tokio::test]
+async fn config_failure_answers_500() {
+    for failure in [
+        ConfigOverlayPortError::Reload,
+        ConfigOverlayPortError::PassThrough,
+    ] {
+        let effects = FakeEffects::new();
+        let error = listing_with_overlay(
+            two_rows(),
+            Query::default(),
+            &effects,
+            &FixedOverlay(Err(failure)),
+        )
+        .await
+        .expect_err("a reload failure is an unhandled exception");
+        let (status, body) = response_parts(error).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, internal_body());
+    }
+}
+
+#[tokio::test]
+async fn config_database_unavailable_answers_503() {
+    let effects = FakeEffects::new();
+    let overlay = FixedOverlay(Err(ConfigOverlayPortError::DatabaseUnavailable));
+    let error = listing_with_overlay(two_rows(), Query::default(), &effects, &overlay)
+        .await
+        .expect_err("an unavailable config database is a 503");
+    assert!(effects.calls().is_empty());
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let Json::Object(fields) = &body else {
+        panic!("object body");
+    };
+    let error_object = object_field(fields, "error");
+    assert_eq!(error_object.get("type"), Some(&text("no_db_connection")));
+    assert_eq!(error_object.get("code"), Some(&text("503")));
+}
+
+#[tokio::test]
+async fn enrichment_failure_stops_pipeline() {
+    let mut effects = FakeEffects::new();
+    effects.enrich_failure = true;
+    let error = listing(two_rows(), Query::default(), &effects)
+        .await
+        .expect_err("an enrichment failure stops the request");
+    assert_eq!(
+        effects.calls(),
+        vec![
+            "search||1|50|None|None".to_owned(),
+            "enrich|first|false".to_owned(),
+        ]
+    );
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, internal_body());
+}
+
+#[tokio::test]
+async fn v2_info_page() {
+    let query = Query {
+        page: 2,
+        size: 1,
+        ..Query::default()
+    };
+    let body = listing(two_rows(), query, &FakeEffects::new())
+        .await
+        .expect("listing");
+    assert_eq!(names(&body), vec!["second"]);
+    assert_eq!(number(&body, "total_count"), 2);
+    assert_eq!(number(&body, "current_page"), 2);
+    assert_eq!(number(&body, "total_pages"), 2);
+    assert_eq!(number(&body, "size"), 1);
+}
+
+#[tokio::test]
+async fn v2_info_model_id() {
+    let mut effects = FakeEffects::new();
+    effects.by_id_models = vec![row("only", "id-a", Vec::new())];
+    let query = Query {
+        model_id: Some("id-a".to_owned()),
+        model: Some("other".to_owned()),
+        search: Some("term".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(two_rows(), query, &effects)
+        .await
+        .expect("model id listing");
+    assert_eq!(names(&body), vec!["only"]);
+    assert_eq!(
+        effects.calls(),
+        vec![
+            "by_id|id-a|term".to_owned(),
+            "enrich|only|false".to_owned(),
+            "filters|false|None|false".to_owned(),
+            "paginate|1|50|1|term".to_owned(),
+        ]
+    );
+    // an empty modelId is still a modelId, so the name filter and the search never run
+    let empty = Query {
+        model_id: Some(String::new()),
+        ..Query::default()
+    };
+    let mut empty_effects = FakeEffects::new();
+    empty_effects.by_id_models = Vec::new();
+    let body = listing(two_rows(), empty, &empty_effects)
+        .await
+        .expect("empty model id listing");
+    assert!(names(&body).is_empty());
+    assert_eq!(empty_effects.calls()[0], "by_id||None");
+    assert!(
+        !empty_effects
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("search|"))
+    );
+}
+
+#[tokio::test]
+async fn v2_team_scope() {
+    let mut effects = FakeEffects::new();
+    effects.team_kept = Some(vec!["second".to_owned()]);
+    let query = Query {
+        team_id: Some(" team-a ".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(two_rows(), query, &effects)
+        .await
+        .expect("team listing");
+    assert_eq!(names(&body), vec!["second"]);
+    assert_eq!(number(&body, "total_count"), 1);
+    assert!(effects.calls().contains(&"team|team-a".to_owned()));
+    // a blank teamId is no filter at all
+    let blank_effects = FakeEffects::new();
+    let blank = Query {
+        team_id: Some("   ".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(two_rows(), blank, &blank_effects)
+        .await
+        .expect("blank team listing");
+    assert_eq!(names(&body), vec!["first", "second"]);
+    assert!(
+        !blank_effects
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("team|"))
+    );
+}
+
+#[tokio::test]
+async fn v2_filter_sort() {
+    let effects = FakeEffects::new();
+    let query = Query {
+        sort_by: Some("model_name".to_owned()),
+        sort_order: Some("DESC".to_owned()),
+        exclude_auto_routers: true,
+        access_group: Some("group-a".to_owned()),
+        wildcard_only: true,
+        ..Query::default()
+    };
+    listing(two_rows(), query, &effects)
+        .await
+        .expect("sorted listing");
+    assert!(effects.calls().contains(&"sort|model_name|DESC".to_owned()));
+    assert!(
+        effects
+            .calls()
+            .contains(&"filters|true|group-a|true".to_owned())
+    );
+    // an invalid sortOrder is a 400 with LiteLLM's message
+    let invalid = Query {
+        sort_by: Some("model_name".to_owned()),
+        sort_order: Some("Bogus".to_owned()),
+        ..Query::default()
+    };
+    let error = listing(two_rows(), invalid, &FakeEffects::new())
+        .await
+        .expect_err("an invalid sortOrder is rejected");
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        detail_text("Invalid sortOrder: Bogus. Must be 'asc' or 'desc'")
+    );
+    // an empty sortOrder sorts ascending without validation
+    let empty_order = Query {
+        sort_by: Some("model_name".to_owned()),
+        sort_order: Some(String::new()),
+        ..Query::default()
+    };
+    let effects = FakeEffects::new();
+    listing(two_rows(), empty_order, &effects)
+        .await
+        .expect("empty sortOrder listing");
+    assert!(effects.calls().contains(&"sort|model_name|None".to_owned()));
+    // a falsy sortBy skips both the validation and the sort
+    let empty_sort = Query {
+        sort_by: Some(String::new()),
+        sort_order: Some("Bogus".to_owned()),
+        ..Query::default()
+    };
+    let effects = FakeEffects::new();
+    listing(two_rows(), empty_sort, &effects)
+        .await
+        .expect("empty sortBy listing");
+    assert!(!effects.calls().iter().any(|call| call.starts_with("sort|")));
+}
+
+#[tokio::test]
+async fn v2_unauthorized() {
+    let mut effects = FakeEffects::new();
+    effects.team_forbidden = true;
+    let query = Query {
+        team_id: Some("team-a".to_owned()),
+        ..Query::default()
+    };
+    let error = listing(two_rows(), query, &effects)
+        .await
+        .expect_err("a foreign team is forbidden");
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, detail_error(NOT_AUTHORIZED));
+}
+
+#[tokio::test]
+async fn v2_secrets_redacted() {
+    let secretive = params_row(
+        "secretive",
+        "id-secretive",
+        vec![
+            ("model", text("openai/gpt-4o")),
+            ("api_key", text("sk-live")),
+            ("api_base", text("https://internal.example")),
+            ("litellm_credential_name", text("cred-a")),
+        ],
+        Vec::new(),
+    );
+    let other = params_row(
+        "other",
+        "id-other",
+        vec![
+            ("model", text("openai/gpt-4o-mini")),
+            ("api_key", text("sk-two")),
+        ],
+        Vec::new(),
+    );
+    let body = listing(
+        vec![secretive, other],
+        Query::default(),
+        &FakeEffects::new(),
+    )
+    .await
+    .expect("redacted listing");
+    let rows = data_rows(&body);
+    assert_eq!(rows.len(), 2);
+    for listed in rows {
+        let params = object_field(fields_of(listed), "litellm_params");
+        assert!(params.get("api_key").is_none());
+        assert!(params.get("api_base").is_none());
+    }
+    let first_params = object_field(fields_of(&rows[0]), "litellm_params");
+    assert_eq!(
+        first_params.get("litellm_credential_name"),
+        Some(&text("cred-a"))
+    );
+    assert_eq!(number(&body, "total_count"), 2);
+}
+
+#[tokio::test]
+async fn empty_router_answers_before_checks() {
+    let mut effects = FakeEffects::new();
+    effects.database = false;
+    let query = Query {
+        page: 3,
+        size: 7,
+        sort_by: Some("model_name".to_owned()),
+        sort_order: Some("Bogus".to_owned()),
+        ..Query::default()
+    };
+    let overlay = FixedOverlay(Err(ConfigOverlayPortError::DatabaseUnavailable));
+    let body = listing_with_overlay(Vec::new(), query, &effects, &overlay)
+        .await
+        .expect("an empty router answers before every check");
+    assert!(names(&body).is_empty());
+    assert_eq!(number(&body, "total_count"), 0);
+    assert_eq!(number(&body, "current_page"), 3);
+    assert_eq!(number(&body, "total_pages"), 0);
+    assert_eq!(number(&body, "size"), 7);
+    assert!(effects.calls().is_empty());
+}
+
+#[tokio::test]
+async fn database_missing_answers_db_not_connected() {
+    let mut effects = FakeEffects::new();
+    effects.database = false;
+    let error = listing(two_rows(), Query::default(), &effects)
+        .await
+        .expect_err("a listing without a database is a 500");
+    assert!(effects.calls().is_empty());
+    let (status, body) = response_parts(error).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        detail_error(CommonProxyErrors::DbNotConnectedError.as_str())
+    );
+}
+
+#[tokio::test]
+async fn final_count_is_the_materialized_length() {
+    let mut filtered = FakeEffects::new();
+    filtered.team_kept = Some(vec!["first".to_owned()]);
+    let team_query = Query {
+        team_id: Some("team-a".to_owned()),
+        size: 1,
+        ..Query::default()
+    };
+    let body = listing(two_rows(), team_query, &filtered)
+        .await
+        .expect("counted listing");
+    assert_eq!(number(&body, "total_count"), 1);
+    assert_eq!(number(&body, "total_pages"), 1);
+    assert!(filtered.calls().contains(&"paginate|1|1|1|None".to_owned()));
+}
+
+#[tokio::test]
+async fn translation_follows_the_filters() {
+    let models = vec![
+        team_row(
+            "model_name_team-a_internal",
+            "id-team",
+            "team-a",
+            "public-model",
+        ),
+        row("plain", "id-plain", Vec::new()),
+    ];
+    let body = listing(models, Query::default(), &FakeEffects::new())
+        .await
+        .expect("translated listing");
+    assert_eq!(names(&body), vec!["public-model", "plain"]);
+}
+
+#[tokio::test]
+async fn user_models_then_team_models_order() {
+    let mut effects = FakeEffects::new();
+    effects.users_only_kept = Some(vec!["first".to_owned()]);
+    let query = Query {
+        user_models_only: true,
+        include_team_models: true,
+        ..Query::default()
+    };
+    listing(two_rows(), query, &effects)
+        .await
+        .expect("team and direct listing");
+    let calls = effects.calls();
+    assert_eq!(
+        calls,
+        vec![
+            "search||1|50|None|None".to_owned(),
+            "user_models_only".to_owned(),
+            "team_and_direct|1".to_owned(),
+            "enrich|first|false".to_owned(),
+            "filters|false|None|false".to_owned(),
+            "paginate|1|50|1|None".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn debug_reaches_enrich() {
+    let query = Query {
+        debug: true,
+        ..Query::default()
+    };
+    let effects = FakeEffects::new();
+    listing(two_rows(), query, &effects)
+        .await
+        .expect("debug listing");
+    assert!(effects.calls().contains(&"enrich|first|true".to_owned()));
+}
+
+#[tokio::test]
+async fn model_name_filter_keeps_internal_or_public() {
+    let models = vec![
+        team_row(
+            "model_name_team-a_internal",
+            "id-team",
+            "team-a",
+            "public-model",
+        ),
+        row("plain", "id-plain", Vec::new()),
+    ];
+    let by_public = Query {
+        model: Some("public-model".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(models.clone(), by_public, &FakeEffects::new())
+        .await
+        .expect("public name filter");
+    assert_eq!(names(&body), vec!["public-model"]);
+    let by_readable = Query {
+        model: Some("plain".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(models.clone(), by_readable, &FakeEffects::new())
+        .await
+        .expect("name filter");
+    assert_eq!(names(&body), vec!["plain"]);
+    let by_other = Query {
+        model: Some("absent".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(models, by_other, &FakeEffects::new())
+        .await
+        .expect("absent name filter");
+    assert!(names(&body).is_empty());
+    assert_eq!(number(&body, "total_count"), 0);
+}
+
+#[tokio::test]
+async fn search_reads_the_query_arguments() {
+    let effects = FakeEffects::new();
+    let query = Query {
+        search: Some("alpha".to_owned()),
+        page: 4,
+        size: 9,
+        sort_by: Some("costs".to_owned()),
+        model: Some("alpha".to_owned()),
+        ..Query::default()
+    };
+    listing(two_rows(), query, &effects)
+        .await
+        .expect("searched listing");
+    assert!(
+        effects
+            .calls()
+            .contains(&"search|alpha|4|9|costs|alpha".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn page_without_rows_keeps_the_zero_counts() {
+    let mut effects = FakeEffects::new();
+    effects.team_kept = Some(Vec::new());
+    let query = Query {
+        team_id: Some("team-a".to_owned()),
+        ..Query::default()
+    };
+    let body = listing(two_rows(), query, &effects)
+        .await
+        .expect("empty page");
+    assert!(names(&body).is_empty());
+    assert_eq!(number(&body, "total_count"), 0);
+    assert_eq!(number(&body, "total_pages"), 0);
+    assert_eq!(number(&body, "size"), 50);
+}
