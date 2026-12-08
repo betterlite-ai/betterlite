@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use betterlite_config::sections::jwt_settings::records::RoutingOverride;
+use betterlite_config::sections::jwt_settings::records::{OverridePath, RoutingOverride, Selector};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -13,7 +13,7 @@ use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use tracing::Level;
 
-use crate::agent_policy::ManagedAgentContext;
+use crate::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
@@ -48,7 +48,8 @@ const IDP_JWT: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAuZXhhbXBsZSIsInN1YiI6I
 const OTHER_JWT: &str =
     "eyJhbGciOiJub25lIn0.eyJpc3MiOiJvdGhlci5leGFtcGxlIiwic3ViIjoidXNlci0xIn0.c2ln";
 
-fn switches(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
+fn switches(enabled: [bool; 3]) -> AuthModeFlags {
+    let [jwt, oauth2, proxy] = enabled;
     AuthModeFlags {
         enable_jwt_auth: AuthModeSwitch(jwt),
         enable_oauth2_auth: AuthModeSwitch(oauth2),
@@ -56,9 +57,9 @@ fn switches(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
     }
 }
 
-fn settings(jwt: bool, oauth2: bool, proxy: bool) -> DispatchSettings {
+fn settings(enabled: [bool; 3]) -> DispatchSettings {
     DispatchSettings {
-        flags: switches(jwt, oauth2, proxy),
+        flags: switches(enabled),
         mapping_configured: false,
         mapping_ttl: 300.0,
     }
@@ -88,16 +89,13 @@ fn payload(verified: &VerifiedClaims) -> Payload {
 }
 
 fn overrides_for(issuer: &str) -> Vec<RoutingOverride> {
-    vec![
-        serde_json::from_value(serde_json::json!({
-            "iss": issuer,
-            "client_id": null,
-            "scope": null,
-            "aud": null,
-            "path": "oauth2",
-        }))
-        .unwrap(),
-    ]
+    vec![RoutingOverride {
+        iss: Selector::One(issuer.to_owned()),
+        client_id: None,
+        scope: None,
+        aud: None,
+        path: OverridePath::Oauth2,
+    }]
 }
 
 fn pending_registration() -> PendingAutoRegister {
@@ -250,19 +248,18 @@ fn pending(parts: &mut Parts, verified: VerifiedClaims) {
 }
 
 fn exempt_agent() -> ManagedAgentContext {
-    serde_json::from_str(
-        &serde_json::json!({
-            "agent_id": "agent-1",
-            "mode": "autonomous",
-        })
-        .to_string(),
-    )
-    .unwrap()
+    ManagedAgentContext {
+        agent_id: "agent-1".to_owned(),
+        binding_revision: None,
+        mode: ManagedAgentMode::Autonomous,
+        user_id: None,
+        subject_oid: None,
+    }
 }
 
 #[test]
 fn oauth_nonjwt_llm_info_only() {
-    let dispatch = settings(false, true, false);
+    let dispatch = settings([false, true, false]);
     assert_eq!(
         selected(dispatch, Some(&secret(OPAQUE)), ROUTE, None),
         SelectedValidator::Oauth2
@@ -298,7 +295,7 @@ fn jwt_override_route_boundary(
     #[case] route: &str,
     #[case] expected: SelectedValidator,
 ) {
-    let dispatch = settings(true, false, false);
+    let dispatch = settings([true, false, false]);
     let overrides = overrides_for("idp.example");
     assert_eq!(
         selected(dispatch, Some(&secret(token)), route, Some(&overrides)),
@@ -312,7 +309,7 @@ fn jwt_override_route_boundary(
     // the override is only consulted with the JWT switch on, as LiteLLM computes is_jwt
     assert_eq!(
         selected(
-            settings(false, false, false),
+            settings([false, false, false]),
             Some(&secret(IDP_JWT)),
             ROUTE,
             Some(&overrides)
@@ -323,7 +320,7 @@ fn jwt_override_route_boundary(
 
 #[test]
 fn oauth_before_proxy_before_jwt() {
-    let all = settings(true, true, true);
+    let all = settings([true, true, true]);
     // a non-JWT credential on an inference route introspects before the proxy sees it
     assert_eq!(
         selected(all, Some(&secret(OPAQUE)), ROUTE, None),
@@ -346,7 +343,7 @@ fn oauth_before_proxy_before_jwt() {
     // without the proxy the same JWT token reaches the JWT validator
     assert_eq!(
         selected(
-            settings(true, true, false),
+            settings([true, true, false]),
             Some(&secret(IDP_JWT)),
             ROUTE,
             None
@@ -357,7 +354,7 @@ fn oauth_before_proxy_before_jwt() {
 
 #[test]
 fn nonjwt_fallthrough() {
-    let dispatch = settings(true, false, false);
+    let dispatch = settings([true, false, false]);
     assert_eq!(
         selected(dispatch, Some(&secret(OPAQUE)), ROUTE, None),
         SelectedValidator::Key
@@ -377,11 +374,11 @@ fn nonjwt_fallthrough() {
 fn missing_ports_refuse_startup() {
     let empty = Ports::default();
     assert_eq!(
-        empty.require(&settings(true, false, false)),
+        empty.require(&settings([true, false, false])),
         Err(PortsError::Backend)
     );
     // with the JWT switch off nothing is required
-    empty.require(&settings(false, false, false)).unwrap();
+    empty.require(&settings([false, false, false])).unwrap();
     // a configured mapping needs its three implementations
     assert_eq!(
         empty.require(&mapping_settings(300.0)),
@@ -391,7 +388,7 @@ fn missing_ports_refuse_startup() {
     let parts = Parts::new(token(&[("user_id", "user-1")]));
     parts
         .ports()
-        .require(&settings(true, false, false))
+        .require(&settings([true, false, false]))
         .unwrap();
     parts.ports().require(&mapping_settings(300.0)).unwrap();
 }
@@ -408,7 +405,7 @@ fn mapping_ttl_defaults_to_five_minutes() {
 #[tokio::test]
 async fn mapped_key_claims_and_empty_token() {
     let verified = claims("{\"sub\":\"user-1\"}");
-    let expected_claims: Payload = payload(&verified);
+    let expected_claims = payload(&verified);
     let original = token(&[("api_key", "sk-mapped"), ("user_id", "user-1")]);
     let expected_token = original
         .view
@@ -570,11 +567,11 @@ async fn pending_policy_before_create() {
     assert_eq!(
         parts.mapping.identity.lock().unwrap().clone(),
         Some(SeenIdentity {
-            team_id: Some("team-1".to_owned()),
-            user_id: Some("user-1".to_owned()),
-            org_id: Some("org-1".to_owned()),
-            end_user_id: Some("end-1".to_owned()),
-            agent_id: Some("agent-1".to_owned()),
+            team: Some("team-1".to_owned()),
+            user: Some("user-1".to_owned()),
+            org: Some("org-1".to_owned()),
+            end_user: Some("end-1".to_owned()),
+            agent: Some("agent-1".to_owned()),
         })
     );
     assert_eq!(answer.view.token.user_id.as_deref(), Some("user-1"));
@@ -583,11 +580,7 @@ async fn pending_policy_before_create() {
 #[tokio::test]
 async fn scim_literal_false_401() {
     let parts = parts_with_user_object(user(
-        &serde_json::json!({
-            "user_id": "user-1",
-            "metadata": {"scim_active": false},
-        })
-        .to_string(),
+        "{\"user_id\":\"user-1\",\"metadata\":{\"scim_active\":false}}",
     ));
     let error = run_dispatch(&parts, &DispatchSettings::default(), false)
         .await
@@ -607,11 +600,7 @@ async fn scim_literal_false_401() {
 
     // the string "false" is not the literal False LiteLLM reads: the user stays active
     let active_parts = parts_with_user_object(user(
-        &serde_json::json!({
-            "user_id": "user-1",
-            "metadata": {"scim_active": "false"},
-        })
-        .to_string(),
+        "{\"user_id\":\"user-1\",\"metadata\":{\"scim_active\":\"false\"}}",
     ));
     let active_answer = run_dispatch(&active_parts, &DispatchSettings::default(), false)
         .await
@@ -683,17 +672,11 @@ async fn registration_none_keeps_identity() {
 #[tokio::test]
 async fn registration_keeps_user_budget() {
     let verified = claims("{\"sub\":\"user-1\"}");
-    let expected_claims: Payload = payload(&verified);
+    let expected_claims = payload(&verified);
     let mut backend_token = token(&[("user_id", "user-1"), ("team_id", "team-1")]);
     backend_token.extra.user_email = Some("jwt@example.com".to_owned());
     backend_token.extra.jwt_claims = Some(expected_claims.clone());
-    let row = user(
-        &serde_json::json!({
-            "user_id": "user-1",
-            "model_max_budget": {"gpt-4o": 100},
-        })
-        .to_string(),
-    );
+    let row = user("{\"user_id\":\"user-1\",\"model_max_budget\":{\"gpt-4o\":100}}");
     let expected_budget = row
         .model_max_budget
         .0
@@ -757,12 +740,7 @@ async fn zero_cost_logs_skip_budget() {
 #[tokio::test]
 async fn project_fields_before_budget() {
     let row = project(
-        &serde_json::json!({
-            "project_id": "proj-1",
-            "project_alias": "alias-1",
-            "metadata": {"tier": "gold"},
-        })
-        .to_string(),
+        "{\"project_id\":\"proj-1\",\"project_alias\":\"alias-1\",\"metadata\":{\"tier\":\"gold\"}}",
     );
     let mut parts = Parts::with_facts(
         token(&[

@@ -158,11 +158,11 @@ impl ClaimsVerification for FakeVerification {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct SeenIdentity {
-    pub(super) team_id: Option<String>,
-    pub(super) user_id: Option<String>,
-    pub(super) org_id: Option<String>,
-    pub(super) end_user_id: Option<String>,
-    pub(super) agent_id: Option<String>,
+    pub(super) team: Option<String>,
+    pub(super) user: Option<String>,
+    pub(super) org: Option<String>,
+    pub(super) end_user: Option<String>,
+    pub(super) agent: Option<String>,
 }
 
 pub(super) struct FakeMapping {
@@ -213,11 +213,11 @@ impl JwtKeyMapping for FakeMapping {
     ) -> Result<Option<UserAPIKeyAuth>, AgentIdentityError> {
         self.recorder.record("register");
         *self.identity.lock().unwrap() = Some(SeenIdentity {
-            team_id: identity.team_id.map(str::to_owned),
-            user_id: identity.user_id.map(str::to_owned),
-            org_id: identity.org_id.map(str::to_owned),
-            end_user_id: identity.end_user_id.map(str::to_owned),
-            agent_id: identity.agent_id.map(str::to_owned),
+            team: identity.team_id.map(str::to_owned),
+            user: identity.user_id.map(str::to_owned),
+            org: identity.org_id.map(str::to_owned),
+            end_user: identity.end_user_id.map(str::to_owned),
+            agent: identity.agent_id.map(str::to_owned),
         });
         Ok(self.registered.clone())
     }
