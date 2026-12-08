@@ -1,0 +1,24 @@
+task: B807
+deviations:
+  - what: >-
+      Adding a team member with role=admin never requires premium_user. LiteLLM's
+      _check_team_member_admin_add raises a ValueError for a scalar admin member and for any
+      admin entry in a list when premium_user is not True, and team_call_validation_checks turns
+      that ValueError into HTTPException 400. betterlite omits that entitlement check for both
+      shapes, so the member passes validation.
+    why: >-
+      The README's Decisions section removes paid-tier checks. Every other validation check,
+      the available-team self-join restrictions and the roster authorization still run, so a
+      non-admin caller cannot use the omission to assign an admin role.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2690-L2726
+kept_bugs:
+  - what: >-
+      The duplicate preflight counts a matching user_id and a matching user_email separately, so
+      a scalar member matching an existing entry by both fields raises nothing and only logs,
+      while a member list whose match count equals its length raises the all-users error, and an
+      empty list raises it too because 0 == 0.
+    why: >-
+      The task marks these counterintuitive cases as preserved, and a route that relied on the
+      preflight's outcome would otherwise turn an accepted member add into an error or the
+      reverse. Changing the counting is a behavioral break, not a fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2760-L2780

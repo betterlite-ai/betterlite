@@ -1,0 +1,15 @@
+kind: helper
+name: team-member-identity-duplicate-member
+call:
+  team_member_identity:
+    function: duplicate_check_one
+    member:
+      user_id: user-1
+      user_email: null
+      role: user
+    existing_members:
+      - user_id: user-1
+        user_email: user-1@example.com
+        role: user
+env: {}
+compare: {ignore: []}

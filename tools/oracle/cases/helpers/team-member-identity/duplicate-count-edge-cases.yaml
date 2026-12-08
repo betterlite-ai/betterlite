@@ -1,0 +1,49 @@
+kind: helper
+name: team-member-identity-duplicate-count-edge-cases
+call:
+  team_member_identity:
+    function: duplicate_check_one
+    member:
+      user_id: user-1
+      user_email: user-1@example.com
+      role: user
+    existing_members:
+      - user_id: user-1
+        user_email: user-1@example.com
+        role: user
+calls:
+  - team_member_identity:
+      function: duplicate_check_many
+      members: []
+      existing_members:
+        - user_id: user-1
+          user_email: null
+          role: user
+  - team_member_identity:
+      function: duplicate_check_many
+      members:
+        - user_id: user-1
+          user_email: null
+          role: user
+        - user_id: user-2
+          user_email: null
+          role: user
+      existing_members:
+        - user_id: user-1
+          user_email: null
+          role: user
+  - team_member_identity:
+      function: duplicate_check_many
+      members:
+        - user_id: user-3
+          user_email: null
+          role: user
+      existing_members:
+        - user_id: user-1
+          user_email: null
+          role: user
+        - user_id: user-2
+          user_email: null
+          role: user
+env: {}
+compare: {ignore: []}
