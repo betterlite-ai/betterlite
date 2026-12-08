@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::convert::Infallible;
 
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_faults::native::is_native_transport_error;
@@ -11,7 +11,7 @@ pub mod roster;
 pub mod user_table;
 
 // B872 reads a transport fault as an outcome that may have landed; a rejected statement never did
-fn fault_type<E>(error: &DbError<E>) -> ErrorType {
+fn fault_type(error: &DbError<Infallible>) -> ErrorType {
     if is_native_transport_error(error) {
         return ErrorType::Read;
     }
@@ -23,21 +23,18 @@ fn fault_type<E>(error: &DbError<E>) -> ErrorType {
     }
 }
 
-fn fault_error<E>(error: &DbError<E>) -> BulkWriteError
-where
-    E: Display,
-{
-    BulkWriteError::Database {
-        message: error.to_string(),
-        error_type: fault_type(error),
+impl From<DbError<Infallible>> for BulkWriteError {
+    fn from(source: DbError<Infallible>) -> Self {
+        let error_type = fault_type(&source);
+        BulkWriteError::Database { source, error_type }
     }
 }
 
-fn team_error(error: TeamQueryError) -> BulkWriteError {
-    match error {
-        TeamQueryError::Database { source } => fault_error(&source),
-        TeamQueryError::Record { source } => BulkWriteError::Store {
-            message: source.to_string(),
-        },
+impl From<TeamQueryError> for BulkWriteError {
+    fn from(error: TeamQueryError) -> Self {
+        match error {
+            TeamQueryError::Database { source } => BulkWriteError::from(source),
+            TeamQueryError::Record { source } => BulkWriteError::Store { source },
+        }
     }
 }

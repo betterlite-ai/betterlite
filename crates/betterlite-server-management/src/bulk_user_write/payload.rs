@@ -74,9 +74,7 @@ fn reset_at(
     };
     match compute_budget_reset_at(spec, clock.reset, clock.now, clock.database) {
         Ok(reset) => Ok(Some(reset.instant)),
-        Err(error) => Err(BulkWriteError::Payload {
-            message: error.to_string(),
-        }),
+        Err(source) => Err(BulkWriteError::ResetTime { source }),
     }
 }
 
@@ -85,9 +83,7 @@ fn model_max_budget_json(value: Option<&Payload>) -> Result<String, BulkWriteErr
     let Some(payload) = value else {
         return Ok("{}".to_owned());
     };
-    serde_json::to_string(payload).map_err(|error| BulkWriteError::Payload {
-        message: error.to_string(),
-    })
+    serde_json::to_string(payload).map_err(|source| BulkWriteError::Payload { source })
 }
 
 // _default_member_budget_id: a falsey metadata blob or a non-string id gives None, an empty string counts

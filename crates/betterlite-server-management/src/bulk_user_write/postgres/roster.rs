@@ -13,7 +13,6 @@ use super::super::contracts::{MembershipData, RosterData, TeamAssignment, TeamWr
 use super::super::error::BulkWriteError;
 use super::super::ports::{BudgetRow, MemberBudgetResolver, RosterTransaction, TeamRosterSession};
 use super::super::roster::team_transaction;
-use super::{fault_error, team_error};
 use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 
 const FIND_BUDGET_SQL: &str =
@@ -33,23 +32,13 @@ impl TeamRosterSession for PostgresTeamRoster {
         members: &[TeamAssignment],
         budgets: &dyn MemberBudgetResolver,
     ) -> Result<TeamWrite, BulkWriteError> {
-        let mut client = self
-            .store
-            .session()
-            .await
-            .map_err(|error| fault_error(&error))?;
-        let transaction = client
-            .transaction()
-            .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+        let mut client = self.store.session().await?;
+        let transaction = client.transaction().await.map_err(backend::<Infallible>)?;
         let tables = PostgresRosterTx {
             session: &transaction,
         };
         let write = team_transaction(&tables, team, members, budgets).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+        transaction.commit().await.map_err(backend::<Infallible>)?;
         Ok(write)
     }
 }
@@ -64,14 +53,14 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         self.session
             .query(TEAM_ADVISORY_LOCK_SQL, &[&team_id])
             .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+            .map_err(backend::<Infallible>)?;
         Ok(())
     }
 
     async fn locked_roster(&self, team_id: &str) -> Result<Option<Vec<Member>>, BulkWriteError> {
         TeamRepository::get_members_with_roles_locked(self.session, team_id)
             .await
-            .map_err(team_error)
+            .map_err(BulkWriteError::from)
     }
 
     async fn find_budget(&self, budget_id: &str) -> Result<Option<BudgetRow>, BulkWriteError> {
@@ -79,13 +68,11 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
             .session
             .query_opt(FIND_BUDGET_SQL, &[&budget_id])
             .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+            .map_err(backend::<Infallible>)?;
         let Some(found) = row else {
             return Ok(None);
         };
-        let stored_budget_id: String = found
-            .try_get(0)
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+        let stored_budget_id: String = found.try_get(0).map_err(backend::<Infallible>)?;
         Ok(Some(BudgetRow {
             budget_id: stored_budget_id,
         }))
@@ -112,30 +99,24 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
             columns.join(", "),
             values.join(", ")
         );
-        let json = serde_json::to_string(&JsonData::Object(fields)).map_err(|error| {
-            BulkWriteError::Payload {
-                message: error.to_string(),
-            }
-        })?;
+        let json = serde_json::to_string(&JsonData::Object(fields))
+            .map_err(|source| BulkWriteError::Payload { source })?;
         let row = self
             .session
             .query_one(&sql, &[&json])
             .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
-        let budget_id: String = row
-            .try_get(0)
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+            .map_err(backend::<Infallible>)?;
+        let budget_id: String = row.try_get(0).map_err(backend::<Infallible>)?;
         Ok(BudgetRow { budget_id })
     }
 
     async fn insert_memberships(&self, rows: &[MembershipData]) -> Result<(), BulkWriteError> {
-        let json = serde_json::to_string(rows).map_err(|error| BulkWriteError::Payload {
-            message: error.to_string(),
-        })?;
+        let json =
+            serde_json::to_string(rows).map_err(|source| BulkWriteError::Payload { source })?;
         self.session
             .execute(INSERT_MEMBERSHIPS_SQL, &[&json])
             .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+            .map_err(backend::<Infallible>)?;
         Ok(())
     }
 
@@ -147,7 +128,7 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         self.session
             .execute(WRITE_ROSTER_SQL, &[&team_id, &roster.members_with_roles])
             .await
-            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+            .map_err(backend::<Infallible>)?;
         Ok(())
     }
 }

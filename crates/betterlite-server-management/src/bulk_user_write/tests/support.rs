@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_faults::ErrorType;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
@@ -251,13 +254,28 @@ pub(crate) fn team_write(
     }
 }
 
+// a DbError holds a driver error it cannot clone, so a fake failure builds a fresh one per call
+pub(crate) const INFRASTRUCTURE_FAILURE: fn() -> BulkWriteError = || BulkWriteError::Database {
+    source: DbError::NoDbConnected,
+    error_type: ErrorType::Read,
+};
+
+pub(crate) const REJECTED_FAILURE: fn() -> BulkWriteError = || BulkWriteError::Database {
+    source: DbError::CreateNull,
+    error_type: ErrorType::Data,
+};
+
+pub(crate) const STORE_FAILURE: fn() -> BulkWriteError = || BulkWriteError::Store {
+    source: TeamRecordError::NotAnObject,
+};
+
 #[derive(Default)]
 pub(crate) struct FakeUsers {
     log: EventLog,
-    create_many_failure: Mutex<Option<BulkWriteError>>,
+    create_many_failure: Mutex<Option<fn() -> BulkWriteError>>,
     landed: Mutex<BTreeSet<String>>,
-    readback_failure: Mutex<Option<BulkWriteError>>,
-    create_failures: Mutex<BTreeMap<String, BulkWriteError>>,
+    readback_failure: Mutex<Option<fn() -> BulkWriteError>>,
+    create_failures: Mutex<BTreeMap<String, fn() -> BulkWriteError>>,
     update_failures: Mutex<BTreeSet<String>>,
     teams: Mutex<BTreeMap<String, Vec<String>>>,
 }
@@ -267,8 +285,8 @@ impl FakeUsers {
         Self::default()
     }
 
-    pub(crate) fn fail_create_many(&self, error: BulkWriteError) {
-        *lock(&self.create_many_failure) = Some(error);
+    pub(crate) fn fail_create_many(&self, failure: fn() -> BulkWriteError) {
+        *lock(&self.create_many_failure) = Some(failure);
     }
 
     pub(crate) fn land(&self, user_ids: &[&str]) {
@@ -278,12 +296,12 @@ impl FakeUsers {
         }
     }
 
-    pub(crate) fn fail_readback(&self, error: BulkWriteError) {
-        *lock(&self.readback_failure) = Some(error);
+    pub(crate) fn fail_readback(&self, failure: fn() -> BulkWriteError) {
+        *lock(&self.readback_failure) = Some(failure);
     }
 
-    pub(crate) fn fail_create(&self, user_id: &str, error: BulkWriteError) {
-        lock(&self.create_failures).insert(user_id.to_owned(), error);
+    pub(crate) fn fail_create(&self, user_id: &str, failure: fn() -> BulkWriteError) {
+        lock(&self.create_failures).insert(user_id.to_owned(), failure);
     }
 
     pub(crate) fn fail_update(&self, user_id: &str) {
@@ -308,23 +326,24 @@ impl FakeUsers {
 impl UserTableActions for FakeUsers {
     async fn create_many(&self, _payloads: &[UserCreateData]) -> Result<(), BulkWriteError> {
         self.log.push("create_many".to_owned());
-        let failure = lock(&self.create_many_failure).clone();
-        failure.map_or(Ok(()), Err)
+        if let Some(make_failure) = *lock(&self.create_many_failure) {
+            return Err(make_failure());
+        }
+        Ok(())
     }
 
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
         self.log.push(format!("create:{}", payload.user_id));
-        if let Some(error) = lock(&self.create_failures).get(&payload.user_id) {
-            return Err(error.clone());
+        if let Some(make_failure) = lock(&self.create_failures).get(&payload.user_id) {
+            return Err(make_failure());
         }
         Ok(())
     }
 
     async fn find_user_ids(&self, user_ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
         self.log.push(format!("find:{}", user_ids.len()));
-        let readback = lock(&self.readback_failure).clone();
-        if let Some(failure) = readback {
-            return Err(failure);
+        if let Some(make_failure) = *lock(&self.readback_failure) {
+            return Err(make_failure());
         }
         Ok(lock(&self.landed).clone())
     }
@@ -332,9 +351,7 @@ impl UserTableActions for FakeUsers {
     async fn update_teams(&self, user_id: &str, teams: &TeamsData) -> Result<(), BulkWriteError> {
         self.log.push(format!("update:{user_id}"));
         if lock(&self.update_failures).contains(user_id) {
-            return Err(BulkWriteError::Store {
-                message: format!("cannot detach {user_id}"),
-            });
+            return Err(STORE_FAILURE());
         }
         lock(&self.teams).insert(user_id.to_owned(), teams.teams.clone());
         Ok(())
@@ -391,7 +408,7 @@ impl MetadataFold for FailingFold {
         _limits: MetadataLimits<'_>,
     ) -> Result<String, BulkWriteError> {
         Err(BulkWriteError::Payload {
-            message: "metadata failed".to_owned(),
+            source: serde_json::from_str::<JsonValue>("{").expect_err("a broken JSON document"),
         })
     }
 }
@@ -423,19 +440,14 @@ impl MetadataFold for CallbackFold {
         let Some(fields) = metadata else {
             return Ok("null".to_owned());
         };
-        let value = serde_json::to_value(JsonData::Object(fields.clone())).map_err(|error| {
-            BulkWriteError::Payload {
-                message: error.to_string(),
-            }
-        })?;
+        let value = serde_json::to_value(JsonData::Object(fields.clone()))
+            .map_err(|source| BulkWriteError::Payload { source })?;
         let stored: JsonValue = if self.fallback {
             value
         } else {
             transform_callback_vars(&value, &Transform::Encrypt(&cipher()))
         };
-        serde_json::to_string(&stored).map_err(|error| BulkWriteError::Payload {
-            message: error.to_string(),
-        })
+        serde_json::to_string(&stored).map_err(|source| BulkWriteError::Payload { source })
     }
 }
 
@@ -462,9 +474,7 @@ impl MemberSpendInvalidation for FakeInvalidation {
         if !lock(&self.failures).contains(user_id) {
             return Ok(());
         }
-        Err(BulkWriteError::Store {
-            message: format!("eviction failed for {user_id}"),
-        })
+        Err(STORE_FAILURE())
     }
 }
 

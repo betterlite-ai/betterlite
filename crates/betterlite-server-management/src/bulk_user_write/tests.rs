@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_faults::ErrorType;
 use betterlite_db::team_rows::member::MemberRole;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::prometheus_label_projection::label_factory_context::PrometheusLabelFactoryContext;
@@ -39,20 +38,6 @@ use crate::proxy_request_contracts::user::{NewUserRequestTeam, TeamUserRole};
 
 mod postgres;
 mod support;
-
-fn infrastructure() -> BulkWriteError {
-    BulkWriteError::Database {
-        message: "connection closed".to_owned(),
-        error_type: ErrorType::Read,
-    }
-}
-
-fn rejected() -> BulkWriteError {
-    BulkWriteError::Database {
-        message: "invalid input".to_owned(),
-        error_type: ErrorType::Data,
-    }
-}
 
 fn conflict(user_id: &str, index: usize) -> RowFailure {
     RowFailure {
@@ -247,8 +232,13 @@ fn reset_only_for_truthy_duration() {
         &support::prepared(invalid, 3, vec![]),
         fixture.clock(),
         &fold,
+    )
+    .expect_err("an unsupported month interval");
+    assert!(matches!(failed, BulkWriteError::ResetTime { .. }));
+    assert_eq!(
+        failed.to_string(),
+        "monthly resets only support one month, got 3"
     );
-    assert!(matches!(failed, Err(BulkWriteError::Payload { .. })));
 }
 
 #[test]
@@ -376,12 +366,8 @@ fn row_teams_requested_order() {
 
     let missing = IndexMap::new();
     let error = row_teams(&prepared, &missing).expect_err("a write without a team entry");
-    assert_eq!(
-        error,
-        BulkWriteError::Store {
-            message: "no team write for t2".to_owned()
-        }
-    );
+    assert!(matches!(error, BulkWriteError::MissingTeamWrite { .. }));
+    assert_eq!(error.to_string(), "no team write for t2");
 }
 
 #[test]
@@ -487,7 +473,7 @@ async fn payload_error_before_insert() {
 #[tokio::test]
 async fn lost_response_all_landed_succeeds() {
     let users = support::FakeUsers::new();
-    users.fail_create_many(infrastructure());
+    users.fail_create_many(support::INFRASTRUCTURE_FAILURE);
     users.land(&["u1", "u2"]);
     let fixture = support::fixture();
     let fold = support::FixedFold {
@@ -509,7 +495,7 @@ async fn lost_response_all_landed_succeeds() {
 #[tokio::test]
 async fn partial_landed_ids_conflict() {
     let users = support::FakeUsers::new();
-    users.fail_create_many(infrastructure());
+    users.fail_create_many(support::INFRASTRUCTURE_FAILURE);
     users.land(&["u1"]);
     let fixture = support::fixture();
     let fold = support::FixedFold {
@@ -541,7 +527,7 @@ async fn partial_landed_ids_conflict() {
 #[tokio::test]
 async fn non_infrastructure_all_landed_conflict() {
     let users = support::FakeUsers::new();
-    users.fail_create_many(rejected());
+    users.fail_create_many(support::REJECTED_FAILURE);
     users.land(&["u1", "u2"]);
     let fixture = support::fixture();
     let fold = support::FixedFold {
@@ -563,10 +549,8 @@ async fn non_infrastructure_all_landed_conflict() {
 #[tokio::test]
 async fn failed_readback_no_retries() {
     let users = support::FakeUsers::new();
-    users.fail_create_many(infrastructure());
-    users.fail_readback(BulkWriteError::Store {
-        message: "readback failed".to_owned(),
-    });
+    users.fail_create_many(support::INFRASTRUCTURE_FAILURE);
+    users.fail_readback(support::STORE_FAILURE);
     let fixture = support::fixture();
     let fold = support::FixedFold {
         log: support::EventLog::default(),
@@ -577,26 +561,18 @@ async fn failed_readback_no_retries() {
         support::prepared(support::blank("u2"), 1, vec![]),
     ];
     let outcome = insert_users(&users, &prepared, fixture.clock(), &fold).await;
-    assert_eq!(
-        outcome.err(),
-        Some(BulkWriteError::Store {
-            message: "readback failed".to_owned()
-        })
-    );
+    let error = outcome.expect_err("a failed readback");
+    assert!(matches!(error, BulkWriteError::Store { .. }));
+    assert_eq!(error.to_string(), "a team record must be a JSON object");
     assert_eq!(users.events(), vec!["create_many", "find:2"]);
 }
 
 #[tokio::test]
 async fn retry_failures_after_taken() {
     let users = support::FakeUsers::new();
-    users.fail_create_many(rejected());
+    users.fail_create_many(support::REJECTED_FAILURE);
     users.land(&["u2", "u4"]);
-    users.fail_create(
-        "u3",
-        BulkWriteError::Store {
-            message: "boom".to_owned(),
-        },
-    );
+    users.fail_create("u3", support::STORE_FAILURE);
     let fixture = support::fixture();
     let fold = support::FixedFold {
         log: support::EventLog::default(),
@@ -623,7 +599,7 @@ async fn retry_failures_after_taken() {
             index: 2,
             user_id: Some("u3".to_owned()),
             user_email: None,
-            error: "boom".to_owned(),
+            error: "a team record must be a JSON object".to_owned(),
         },
     ];
     assert_eq!(failures, expected);

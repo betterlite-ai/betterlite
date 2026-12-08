@@ -1,19 +1,38 @@
+use std::convert::Infallible;
+
+use betterlite_core::duration::error::DurationError;
 use betterlite_db::database_faults::{ErrorType, is_infrastructure_error};
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::team_repository::decoder::TeamRecordError;
 
 // the write-side failures B793 turns into per-row text; only a Database fault can mean the outage took the batch
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum BulkWriteError {
-    #[error("{message}")]
+    #[error("{source}")]
     Database {
-        message: String,
+        #[source]
+        source: DbError<Infallible>,
         error_type: ErrorType,
     },
-    #[error("{message}")]
-    Store { message: String },
+    #[error("{source}")]
+    Store {
+        #[source]
+        source: TeamRecordError,
+    },
     #[error("Team id={team_id} does not exist")]
     TeamNotFound { team_id: String },
-    #[error("{message}")]
-    Payload { message: String },
+    #[error("{source}")]
+    Payload {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{source}")]
+    ResetTime {
+        #[source]
+        source: DurationError,
+    },
+    #[error("no team write for {team_id}")]
+    MissingTeamWrite { team_id: String },
 }
 
 impl BulkWriteError {
@@ -22,7 +41,11 @@ impl BulkWriteError {
     pub const fn is_infrastructure(&self) -> bool {
         match self {
             Self::Database { error_type, .. } => is_infrastructure_error(*error_type),
-            Self::Store { .. } | Self::TeamNotFound { .. } | Self::Payload { .. } => false,
+            Self::Store { .. }
+            | Self::TeamNotFound { .. }
+            | Self::Payload { .. }
+            | Self::ResetTime { .. }
+            | Self::MissingTeamWrite { .. } => false,
         }
     }
 
@@ -31,9 +54,9 @@ impl BulkWriteError {
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Database { .. } => "Database",
-            Self::Store { .. } => "Store",
+            Self::Store { .. } | Self::MissingTeamWrite { .. } => "Store",
             Self::TeamNotFound { .. } => "TeamNotFound",
-            Self::Payload { .. } => "Payload",
+            Self::Payload { .. } | Self::ResetTime { .. } => "Payload",
         }
     }
 }

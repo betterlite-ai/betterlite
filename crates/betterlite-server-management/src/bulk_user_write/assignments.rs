@@ -32,8 +32,8 @@ pub fn row_teams(
     let mut failures = Vec::new();
     for team in &prepared.pending.teams {
         let Some(write) = writes.get(&team.team_id) else {
-            return Err(BulkWriteError::Store {
-                message: format!("no team write for {}", team.team_id),
+            return Err(BulkWriteError::MissingTeamWrite {
+                team_id: team.team_id.clone(),
             });
         };
         if write.added.contains(&prepared.row.user_id) {

@@ -203,10 +203,7 @@ impl MetadataFold for LimitsFold {
             policies: limits.policies,
             prompts: limits.prompts,
         };
-        metadata_json_with_limits(metadata, forwarded, &cipher).map_err(|error| {
-            BulkWriteError::Payload {
-                message: error.to_string(),
-            }
-        })
+        metadata_json_with_limits(metadata, forwarded, &cipher)
+            .map_err(|source| BulkWriteError::Payload { source })
     }
 }

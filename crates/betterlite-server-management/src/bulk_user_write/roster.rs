@@ -120,11 +120,8 @@ async fn rewrite_merged_roster(
         .chain(new_members.iter().map(|member| roster_member(member)))
         .collect();
     let rendered = RosterData {
-        members_with_roles: serde_json::to_string(&after).map_err(|error| {
-            BulkWriteError::Payload {
-                message: error.to_string(),
-            }
-        })?,
+        members_with_roles: serde_json::to_string(&after)
+            .map_err(|source| BulkWriteError::Payload { source })?,
     };
     transaction.rewrite_roster(team_id, &rendered).await?;
     Ok(after)
