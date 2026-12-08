@@ -5,14 +5,16 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Error;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::member_row_write::Settings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -25,7 +27,9 @@ use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 
 use crate::member_request_contracts::members::{OneOrMany, TeamMemberAddRequest};
+use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::fixtures::budgets::FakeBudget;
+use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
 use crate::team_member_add_service::{TeamMemberAddDeps, add_team_members_to_team};
 
 const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
@@ -40,6 +44,9 @@ const DELETE_TEAM: &str = r#"DELETE FROM "LiteLLM_TeamTable" WHERE "team_id" = $
 const COUNT_USERS: &str = r#"SELECT count(*) FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
 const COUNT_MEMBERSHIPS: &str =
     r#"SELECT count(*) FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1"#;
+const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams") VALUES ($1, $2, ARRAY[]::TEXT[])"#;
+const SELECT_TEAM_LINKED: &str =
+    r#"SELECT ($1 = ANY("teams")) FROM "LiteLLM_UserTable" WHERE "user_id" = $2"#;
 
 // the injected roster failure: a table names the failing stage and a trigger raises on every team update
 const FAILURES: &str = r#"CREATE TABLE IF NOT EXISTS test_failures ("stage" TEXT NOT NULL);
@@ -126,6 +133,13 @@ impl<'deps> MemberAddEnvironment<'deps> {
     }
 
     fn deps(&self) -> TeamMemberAddDeps<'_> {
+        self.deps_with(&self.budget)
+    }
+
+    fn deps_with<'deps>(
+        &'deps self,
+        budget: &'deps dyn MemberBudgetSelection,
+    ) -> TeamMemberAddDeps<'deps> {
         TeamMemberAddDeps {
             client: PrismaClient {
                 writer: self.store,
@@ -134,8 +148,27 @@ impl<'deps> MemberAddEnvironment<'deps> {
             },
             settings: &self.settings,
             params: None,
-            budget: &self.budget,
+            budget,
         }
+    }
+}
+
+// the member budget sees the caller's connection, so a missing session is this add's bug
+struct TransactionBudget;
+
+#[async_trait]
+impl MemberBudgetSelection for TransactionBudget {
+    async fn resolve<'call>(
+        &self,
+        _request: &'call MemberBudgetRequest<'call>,
+        session: Option<&'call DbSession<'call>>,
+    ) -> Result<Option<String>, MemberRowWriteError> {
+        if session.is_none() {
+            return Err(MemberRowWriteError::Budget(Box::new(Error::other(
+                "the budget needs the transaction",
+            ))));
+        }
+        Ok(None)
     }
 }
 
@@ -430,5 +463,96 @@ async fn several_adds_finish_on_a_pool_of_two() {
         .map(str::to_owned)
         .collect();
     assert_eq!(ids, expected);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn add_creates_a_member_named_only_by_email() {
+    let harness = Harness::open(2).await;
+    let seeded = "[]".to_owned();
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let mut team_row = team("test-team", &[]);
+    let call = request(
+        "test-team",
+        vec![member(None, Some("test-new@example.com"))],
+    );
+    let result =
+        add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
+            .await
+            .expect("the member add");
+    let created = &result.updated_users[0];
+    assert_eq!(created.user_email.as_deref(), Some("test-new@example.com"));
+    assert!(
+        !created.user_id.is_empty(),
+        "the created user keeps its generated id"
+    );
+    let roster = &team_row.fields.base.members_with_roles;
+    assert_eq!(roster.len(), 1);
+    assert_eq!(
+        roster[0].base.user_id.as_deref(),
+        Some(created.user_id.as_str())
+    );
+    assert_eq!(
+        roster[0].base.user_email.as_deref(),
+        Some("test-new@example.com")
+    );
+    assert_eq!(harness.count(COUNT_USERS, &[&created.user_id]).await, 1);
+    assert_eq!(
+        harness.count(COUNT_MEMBERSHIPS, &[&created.user_id]).await,
+        1
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn add_reuses_the_user_registered_with_the_email() {
+    let harness = Harness::open(2).await;
+    let seeded = "[]".to_owned();
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    harness
+        .exec(INSERT_USER, &[&"test-known", &"test-known@example.com"])
+        .await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let mut team_row = team("test-team", &[]);
+    let call = request(
+        "test-team",
+        vec![member(None, Some("test-known@example.com"))],
+    );
+    let result =
+        add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
+            .await
+            .expect("the member add");
+    assert_eq!(result.updated_users[0].user_id, "test-known");
+    let linked: bool = harness
+        .one(SELECT_TEAM_LINKED, &[&"test-team", &"test-known"])
+        .await;
+    assert!(linked, "the existing user joins the team's list");
+    let roster = &team_row.fields.base.members_with_roles;
+    assert_eq!(roster[0].base.user_id.as_deref(), Some("test-known"));
+    assert_eq!(harness.count(COUNT_USERS, &[&"test-known"]).await, 1);
+    assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-known"]).await, 1);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn add_resolves_the_member_budget_on_the_locked_transaction() {
+    let harness = Harness::open(2).await;
+    let seeded = "[]".to_owned();
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let budget = TransactionBudget;
+    let mut team_row = team("test-team", &[]);
+    let call = request("test-team", vec![member(Some("test-added"), None)]);
+    let result = add_team_members_to_team(
+        environment.deps_with(&budget),
+        &call,
+        &mut team_row,
+        &caller(),
+        None,
+    )
+    .await
+    .expect("the member add");
+    assert_eq!(result.updated_users[0].user_id, "test-added");
     harness.close().await;
 }
