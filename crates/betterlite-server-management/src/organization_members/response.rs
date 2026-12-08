@@ -146,7 +146,7 @@ fn auth_envelope(status: StatusCode, message: String) -> Response {
 }
 
 fn add_failure(error: MemberError) -> Response {
-    if let MemberError::AccessDenied = error {
+    if matches!(error, MemberError::AccessDenied) {
         return auth_envelope(StatusCode::FORBIDDEN, NO_ACCESS_DETAIL.to_owned());
     }
     if let MemberError::OrganizationNotFound(organization_id) = error {
@@ -155,7 +155,7 @@ fn add_failure(error: MemberError) -> Response {
             format!("Organization not found for organization_id={organization_id}"),
         );
     }
-    if let MemberError::DatabaseNotConnected = error {
+    if matches!(error, MemberError::DatabaseNotConnected) {
         return auth_envelope(
             StatusCode::INTERNAL_SERVER_ERROR,
             String::from("No db connected"),

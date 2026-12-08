@@ -88,10 +88,11 @@ async fn create_user(
     member: &OrgMember,
     defaults: &MemberDefaults,
 ) -> Result<LiteLLMUserTable, MemberError> {
-    let user_id = match member.base.user_id.as_deref() {
-        Some(user_id) => user_id.to_owned(),
-        None => Uuid::new_v4().to_string(),
-    };
+    let user_id = member
+        .base
+        .user_id
+        .as_deref()
+        .map_or_else(|| Uuid::new_v4().to_string(), |user_id| user_id.to_owned());
     let fields = defaults
         .settings
         .internal_user_defaults(

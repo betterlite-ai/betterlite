@@ -218,8 +218,7 @@ INSERT INTO "LiteLLM_OrganizationMembership" ("user_id","organization_id","user_
     ('root-user', 'org-1', 'org_admin', NULL);
 "#;
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
+pub(super) async fn postgres_pinned_rows() {
     let database = Database::provision().await;
     database.execute(PINNED_SEED).await;
     let defaults = member_defaults();
@@ -275,7 +274,7 @@ async fn postgres_pinned_rows() {
     assert_eq!(new_user_role.as_deref(), Some("internal_user"));
     assert_eq!(new_user_email.as_deref(), Some("new@example.com"));
     assert!(new_user_budget.is_none());
-    assert!(new_user_spend.total_cmp(&0.0).is_eq());
+    assert!(new_user_spend.total_cmp(&0.0_f64).is_eq());
     assert_eq!(new_user_models, Some(Vec::new()));
 
     // an empty list answers empty lists and creates nothing
@@ -521,8 +520,7 @@ const DROP_SECOND_INSERT: &str =
 const DROP_BUDGET_LINK: &str =
     r#"DROP TRIGGER fail_budget_link ON "LiteLLM_OrganizationMembership""#;
 
-#[tokio::test]
-async fn postgres_failure_effects() {
+pub(super) async fn postgres_failure_effects() {
     let database = Database::provision().await;
     database.execute(FAILURE_SEED).await;
     let defaults = member_defaults();
@@ -632,7 +630,12 @@ async fn postgres_failure_effects() {
     let budgets: i64 = budget_row.get(0);
     let amount: Option<f64> = budget_row.get(1);
     assert_eq!(budgets, 1);
-    assert!(amount.expect("the created budget").total_cmp(&9.0).is_eq());
+    assert!(
+        amount
+            .expect("the created budget")
+            .total_cmp(&9.0_f64)
+            .is_eq()
+    );
     let user_role: Option<String> = client
         .query_one(
             r#"SELECT "user_role" FROM "LiteLLM_UserTable" WHERE "user_id"='c-user'"#,

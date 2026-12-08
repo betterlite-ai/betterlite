@@ -94,10 +94,10 @@ async fn write_budget(
     existing: &OrganizationMembership,
     max_budget: Decimal,
 ) -> Result<(), MemberError> {
-    let (budget_id, is_new) = match existing.budget_id.as_deref() {
-        Some(budget_id) => (budget_id.to_owned(), false),
-        None => (Uuid::new_v4().to_string(), true),
-    };
+    let (budget_id, is_new) = existing.budget_id.as_deref().map_or_else(
+        || (Uuid::new_v4().to_string(), true),
+        |budget_id| (budget_id.to_owned(), false),
+    );
     let mode = if is_new {
         BudgetWriteMode::Create
     } else {

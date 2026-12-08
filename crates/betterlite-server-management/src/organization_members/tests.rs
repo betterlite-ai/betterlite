@@ -6,6 +6,7 @@
 
 mod postgres;
 
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_auth::user_roles::UserRole;
@@ -102,9 +103,7 @@ fn update_request(
 
 async fn answered(response: Response) -> (StatusCode, String) {
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
@@ -361,8 +360,9 @@ async fn access_checks_every_caller() {
         caller: &caller,
         defaults: &defaults,
     };
-    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (add_status, _add_body) =
+        answered(add_response(add_members(&add_context, &invited).await)).await;
+    assert_eq!(add_status, StatusCode::FORBIDDEN);
     let update_context = UpdateContext {
         store: Some(&none),
         access: &none,
@@ -370,22 +370,22 @@ async fn access_checks_every_caller() {
         budget: &none,
     };
     let patch = update_request(base(Some("target"), None, "org-1"), None, None);
-    let (status, _body) = answered(update_response(
+    let (update_status, _update_body) = answered(update_response(
         update_members(&update_context, &patch).await,
     ))
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(update_status, StatusCode::FORBIDDEN);
     let delete_context = DeleteContext {
         store: Some(&none),
         access: &none,
         caller: &caller,
     };
     let gone = base(Some("target"), None, "org-1");
-    let (status, _body) = answered(delete_response(
+    let (delete_status, _delete_body) = answered(delete_response(
         delete_members(&delete_context, &gone).await,
     ))
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(delete_status, StatusCode::FORBIDDEN);
 
     // an internal_user membership is not enough, and neither is another user's org_admin row
     let plain = seeded(
@@ -397,14 +397,15 @@ async fn access_checks_every_caller() {
             {"user_id":"other","organization_id":"org-1","user_role":"org_admin"}]}"#,
         MemberFault::default(),
     );
-    let add_context = AddContext {
+    let plain_context = AddContext {
         store: Some(&plain),
         access: &plain,
         caller: &caller,
         defaults: &defaults,
     };
-    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (plain_status, _plain_body) =
+        answered(add_response(add_members(&plain_context, &invited).await)).await;
+    assert_eq!(plain_status, StatusCode::FORBIDDEN);
 
     // org_admin of another organization does not reach this one
     let elsewhere = seeded(
@@ -412,14 +413,17 @@ async fn access_checks_every_caller() {
             "memberships":[{"user_id":"caller","organization_id":"org-2","user_role":"org_admin"}]}"#,
         MemberFault::default(),
     );
-    let add_context = AddContext {
+    let elsewhere_context = AddContext {
         store: Some(&elsewhere),
         access: &elsewhere,
         caller: &caller,
         defaults: &defaults,
     };
-    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (elsewhere_status, _elsewhere_body) = answered(add_response(
+        add_members(&elsewhere_context, &invited).await,
+    ))
+    .await;
+    assert_eq!(elsewhere_status, StatusCode::FORBIDDEN);
 
     // the organization's own org_admin passes
     let allowed = seeded(
@@ -427,13 +431,13 @@ async fn access_checks_every_caller() {
             "memberships":[{"user_id":"caller","organization_id":"org-1","user_role":"org_admin"}]}"#,
         MemberFault::default(),
     );
-    let add_context = AddContext {
+    let allowed_context = AddContext {
         store: Some(&allowed),
         access: &allowed,
         caller: &caller,
         defaults: &defaults,
     };
-    let added = add_members(&add_context, &invited).await.unwrap();
+    let added = add_members(&allowed_context, &invited).await.unwrap();
     assert_eq!(added.users[0].user_id, "invited");
 
     // a role patch on a plain member passes the same caller
@@ -446,7 +450,7 @@ async fn access_checks_every_caller() {
             {"user_id":"plain","organization_id":"org-1","user_role":"internal_user"}]}"#,
         MemberFault::default(),
     );
-    let update_context = UpdateContext {
+    let member_update_context = UpdateContext {
         store: Some(&members),
         access: &members,
         caller: &caller,
@@ -457,7 +461,9 @@ async fn access_checks_every_caller() {
         Some(UserRole::OrgAdmin),
         None,
     );
-    let promoted = update_members(&update_context, &promote).await.unwrap();
+    let promoted = update_members(&member_update_context, &promote)
+        .await
+        .unwrap();
     assert_eq!(promoted.user_role.as_deref(), Some("org_admin"));
 
     // a global proxy_admin target is out of reach even for the organization's org_admin
@@ -470,7 +476,7 @@ async fn access_checks_every_caller() {
             {"user_id":"root","organization_id":"org-1","user_role":"org_admin"}]}"#,
         MemberFault::default(),
     );
-    let update_context = UpdateContext {
+    let admin_update_context = UpdateContext {
         store: Some(&admins),
         access: &admins,
         caller: &caller,
@@ -481,12 +487,12 @@ async fn access_checks_every_caller() {
         Some(UserRole::InternalUser),
         None,
     );
-    let (status, body) = answered(update_response(
-        update_members(&update_context, &demote).await,
+    let (guard_status, guard_body) = answered(update_response(
+        update_members(&admin_update_context, &demote).await,
     ))
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("Only PROXY_ADMIN may modify"));
+    assert_eq!(guard_status, StatusCode::FORBIDDEN);
+    assert!(guard_body.contains("Only PROXY_ADMIN may modify"));
 }
 
 #[tokio::test]
@@ -543,9 +549,9 @@ async fn response_bodies_project_the_rows() {
             .max_budget,
         Some(Decimal::new(9, 0))
     );
-    let (status, body) = answered(update_response(Ok(budget_updated))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#""max_budget":9.0"#));
+    let (budget_status, budget_body) = answered(update_response(Ok(budget_updated))).await;
+    assert_eq!(budget_status, StatusCode::OK);
+    assert!(budget_body.contains(r#""max_budget":9.0"#));
 
     // a rejected budget leaves the linked row alone
     let negative_request = update_request(
@@ -575,9 +581,9 @@ async fn response_bodies_project_the_rows() {
     );
     assert_eq!(created_budget.max_budget, Some(Decimal::new(3, 0)));
     assert_eq!(created_budget.allowed_models, Some(Vec::new()));
-    let (status, body) = answered(update_response(Ok(created))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!body.contains(r#""budget_id":null"#));
+    let (created_status, created_body) = answered(update_response(Ok(created))).await;
+    assert_eq!(created_status, StatusCode::OK);
+    assert!(!created_body.contains(r#""budget_id":null"#));
 
     let delete_context = DeleteContext {
         store: Some(&store),
@@ -587,19 +593,20 @@ async fn response_bodies_project_the_rows() {
     let deleted = delete_members(&delete_context, &base(Some("member"), None, "org-1"))
         .await
         .unwrap();
-    let (status, body) = answered(delete_response(Ok(deleted))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#""user_id":"member""#));
-    assert!(body.contains(r#""organization_id":"org-1""#));
+    let (delete_status, delete_body) = answered(delete_response(Ok(deleted))).await;
+    assert_eq!(delete_status, StatusCode::OK);
+    assert!(delete_body.contains(r#""user_id":"member""#));
+    assert!(delete_body.contains(r#""organization_id":"org-1""#));
 
-    let (status, body) = answered(internal_error()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(body.contains(r#""type":"internal_server_error""#));
+    let (internal_status, internal_body) = answered(internal_error()).await;
+    assert_eq!(internal_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(internal_body.contains(r#""type":"internal_server_error""#));
 
     let parse_error = serde_json::from_str::<Json>("not json").unwrap_err();
-    let (status, body) = answered(unprocessable(&MemberContractError::from(parse_error))).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains(r#""detail""#));
+    let (unprocessable_status, unprocessable_body) =
+        answered(unprocessable(&MemberContractError::from(parse_error))).await;
+    assert_eq!(unprocessable_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(unprocessable_body.contains(r#""detail""#));
 }
 
 #[tokio::test]
@@ -622,4 +629,15 @@ async fn delete_missing_membership_answers_internal_error() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(body.contains(r#""message":"Internal server error""#));
     assert!(body.contains(r#""type":"internal_server_error""#));
+}
+
+// the postgres-tests check names these two by module path, so they live here as wrappers
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    Box::pin(postgres::postgres_pinned_rows()).await;
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    Box::pin(postgres::postgres_failure_effects()).await;
 }

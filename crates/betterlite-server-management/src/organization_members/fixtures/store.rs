@@ -71,6 +71,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
                 rows.push(user.clone());
             }
         }
+        drop(tables);
         Ok(rows)
     }
 
@@ -91,10 +92,17 @@ impl OrganizationMemberStore for MemoryMemberStore {
         user.updated_at = Some(self.updated_at);
         let mut tables = lock(&self.tables);
         // insert_data upserts: an existing row is returned unchanged
-        if let Some(existing) = tables.users.iter().find(|row| row.user_id == user.user_id) {
-            return Ok(Some(existing.clone()));
+        let existing = tables
+            .users
+            .iter()
+            .find(|row| row.user_id == user.user_id)
+            .cloned();
+        if let Some(existing) = existing {
+            drop(tables);
+            return Ok(Some(existing));
         }
         tables.users.push(user.clone());
+        drop(tables);
         Ok(Some(user))
     }
 
@@ -121,6 +129,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
             user_email: None,
         };
         tables.memberships.push(row.clone());
+        drop(tables);
         Ok(row)
     }
 
@@ -154,13 +163,19 @@ impl OrganizationMemberStore for MemoryMemberStore {
                     .cloned()
             });
         }
+        drop(tables);
         Ok(Some(found))
     }
 
     async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError> {
         let tables = lock(&self.tables);
-        let role = tables.users.iter().find(|user| user.user_id == user_id);
-        Ok(role.and_then(|user| user.user_role.clone()))
+        let role = tables
+            .users
+            .iter()
+            .find(|user| user.user_id == user_id)
+            .and_then(|user| user.user_role.clone());
+        drop(tables);
+        Ok(role)
     }
 
     async fn update_membership(
@@ -177,6 +192,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
             MembershipField::Budget => row.budget_id = Some(value.to_owned()),
         }
         row.updated_at = self.updated_at;
+        drop(tables);
         Ok(())
     }
 
@@ -190,6 +206,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
             return Ok(None);
         };
         let removed = tables.memberships.remove(position);
+        drop(tables);
         Ok(Some(DeletedMembership {
             user_id: removed.user_id,
             organization_id: removed.organization_id,

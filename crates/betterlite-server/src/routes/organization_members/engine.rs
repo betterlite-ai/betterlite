@@ -183,8 +183,7 @@ pub(crate) fn facts(error: &MemberError) -> ExceptionFacts {
         | MemberError::MemberMissing(_)
         | MemberError::FinalMemberMissing { .. }
         | MemberError::Budget(_) => ("HTTPException", 400),
-        MemberError::DatabaseNotConnected
-        | MemberError::AccessUnavailable
+        MemberError::AccessUnavailable
         | MemberError::UserObjectMissing { .. }
         | MemberError::UserMissing { .. }
         | MemberError::Defaults(_)

@@ -27,6 +27,7 @@ impl MemberAccess for MemoryMemberStore {
                 && row.organization_id == organization_id
                 && row.user_role.as_deref() == Some("org_admin")
         });
+        drop(tables);
         if member {
             Ok(())
         } else {
