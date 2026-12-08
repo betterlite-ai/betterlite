@@ -61,9 +61,12 @@ pub(crate) enum StageFailure {
 
 impl Debug for StageFailure {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StageFailure")
-            .field("kind", &discriminant(self))
-            .finish()
+        let mut failure = f.debug_struct("StageFailure");
+        failure.field("kind", &discriminant(self));
+        if let Self::Credential(stage, _) = self {
+            failure.field("stage", stage);
+        }
+        failure.finish()
     }
 }
 

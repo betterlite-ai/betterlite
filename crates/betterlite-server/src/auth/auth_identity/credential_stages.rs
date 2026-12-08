@@ -63,7 +63,7 @@ impl CredentialInput {
 }
 
 // a step answers Missing with no caller, stays inert until its rule is installed, and answers not built once it is
-pub trait CredentialStep {
+pub(crate) trait CredentialStep {
     const STAGE: CredentialStage;
     type Rule: Send + Sync + 'static;
     type Input: Send + 'static;

@@ -149,7 +149,7 @@ pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
         StageInput::AuthAdmission(stage) => Box::pin(auth_admission::prefetched(stage)),
         StageInput::CentralAuthChecks(stage) => Box::pin(central_auth_checks::prefetched(stage)),
         StageInput::KeyContext(stage) => Box::pin(key_context::prefetched(stage)),
-        StageInput::Credential(input) => Box::pin(credential_stages::prefetched(input)),
+        StageInput::Credential(credential) => Box::pin(credential_stages::prefetched(credential)),
         budget @ (StageInput::AuthTagBudgets(_)
         | StageInput::AuthKeyBudgets(_)
         | StageInput::AuthModelBudgets(_)
@@ -198,7 +198,7 @@ pub(crate) fn dispatch(
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
-        StageInput::Credential(input) => credential_stages::run_stage(input),
+        StageInput::Credential(credential) => credential_stages::run_stage(credential),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
