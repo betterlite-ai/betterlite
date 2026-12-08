@@ -54,34 +54,8 @@ impl MasterKeyRotation for RotatingMaster<'_> {
             reader: store,
             availability: &availability,
         };
-        let rotation_store = PostgresRotationStore {
-            client,
-            model_timeout: MODEL_TRANSACTION_TIMEOUT,
-            acquire_timeout: DEFAULT_ACQUIRE_TIMEOUT,
-            query_timeout: DEFAULT_QUERY_TIMEOUT,
-        };
-        let mcp = McpPostgresRotationStore {
-            servers: PrismaTableRepository::new(
-                Some(client),
-                redis_config_change_publisher(None),
-                MCPServerTable,
-            ),
-            oauth_clients: PrismaTableRepository::new(
-                Some(client),
-                redis_config_change_publisher(None),
-                MCPServerOAuthClient,
-            ),
-            user_credentials: PrismaTableRepository::new(
-                Some(client),
-                redis_config_change_publisher(None),
-                MCPUserCredentials,
-            ),
-            user_env_vars: PrismaTableRepository::new(
-                Some(client),
-                redis_config_change_publisher(None),
-                McpUserEnvVars,
-            ),
-        };
+        let rotation_store = postgres_rotation_store(client);
+        let mcp = mcp_rotation_store(client);
         let invalidate = RedisModelTableInvalidation { redis: None };
         let assertions = PostgresAssertionRows {
             store: store.clone(),
@@ -108,5 +82,41 @@ impl MasterKeyRotation for RotatingMaster<'_> {
             .run(caller.user_id.as_deref())
             .await
             .map_err(|error| plain_exception(&error.to_string()))
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+const fn postgres_rotation_store(client: PrismaClient<'_>) -> PostgresRotationStore<'_> {
+    PostgresRotationStore {
+        client,
+        model_timeout: MODEL_TRANSACTION_TIMEOUT,
+        acquire_timeout: DEFAULT_ACQUIRE_TIMEOUT,
+        query_timeout: DEFAULT_QUERY_TIMEOUT,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn mcp_rotation_store(client: PrismaClient<'_>) -> McpPostgresRotationStore<'_> {
+    McpPostgresRotationStore {
+        servers: PrismaTableRepository::new(
+            Some(client),
+            redis_config_change_publisher(None),
+            MCPServerTable,
+        ),
+        oauth_clients: PrismaTableRepository::new(
+            Some(client),
+            redis_config_change_publisher(None),
+            MCPServerOAuthClient,
+        ),
+        user_credentials: PrismaTableRepository::new(
+            Some(client),
+            redis_config_change_publisher(None),
+            MCPUserCredentials,
+        ),
+        user_env_vars: PrismaTableRepository::new(
+            Some(client),
+            redis_config_change_publisher(None),
+            McpUserEnvVars,
+        ),
     }
 }

@@ -41,33 +41,9 @@ pub(super) fn install(route: &RouteState) {
     };
     let server = Arc::clone(&route.collabs.server);
     let job = move || {
-        let server = Arc::clone(&server);
-        let store = Arc::clone(&store);
-        async move {
-            let job_settings = server.key_rotation.settings.clone();
-            let reset = server.config.sections.budget_reset.clone();
-            let database = TimeZoneDatabase::from_env();
-            let due = PostgresRotationStore { store: &store };
-            let regenerator = ScheduledRegenerator {
-                server: Arc::clone(&server),
-                store: Arc::clone(&store),
-            };
-            let hook = RotatedSink;
-            let clock = SystemRotationClock;
-            let manager = KeyRotationManager {
-                due_keys: &due,
-                deprecated: &due,
-                schedule: &due,
-                lock: None,
-                regenerator: &regenerator,
-                hook: &hook,
-                clock: &clock,
-                settings: &job_settings,
-                reset: &reset,
-                database: &database,
-            };
-            manager.process_rotations().await;
-        }
+        let job_server = Arc::clone(&server);
+        let job_store = Arc::clone(&store);
+        rotation_once(job_server, job_store)
     };
     if spawn_rotation(
         job,
@@ -79,6 +55,34 @@ pub(super) fn install(route: &RouteState) {
     {
         tracing::warn!("the key rotation job could not be scheduled");
     }
+}
+
+// One rotation cycle: the due keys, their regenerations and the hook, over the production store.
+#[cfg_attr(test, mutants::skip)]
+async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>) {
+    let job_settings = server.key_rotation.settings.clone();
+    let reset = server.config.sections.budget_reset.clone();
+    let database = TimeZoneDatabase::from_env();
+    let due = PostgresRotationStore { store: &store };
+    let regenerator = ScheduledRegenerator {
+        server: Arc::clone(&server),
+        store: Arc::clone(&store),
+    };
+    let hook = RotatedSink;
+    let clock = SystemRotationClock;
+    let manager = KeyRotationManager {
+        due_keys: &due,
+        deprecated: &due,
+        schedule: &due,
+        lock: None,
+        regenerator: &regenerator,
+        hook: &hook,
+        clock: &clock,
+        settings: &job_settings,
+        reset: &reset,
+        database: &database,
+    };
+    manager.process_rotations().await;
 }
 
 // regenerate_key_fn as _rotate_key calls it, with the internal jobs principal as the caller.
@@ -114,12 +118,14 @@ impl KeyRegenerator for ScheduledRegenerator {
         let mut data = request.clone();
         let response = run::regenerate(
             &collabs,
-            &tasks,
-            &auth,
-            &principal,
-            None,
-            Some(&mut data),
-            Some(changed_by),
+            run::Call {
+                tasks: &tasks,
+                auth: &auth,
+                principal: &principal,
+                key: None,
+                data: Some(&mut data),
+                changed_by: Some(changed_by),
+            },
         )
         .await?;
         Ok(Regenerated::Typed(response))

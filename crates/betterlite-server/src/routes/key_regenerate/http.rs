@@ -7,6 +7,8 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -19,7 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use super::errors;
 use super::run;
-use super::wiring::{KeyCache, RouteState};
+use super::wiring::{Collaborators, KeyCache, RouteState};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
@@ -28,6 +30,7 @@ use crate::management_effects::wrapper::{
     default_management_auth, management_endpoint_wrapper,
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
+use crate::state::ServerState;
 
 const REGENERATE_PATH: &str = "/key/regenerate";
 // the trailing dispatcher B1100 reserved: every /key/... tail ends here and only /regenerate maps to a key
@@ -49,23 +52,35 @@ struct QueryKey {
     key: Option<String>,
 }
 
+// What both routes pass to respond: the tracker, the target key and the request's headers and body.
+struct Call<'call> {
+    tasks: &'call TaskTracker,
+    key: Option<&'call str>,
+    headers: &'call HeaderMap,
+    body: &'call Bytes,
+}
+
 // POST /key/regenerate reads the target from the body, else FastAPI's optional key query parameter.
 #[cfg_attr(test, mutants::skip)]
 async fn regenerate(
     State(state): State<Arc<RouteState>>,
-    context: Option<Extension<AuthContext>>,
-    Extension(tasks): Extension<TaskTracker>,
-    Query(query): Query<QueryKey>,
-    headers: HeaderMap,
+    (context, Extension(tasks), Query(query), headers): (
+        Option<Extension<AuthContext>>,
+        Extension<TaskTracker>,
+        Query<QueryKey>,
+        HeaderMap,
+    ),
     body: Bytes,
 ) -> Response {
     respond(
         &state,
         context,
-        &tasks,
-        query.key.as_deref(),
-        &headers,
-        &body,
+        &Call {
+            tasks: &tasks,
+            key: query.key.as_deref(),
+            headers: &headers,
+            body: &body,
+        },
     )
     .await
 }
@@ -74,77 +89,124 @@ async fn regenerate(
 #[cfg_attr(test, mutants::skip)]
 async fn regenerate_at_key(
     State(state): State<Arc<RouteState>>,
-    context: Option<Extension<AuthContext>>,
-    Extension(tasks): Extension<TaskTracker>,
-    Path(tail): Path<String>,
-    headers: HeaderMap,
+    (context, Extension(tasks), Path(tail), headers): (
+        Option<Extension<AuthContext>>,
+        Extension<TaskTracker>,
+        Path<String>,
+        HeaderMap,
+    ),
     body: Bytes,
 ) -> Response {
     let Some(key) = tail.strip_suffix("/regenerate") else {
         return ModelError::Detail(StatusCode::NOT_FOUND, "Not Found".to_owned()).into_response();
     };
-    respond(&state, context, &tasks, Some(key), &headers, &body).await
+    respond(
+        &state,
+        context,
+        &Call {
+            tasks: &tasks,
+            key: Some(key),
+            headers: &headers,
+            body: &body,
+        },
+    )
+    .await
 }
 
 #[cfg_attr(test, mutants::skip)]
 async fn respond(
     state: &Arc<RouteState>,
     context: Option<Extension<AuthContext>>,
-    tasks: &TaskTracker,
-    key: Option<&str>,
-    headers: &HeaderMap,
-    body: &Bytes,
+    call: &Call<'_>,
 ) -> Response {
-    let Some(context) = context else {
+    let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    let principal = context.0.principal;
-    let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
-        return authentication_error(&AuthenticationFailure::Missing);
-    };
-    let mut data = match request_from_body(body) {
+    let mut data = match request_from_body(call.body) {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let changed_by = headers
+    let changed_by = call
+        .headers
         .get(CHANGED_BY_HEADER)
         .and_then(|value| value.to_str().ok());
-    let call = ManagementCall {
-        function_name: FUNCTION_NAME,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: Some(&auth),
-        parent_otel_span: None,
-        http_request: None,
-    };
+    let wrapper_call = management_call(&auth);
     // B865's wrapper runs the alert, span and cache effects; a regeneration carries no cacheable object, so data is None
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps: ManagementDeps<'_, NoEffects, NoEffects, KeyCache> = ManagementDeps {
+    let deps = management_deps(state, &auth, &body_settings, &limits);
+    let server = state.collabs.server.as_ref();
+    let run_call = run::Call {
+        tasks: call.tasks,
+        auth: &auth,
+        principal: &principal,
+        key: call.key,
+        data: data.as_mut(),
+        changed_by,
+    };
+    let handler = regenerate_handler(&state.collabs, server, run_call);
+    match Box::pin(management_endpoint_wrapper::<
+        JsonData,
+        Response,
+        _,
+        NoEffects,
+        NoEffects,
+        KeyCache,
+    >(wrapper_call, deps, handler))
+    .await
+    {
+        Ok(json) => Json(json).into_response(),
+        Err(response) => response,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn authenticate(context: Option<Extension<AuthContext>>) -> Option<(UserAPIKeyAuth, Principal)> {
+    let principal = context?.0.principal;
+    let auth = default_management_auth(principal.source_key.0.as_ref()).ok()?;
+    Some((auth, principal))
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
+    ManagementCall {
+        function_name: FUNCTION_NAME,
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: Some(auth),
+        parent_otel_span: None,
+        http_request: None,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn management_deps<'state>(
+    state: &'state RouteState,
+    auth: &'state UserAPIKeyAuth,
+    body_settings: &'state RequestBodySettings,
+    limits: &'state ApiLimits,
+) -> ManagementDeps<'state, NoEffects, NoEffects, KeyCache> {
+    ManagementDeps {
         alert: None,
         span: ManagementSpanDeps {
             transport: None,
             otel_v2_enabled: false,
-            body_settings: &body_settings,
-            limits: &limits,
+            body_settings,
+            limits,
         },
         cache: state.collabs.cache.as_ref(),
-        default_auth: &auth,
+        default_auth: auth,
         clock: Arc::new(SystemClock),
-    };
-    let server = state.collabs.server.as_ref();
-    let collabs = &state.collabs;
-    let handler = async {
-        run::regenerate(
-            collabs,
-            tasks,
-            &auth,
-            &principal,
-            key,
-            data.as_mut(),
-            changed_by,
-        )
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn regenerate_handler(
+    collabs: &Collaborators,
+    server: &ServerState,
+    call: run::Call<'_>,
+) -> Result<JsonData, ManagementFailure<Response>> {
+    run::regenerate(collabs, call)
         .await
         .map_err(|failure| ManagementFailure {
             exception: ExceptionFacts::default(),
@@ -159,20 +221,6 @@ async fn respond(
                     error: errors::failure_response(server, &CaughtFailure::from(error)),
                 })
         })
-    };
-    match Box::pin(management_endpoint_wrapper::<
-        JsonData,
-        Response,
-        _,
-        NoEffects,
-        NoEffects,
-        KeyCache,
-    >(call, deps, handler))
-    .await
-    {
-        Ok(json) => Json(json).into_response(),
-        Err(response) => response,
-    }
 }
 
 // FastAPI's Optional body: no body, blank text or an explicit null is None; anything else decodes as the request.
