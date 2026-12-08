@@ -773,82 +773,85 @@ async fn postgres_pinned_rows() {
     db.close().await;
 }
 
-async fn archive_failure_effects() {
+struct FailureCase {
+    stage: &'static str,
+    table: &'static str,
+    team_rows: i64,
+    archived_teams: i64,
+    archived_keys: i64,
+    token_rows: i64,
+    membership_rows: i64,
+    user_teams: &'static str,
+}
+
+async fn assert_failure_effects(case: &FailureCase) {
     let db = database(&pg_seed()).await;
-    db.execute(&trigger("archive", "LiteLLM_DeletedTeamTable"))
-        .await;
+    db.execute(&trigger(case.stage, case.table)).await;
     let outcome = run_pg(&db, &pg_spec()).await;
     assert_eq!(outcome.status, 500);
-    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 0);
-    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(TEAM_COUNT).await, case.team_rows);
+    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, case.archived_teams);
+    assert_eq!(db.scalar_i64(ARCHIVED_KEY_COUNT).await, case.archived_keys);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, case.token_rows);
+    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, case.membership_rows);
     assert_eq!(
         db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
             .await,
-        "{team-a,team-keep}"
+        case.user_teams
     );
     db.close().await;
 }
 
-async fn key_failure_effects() {
-    let db = database(&pg_seed()).await;
-    db.execute(&trigger("key_delete", "LiteLLM_VerificationToken"))
-        .await;
-    let outcome = run_pg(&db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(ARCHIVED_KEY_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(
-        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-a,team-keep}"
-    );
-    db.close().await;
-}
+const ARCHIVE_FAILURE: FailureCase = FailureCase {
+    stage: "archive",
+    table: "LiteLLM_DeletedTeamTable",
+    team_rows: 1,
+    archived_teams: 0,
+    archived_keys: 0,
+    token_rows: 1,
+    membership_rows: 1,
+    user_teams: "{team-a,team-keep}",
+};
 
-async fn membership_failure_effects() {
-    let db = database(&pg_seed()).await;
-    db.execute(&trigger("membership", "LiteLLM_TeamMembership"))
-        .await;
-    let outcome = run_pg(&db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
-    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
-    assert_eq!(
-        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-keep}"
-    );
-    db.close().await;
-}
+const KEY_FAILURE: FailureCase = FailureCase {
+    stage: "key_delete",
+    table: "LiteLLM_VerificationToken",
+    team_rows: 1,
+    archived_teams: 1,
+    archived_keys: 1,
+    token_rows: 1,
+    membership_rows: 1,
+    user_teams: "{team-a,team-keep}",
+};
 
-async fn final_failure_effects() {
-    let db = database(&pg_seed()).await;
-    db.execute(&trigger("final", "LiteLLM_TeamTable")).await;
-    let outcome = run_pg(&db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
-    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
-    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 0);
-    assert_eq!(
-        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-keep}"
-    );
-    db.close().await;
-}
+const MEMBERSHIP_FAILURE: FailureCase = FailureCase {
+    stage: "membership",
+    table: "LiteLLM_TeamMembership",
+    team_rows: 1,
+    archived_teams: 1,
+    archived_keys: 1,
+    token_rows: 0,
+    membership_rows: 1,
+    user_teams: "{team-keep}",
+};
+
+const FINAL_FAILURE: FailureCase = FailureCase {
+    stage: "final",
+    table: "LiteLLM_TeamTable",
+    team_rows: 1,
+    archived_teams: 1,
+    archived_keys: 1,
+    token_rows: 0,
+    membership_rows: 0,
+    user_teams: "{team-keep}",
+};
 
 #[tokio::test]
 async fn postgres_failure_effects() {
-    archive_failure_effects().await;
-    key_failure_effects().await;
-    membership_failure_effects().await;
-    final_failure_effects().await;
+    assert_failure_effects(&ARCHIVE_FAILURE).await;
+    assert_failure_effects(&KEY_FAILURE).await;
+    assert_failure_effects(&MEMBERSHIP_FAILURE).await;
+    assert_failure_effects(&FINAL_FAILURE).await;
 }
 
 fn spawn_delete_task(
