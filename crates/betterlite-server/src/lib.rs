@@ -12,6 +12,9 @@ pub(crate) use betterlite_server_inference::{
     shadow_eval_validation, shadow_evaluation, shadow_result_aggregation, stream_cleanup,
 };
 pub(crate) use betterlite_server_management::{
+    access_group_member_effects, management_effects, management_payload,
+};
+pub(crate) use betterlite_server_management::{
     access_group_read, access_group_sync, audit, config_override_support, db_row_decrypt,
     env_credential_login, env_value_codec, health_check_entry, health_cycle, health_probe_modes,
     health_probe_settings, jobs, key_access, key_archive, key_delegation, key_events, key_info,
@@ -25,7 +28,7 @@ pub(crate) use betterlite_server_management::{
 pub(crate) use betterlite_server_management::{
     key_create_caller, key_limit_policy, key_reassignment, model_alerts,
 };
-pub(crate) use betterlite_server_mcp::agent_endpoints;
+pub(crate) use betterlite_server_mcp::{agent_endpoints, mcp, mcp_toolsets_and_sessions};
 pub(crate) use betterlite_server_mcp::{
     agent_rows, cli_team_grants, lens_billing, lens_inference, proxy_config_state,
 };
@@ -37,13 +40,13 @@ pub(crate) use betterlite_server_ops::{
 pub(crate) use betterlite_server_ops::{
     cache_settings_read, cache_settings_update, config_fields, public_endpoints,
 };
+pub(crate) use betterlite_server_passthrough::passthrough;
 pub(crate) use betterlite_server_passthrough::{
     pass_through_credentials, pass_through_logging, passthrough_processor, vertex_passthrough_auth,
 };
 pub(crate) use betterlite_server_spend::{
     roi_estimator, roi_evidence, roi_github, spend_cache_update, stream_usage_cost, usage_ai_chat,
 };
-pub mod access_group_member_effects;
 pub mod admin_settings_views;
 pub mod admission_control;
 pub mod alerting;
@@ -79,14 +82,8 @@ pub mod lens_access;
 pub mod lens_admin_routes;
 pub mod lens_worker_routes;
 pub mod management;
-pub mod management_effects;
-pub mod management_payload;
-pub mod mcp;
 pub mod mcp_live_gates;
 pub mod mcp_proxy_hooks;
-pub mod mcp_toolsets_and_sessions;
-pub mod mcp_user_credential_routes;
-pub mod mcp_user_env_routes;
 pub mod messages_call;
 pub mod model_effective_fields;
 pub mod model_info_search;
@@ -95,14 +92,11 @@ pub mod model_ptu_pricing;
 pub mod model_team_scope;
 pub mod organization_create;
 pub mod pass_through_lifecycle;
-pub mod passthrough;
 pub mod passthrough_route_factory;
 pub mod passthrough_route_helpers;
 pub mod passthrough_runtime;
 pub mod passthrough_saas_routes;
 pub mod passthrough_vgw_routes;
-pub mod policy_inspect_routes;
-pub mod policy_template_routes;
 pub mod pre_call_step;
 pub mod proxy_logging;
 pub mod proxy_router;

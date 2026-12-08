@@ -23,9 +23,9 @@ use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
-use crate::passthrough::EndpointType;
 use crate::proxy_logging::state::route_hooks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 pub struct DuringCall<'call> {
     pub data: &'call mut JsonMap,

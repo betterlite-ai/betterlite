@@ -2,11 +2,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use betterlite_server::mcp::outbound_credentials::cached_store::CachedOAuthTokenStore;
-use betterlite_server::mcp::outbound_credentials::dual_cache::DualCacheTokenCacheBackend;
-use betterlite_server::mcp::outbound_credentials::refresh_store::RefreshingTokenStore;
-use betterlite_server::mcp::outbound_credentials::v2_store::V2PerUserTokenStore;
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::cached_store::CachedOAuthTokenStore;
+use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::DualCacheTokenCacheBackend;
+use betterlite_server_mcp::mcp::outbound_credentials::refresh_store::RefreshingTokenStore;
+use betterlite_server_mcp::mcp::outbound_credentials::v2_store::V2PerUserTokenStore;
+use betterlite_server_mcp::mcp::outbound_credentials::{
     DEFAULT_EXPIRY_SKEW, DEFAULT_MAX_SIZE, InMemoryTokenCacheBackend, OAuthTokenStore as _,
     TokenCacheBackend, TokenCacheEntries, TokenKey,
 };

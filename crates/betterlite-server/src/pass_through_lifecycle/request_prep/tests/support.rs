@@ -49,8 +49,8 @@ use super::super::types::{
     ProxyHooks, ResponseView,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::passthrough::EndpointType;
 use crate::passthrough::callbacks::TeamCallbackWiring;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 pub(super) const HOOK_MESSAGE: &str = "boom";
 pub(super) const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0c9902b7-01";

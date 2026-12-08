@@ -7,9 +7,9 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::sampling_convert::model_preferences::ModelInfo;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::sampling_handler::entry::handle_create_message;
-use betterlite_server::mcp::sampling_handler::params::CreateMessageRequestParams;
-use betterlite_server::mcp::sampling_handler::wiring::{
+use betterlite_server_mcp::mcp::sampling_handler::entry::handle_create_message;
+use betterlite_server_mcp::mcp::sampling_handler::params::CreateMessageRequestParams;
+use betterlite_server_mcp::mcp::sampling_handler::wiring::{
     SamplingAccess, SamplingCatalog, SamplingContext, SamplingWiring,
 };
 use serde::de::DeserializeOwned;

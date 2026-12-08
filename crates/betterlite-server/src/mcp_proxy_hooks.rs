@@ -12,9 +12,9 @@ use betterlite_policy::registry::PolicyRegistry;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::tool_precheck::hooks::{AuthGuardrailsInputs, McpGuardrailHooks};
-use crate::passthrough::EndpointType;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::route_hooks;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 // LiteLLM dispatches through proxy_logging_obj, so the live implementation is B8399's ProxyLogging with its call_mcp_tool call type
 pub struct ProxyLoggingHooks {
