@@ -7,10 +7,12 @@ use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::user_repository::RowDecodeError;
 use betterlite_server_base::audit_events::record::AuditRecordError;
 use betterlite_server_base::team_access::error::TeamAccessError;
+use std::convert::Infallible;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureStatus {
     Internal,
@@ -67,6 +69,8 @@ pub enum TeamDeleteError {
     Query(#[from] TeamQueryError),
     #[error(transparent)]
     Database(#[from] DbError),
+    #[error(transparent)]
+    Table(#[from] TableOpsError<Infallible>),
     #[error("the email lookup for deleted team members failed")]
     UserLookup(#[source] DbError<RowDecodeError>),
     #[error(transparent)]
