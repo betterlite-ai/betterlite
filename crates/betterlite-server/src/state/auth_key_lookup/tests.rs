@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
@@ -25,6 +26,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::InstalledKeys;
@@ -71,6 +73,7 @@ fn config(database: Option<&SecretString>) -> Config {
     .expect("the test config loads")
 }
 
+// the generate handler takes the background tracker production layers onto the router (server.rs L215-L217)
 fn application(state: &Arc<ServerState>) -> Router {
     routes::router(
         Arc::clone(state),
@@ -78,6 +81,7 @@ fn application(state: &Arc<ServerState>) -> Router {
         Router::new(),
         Router::new(),
     )
+    .layer(Extension(TaskTracker::new()))
 }
 
 async fn send(application: &Router, request: Request<Body>) -> (StatusCode, String) {
