@@ -239,10 +239,10 @@ async fn answer(input: &Input) -> HelperResult {
     let row = result
         .as_ref()
         .ok()
-        .map(|row| row_report(row, &input.litellm_params));
+        .map(|created| row_report(created, &input.litellm_params));
     let stored = stored_row
         .as_ref()
-        .map(|row| row_report(row, &input.litellm_params));
+        .map(|recorded| row_report(recorded, &input.litellm_params));
     let error = result.as_ref().err().map(error_report);
     Ok(serde_json::json!({"row": row, "stored": stored, "error": error}))
 }
