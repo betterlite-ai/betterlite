@@ -1,0 +1,5 @@
+general_settings:
+  enable_oauth2_auth: os.environ/ENABLE_OAUTH2_AUTH
+  enable_jwt_auth: "true"
+litellm_settings: {}
+model_list: []

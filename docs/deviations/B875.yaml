@@ -1,0 +1,6 @@
+task: B875
+deviations:
+  - what: Enabled OAuth and JWT authentication proceed without a license instead of returning 403 auth_error with param premium_user.
+    why: The README removes paid-tier gating; jwt_without_license and oauth_without_license prove the changed HTTP behavior without an enterprise import.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1620-L1649
+kept_bugs: []
