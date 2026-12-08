@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 
 use crate::tag_writes::decode::{
-    TagDecodeError, decode_tag_delete, decode_tag_info, decode_tag_request,
+    TagDecodeError, decode_tag_request, tag_delete_from_value, tag_info_from_value,
 };
 use crate::tag_writes::ports::{BudgetHandoff, DeploymentLookup, TagCacheEviction, TagStore};
 use crate::tag_writes::service::{DATABASE_NOT_CONNECTED, TagWriteService};
@@ -573,14 +574,17 @@ async fn decode_rejects_broken_json() {
 
 #[tokio::test]
 async fn decode_tag_delete_reads_the_name() {
-    let delete = decode_tag_delete(br#"{"name":"alpha"}"#).unwrap();
+    let value: JsonValue = serde_json::from_str(r#"{"name":"alpha"}"#).unwrap();
+    let delete = tag_delete_from_value(&value).unwrap();
     assert_eq!(delete.name, "alpha");
-    let error = decode_tag_delete(br#"{"description":"x"}"#).unwrap_err();
+    let missing: JsonValue = serde_json::from_str(r#"{"description":"x"}"#).unwrap();
+    let error = tag_delete_from_value(&missing).unwrap_err();
     assert!(error.to_string().contains("name"));
 }
 
 #[tokio::test]
 async fn decode_tag_info_reads_the_names() {
-    let info = decode_tag_info(br#"{"names":["one","two"]}"#).unwrap();
+    let value: JsonValue = serde_json::from_str(r#"{"names":["one","two"]}"#).unwrap();
+    let info = tag_info_from_value(&value).unwrap();
     assert_eq!(info.names, vec![String::from("one"), String::from("two")]);
 }

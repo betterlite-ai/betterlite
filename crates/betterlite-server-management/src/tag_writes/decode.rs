@@ -13,8 +13,10 @@ pub enum TagDecodeError {
 }
 
 pub fn decode_tag_request(bytes: &[u8]) -> Result<TagRequest, TagDecodeError> {
-    let value: JsonValue = serde_json::from_slice(bytes)?;
-    tag_request_from_value(&value).map_err(TagDecodeError::from)
+    match serde_json::from_slice(bytes) {
+        Ok(value) => tag_request_from_value(&value).map_err(TagDecodeError::from),
+        Err(error) => Err(TagDecodeError::Json(error)),
+    }
 }
 
 pub fn tag_request_from_value(value: &JsonValue) -> Result<TagRequest, ContractError> {
@@ -24,22 +26,14 @@ pub fn tag_request_from_value(value: &JsonValue) -> Result<TagRequest, ContractE
     Ok(request)
 }
 
-pub fn decode_tag_delete(bytes: &[u8]) -> Result<TagDeleteRequest, TagDecodeError> {
-    let value: JsonValue = serde_json::from_slice(bytes)?;
-    tag_delete_from_value(&value).map_err(TagDecodeError::from)
-}
-
 pub fn tag_delete_from_value(value: &JsonValue) -> Result<TagDeleteRequest, ContractError> {
     let fields = require_object(value)?;
-    decode::<TagDeleteRequest>(&fields)
-}
-
-pub fn decode_tag_info(bytes: &[u8]) -> Result<TagInfoRequest, TagDecodeError> {
-    let value: JsonValue = serde_json::from_slice(bytes)?;
-    tag_info_from_value(&value).map_err(TagDecodeError::from)
+    let request: TagDeleteRequest = decode(&fields)?;
+    Ok(request)
 }
 
 pub fn tag_info_from_value(value: &JsonValue) -> Result<TagInfoRequest, ContractError> {
     let fields = require_object(value)?;
-    decode::<TagInfoRequest>(&fields)
+    let request: TagInfoRequest = decode(&fields)?;
+    Ok(request)
 }

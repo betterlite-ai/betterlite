@@ -37,9 +37,6 @@ impl ResourceBinding for TagBinding {
     type Update = RowWrite;
 }
 
-type TagTable<'db> = ConfigSyncTableActions<ResourceActions<'db, TagBinding>>;
-type ModelTable<'db> = ConfigSyncTableActions<ResourceActions<'db, ProxyModelBinding>>;
-
 #[derive(Debug, Deserialize)]
 struct ModelNameRow {
     model_id: String,
@@ -73,23 +70,20 @@ impl PostgresTagStore {
         }
     }
 
-    fn tag_table(&self) -> Result<TagTable<'_>, TagWriteError> {
-        PrismaTableRepository::<TagBinding>::new(
+    // Both tables come through B725/B726; the binding names the table and its key.
+    fn table<B>(
+        &self,
+        binding: B,
+    ) -> Result<ConfigSyncTableActions<ResourceActions<'_, B>>, TagWriteError>
+    where
+        B: ResourceBinding + Send + Sync,
+    {
+        PrismaTableRepository::<B>::new(
             Some(self.prisma()),
             redis_config_change_publisher(None),
-            TagBinding,
+            binding,
         )
-        .table(ResourceActions::<TagBinding>::new)
-        .map_err(database_error)
-    }
-
-    fn model_table(&self) -> Result<ModelTable<'_>, TagWriteError> {
-        PrismaTableRepository::<ProxyModelBinding>::new(
-            Some(self.prisma()),
-            redis_config_change_publisher(None),
-            ProxyModelBinding,
-        )
-        .table(ResourceActions::<ProxyModelBinding>::new)
+        .table(ResourceActions::<B>::new)
         .map_err(database_error)
     }
 }
@@ -114,27 +108,30 @@ fn encode_failure(source: serde_json::Error) -> TagWriteError {
 
 fn row_record(row: JsonData) -> Result<TagRecord, TagWriteError> {
     let text = serde_json::to_string(&row).map_err(encode_failure)?;
-    serde_json::from_str(&text).map_err(encode_failure)
+    let record: TagRecord = serde_json::from_str(&text).map_err(encode_failure)?;
+    Ok(record)
 }
 
 #[async_trait]
 impl TagStore for PostgresTagStore {
     async fn find_tag(&self, name: &str) -> Result<Option<TagRecord>, TagWriteError> {
-        let table = self.tag_table()?;
-        let rows = table
+        self.table(TagBinding)?
             .actions
             .find::<TagRecord>(KeyFilter::Equal(name))
             .await
-            .map_err(table_failure)?;
-        Ok(rows.into_iter().next())
+            .map_err(table_failure)
+            .map(|mut rows| rows.pop())
     }
 
     async fn create_tag(
         &self,
         data: BTreeMap<String, JsonData>,
     ) -> Result<TagRecord, TagWriteError> {
-        let table = self.tag_table()?;
-        let row = table.create(RowWrite(data)).await.map_err(table_failure)?;
+        let row = self
+            .table(TagBinding)?
+            .create(RowWrite(data))
+            .await
+            .map_err(table_failure)?;
         row_record(row)
     }
 
@@ -143,7 +140,7 @@ impl TagStore for PostgresTagStore {
         name: &str,
         data: BTreeMap<String, JsonData>,
     ) -> Result<Option<TagRecord>, TagWriteError> {
-        let table = self.tag_table()?;
+        let table = self.table(TagBinding)?;
         let row = table
             .update(RowWrite(data), name.to_owned())
             .await
@@ -152,7 +149,7 @@ impl TagStore for PostgresTagStore {
     }
 
     async fn delete_tag(&self, name: &str) -> Result<bool, TagWriteError> {
-        let table = self.tag_table()?;
+        let table = self.table(TagBinding)?;
         let deleted = table.delete(name.to_owned()).await.map_err(table_failure)?;
         Ok(deleted.is_some())
     }
@@ -165,7 +162,7 @@ impl TagStore for PostgresTagStore {
         if model_ids.is_empty() {
             return Ok(names);
         }
-        let table = self.model_table()?;
+        let table = self.table(ProxyModelBinding)?;
         for model_id in model_ids {
             let rows = table
                 .actions
@@ -180,13 +177,15 @@ impl TagStore for PostgresTagStore {
     }
 
     async fn model_params(&self, model_id: &str) -> Result<Option<JsonData>, TagWriteError> {
-        let table = self.model_table()?;
-        let rows = table
+        let table = self.table(ProxyModelBinding)?;
+        let row = table
             .actions
             .find::<ModelParamsRow>(KeyFilter::Equal(model_id))
             .await
-            .map_err(table_failure)?;
-        Ok(rows.into_iter().next().map(|row| row.litellm_params))
+            .map_err(table_failure)?
+            .into_iter()
+            .next();
+        Ok(row.map(|row| row.litellm_params))
     }
 
     async fn store_model_params(
@@ -194,7 +193,7 @@ impl TagStore for PostgresTagStore {
         model_id: &str,
         params: JsonData,
     ) -> Result<(), TagWriteError> {
-        let table = self.model_table()?;
+        let table = self.table(ProxyModelBinding)?;
         let mut data = BTreeMap::new();
         data.insert(String::from("litellm_params"), params);
         let updated = table

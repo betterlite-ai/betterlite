@@ -137,19 +137,13 @@ impl TagWriteService<'_> {
     }
 }
 
-// The new tag row: tag fields, the model_info JSON text, a zero spend and the caller's user id.
-fn create_data(
+// The fields both writes replace: description (null when omitted), models and the model_info text.
+fn tag_fields(
     request: &TagRequest,
     models: &[String],
     model_info: &BTreeMap<String, String>,
-    budget_id: Option<String>,
-    user_id: Option<&str>,
 ) -> BTreeMap<String, JsonData> {
     let mut data = BTreeMap::new();
-    data.insert(
-        String::from("tag_name"),
-        JsonData::String(request.name.clone()),
-    );
     data.insert(
         String::from("description"),
         request
@@ -157,10 +151,31 @@ fn create_data(
             .clone()
             .map_or(JsonData::Null, JsonData::String),
     );
-    data.insert(String::from("models"), model_list(models));
+    data.insert(
+        String::from("models"),
+        JsonData::Array(models.iter().cloned().map(JsonData::String).collect()),
+    );
     data.insert(
         String::from("model_info"),
-        JsonData::String(model_info_text(model_info)),
+        JsonData::String(
+            serde_json::to_string(model_info).unwrap_or_else(|_error| String::from("{}")),
+        ),
+    );
+    data
+}
+
+// The new tag row adds its name, a zero spend, the budget id and the caller's user id.
+fn create_data(
+    request: &TagRequest,
+    models: &[String],
+    model_info: &BTreeMap<String, String>,
+    budget_id: Option<String>,
+    user_id: Option<&str>,
+) -> BTreeMap<String, JsonData> {
+    let mut data = tag_fields(request, models, model_info);
+    data.insert(
+        String::from("tag_name"),
+        JsonData::String(request.name.clone()),
     );
     data.insert(
         String::from("spend"),
@@ -185,19 +200,7 @@ fn update_data(
     budget_id: &Option<String>,
     existing: &TagRecord,
 ) -> BTreeMap<String, JsonData> {
-    let mut data = BTreeMap::new();
-    data.insert(
-        String::from("description"),
-        request
-            .description
-            .clone()
-            .map_or(JsonData::Null, JsonData::String),
-    );
-    data.insert(String::from("models"), model_list(models));
-    data.insert(
-        String::from("model_info"),
-        JsonData::String(model_info_text(model_info)),
-    );
+    let mut data = tag_fields(request, models, model_info);
     if budget_id.as_deref() != existing.budget_id.as_deref() {
         data.insert(
             String::from("budget_id"),
@@ -205,14 +208,6 @@ fn update_data(
         );
     }
     data
-}
-
-fn model_list(models: &[String]) -> JsonData {
-    JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
-}
-
-fn model_info_text(model_info: &BTreeMap<String, String>) -> String {
-    serde_json::to_string(model_info).unwrap_or_else(|_error| String::from("{}"))
 }
 
 fn tag_config(record: TagRecord, model_info: BTreeMap<String, String>) -> TagConfig {
@@ -228,29 +223,33 @@ fn tag_config(record: TagRecord, model_info: BTreeMap<String, String>) -> TagCon
 }
 
 // _add_tag_to_deployment: the stored litellm_params gain the tag, and encrypted values stay encrypted.
-async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(), String> {
-    let Some(stored) = store
-        .model_params(model_id)
-        .await
-        .map_err(|error| error.detail)?
-    else {
-        return Err(format!("404: Model {model_id} not found in database"));
+async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(), TagWriteError> {
+    let Some(stored) = store.model_params(model_id).await? else {
+        return Err(TagWriteError {
+            detail: format!("404: Model {model_id} not found in database"),
+        });
     };
     let parsed = match stored {
         JsonData::String(text) => {
-            serde_json::from_str::<JsonData>(&text).map_err(|error| error.to_string())?
+            serde_json::from_str::<JsonData>(&text).map_err(|error| TagWriteError {
+                detail: error.to_string(),
+            })?
         }
         other => other,
     };
     let JsonData::Object(mut params) = parsed else {
-        return Err(String::from("the stored litellm_params is not an object"));
+        return Err(TagWriteError {
+            detail: String::from("the stored litellm_params is not an object"),
+        });
     };
     let mut tags = match params.remove("tags") {
         None | Some(JsonData::Null) => Vec::new(),
         Some(JsonData::Array(tags)) => tags,
         Some(other) => {
             params.insert(String::from("tags"), other);
-            return Err(String::from("the stored litellm_params tags is not a list"));
+            return Err(TagWriteError {
+                detail: String::from("the stored litellm_params tags is not a list"),
+            });
         }
     };
     let entry = JsonData::String(tag.to_owned());
@@ -259,9 +258,10 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
     }
     params.insert(String::from("tags"), JsonData::Array(tags));
     let encoded =
-        serde_json::to_string(&JsonData::Object(params)).map_err(|error| error.to_string())?;
+        serde_json::to_string(&JsonData::Object(params)).map_err(|error| TagWriteError {
+            detail: error.to_string(),
+        })?;
     store
         .store_model_params(model_id, JsonData::String(encoded))
         .await
-        .map_err(|error| error.detail)
 }

@@ -83,10 +83,19 @@ impl TagRequest {
             ("soft_budget", self.soft_budget.map(amount_value)),
             (
                 "max_parallel_requests",
-                self.max_parallel_requests.map(number_value),
+                self.max_parallel_requests
+                    .map(|limit| JsonData::Number(Number::from(limit))),
             ),
-            ("tpm_limit", self.tpm_limit.map(number_value)),
-            ("rpm_limit", self.rpm_limit.map(number_value)),
+            (
+                "tpm_limit",
+                self.tpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "rpm_limit",
+                self.rpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
             (
                 "model_max_budget",
                 self.model_max_budget
@@ -164,8 +173,4 @@ fn amount_value(amount: Amount) -> JsonData {
     amount.0.to_f64().map_or(JsonData::Null, |value| {
         Number::from_f64(value).map_or(JsonData::Null, JsonData::Number)
     })
-}
-
-fn number_value(limit: i64) -> JsonData {
-    JsonData::Number(Number::from(limit))
 }
