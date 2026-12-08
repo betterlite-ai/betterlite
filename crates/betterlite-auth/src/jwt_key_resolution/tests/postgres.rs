@@ -177,8 +177,17 @@ impl PgMappingWrite {
             .execute(statement, params)
             .await
             .map(|_count| ())
-            .map_err(|error| MappingWriteError::message(error.to_string()))
+            .map_err(|error| database_failure(&error))
     }
+}
+
+// tokio-postgres prints only "db error"; the server's own message is the text the race classification reads
+fn database_failure(error: &tokio_postgres::Error) -> MappingWriteError {
+    let message = error.as_db_error().map_or_else(
+        || error.to_string(),
+        |database| database.message().to_owned(),
+    );
+    MappingWriteError::message(message)
 }
 
 #[async_trait]

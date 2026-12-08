@@ -438,7 +438,7 @@ impl TestMappingWrite {
     pub(super) fn with_delete_failure(events: &Events) -> Self {
         Self {
             delete_error: Some(MappingWriteError::message("delete refused".to_owned())),
-            ..Self::new(events)
+            ..Self::unique_conflict(events)
         }
     }
 }

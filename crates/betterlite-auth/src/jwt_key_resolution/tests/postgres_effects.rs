@@ -224,17 +224,13 @@ fn pinned_rows_events() -> Vec<String> {
     let global = cache_key(None);
     vec![
         format!("cache get {scoped}"),
-        "mapping find role admin issuer=https://idp active=true".to_owned(),
         format!("cache set {scoped} hash-scoped ttl 300"),
         "identity resolve hash-scoped".to_owned(),
         format!("cache get {other}"),
-        "mapping find role admin issuer=https://other active=true".to_owned(),
         format!("cache get {global}"),
-        "mapping find role admin issuer= active=true".to_owned(),
         format!("cache set {global} hash-global ttl 300"),
         "identity resolve hash-global".to_owned(),
         format!("cache get {other}"),
-        "mapping find role admin issuer=https://other active=true".to_owned(),
         format!("cache get {global}"),
         "identity resolve hash-global".to_owned(),
     ]

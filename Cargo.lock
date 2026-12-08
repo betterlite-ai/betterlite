@@ -2863,6 +2863,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
+ "betterlite-paths",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-secrets",
