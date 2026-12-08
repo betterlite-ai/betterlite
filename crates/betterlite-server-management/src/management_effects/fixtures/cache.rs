@@ -3,16 +3,16 @@ use crate::management_effects::eviction::ManagementCacheEviction;
 use super::journal::{Effect, Journal};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FakeCacheError {
+pub enum FakeCacheError {
     #[error("the fake cache refused to delete {key}")]
     Refused { key: String },
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct RecordingCache {
-    pub(crate) events: Journal<Effect>,
-    pub(crate) deletes: Journal<String>,
-    pub(crate) failing: Option<String>,
+pub struct RecordingCache {
+    pub events: Journal<Effect>,
+    pub deletes: Journal<String>,
+    pub failing: Option<String>,
 }
 
 impl ManagementCacheEviction for RecordingCache {

@@ -125,6 +125,7 @@ betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
+betterlite-server-mcp = { path = "../betterlite-server-mcp", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }

@@ -71,8 +71,8 @@ fn capture_logs() -> (tempfile::NamedTempFile, DefaultGuard) {
 
 #[tokio::test]
 async fn wall_clock_brackets_handler() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let probe = Journal::default();
     let seen = probe.clone();
@@ -88,13 +88,19 @@ async fn wall_clock_brackets_handler() {
     );
     assert_eq!(probe.entries(), vec![1]);
     let spans = harness.span.sent.entries();
-    assert_eq!(spans[0].start_time, SpanTime::DateTime(start_instant()));
-    assert_eq!(spans[0].end_time, SpanTime::DateTime(end_instant()));
+    assert_eq!(
+        spans[0].start_time,
+        SpanTime::DateTime(start_instant().unwrap())
+    );
+    assert_eq!(
+        spans[0].end_time,
+        SpanTime::DateTime(end_instant().unwrap())
+    );
 }
 
 #[tokio::test]
 async fn default_auth_when_missing() {
-    let harness = Harness::default();
+    let harness = Harness::new().unwrap();
     let parent = parent_span();
     let data = ManagementData::UpdateKey("k");
     let mut request = call(Some(&data), None, None);
@@ -114,8 +120,8 @@ async fn default_auth_when_missing() {
 
 #[tokio::test]
 async fn success_alert_span_eviction_order() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let data = ManagementData::UpdateKey("k");
     let mut request = call(Some(&data), Some(&auth), Some(&parent));
@@ -147,8 +153,8 @@ async fn success_alert_span_eviction_order() {
 
 #[tokio::test]
 async fn unprojectable_result_has_no_response() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     // a tuple map key makes serde_json reject the projection, as dict(result) raises in LiteLLM
     let result = BTreeMap::from([((1_u8, 2_u8), 3_u8)]);
@@ -174,8 +180,8 @@ async fn unprojectable_result_has_no_response() {
 
 #[tokio::test]
 async fn absent_parent_skips_span() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let data = ManagementData::UpdateKey("k");
     let outcome = run(
         &harness,
@@ -193,11 +199,11 @@ async fn absent_parent_skips_span() {
 
 #[tokio::test]
 async fn alert_failure_stops_later_effects() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.alert.fails = true;
     let ids = keys(&["k1", "k2"]);
     let data = ManagementData::DeleteKeys(&ids);
-    let auth = actor_auth();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let outcome = run(
         &harness,
@@ -216,11 +222,11 @@ async fn alert_failure_stops_later_effects() {
 
 #[tokio::test]
 async fn success_span_error_skips_cache() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.span.fails = true;
     let ids = keys(&["k1"]);
     let data = ManagementData::DeleteKeys(&ids);
-    let auth = actor_auth();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let outcome = run(
         &harness,
@@ -235,11 +241,11 @@ async fn success_span_error_skips_cache() {
 
 #[tokio::test]
 async fn cache_error_stops_remaining_deletes() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.cache.failing = Some("k2".to_owned());
     let ids = keys(&["k1", "k2", "k3"]);
     let data = ManagementData::DeleteKeys(&ids);
-    let auth = actor_auth();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let outcome = run(
         &harness,
@@ -266,7 +272,7 @@ async fn cache_error_stops_remaining_deletes() {
 #[tokio::test]
 async fn debug_not_warning() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.cache.failing = Some("k".to_owned());
     let data = ManagementData::UpdateKey("k");
     let outcome = run(
@@ -288,11 +294,11 @@ async fn debug_not_warning() {
 
 #[tokio::test]
 async fn unchanged_result_after_effect_failure() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.span.fails = true;
     let ids = keys(&["u1"]);
     let data = ManagementData::DeleteUsers(&ids);
-    let auth = actor_auth();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let outcome = run(
         &harness,
@@ -309,8 +315,8 @@ async fn unchanged_result_after_effect_failure() {
 
 #[tokio::test]
 async fn handler_error_no_alert_or_eviction() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let ids = keys(&["k"]);
     let data = ManagementData::DeleteKeys(&ids);
@@ -332,8 +338,8 @@ async fn handler_error_no_alert_or_eviction() {
 
 #[tokio::test]
 async fn failure_span_keeps_original_exception() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let failure = ManagementFailure {
         exception: exception(),
@@ -368,8 +374,8 @@ async fn failure_span_keeps_original_exception() {
 
 #[tokio::test]
 async fn kwargs_data_only() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let kwargs = JsonObject::from([(
         "data".to_owned(),
         Json::List(vec![Json::Text("k".to_owned())]),
@@ -435,8 +441,8 @@ async fn typed_request_dispatch(
     #[case] supplied: &[&str],
     #[case] expected: &[&str],
 ) {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let ids = keys(supplied);
     let data = kind.data(&ids);
     let outcome = run(
@@ -451,8 +457,8 @@ async fn typed_request_dispatch(
 
 #[tokio::test]
 async fn raw_keys_no_prefix_or_hash() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let teams = keys(&["team-abc"]);
     let team_data = ManagementData::DeleteTeams(&teams);
     let outcome = run(
@@ -480,8 +486,8 @@ async fn raw_keys_no_prefix_or_hash() {
 
 #[tokio::test]
 async fn duplicates_keep_order() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let ids = keys(&["k2", "k1", "k2", "k1"]);
     let data = ManagementData::DeleteKeys(&ids);
     let outcome = run(
@@ -496,8 +502,8 @@ async fn duplicates_keep_order() {
 
 #[tokio::test]
 async fn null_data_and_other_types_noop() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let empty = keys(&[]);
     let empty_data = ManagementData::DeleteKeys(&empty);
     let outcome = run(
@@ -526,7 +532,7 @@ async fn null_data_and_other_types_noop() {
 
 #[test]
 fn direct_eviction_error_propagates() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.cache.failing = Some("t1".to_owned());
     let data = ManagementData::UpdateTeam("t1");
     let error = delete_cached_keys(&harness.cache, Some(&data))
@@ -541,7 +547,7 @@ fn direct_eviction_error_propagates() {
 
 #[test]
 fn auth_cache_tier_delete_evicts() {
-    let cache = memory_auth_cache();
+    let cache = memory_auth_cache().unwrap();
     let value = Json::Text("stored".to_owned());
     cache
         .set(
@@ -562,8 +568,8 @@ fn auth_cache_tier_delete_evicts() {
 
 #[tokio::test]
 async fn success_evicts() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let data = ManagementData::UpdateUser("u1");
     let outcome = run(
         &harness,
@@ -583,7 +589,7 @@ async fn success_evicts() {
 
 #[tokio::test]
 async fn handler_failure_preserved() {
-    let harness = Harness::default();
+    let harness = Harness::new().unwrap();
     let failure = ManagementFailure {
         exception: exception(),
         error: FakeHandlerError::Rejected {
@@ -605,9 +611,9 @@ async fn handler_failure_preserved() {
 #[tokio::test]
 async fn span_failure_original_error() {
     let (log, _guard) = capture_logs();
-    let mut harness = Harness::default();
+    let mut harness = Harness::new().unwrap();
     harness.span.fails = true;
-    let auth = actor_auth();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let failure = ManagementFailure {
         exception: exception(),
@@ -634,8 +640,8 @@ async fn span_failure_original_error() {
 
 #[tokio::test]
 async fn customer_cache_eviction() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let updated = ManagementData::UpdateCustomer("c1");
     let outcome = run(
         &harness,

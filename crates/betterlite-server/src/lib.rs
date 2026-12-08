@@ -1,9 +1,9 @@
 pub(crate) use betterlite_server_base::{
-    audit_events, auth_context, caller_identity, credential_headers, data_generator_select,
-    docs_routes, error_body, first_byte_sse, keepalive_interval, key_fields, management_admins,
-    management_guards, management_rbac, middleware, model_query, passthrough_route_registry,
-    proxy_helpers, registry_read_through, request_host, route_read_through, router_dependencies,
-    sse_error_frames, stream_chunks, team_access,
+    audit_events, auth_context, caller_identity, data_generator_select, docs_routes, error_body,
+    first_byte_sse, keepalive_interval, key_fields, management_admins, management_guards,
+    management_rbac, middleware, model_query, passthrough_route_registry, proxy_helpers,
+    registry_read_through, request_host, route_read_through, router_dependencies, sse_error_frames,
+    stream_chunks, team_access,
 };
 pub(crate) use betterlite_server_base::{key_headers, multipart_parts, request_body, request_form};
 pub(crate) use betterlite_server_guardrails::{failure_hook, guardrails};
@@ -15,23 +15,23 @@ pub(crate) use betterlite_server_management::{
     access_group_member_effects, management_effects, management_payload,
 };
 pub(crate) use betterlite_server_management::{
-    access_group_read, access_group_sync, audit, config_override_support, db_row_decrypt,
-    env_credential_login, env_value_codec, health_check_entry, health_cycle, health_probe_modes,
-    health_probe_settings, jobs, key_access, key_archive, key_delegation, key_events, key_info,
-    key_patch_fields, key_policy_fields, list_api, login_form, management_envelopes, mcp_rotation,
+    access_group_sync, audit, config_override_support, db_row_decrypt, env_credential_login,
+    env_value_codec, health_check_entry, health_cycle, health_probe_modes, health_probe_settings,
+    jobs, key_access, key_archive, key_delegation, key_events, key_info, key_patch_fields,
+    key_policy_fields, list_api, login_form, management_envelopes, mcp_rotation,
     messages_first_chunk, model_deprecation, model_group_data, model_info_scope, model_listing,
     model_write_fields, object_permissions, pre_call, proxy_request_contracts, python_hooks,
     resource_delegation, router_weight_references, saml_entrypoints, shared_stream,
-    sse_data_generator, sso_identity_bridge, sso_login_entry, stream_keepalive, team_fields,
-    team_parent_limits, user_invitation,
+    sse_data_generator, sso_login_entry, stream_keepalive, team_fields, team_parent_limits,
+    user_invitation,
 };
 pub(crate) use betterlite_server_management::{
     key_create_caller, key_limit_policy, key_reassignment, model_alerts,
 };
-pub(crate) use betterlite_server_mcp::{agent_endpoints, mcp, mcp_toolsets_and_sessions};
 pub(crate) use betterlite_server_mcp::{
-    agent_rows, cli_team_grants, lens_billing, lens_inference, proxy_config_state,
+    agent_rows, lens_billing, lens_inference, proxy_config_state,
 };
+pub(crate) use betterlite_server_mcp::{mcp, mcp_toolsets_and_sessions};
 pub(crate) use betterlite_server_ops::{
     cache_settings, config_audit, config_overlay_port, coord_redis_boot, custom_headers,
     health_persistence, redis_cache_wiring, redis_cloud_auth, request_error_span,

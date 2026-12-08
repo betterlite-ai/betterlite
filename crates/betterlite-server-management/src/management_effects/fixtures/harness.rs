@@ -19,6 +19,7 @@ use crate::management_effects::wrapper::{ManagementCall, ManagementDeps};
 use crate::management_payload::otel_span::{ManagementHttpRequest, ManagementSpanDeps};
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 
+use super::FixtureError;
 use super::cache::RecordingCache;
 use super::clock::ScriptedClock;
 use super::journal::{Effect, Journal};
@@ -35,10 +36,10 @@ pub struct Harness {
     pub default_auth: UserAPIKeyAuth,
 }
 
-impl Default for Harness {
-    fn default() -> Self {
+impl Harness {
+    pub fn new() -> Result<Self, FixtureError> {
         let events = Journal::default();
-        Self {
+        Ok(Self {
             events: events.clone(),
             alert: RecordingAlertTransport {
                 events: events.clone(),
@@ -55,15 +56,14 @@ impl Default for Harness {
                 deletes: Journal::default(),
                 failing: None,
             },
-            clock: Arc::new(ScriptedClock::default()),
+            clock: Arc::new(ScriptedClock::new()?),
             body_settings: RequestBodySettings::default(),
             limits: ApiLimits::default(),
-            default_auth: default_auth(),
-        }
+            default_auth: default_auth()?,
+        })
     }
-}
 
-impl Harness {
+    #[must_use]
     pub fn deps(
         &self,
     ) -> ManagementDeps<'_, RecordingAlertTransport, RecordingSpanTransport, RecordingCache> {
@@ -84,6 +84,7 @@ impl Harness {
     }
 }
 
+#[must_use]
 pub fn call<'call>(
     data: Option<&'call ManagementData<'call>>,
     auth: Option<&'call UserAPIKeyAuth>,
@@ -99,7 +100,8 @@ pub fn call<'call>(
     }
 }
 
-pub(crate) fn http_request(path: &str) -> ManagementHttpRequest<'_> {
+#[must_use]
+pub fn http_request(path: &str) -> ManagementHttpRequest<'_> {
     ManagementHttpRequest {
         route: RequestRouteSource {
             scope: Ok(None),
@@ -118,19 +120,18 @@ pub(crate) fn http_request(path: &str) -> ManagementHttpRequest<'_> {
     }
 }
 
-pub(crate) fn default_auth() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
-        .expect("the default auth fixture constructs")
+pub fn default_auth() -> Result<UserAPIKeyAuth, FixtureError> {
+    Ok(UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))?)
 }
 
-pub fn actor_auth() -> UserAPIKeyAuth {
+pub fn actor_auth() -> Result<UserAPIKeyAuth, FixtureError> {
     let fields: BTreeMap<String, JsonData> = serde_json::from_str(
         r#"{"user_id": "u1", "user_role": "proxy_admin", "key_alias": "ops"}"#,
-    )
-    .expect("the actor fixture parses");
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the actor fixture constructs")
+    )?;
+    Ok(UserAPIKeyAuth::construct(AuthInput::Dict(fields))?)
 }
 
+#[must_use]
 pub fn parent_span() -> LiveSpan {
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(InMemorySpanExporter::default())
@@ -139,18 +140,23 @@ pub fn parent_span() -> LiveSpan {
     LiveSpan::from(tracer.start("parent"))
 }
 
-pub(crate) fn exception() -> ExceptionFacts {
-    serde_json::from_str(r#"{"class_name": "ProxyException", "message": "boom"}"#)
-        .expect("the fixture exception parses")
+#[must_use]
+pub fn exception() -> ExceptionFacts {
+    ExceptionFacts {
+        class_name: "ProxyException".to_owned(),
+        message: Some("boom".to_owned()),
+        ..ExceptionFacts::default()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct CreatedKey {
-    pub(crate) alias: String,
-    pub(crate) user_id: String,
+pub struct CreatedKey {
+    pub alias: String,
+    pub user_id: String,
 }
 
-pub(crate) fn created_key() -> CreatedKey {
+#[must_use]
+pub fn created_key() -> CreatedKey {
     CreatedKey {
         alias: "ops".to_owned(),
         user_id: "u1".to_owned(),

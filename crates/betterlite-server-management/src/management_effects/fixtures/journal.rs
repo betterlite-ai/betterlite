@@ -18,6 +18,7 @@ impl<T: Clone> Journal<T> {
         }
     }
 
+    #[must_use]
     pub fn entries(&self) -> Vec<T> {
         match self.0.lock() {
             Ok(entries) => entries.clone(),

@@ -14,26 +14,28 @@ use crate::model_alerts::key_event::VirtualKeyEvent;
 
 use super::journal::{Effect, Journal};
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FakeTransportError {
+#[derive(Debug, thiserror::Error)]
+pub enum FakeTransportError {
     #[error("the fake transport failed")]
     Failed,
+    #[error(transparent)]
+    Response(#[from] serde_json::Error),
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SentManagementAlert {
-    pub(crate) created_by_user_id: String,
-    pub(crate) created_by_user_role: String,
-    pub(crate) created_by_key_alias: Option<String>,
-    pub(crate) alert_type: AlertType,
-    pub(crate) request_kwargs: JsonObject,
+pub struct SentManagementAlert {
+    pub created_by_user_id: String,
+    pub created_by_user_role: String,
+    pub created_by_key_alias: Option<String>,
+    pub alert_type: AlertType,
+    pub request_kwargs: JsonObject,
 }
 
 #[derive(Clone)]
-pub(crate) struct RecordingAlertTransport {
-    pub(crate) events: Journal<Effect>,
-    pub(crate) sent: Journal<SentManagementAlert>,
-    pub(crate) fails: bool,
+pub struct RecordingAlertTransport {
+    pub events: Journal<Effect>,
+    pub sent: Journal<SentManagementAlert>,
+    pub fails: bool,
 }
 
 #[async_trait]
@@ -102,7 +104,7 @@ impl RecordingSpanTransport {
         self.sent.record(SentManagementSpan {
             hook,
             route: payload.route.clone(),
-            response: response_json(payload),
+            response: response_json(payload)?,
             exception: payload.exception.clone(),
             start_time: payload.start_time,
             end_time: payload.end_time,
@@ -134,8 +136,10 @@ impl ManagementSpanTransport for RecordingSpanTransport {
 }
 
 // The payload carries the legacy span value type; the fixture compares betterlite's own JSON tree
-fn response_json(payload: &ManagementPayload) -> Option<Json> {
-    let fields = payload.response.as_ref()?;
-    let tree = serde_json::to_value(fields).expect("the span response serializes");
-    Some(serde_json::from_value(tree).expect("the span response is JSON"))
+fn response_json(payload: &ManagementPayload) -> Result<Option<Json>, FakeTransportError> {
+    let Some(fields) = payload.response.as_ref() else {
+        return Ok(None);
+    };
+    let tree = serde_json::to_value(fields)?;
+    Ok(Some(serde_json::from_value(tree)?))
 }

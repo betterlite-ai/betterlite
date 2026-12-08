@@ -340,7 +340,7 @@ const fn dual_settings() -> DualCacheSettings {
 }
 
 pub(super) fn gateway() -> GatewayMemberCaches<DualCache<LocalMemoryOps>> {
-    let cache = Arc::new(memory_auth_cache());
+    let cache = Arc::new(memory_auth_cache().unwrap());
     let auth: Arc<dyn AuthInvalidationCache> =
         Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(&cache);
     let spend: Arc<dyn SpendCounterCache> =
