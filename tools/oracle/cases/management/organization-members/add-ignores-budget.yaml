@@ -1,0 +1,24 @@
+kind: helper
+name: organization-members-add-ignores-budget
+call:
+  b828:
+    endpoint: add
+    database: true
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations:
+      - org-1
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      max_budget_in_organization: 7.5
+      member:
+        user_id: new-user
+        role: internal_user
+env: {}
+compare:
+  ignore: []
