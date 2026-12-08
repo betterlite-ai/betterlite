@@ -134,14 +134,13 @@ fn admin_only_message(
         return exception;
     }
     let identity = key_identity(caller);
-    let role = match identity.user_role {
-        Some(known_role) => known_role.to_string(),
-        None => UNKNOWN_IDENTITY.to_owned(),
-    };
-    let user_id = match identity.user_id {
-        Some(known_id) => known_id,
-        None => UNKNOWN_IDENTITY.to_owned(),
-    };
+    let role = identity.user_role.map_or_else(
+        || UNKNOWN_IDENTITY.to_owned(),
+        |known_role| known_role.to_string(),
+    );
+    let user_id = identity
+        .user_id
+        .unwrap_or_else(|| UNKNOWN_IDENTITY.to_owned());
     let mut rewritten = exception;
     rewritten.message = format!(
         "{LITELLM_ADMIN_ONLY}. Route={route}. Your role={role}. Your user_id={}",
