@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 use crate::tag_reads::error::TagReadError;
 
-// The LiteLLM_BudgetTable row FastAPI serializes under a tag: Prisma's columns in pydantic's JSON
-// mode, with a UTC time written as Z and amounts as floats. The include loads no relation edge.
+// The LiteLLM_BudgetTable row FastAPI serializes under a tag, with Z dates and float amounts and no relation edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetTableRecord {
     #[serde(default)]

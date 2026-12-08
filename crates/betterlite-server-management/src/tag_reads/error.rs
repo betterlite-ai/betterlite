@@ -4,8 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
 use serde::Serialize;
 
-// The two envelopes the tag routes answer: a plain detail from HTTPException and the daily
-// activity port's nested {"detail": {"error": ...}} from B3091.
+// The two envelopes the tag routes answer: a plain HTTPException detail and the daily activity port's nested detail from B3091.
 #[derive(Debug, thiserror::Error)]
 pub enum TagReadError {
     #[error("Database not connected")]
