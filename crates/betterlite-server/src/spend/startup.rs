@@ -10,18 +10,30 @@ use betterlite_config::spend_storage::callbacks::load_spend_callback_settings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettingsError;
+use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::collector_producer::SpendEventProducer;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_server_inference::shadow_eval_job_loading::cache::Clock as JobsCacheClock;
+use betterlite_server_inference::shadow_eval_job_loading::loader::ShadowJobLoader;
+use betterlite_server_inference::shadow_eval_logger::logger::{
+    SHADOW_EVAL_CALLBACK_NAME, ShadowEvalDeps, ShadowEvalLogger,
+};
+use betterlite_server_inference::shadow_eval_logger::traits::{
+    ShadowEvaluation, ShadowRouterAliases, WallClock,
+};
+use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
+use chrono::Utc;
 use indexmap::IndexMap;
+use num_traits::ToPrimitive as _;
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use self::shadow::ShadowSpend;
+use self::shadow::{ShadowSpend, ShadowSpendCounter, StoreShadowTables};
 use super::callbacks::logger::{ProxyDbLogger, in_process_fallback};
 use super::callbacks::ports::{
     CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpendWrite, SpendCacheUpdates,
@@ -45,11 +57,20 @@ pub struct SpendTrackerParts {
     pub cache_configured: bool,
 }
 
+// The shadow eval pieces B4084's router, B4083's funnel queue and B4085's pipeline entry hand B118's logger.
+pub struct ShadowEvalStartup {
+    pub router: Arc<dyn ShadowRouterAliases>,
+    pub funnel: Arc<dyn FunnelRecorder>,
+    pub evaluation: Arc<dyn ShadowEvaluation>,
+}
+
 pub struct SpendStartup<'settings> {
     pub database: Option<Arc<PostgresStore>>,
     pub settlement: Arc<dyn ReservationSettlement>,
-    // B118's ShadowEvalLogger reads this pair; until then no logger is registered from it.
+    // B8660's pair: the shadow eval loader counts its starts against the write side.
     pub shadow_spend: ShadowSpend,
+    // none means this pod has no shadow eval pieces wired yet, so no ShadowEvalLogger registers.
+    pub shadow_eval: Option<ShadowEvalStartup>,
     pub parts: Option<SpendTrackerParts>,
     pub picker: SpendSettings<'settings>,
 }
@@ -84,10 +105,19 @@ impl SpendProducerHandle {
     }
 }
 
-// cost_tracking: the callback and the async-success entry exist only beside a database
-pub fn start(inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
+// cost_tracking: the callback, the async-success entry and the shadow eval hook exist only beside a database
+pub fn start(mut inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
     if inputs.database.is_none() {
         return ready(None);
+    }
+    if let (Some(database), Some(shadow)) = (&inputs.database, &inputs.shadow_eval) {
+        register_shadow_eval(
+            &mut *inputs.picker.registry,
+            &inputs.picker.tasks,
+            database,
+            &inputs.shadow_spend,
+            shadow,
+        );
     }
     let Some(parts) = inputs.parts else {
         tracing::error!("the spend callback cannot start without its settlement and cache ports");
@@ -169,6 +199,47 @@ fn register(registry: &mut CallbackRegistry, logger: Arc<ProxyDbLogger>) {
     let sink = CallbackSink::Logger(logger);
     let _callbacks = registry.register(identity.clone(), sink.clone(), CallbackList::Callbacks);
     let _success = registry.register(identity, sink, CallbackList::Success);
+}
+
+// add_litellm_callback(ShadowEvalLogger()): the success list alone, since the hook has no sync event
+fn register_shadow_eval(
+    registry: &mut CallbackRegistry,
+    tasks: &TaskTracker,
+    database: &Arc<PostgresStore>,
+    spend: &ShadowSpend,
+    shadow: &ShadowEvalStartup,
+) {
+    let tables = Arc::new(StoreShadowTables::new(Arc::clone(database)));
+    let counter = ShadowSpendCounter::new(Arc::clone(&spend.write_spend));
+    let loader = match ShadowJobLoader::new(Some(tables), counter, jobs_cache_clock()) {
+        Ok(loader) => loader,
+        Err(error) => {
+            tracing::error!(%error, "the shadow eval jobs cache could not start");
+            return;
+        }
+    };
+    let logger: Arc<dyn CallbackLogger> = Arc::new(ShadowEvalLogger::new(ShadowEvalDeps {
+        jobs: Arc::new(loader),
+        funnel: Arc::clone(&shadow.funnel),
+        router: Arc::clone(&shadow.router),
+        evaluation: Arc::clone(&shadow.evaluation),
+        clock: Arc::new(WallClock),
+        tasks: tasks.clone(),
+    }));
+    let identity = CallbackIdentity {
+        class_name: SHADOW_EVAL_CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let _shadow = registry.register(
+        identity,
+        CallbackSink::Logger(logger),
+        CallbackList::Success,
+    );
+}
+
+// the jobs cache's TTL clock: unix seconds, the same reading on every pod
+fn jobs_cache_clock() -> JobsCacheClock {
+    Arc::new(|| Utc::now().timestamp().to_f64().unwrap_or_default())
 }
 
 mod tests;

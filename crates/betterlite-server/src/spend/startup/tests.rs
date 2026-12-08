@@ -16,21 +16,35 @@ use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::shadow_tables::rows::{FunnelStage, ShadowTables as _};
 use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
+use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
+use betterlite_server_inference::shadow_eval_job_loading::attempt::SpendCounter as _;
+use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
+use betterlite_server_inference::shadow_eval_logger::traits::{
+    ShadowEvaluation, ShadowEvaluationCall, ShadowRouterAliases,
+};
+use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
+use chrono::Utc;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::shadow::{ShadowReadFuture, ShadowSpend, ShadowWriteFuture};
-use super::{SpendSettings, SpendStartup, SpendTrackerParts, start};
+use super::shadow::{
+    ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowWrite, ShadowWriteFuture,
+    StoreShadowTables,
+};
+use super::{ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts, start};
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::judge_targets::router::JudgeRouter;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{
     CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite,
@@ -155,6 +169,45 @@ fn shadow_spend() -> ShadowSpend {
     }
 }
 
+struct NoShadowRouter;
+
+impl ShadowRouterProvider for NoShadowRouter {
+    fn shadow_router(&self) -> Option<Arc<dyn ShadowRouter>> {
+        None
+    }
+
+    fn judge_router(&self) -> Option<Arc<dyn JudgeRouter>> {
+        None
+    }
+}
+
+impl ShadowRouterAliases for NoShadowRouter {
+    fn model_group_aliases(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+}
+
+struct NoFunnel;
+
+impl FunnelRecorder for NoFunnel {
+    fn record(&self, _job_id: &str, _stage: FunnelStage) {}
+}
+
+struct NoEvaluation;
+
+#[async_trait]
+impl ShadowEvaluation for NoEvaluation {
+    async fn evaluate(&self, _call: ShadowEvaluationCall) {}
+}
+
+fn shadow_eval() -> Option<ShadowEvalStartup> {
+    Some(ShadowEvalStartup {
+        router: Arc::new(NoShadowRouter),
+        funnel: Arc::new(NoFunnel),
+        evaluation: Arc::new(NoEvaluation),
+    })
+}
+
 fn parts() -> SpendTrackerParts {
     SpendTrackerParts {
         write: Arc::new(FakeWrite),
@@ -203,11 +256,22 @@ async fn run(
     parts: Option<SpendTrackerParts>,
     environment: &BTreeMap<String, String>,
 ) -> Option<super::SpendProducerHandle> {
+    run_with_shadow(harness, database, parts, environment, None).await
+}
+
+async fn run_with_shadow(
+    harness: &mut Harness,
+    database: Option<Arc<PostgresStore>>,
+    parts: Option<SpendTrackerParts>,
+    environment: &BTreeMap<String, String>,
+    shadow_eval: Option<ShadowEvalStartup>,
+) -> Option<super::SpendProducerHandle> {
     let (_, tracebacks) = watch::channel(TracebackPolicy::default());
     start(SpendStartup {
         database,
         settlement: Arc::new(FakeSettlement),
         shadow_spend: shadow_spend(),
+        shadow_eval,
         parts,
         picker: SpendSettings {
             registry: &mut harness.registry,
@@ -336,4 +400,107 @@ async fn a_remote_collector_address_keeps_the_callback_in_process() {
         vec![CALLBACK_NAME.to_owned()]
     );
     finish(harness).await;
+}
+
+#[tokio::test]
+async fn with_shadow_ports_and_a_database_the_shadow_logger_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+        shadow_eval(),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![
+            SHADOW_EVAL_CALLBACK_NAME.to_owned(),
+            CALLBACK_NAME.to_owned()
+        ]
+    );
+    assert_eq!(
+        names(&harness.registry, CallbackList::Callbacks),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn with_shadow_ports_but_no_database_nothing_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        None,
+        Some(parts()),
+        &environment(),
+        shadow_eval(),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert!(names(&harness.registry, CallbackList::Success).is_empty());
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn without_shadow_ports_only_the_spend_logger_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+        None,
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn without_parts_the_shadow_logger_still_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        None,
+        &environment(),
+        shadow_eval(),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![SHADOW_EVAL_CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn the_store_adapter_reports_a_missing_pool_per_call() {
+    let tables = StoreShadowTables::new(database());
+    let error = tables.find_active_jobs(Utc::now()).await.unwrap_err();
+    assert!(matches!(error, DbError::NoDbConnected));
+}
+
+#[tokio::test]
+async fn the_spend_counter_adapter_forwards_the_key_and_cost() {
+    let write: ShadowWrite = Arc::new(|key: String, cost: Decimal| -> ShadowWriteFuture {
+        Box::pin(async move {
+            assert_eq!(key, "spend:shadow_eval:job-1");
+            assert_eq!(cost, Decimal::new(5, 2));
+            Ok(())
+        })
+    });
+    let counter = ShadowSpendCounter::new(write);
+    counter
+        .add_spend("spend:shadow_eval:job-1", Decimal::new(5, 2))
+        .await
+        .unwrap();
 }
