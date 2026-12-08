@@ -13,6 +13,7 @@ use betterlite_config::types::Config;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
@@ -242,9 +243,13 @@ async fn a_vertex_deployment_counts_through_count_tokens() {
             .contains("authorization: bearer ey"),
         "{head}"
     );
-    assert!(
-        sent.contains(r#"{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#),
-        "{sent}"
+    // the count body carries the converted history; serde's value round trip sorts the keys, and key order carries no meaning
+    assert_eq!(
+        serde_json::from_str::<Json>(&sent).expect("the count body is JSON"),
+        serde_json::from_str::<Json>(
+            r#"{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#
+        )
+        .expect("the expected count body is JSON")
     );
     let answer = answer_from(&body);
     assert_eq!(answer.total_tokens, 7);
