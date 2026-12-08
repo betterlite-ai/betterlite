@@ -12,7 +12,6 @@ use betterlite_db::shadow_tables::rows::{
 };
 use betterlite_server_inference::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
 use chrono::{DateTime, Utc};
-use deadpool_postgres::Client as PooledClient;
 use rust_decimal::Decimal;
 
 pub type ShadowReadFuture = Pin<Box<dyn Future<Output = Result<Decimal, SpendReadError>> + Send>>;

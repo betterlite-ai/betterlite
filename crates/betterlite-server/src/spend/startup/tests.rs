@@ -18,7 +18,9 @@ use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::shadow_tables::rows::{FunnelStage, ShadowTables as _};
+use betterlite_db::shadow_tables::rows::{
+    AttemptOutcome, FunnelCounters, FunnelStage, ShadowAttemptRow, ShadowTables as _,
+};
 use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
@@ -487,6 +489,41 @@ async fn the_store_adapter_reports_a_missing_pool_per_call() {
     let tables = StoreShadowTables { store: database() };
     let error = tables.find_active_jobs(Utc::now()).await.unwrap_err();
     assert!(matches!(error, DbError::NoDbConnected));
+}
+
+fn attempt_row() -> ShadowAttemptRow {
+    ShadowAttemptRow {
+        job_id: "job-1".to_owned(),
+        request_id: "request-1".to_owned(),
+        router_name: "arm-a".to_owned(),
+        outcome: AttemptOutcome::Shadow,
+        tier: None,
+        real_model: None,
+        shadow_model: None,
+        confidence: None,
+        judge_cost: Decimal::ZERO,
+        shadow_cost: Decimal::ZERO,
+        shadow_classifier_cost: Decimal::ZERO,
+        real_cost: None,
+        real_classifier_cost: Decimal::ZERO,
+        real_cache_hit: false,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn every_store_adapter_call_errors_without_a_pool() {
+    let tables = StoreShadowTables { store: database() };
+    let job_ids = ["job-1".to_owned()];
+    let stats_error = tables.attempt_stats(&job_ids).await.unwrap_err();
+    assert!(matches!(stats_error, DbError::NoDbConnected));
+    let attempt_error = tables.insert_attempt(&attempt_row()).await.unwrap_err();
+    assert!(matches!(attempt_error, DbError::NoDbConnected));
+    let funnel_error = tables
+        .upsert_funnel("job-1", FunnelCounters::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(funnel_error, DbError::NoDbConnected));
 }
 
 #[tokio::test]
