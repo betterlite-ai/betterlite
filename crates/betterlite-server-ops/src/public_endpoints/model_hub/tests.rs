@@ -303,25 +303,19 @@ fn cells_carry_every_filterable_field() {
     };
     let proxy = ModelGroupInfoProxy::row(Some(&info), "gpt", true);
     let record = cells(&proxy);
-    assert_eq!(
-        record.get("model_group"),
-        Some(&Cell::Text(String::from("gpt")))
-    );
+    let gpt = Cell::Text(String::from("gpt"));
+    assert_eq!(record.get("model_group"), Some(&gpt));
     assert_eq!(record.get("mode"), Some(&Cell::Text(String::from("chat"))));
-    assert_eq!(
-        record.get("providers"),
-        Some(&Cell::Repeated(vec![
-            Cell::Text(String::from("openai")),
-            Cell::Text(String::from("azure")),
-        ]))
-    );
-    assert_eq!(
-        record.get("features"),
-        Some(&Cell::Repeated(vec![
-            Cell::Text(String::from("fast_mode")),
-            Cell::Text(String::from("vision")),
-        ]))
-    );
+    let providers = vec![
+        Cell::Text(String::from("openai")),
+        Cell::Text(String::from("azure")),
+    ];
+    assert_eq!(record.get("providers"), Some(&Cell::Repeated(providers)));
+    let features = vec![
+        Cell::Text(String::from("fast_mode")),
+        Cell::Text(String::from("vision")),
+    ];
+    assert_eq!(record.get("features"), Some(&Cell::Repeated(features)));
     assert_eq!(
         record.get("max_input_tokens"),
         Some(&Cell::Money(rust_decimal::Decimal::new(128_000, 0)))

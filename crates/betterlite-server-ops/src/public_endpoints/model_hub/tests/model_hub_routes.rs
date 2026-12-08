@@ -105,29 +105,20 @@ async fn v1_list_serves_the_default_page() {
 
 #[tokio::test]
 async fn v1_list_serves_filters_sort_and_search() {
-    let zulu = ModelGroupInfo {
-        providers: names(&["openai"]),
-        input_cost_per_token: Some(rust_decimal::Decimal::new(2, 5)),
-        ..group("gpt-zulu")
-    };
-    let alpha = ModelGroupInfo {
-        providers: names(&["openai"]),
-        input_cost_per_token: Some(rust_decimal::Decimal::new(5, 6)),
-        ..group("gpt-alpha")
-    };
-    let unnamed = ModelGroupInfo {
-        providers: names(&["openai"]),
-        ..group("o1-mini")
-    };
-    let foreign = ModelGroupInfo {
-        providers: names(&["anthropic"]),
-        ..group("gpt-beta")
-    };
-    let embedded = ModelGroupInfo {
-        providers: names(&["openai"]),
-        mode: Some(String::from("embedding")),
-        ..group("gpt-embed")
-    };
+    let mut zulu = group("gpt-zulu");
+    zulu.providers = names(&["openai"]);
+    zulu.input_cost_per_token = Some(rust_decimal::Decimal::new(2, 5));
+    let mut alpha = group("gpt-alpha");
+    alpha.providers = names(&["openai"]);
+    alpha.input_cost_per_token = Some(rust_decimal::Decimal::new(5, 6));
+    let mut unnamed = group("o1-mini");
+    unnamed.providers = names(&["openai"]);
+    let mut foreign = group("gpt-beta");
+    foreign.providers = names(&["anthropic"]);
+    let mut embedded = group("gpt-embed");
+    embedded.providers = names(&["openai"]);
+    embedded.mode = Some(String::from("embedding"));
+    let published = ["gpt-zulu", "gpt-alpha", "o1-mini", "gpt-beta", "gpt-embed"];
     let app = v1_model_hub_routes(state(
         Some(catalog(&[
             ("gpt-zulu", Some(zulu)),
@@ -136,13 +127,7 @@ async fn v1_list_serves_filters_sort_and_search() {
             ("gpt-beta", Some(foreign)),
             ("gpt-embed", Some(embedded)),
         ])),
-        Some(names(&[
-            "gpt-zulu",
-            "gpt-alpha",
-            "o1-mini",
-            "gpt-beta",
-            "gpt-embed",
-        ])),
+        Some(names(&published)),
         None,
     ));
     let path = "/public/v1/model_hub?q=gpt&filter%5Bproviders%5D%5Bcontains%5D=open\
