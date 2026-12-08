@@ -13,12 +13,13 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
 
+use crate::proxy_request_contracts::budget::BudgetNewRequest;
 use crate::team_request_contracts::bulk_members::TeamMemberBudgetPatch;
 
 use super::events::{EventLog, EventLogAccess as _};
 use super::rows::{self, BudgetRow};
 use crate::team_member_budgets::error::{MembershipDatabaseError, TeamMemberBudgetError};
-use crate::team_member_budgets::input::{MemberBudgetWrite, NewBudgetRequest, UpdateBudgetRequest};
+use crate::team_member_budgets::input::MemberBudgetWrite;
 use crate::team_member_budgets::ports::{
     BudgetIdGenerator, MemberBudgetTeamSource, MemberBudgetTransaction, MemberBudgetTransactions,
     MemberBudgetWrites, TeamBudgetDefaults,
@@ -96,8 +97,8 @@ impl BudgetIdGenerator for FixedHex {
 
 #[derive(Debug, Clone)]
 pub(crate) enum WriteCall {
-    Created(NewBudgetRequest),
-    Updated(UpdateBudgetRequest),
+    Created(BudgetNewRequest),
+    Updated(BudgetNewRequest),
 }
 
 #[derive(Default)]
@@ -116,7 +117,7 @@ impl RecordingWrites {
 
 #[async_trait]
 impl MemberBudgetWrites for RecordingWrites {
-    async fn new_budget(&self, request: NewBudgetRequest) -> Result<String, TeamMemberBudgetError> {
+    async fn new_budget(&self, request: BudgetNewRequest) -> Result<String, TeamMemberBudgetError> {
         self.calls
             .lock()
             .expect("writes")
@@ -126,9 +127,9 @@ impl MemberBudgetWrites for RecordingWrites {
 
     async fn update_budget(
         &self,
-        request: UpdateBudgetRequest,
+        request: BudgetNewRequest,
     ) -> Result<String, TeamMemberBudgetError> {
-        let budget_id = request.budget_id.clone();
+        let budget_id = request.budget_id.clone().unwrap_or_default();
         self.calls
             .lock()
             .expect("writes")

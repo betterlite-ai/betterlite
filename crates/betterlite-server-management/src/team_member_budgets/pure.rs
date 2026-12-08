@@ -37,7 +37,7 @@ pub fn generated_budget_id(team_alias: Option<&str>, hex: &str) -> String {
     )
 }
 
-// The member duration wins when sent, even as null; otherwise the team's non-empty duration, then the member's
+// The member duration wins when sent, even as null; otherwise the member's non-null duration, then the team's non-empty duration
 #[must_use]
 pub fn create_duration(
     team_duration: Option<&str>,

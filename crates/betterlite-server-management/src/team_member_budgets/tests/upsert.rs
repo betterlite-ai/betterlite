@@ -7,10 +7,9 @@ use super::fixtures::fakes::WriteCall;
 use super::fixtures::harness::fixture;
 use super::fixtures::rows::{limits, metadata};
 use super::{amount, supplied};
+use crate::proxy_request_contracts::budget::BudgetNewRequest;
 use crate::team_member_budgets::error::TeamMemberBudgetError;
-use crate::team_member_budgets::input::{
-    ClearTeamMemberBudget, UpdateBudgetRequest, UpsertTeamMemberBudget,
-};
+use crate::team_member_budgets::input::{ClearTeamMemberBudget, UpsertTeamMemberBudget};
 use crate::team_member_budgets::upsert::{
     clear_team_member_budget_fields, upsert_team_member_budget_table,
 };
@@ -61,15 +60,15 @@ fn assert_input_fields_removed(data: &BTreeMap<String, JsonData>) {
     );
 }
 
-fn assert_cap_cleared(request: &UpdateBudgetRequest, data: &BTreeMap<String, JsonData>) {
-    assert_eq!(request.budget_id, "b1");
+fn assert_cap_cleared(request: &BudgetNewRequest, data: &BTreeMap<String, JsonData>) {
+    assert_eq!(request.budget_id.as_deref(), Some("b1"));
     assert_eq!(
         request.supplied,
         BTreeSet::from([
-            "max_budget",
-            "budget_duration",
-            "budget_reset_at",
-            "rpm_limit",
+            "max_budget".to_owned(),
+            "budget_duration".to_owned(),
+            "budget_reset_at".to_owned(),
+            "rpm_limit".to_owned(),
         ])
     );
     assert_eq!(request.max_budget, None);
@@ -106,7 +105,7 @@ async fn bad_default_id_creates() {
     let WriteCall::Created(request) = &calls[0] else {
         panic!("a non-string id takes the create path");
     };
-    assert_eq!(request.budget_id, "team-T-budget-abc123");
+    assert_eq!(request.budget_id.as_deref(), Some("team-T-budget-abc123"));
     assert_eq!(request.max_budget, Some(amount(7)));
     assert_metadata_id(&updated_kv, "created-budget");
 }
@@ -137,10 +136,14 @@ async fn empty_id_updates() {
     let WriteCall::Updated(request) = &calls[0] else {
         panic!("an empty string id still updates");
     };
-    assert_eq!(request.budget_id, "");
+    assert_eq!(request.budget_id.as_deref(), Some(""));
     assert_eq!(
         request.supplied,
-        BTreeSet::from(["max_budget", "budget_duration", "budget_reset_at"])
+        BTreeSet::from([
+            "max_budget".to_owned(),
+            "budget_duration".to_owned(),
+            "budget_reset_at".to_owned(),
+        ])
     );
     assert_eq!(request.max_budget, None);
     assert_eq!(request.budget_duration, None);
@@ -174,8 +177,8 @@ async fn explicit_limit_null() {
     let WriteCall::Updated(request) = &calls[0] else {
         panic!("the existing id updates");
     };
-    assert_eq!(request.budget_id, "b1");
-    assert_eq!(request.supplied, BTreeSet::from(["max_budget"]));
+    assert_eq!(request.budget_id.as_deref(), Some("b1"));
+    assert_eq!(request.supplied, BTreeSet::from(["max_budget".to_owned()]));
     assert_eq!(request.max_budget, None);
     assert_eq!(request.tpm_limit, None);
     assert_eq!(request.rpm_limit, None);
@@ -285,10 +288,14 @@ async fn supplied_rates_update() {
     let WriteCall::Updated(request) = &calls[0] else {
         panic!("the existing id updates");
     };
-    assert_eq!(request.budget_id, "b2");
+    assert_eq!(request.budget_id.as_deref(), Some("b2"));
     assert_eq!(
         request.supplied,
-        BTreeSet::from(["budget_duration", "rpm_limit", "tpm_limit"])
+        BTreeSet::from([
+            "budget_duration".to_owned(),
+            "rpm_limit".to_owned(),
+            "tpm_limit".to_owned(),
+        ])
     );
     assert_eq!(request.rpm_limit, Some(4));
     assert_eq!(request.tpm_limit, Some(5));

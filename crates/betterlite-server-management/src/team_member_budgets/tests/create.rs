@@ -77,7 +77,10 @@ async fn default_budget_create() {
     let WriteCall::Created(request) = &calls[0] else {
         panic!("the create path calls new_budget");
     };
-    assert_eq!(request.budget_id, "team-My-Team-budget-abc123");
+    assert_eq!(
+        request.budget_id.as_deref(),
+        Some("team-My-Team-budget-abc123")
+    );
     assert_eq!(request.max_budget, Some(amount(10)));
     assert_eq!(request.rpm_limit, Some(2));
     assert_eq!(request.tpm_limit, Some(3));
@@ -109,7 +112,7 @@ async fn member_override() {
     let WriteCall::Created(request) = &calls[0] else {
         panic!("the create path calls new_budget");
     };
-    assert_eq!(request.budget_id, "team-budget-abc123");
+    assert_eq!(request.budget_id.as_deref(), Some("team-budget-abc123"));
     assert_eq!(request.budget_duration.as_deref(), Some("1d"));
     assert_eq!(request.max_budget, Some(amount(0)));
     assert_eq!(request.tpm_limit, Some(7));

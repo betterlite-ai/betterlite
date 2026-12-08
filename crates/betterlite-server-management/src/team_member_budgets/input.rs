@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 use betterlite_db::team_rows::member::Member;
 use betterlite_server_base::key_fields::values::Amount;
@@ -25,29 +25,6 @@ pub struct MemberBudgetLimits {
     pub team_member_rpm_limit: Option<i64>,
     pub team_member_tpm_limit: Option<i64>,
     pub team_member_budget_duration: Option<String>,
-}
-
-// new_budget's BudgetNewRequest, before B829 fills the reset window
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewBudgetRequest {
-    pub budget_id: String,
-    pub max_budget: Option<Amount>,
-    pub rpm_limit: Option<i64>,
-    pub tpm_limit: Option<i64>,
-    pub budget_duration: Option<String>,
-}
-
-// update_budget's BudgetNewRequest: a supplied field is written even when its value is null
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateBudgetRequest {
-    pub budget_id: String,
-    pub max_budget: Option<Amount>,
-    pub rpm_limit: Option<i64>,
-    pub tpm_limit: Option<i64>,
-    pub budget_duration: Option<String>,
-    pub budget_reset_at: Option<Timestamp>,
-    // the budget columns the caller sent, whether or not their values are null
-    pub supplied: BTreeSet<&'static str>,
 }
 
 pub struct NewTeamMemberBudget<'request> {

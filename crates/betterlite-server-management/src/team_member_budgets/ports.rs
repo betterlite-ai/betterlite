@@ -8,8 +8,10 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use uuid::Uuid;
 
+use crate::proxy_request_contracts::budget::BudgetNewRequest;
+
 use super::error::TeamMemberBudgetError;
-use super::input::{MemberBudgetWrite, NewBudgetRequest, UpdateBudgetRequest};
+use super::input::MemberBudgetWrite;
 use super::projection::BudgetLimits;
 
 // the uuid hex both create paths put in the generated budget id
@@ -33,11 +35,11 @@ pub trait TeamBudgetDefaults: Send + Sync {
 // B829's new_budget and update_budget, reached through the route adapter that owns the caller
 #[async_trait]
 pub trait MemberBudgetWrites: Send + Sync {
-    async fn new_budget(&self, request: NewBudgetRequest) -> Result<String, TeamMemberBudgetError>;
+    async fn new_budget(&self, request: BudgetNewRequest) -> Result<String, TeamMemberBudgetError>;
 
     async fn update_budget(
         &self,
-        request: UpdateBudgetRequest,
+        request: BudgetNewRequest,
     ) -> Result<String, TeamMemberBudgetError>;
 }
 
