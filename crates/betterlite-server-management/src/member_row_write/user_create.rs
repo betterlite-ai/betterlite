@@ -9,31 +9,6 @@ use tokio_postgres::types::ToSql;
 
 use crate::member_row_write::error::MemberRowWriteError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FieldKind {
-    Text,
-    Array,
-    Money,
-    Json,
-}
-
-// the create keys get_new_internal_user_defaults, its teams assignment and a jsonified create can produce
-fn column(name: &str) -> Option<(UserColumn, FieldKind)> {
-    Some(match name {
-        "user_id" => (UserColumn::UserId, FieldKind::Text),
-        "user_email" => (UserColumn::UserEmail, FieldKind::Text),
-        "user_role" => (UserColumn::UserRole, FieldKind::Text),
-        "budget_duration" => (UserColumn::BudgetDuration, FieldKind::Text),
-        "models" => (UserColumn::Models, FieldKind::Array),
-        "teams" => (UserColumn::Teams, FieldKind::Array),
-        "max_budget" => (UserColumn::MaxBudget, FieldKind::Money),
-        "metadata" => (UserColumn::Metadata, FieldKind::Json),
-        "model_spend" => (UserColumn::ModelSpend, FieldKind::Json),
-        "model_max_budget" => (UserColumn::ModelMaxBudget, FieldKind::Json),
-        _ => return None,
-    })
-}
-
 pub(super) enum UserParam {
     Text(Option<String>),
     Array(Option<Vec<String>>),
@@ -83,9 +58,9 @@ pub(super) fn user_insert(
     let mut columns = Vec::with_capacity(data.len());
     let mut parameters = Vec::with_capacity(data.len());
     for (name, value) in data {
-        let (field, kind) = column(name).ok_or_else(|| invalid(name))?;
-        columns.push(field.definition().name);
-        parameters.push(parameter(kind, name, value)?);
+        let target = column(name).ok_or_else(|| invalid(name))?;
+        columns.push(target.field.definition().name);
+        parameters.push((target.parameter)(name, value)?);
     }
     Ok(UserInsert {
         columns,
@@ -97,103 +72,172 @@ pub(super) fn user_insert(
 pub(super) fn user_write(
     data: &BTreeMap<String, JsonData>,
 ) -> Result<UserWrite, MemberRowWriteError> {
-    let mut fields = BTreeMap::new();
-    for (name, value) in data {
-        let (field, kind) = column(name).ok_or_else(|| invalid(name))?;
-        fields.insert(field, token(kind, name, value)?);
-    }
-    Ok(UserWrite(fields))
+    data.iter()
+        .map(|(name, value)| {
+            let target = column(name).ok_or_else(|| invalid(name))?;
+            // a JSON column keeps its value as it came, so it names no typed token
+            let token = target.token.map_or_else(
+                || Ok(TokenValue::Json(value.clone())),
+                |convert| convert(name, value),
+            )?;
+            Ok((target.field, token))
+        })
+        .collect::<Result<BTreeMap<_, _>, MemberRowWriteError>>()
+        .map(UserWrite)
 }
 
-fn parameter(
-    kind: FieldKind,
-    name: &str,
-    value: &JsonData,
-) -> Result<UserParam, MemberRowWriteError> {
-    match kind {
-        FieldKind::Text => text_value(name, value).map(UserParam::Text),
-        FieldKind::Array => array_value(name, value).map(UserParam::Array),
-        FieldKind::Money => {
-            let amount = money_value(name, value)?;
-            let float = amount
-                .map(|amount| {
-                    amount
-                        .to_f64()
-                        .filter(|candidate| candidate.is_finite())
-                        .ok_or_else(|| invalid(name))
-                })
-                .transpose()?;
-            Ok(UserParam::Money(float))
-        }
-        FieldKind::Json => json_value(name, value).map(UserParam::Json),
-    }
+type ParameterFn = fn(&str, &JsonData) -> Result<UserParam, MemberRowWriteError>;
+type TokenFn = fn(&str, &JsonData) -> Result<TokenValue, MemberRowWriteError>;
+
+// a create key: the user table column it names and the two ways the write paths bind it
+struct Column {
+    field: UserColumn,
+    parameter: ParameterFn,
+    token: Option<TokenFn>,
 }
 
-fn token(kind: FieldKind, name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
-    match kind {
-        FieldKind::Text => Ok(text_value(name, value)?.map_or(TokenValue::Null, TokenValue::Text)),
-        FieldKind::Array => {
-            Ok(array_value(name, value)?.map_or(TokenValue::Null, TokenValue::TextArray))
-        }
-        FieldKind::Money => {
-            Ok(money_value(name, value)?.map_or(TokenValue::Null, TokenValue::Number))
-        }
-        FieldKind::Json => Ok(TokenValue::Json(value.clone())),
-    }
-}
-
-fn text_value(name: &str, value: &JsonData) -> Result<Option<String>, MemberRowWriteError> {
-    match value {
-        JsonData::Null => Ok(None),
-        JsonData::String(text) => Ok(Some(text.clone())),
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => {
-            Err(invalid(name))
+impl Column {
+    const fn text(field: UserColumn) -> Self {
+        Self {
+            field,
+            parameter: text_parameter,
+            token: Some(text_token),
         }
     }
-}
 
-fn array_value(name: &str, value: &JsonData) -> Result<Option<Vec<String>>, MemberRowWriteError> {
-    match value {
-        JsonData::Null => Ok(None),
-        JsonData::Array(items) => Ok(Some(array_entries(name, items)?)),
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_) => {
-            Err(invalid(name))
+    const fn array(field: UserColumn) -> Self {
+        Self {
+            field,
+            parameter: array_parameter,
+            token: Some(array_token),
+        }
+    }
+
+    const fn money(field: UserColumn) -> Self {
+        Self {
+            field,
+            parameter: money_parameter,
+            token: Some(money_token),
+        }
+    }
+
+    const fn json(field: UserColumn) -> Self {
+        Self {
+            field,
+            parameter: json_parameter,
+            token: None,
         }
     }
 }
 
-fn array_entries(name: &str, items: &[JsonData]) -> Result<Vec<String>, MemberRowWriteError> {
-    let mut entries = Vec::with_capacity(items.len());
-    for item in items {
-        let JsonData::String(text) = item else {
-            return Err(invalid(name));
-        };
-        entries.push(text.clone());
-    }
-    Ok(entries)
+// the create keys get_new_internal_user_defaults, its teams assignment and a jsonified create can produce
+fn column(name: &str) -> Option<Column> {
+    Some(match name {
+        "user_id" => Column::text(UserColumn::UserId),
+        "user_email" => Column::text(UserColumn::UserEmail),
+        "user_role" => Column::text(UserColumn::UserRole),
+        "budget_duration" => Column::text(UserColumn::BudgetDuration),
+        "models" => Column::array(UserColumn::Models),
+        "teams" => Column::array(UserColumn::Teams),
+        "max_budget" => Column::money(UserColumn::MaxBudget),
+        "metadata" => Column::json(UserColumn::Metadata),
+        "model_spend" => Column::json(UserColumn::ModelSpend),
+        "model_max_budget" => Column::json(UserColumn::ModelMaxBudget),
+        _ => return None,
+    })
 }
 
-fn money_value(name: &str, value: &JsonData) -> Result<Option<Decimal>, MemberRowWriteError> {
-    match value {
-        JsonData::Null => Ok(None),
-        JsonData::Number(number) => decimal_text(&number.to_string())
-            .map(Some)
-            .ok_or_else(|| invalid(name)),
-        JsonData::Bool(_) | JsonData::String(_) | JsonData::Array(_) | JsonData::Object(_) => {
-            Err(invalid(name))
-        }
+// a null create value is the column's SQL NULL, never a value a typed column accepts
+const fn nullable(value: &JsonData) -> Option<&JsonData> {
+    if matches!(value, JsonData::Null) {
+        return None;
     }
+    Some(value)
 }
 
-// _create_user_row runs jsonify_object first, so a JSON column holds the dumped text and nothing else
-fn json_value(name: &str, value: &JsonData) -> Result<Option<String>, MemberRowWriteError> {
-    match value {
-        JsonData::Null => Ok(None),
-        JsonData::String(text) => Ok(Some(text.clone())),
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => {
-            Err(invalid(name))
-        }
-    }
+fn text_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(UserParam::Text(None));
+    };
+    Ok(UserParam::Text(Some(text_value(name, value)?)))
+}
+
+fn text_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::Text(text_value(name, value)?))
+}
+
+fn array_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(UserParam::Array(None));
+    };
+    Ok(UserParam::Array(Some(array_value(name, value)?)))
+}
+
+fn array_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::TextArray(array_value(name, value)?))
+}
+
+fn money_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(UserParam::Money(None));
+    };
+    let amount = money_value(name, value)?;
+    Ok(UserParam::Money(Some(money_float(amount, name)?)))
+}
+
+fn money_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::Number(money_value(name, value)?))
+}
+
+fn json_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
+    let Some(value) = nullable(value) else {
+        return Ok(UserParam::Json(None));
+    };
+    Ok(UserParam::Json(Some(text_value(name, value)?)))
+}
+
+fn text_value(name: &str, value: &JsonData) -> Result<String, MemberRowWriteError> {
+    let JsonData::String(text) = value else {
+        return Err(invalid(name));
+    };
+    Ok(text.clone())
+}
+
+fn array_value(name: &str, value: &JsonData) -> Result<Vec<String>, MemberRowWriteError> {
+    let JsonData::Array(items) = value else {
+        return Err(invalid(name));
+    };
+    items.iter().map(|item| string_item(item, name)).collect()
+}
+
+fn string_item(item: &JsonData, name: &str) -> Result<String, MemberRowWriteError> {
+    let JsonData::String(text) = item else {
+        return Err(invalid(name));
+    };
+    Ok(text.clone())
+}
+
+fn money_value(name: &str, value: &JsonData) -> Result<Decimal, MemberRowWriteError> {
+    let JsonData::Number(number) = value else {
+        return Err(invalid(name));
+    };
+    decimal_text(&number.to_string()).ok_or_else(|| invalid(name))
+}
+
+fn money_float(amount: Decimal, name: &str) -> Result<f64, MemberRowWriteError> {
+    amount
+        .to_f64()
+        .filter(|candidate| candidate.is_finite())
+        .ok_or_else(|| invalid(name))
 }
 
 fn decimal_text(text: &str) -> Option<Decimal> {
