@@ -150,6 +150,7 @@ async fn v2_answers_the_listing() {
     assert_eq!(number(fields, "total_pages"), 1);
     assert_eq!(number(fields, "size"), 50);
     let rows = data_rows(fields);
+    assert_eq!(rows.len(), 2);
     let params = object_field(fields_of(&rows[0]), "litellm_params");
     assert!(params.get("api_key").is_none());
     assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
@@ -178,14 +179,14 @@ async fn v2_page_size_and_sort() {
     assert_eq!(number(fields, "current_page"), 2);
     assert_eq!(number(fields, "total_pages"), 2);
     assert_eq!(number(fields, "size"), 1);
-    let (status, body) = call(
+    let (empty_order_status, empty_order_body) = call(
         &state,
         Some(&master),
         "/v2/model/info?sortBy=model_name&sortOrder=",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
+    assert_eq!(empty_order_status, StatusCode::OK);
+    assert_eq!(names(fields_of(&empty_order_body)), vec!["first", "second"]);
 }
 
 #[tokio::test]
@@ -202,9 +203,10 @@ async fn v2_model_id_bypasses_the_name_filter() {
     let fields = fields_of(&body);
     assert_eq!(names(fields), vec!["second"]);
     assert_eq!(number(fields, "total_count"), 1);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?modelId=missing").await;
-    assert_eq!(status, StatusCode::OK);
-    let missing_fields = fields_of(&body);
+    let (missing_status, missing_body) =
+        call(&state, Some(&master), "/v2/model/info?modelId=missing").await;
+    assert_eq!(missing_status, StatusCode::OK);
+    let missing_fields = fields_of(&missing_body);
     assert!(names(missing_fields).is_empty());
     assert_eq!(number(missing_fields, "total_count"), 0);
     assert_eq!(number(missing_fields, "total_pages"), 0);
@@ -218,21 +220,23 @@ async fn v2_search_and_filters() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(names(fields_of(&body)), vec!["first"]);
     assert_eq!(number(fields_of(&body), "total_count"), 1);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?access_group=group-a").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(fields_of(&body)), vec!["first"]);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?wildcard_only=true").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(names(fields_of(&body)).is_empty());
-    assert_eq!(number(fields_of(&body), "total_count"), 0);
-    let (status, body) = call(
+    let (group_status, group_body) =
+        call(&state, Some(&master), "/v2/model/info?access_group=group-a").await;
+    assert_eq!(group_status, StatusCode::OK);
+    assert_eq!(names(fields_of(&group_body)), vec!["first"]);
+    let (wildcard_status, wildcard_body) =
+        call(&state, Some(&master), "/v2/model/info?wildcard_only=true").await;
+    assert_eq!(wildcard_status, StatusCode::OK);
+    assert!(names(fields_of(&wildcard_body)).is_empty());
+    assert_eq!(number(fields_of(&wildcard_body), "total_count"), 0);
+    let (exclude_status, exclude_body) = call(
         &state,
         Some(&master),
         "/v2/model/info?exclude_auto_routers=true",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
+    assert_eq!(exclude_status, StatusCode::OK);
+    assert_eq!(names(fields_of(&exclude_body)), vec!["first", "second"]);
 }
 
 #[tokio::test]
@@ -388,19 +392,22 @@ async fn v2_parses_int_parameters_like_pydantic() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(number(fields_of(&body), "current_page"), 2);
     assert_eq!(number(fields_of(&body), "size"), 1);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?page=2.5").await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(first_issue_type(&body), "int_parsing");
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?page=").await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(first_issue_type(&body), "int_parsing");
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?page=123&size=10").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(fields_of(&body), "current_page"), 123);
-    assert_eq!(number(fields_of(&body), "size"), 10);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?page=1_0&size=2").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(number(fields_of(&body), "current_page"), 10);
+    let (fraction_status, fraction_body) =
+        call(&state, Some(&master), "/v2/model/info?page=2.5").await;
+    assert_eq!(fraction_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(first_issue_type(&fraction_body), "int_parsing");
+    let (blank_status, blank_body) = call(&state, Some(&master), "/v2/model/info?page=").await;
+    assert_eq!(blank_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(first_issue_type(&blank_body), "int_parsing");
+    let (whole_status, whole_body) =
+        call(&state, Some(&master), "/v2/model/info?page=123&size=10").await;
+    assert_eq!(whole_status, StatusCode::OK);
+    assert_eq!(number(fields_of(&whole_body), "current_page"), 123);
+    assert_eq!(number(fields_of(&whole_body), "size"), 10);
+    let (underscore_status, underscore_body) =
+        call(&state, Some(&master), "/v2/model/info?page=1_0&size=2").await;
+    assert_eq!(underscore_status, StatusCode::OK);
+    assert_eq!(number(fields_of(&underscore_body), "current_page"), 10);
 }
 
 #[tokio::test]
@@ -415,9 +422,10 @@ async fn v2_parses_boolean_parameters_like_pydantic() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(names(fields_of(&body)), vec!["first", "second"]);
-    let (status, body) = call(&state, Some(&master), "/v2/model/info?wildcard_only=yes").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(names(fields_of(&body)).is_empty());
+    let (yes_status, yes_body) =
+        call(&state, Some(&master), "/v2/model/info?wildcard_only=yes").await;
+    assert_eq!(yes_status, StatusCode::OK);
+    assert!(names(fields_of(&yes_body)).is_empty());
 }
 
 #[rstest]
