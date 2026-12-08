@@ -8,26 +8,20 @@ use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::user_repository::projection::decode_user_record;
 use tokio_postgres::types::ToSql;
 
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::MemberTableWrites;
-use crate::member_row_write::rows::{
-    APPEND_SQL, EMAIL_SQL, MEMBERSHIP_SQL, membership_row, user_row,
-};
+use crate::member_row_write::rows::{APPEND_SQL, EMAIL_SQL, MEMBERSHIP_SQL};
 use crate::member_row_write::user_create::{UserParam, user_insert};
 
 // _user_table, _team_membership_table and _find_users_by_email when the caller supplied its transaction.
 pub struct TransactionMemberTables<'transaction, 'client> {
-    session: &'transaction DbSession<'client>,
+    pub(super) session: &'transaction DbSession<'client>,
 }
 
 impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
-    #[must_use]
-    pub const fn new(session: &'transaction DbSession<'client>) -> Self {
-        Self { session }
-    }
-
     async fn insert_user(
         &self,
         create: &BTreeMap<String, JsonData>,
@@ -54,7 +48,9 @@ impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
             return Ok(None);
         };
         let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-        user_row(&text).map(Some)
+        decode_user_record(text.as_bytes())?
+            .ok_or(MemberRowWriteError::MissingRow { field: "user" })
+            .map(Some)
     }
 
     async fn write_membership(
@@ -74,7 +70,7 @@ impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
             });
         };
         let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-        membership_row(&text)
+        serde_json::from_str(&text).map_err(MemberRowWriteError::Membership)
     }
 }
 
@@ -112,7 +108,10 @@ impl MemberTableWrites for TransactionMemberTables<'_, '_> {
         let mut users = Vec::with_capacity(rows.len());
         for row in &rows {
             let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-            users.push(user_row(&text)?);
+            users.push(
+                decode_user_record(text.as_bytes())?
+                    .ok_or(MemberRowWriteError::MissingRow { field: "user" })?,
+            );
         }
         Ok(users)
     }

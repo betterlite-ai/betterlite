@@ -25,7 +25,7 @@ use betterlite_db::tool_spend::TokioPause;
 
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::MemberTableWrites;
-use crate::member_row_write::rows::{APPEND_SQL, MEMBERSHIP_SQL, membership_row};
+use crate::member_row_write::rows::{APPEND_SQL, MEMBERSHIP_SQL};
 use crate::member_row_write::user_create::user_write;
 
 // add_new_member without a caller transaction: B2362's insert_data and B8397's find_many on their own connections.
@@ -116,7 +116,7 @@ impl<'store> PostgresMemberTables<'store> {
             });
         };
         let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-        membership_row(&text)
+        serde_json::from_str(&text).map_err(MemberRowWriteError::Membership)
     }
 }
 

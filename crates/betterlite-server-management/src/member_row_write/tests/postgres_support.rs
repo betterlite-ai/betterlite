@@ -5,6 +5,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
@@ -42,7 +43,7 @@ CREATE TRIGGER test_fail_user_insert BEFORE INSERT ON "LiteLLM_UserTable" FOR EA
 CREATE TRIGGER test_fail_user_append BEFORE UPDATE ON "LiteLLM_UserTable" FOR EACH ROW EXECUTE FUNCTION test_fail_user_append();
 CREATE TRIGGER test_fail_membership_insert BEFORE INSERT ON "LiteLLM_TeamMembership" FOR EACH ROW EXECUTE FUNCTION test_fail_membership_insert();"#;
 
-const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams", "models", "max_budget", "user_role", "budget_duration") VALUES ($1, $2, $3, $4, $5, $6, $7)"#;
+const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams", "models", "max_budget", "user_role", "budget_duration") VALUES ($1, $2, $3, $4, $5::text::float8, $6, $7)"#;
 const INSERT_USER_WITH_NAN: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams", "models", "max_budget") VALUES ($1, $2, ARRAY[]::TEXT[], ARRAY[]::TEXT[], 'NaN'::float8)"#;
 const INSERT_BUDGET: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ($1, 'test', 'test')"#;
 const INSERT_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id", "budget_id") VALUES ($1, $2, $3)"#;
@@ -61,7 +62,7 @@ pub(super) struct UserSeed<'seed> {
     pub email: Option<&'seed str>,
     pub teams: &'seed [String],
     pub models: &'seed [String],
-    pub max_budget: Option<f64>,
+    pub max_budget: Option<Decimal>,
     pub user_role: Option<&'seed str>,
     pub budget_duration: Option<&'seed str>,
 }
@@ -125,18 +126,6 @@ impl Harness {
         client.query_one(sql, params).await.expect("the row").get(0)
     }
 
-    pub(super) async fn optional<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Option<T>
-    where
-        T: for<'row> FromSql<'row>,
-    {
-        let client = self.client().await;
-        client
-            .query_opt(sql, params)
-            .await
-            .expect("the row")
-            .map(|row| row.get(0))
-    }
-
     pub(super) async fn all<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Vec<T>
     where
         T: for<'row> FromSql<'row>,
@@ -152,11 +141,17 @@ impl Harness {
     }
 
     pub(super) async fn user(&self, user_id: &str) -> Option<LiteLLMUserTable> {
-        let text: Option<String> = self.optional(SELECT_USER, &[&user_id]).await;
+        let client = self.client().await;
+        let text: Option<String> = client
+            .query_opt(SELECT_USER, &[&user_id])
+            .await
+            .expect("the row")
+            .map(|row| row.get(0));
         decode_user_record(text?.as_bytes()).expect("a decodable user row")
     }
 
     pub(super) async fn seed_user(&self, seed: &UserSeed<'_>) {
+        let max_budget = seed.max_budget.as_ref().map(ToString::to_string);
         self.exec(
             INSERT_USER,
             &[
@@ -164,7 +159,7 @@ impl Harness {
                 &seed.email,
                 &seed.teams,
                 &seed.models,
-                &seed.max_budget,
+                &max_budget,
                 &seed.user_role,
                 &seed.budget_duration,
             ],
