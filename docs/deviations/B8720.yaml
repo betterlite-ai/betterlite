@@ -1,0 +1,26 @@
+task: B8720
+deviations:
+  - what: >-
+      The per request auth is a SessionAuth handle held by the session's handler instead of a
+      ContextVar plus a WeakKeyDictionary keyed by the SDK session.
+    why: >-
+      The Rust rules forbid module state and task locals; the handle gives the handler the same
+      newest-caller view.
+    link: ""
+  - what: >-
+      tools/list drops each tool's execution field, including its taskSupport hint: rmcp's Tool
+      model has no field for it, so it is not in the tools/list result.
+    why: >-
+      rmcp 3.9.0 Tool has name, title, description, inputSchema, outputSchema, annotations, icons
+      and _meta; the 2025-11-25 execution object is the only GatewayTool field with no room there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/server.py#L811-L973
+  - what: >-
+      resources/read parses the requested uri into a url::Url before dispatch. A uri the parser
+      rejects fails locally with JSON-RPC error -32602, message "Invalid resource URI: {uri}", and
+      the upstream sees the parsed and re-serialized uri; LiteLLM passes params.uri through as
+      the exact string it received.
+    why: >-
+      B8199's ReadResource operation carries a parsed Url, so the handler is the last place that
+      can answer a malformed uri as a params error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L3046-L3047
+kept_bugs: []
