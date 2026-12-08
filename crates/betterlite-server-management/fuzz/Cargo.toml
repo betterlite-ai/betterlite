@@ -172,6 +172,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tag_request"
+path = "fuzz_targets/tag_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "team_admin_object"
 path = "fuzz_targets/team_admin_object.rs"
 test = false

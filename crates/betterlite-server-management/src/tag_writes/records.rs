@@ -1,0 +1,192 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::identity_rows::Payload;
+use betterlite_server_base::key_fields::values::Amount;
+use rust_decimal::prelude::ToPrimitive as _;
+use serde::{Deserialize, Serialize};
+use serde_json::Number;
+
+// TagBase declares these fields first, and the two write requests append the eight budget fields.
+pub const TAG_FIELDS: [&str; 12] = [
+    "name",
+    "description",
+    "models",
+    "model_info",
+    "budget_id",
+    "max_budget",
+    "soft_budget",
+    "max_parallel_requests",
+    "tpm_limit",
+    "rpm_limit",
+    "model_max_budget",
+    "budget_duration",
+];
+
+// TagNewRequest and TagUpdateRequest share every field, and model_fields_set is `supplied`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TagRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    #[serde(default)]
+    pub model_info: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    #[serde(default)]
+    pub max_budget: Option<Amount>,
+    #[serde(default)]
+    pub soft_budget: Option<Amount>,
+    #[serde(default)]
+    pub max_parallel_requests: Option<i64>,
+    #[serde(default)]
+    pub tpm_limit: Option<i64>,
+    #[serde(default)]
+    pub rpm_limit: Option<i64>,
+    #[serde(default)]
+    pub model_max_budget: Option<Payload>,
+    #[serde(default)]
+    pub budget_duration: Option<String>,
+    #[serde(skip)]
+    pub supplied: BTreeSet<String>,
+}
+
+impl TagRequest {
+    // model_dump(exclude_none=True): every field the model declares that is not None.
+    #[must_use]
+    pub fn model_dump(&self) -> BTreeMap<String, JsonData> {
+        let mut dump = BTreeMap::new();
+        self.dump_tag_fields(&mut dump);
+        for (name, field) in self.budget_fields() {
+            if let Some(value) = field {
+                dump.insert(String::from(name), value);
+            }
+        }
+        dump
+    }
+
+    fn dump_tag_fields(&self, dump: &mut BTreeMap<String, JsonData>) {
+        dump.insert(String::from("name"), JsonData::String(self.name.clone()));
+        if let Some(description) = &self.description {
+            dump.insert(
+                String::from("description"),
+                JsonData::String(description.clone()),
+            );
+        }
+        if let Some(models) = &self.models {
+            dump.insert(
+                String::from("models"),
+                JsonData::Array(models.iter().cloned().map(JsonData::String).collect()),
+            );
+        }
+        if let Some(info) = &self.model_info {
+            dump.insert(
+                String::from("model_info"),
+                JsonData::Object(
+                    info.iter()
+                        .map(|(id, name)| (id.clone(), JsonData::String(name.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(budget_id) = &self.budget_id {
+            dump.insert(
+                String::from("budget_id"),
+                JsonData::String(budget_id.clone()),
+            );
+        }
+    }
+
+    // The budget fields in the order the request models declare them; None drops the key.
+    fn budget_fields(&self) -> [(&'static str, Option<JsonData>); 7] {
+        [
+            ("max_budget", self.max_budget.map(amount_value)),
+            ("soft_budget", self.soft_budget.map(amount_value)),
+            (
+                "max_parallel_requests",
+                self.max_parallel_requests
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "tpm_limit",
+                self.tpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "rpm_limit",
+                self.rpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "model_max_budget",
+                self.model_max_budget
+                    .as_ref()
+                    .map(|payload| JsonData::Object(payload.0.clone())),
+            ),
+            (
+                "budget_duration",
+                self.budget_duration.clone().map(JsonData::String),
+            ),
+        ]
+    }
+}
+
+// TagConfig: the tag row both write routes answer with, and its model_info read from this request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagConfig {
+    pub name: String,
+    pub description: Option<String>,
+    pub models: Option<Vec<String>>,
+    pub model_info: BTreeMap<String, String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagWriteResponse {
+    pub message: String,
+    pub tag: TagConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagDeleteResponse {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TagDeleteRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TagInfoRequest {
+    pub names: Vec<String>,
+}
+
+// The LiteLLM_TagTable columns the three routes read back.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TagRecord {
+    pub tag_name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    #[serde(default)]
+    pub created_by: Option<String>,
+}
+
+// pydantic dumps a float and nulls an oversized Decimal; spend's money_value is this exact body, but spend already depends on this crate and betterlite-server-base is outside this task's scope.
+fn amount_value(amount: Amount) -> JsonData {
+    amount
+        .0
+        .to_f64()
+        .and_then(Number::from_f64)
+        .map_or(JsonData::Null, JsonData::Number)
+}

@@ -1,13 +1,13 @@
 id: B10245
 milestone: R1 cleanup and refactoring
 title: One credential stage plug in the shared server auth files, so the five remaining auth stages fill only their own modules
-status: todo
+status: done
 depends_on: [B052, B855, B2326]
 file: tasks/B10245-auth-credential-stage-plug.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3875

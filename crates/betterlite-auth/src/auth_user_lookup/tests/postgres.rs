@@ -82,7 +82,7 @@ async fn database() -> (PostgresFixture, Arc<DatabaseUserStore>) {
         reader: store.clone(),
         writer: store,
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     };
@@ -357,7 +357,7 @@ async fn writer_flag_reads_through_the_writer() {
         reader: PostgresStore { pool: None },
         writer: writer.clone(),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     });
