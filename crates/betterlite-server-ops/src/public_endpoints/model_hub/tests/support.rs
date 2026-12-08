@@ -56,8 +56,9 @@ impl HealthSnapshots for Health {
 }
 
 pub(crate) fn group(name: &str) -> ModelGroupInfo {
+    let model_group = name.to_owned();
     ModelGroupInfo {
-        model_group: name.to_owned(),
+        model_group,
         providers: Vec::new(),
         max_input_tokens: None,
         max_output_tokens: None,
@@ -78,11 +79,11 @@ pub(crate) fn group(name: &str) -> ModelGroupInfo {
 }
 
 pub(crate) fn catalog(entries: &[(&str, Option<ModelGroupInfo>)]) -> Catalog {
+    let groups = entries
+        .iter()
+        .map(|(name, info)| ((*name).to_owned(), info.clone()));
     Catalog {
-        groups: entries
-            .iter()
-            .map(|(name, info)| ((*name).to_owned(), info.clone()))
-            .collect(),
+        groups: groups.collect(),
     }
 }
 

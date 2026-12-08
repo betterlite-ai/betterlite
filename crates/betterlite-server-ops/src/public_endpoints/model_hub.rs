@@ -104,7 +104,7 @@ async fn model_hub_list(
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let query = raw_query.as_deref().unwrap_or_default();
-    match list_answer(&state, query.as_bytes()).await {
+    match list_answer(&state, query).await {
         Ok(response) => Json(response).into_response(),
         Err(problem) => problem.into_response(),
     }
@@ -112,10 +112,10 @@ async fn model_hub_list(
 
 async fn list_answer(
     state: &ModelHubState,
-    raw_query: &[u8],
+    raw_query: &str,
 ) -> Result<ListResponse<ModelGroupInfoProxy>, ManagementProblem> {
     let rows = hub_rows(state, LIST_FAILURE_DETAIL)?;
-    let requested = decode_list_query(raw_query);
+    let requested = decode_list_query(raw_query.as_bytes());
     let enrich_page = state.health.clone().map(health_enricher);
     let executor = InMemoryListExecutor {
         rows: cell_rows(rows),
@@ -145,10 +145,12 @@ async fn model_hub_facet(
         return unknown_facet();
     };
     let query = raw_query.as_deref().unwrap_or_default();
-    match facet_answer(&state, &facet, field, query.as_bytes()).await {
-        Ok(response) => Json(response).into_response(),
-        Err(problem) => problem.into_response(),
-    }
+    facet_answer(&state, &facet, field, query.as_bytes())
+        .await
+        .map_or_else(
+            |problem| problem.into_response(),
+            |response| Json(response).into_response(),
+        )
 }
 
 async fn facet_answer(
