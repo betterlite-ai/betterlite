@@ -1,0 +1,7 @@
+name: model-hub-unknown-field
+config: config
+env: {}
+request: {method: GET, path: /public/v1/model_hub, headers: {}, body: null}
+upstream: []
+model_hub: {facet: providers}
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

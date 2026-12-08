@@ -1,0 +1,14 @@
+kind: helper
+name: model-hub-v1-list-no-router-400
+call:
+  b3193:
+    function: model_hub_list
+    groups: null
+    public_model_groups: ["gpt"]
+    database: false
+    health_mode: ok
+    health: []
+    query: ""
+    facet: "providers"
+env: {}
+compare: {ignore: []}

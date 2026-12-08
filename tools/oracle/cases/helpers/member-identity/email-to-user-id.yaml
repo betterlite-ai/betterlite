@@ -1,0 +1,13 @@
+kind: helper
+name: member-identity-email-to-user-id
+call:
+  member_identity:
+    op: resolve_member_identity
+    member:
+      user_email: invited@example.com
+      role: user
+    updated_users:
+      - user_id: invited-user
+        user_email: invited@example.com
+env: {}
+compare: {ignore: []}

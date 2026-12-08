@@ -106,6 +106,10 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [[test]]
+name = "public_endpoints_model_hub"
+path = "src/public_endpoints/model_hub/tests/routes.rs"
+
+[[test]]
 name = "public_endpoints_resource_hubs"
 path = "src/public_endpoints/resource_hubs/routes.rs"
 
