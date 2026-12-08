@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use betterlite_core::cost::call_price::policy::error::PolicyError;
@@ -24,7 +25,10 @@ fn cost_usage(prompt_tokens: i64, completion_tokens: i64) -> CostUsage {
         total_tokens: prompt_tokens
             .checked_add(completion_tokens)
             .expect("the test counts fit"),
-        ..CostUsage::default()
+        prompt_details: None,
+        completion_details: None,
+        cache_read_tokens: None,
+        numeric_extras: BTreeMap::new(),
     }
 }
 
@@ -41,25 +45,6 @@ fn token_request<'request>(
         usage,
         prompt_extras: extras,
         service_tier,
-        vertex_location: None,
-    }
-}
-
-fn character_request<'request>(
-    provider: &'request str,
-    model: &'request str,
-    characters: (Option<i64>, Option<i64>),
-    usage: &'request CostUsage,
-    extras: &'request PromptExtras,
-) -> CharacterPriceRequest<'request> {
-    CharacterPriceRequest {
-        provider,
-        model,
-        prompt_characters: characters.0,
-        completion_characters: characters.1,
-        usage,
-        prompt_extras: extras,
-        service_tier: None,
         vertex_location: None,
     }
 }
@@ -126,13 +111,16 @@ fn a_vertex_regional_location_applies_the_endpoint_uplift() {
 fn a_character_priced_vertex_model_bills_its_character_rate() {
     let usage = cost_usage(0, 500);
     let extras = PromptExtras::default();
-    let request = character_request(
-        "vertex_ai",
-        "chirp",
-        (Some(1000), Some(2000)),
-        &usage,
-        &extras,
-    );
+    let request = CharacterPriceRequest {
+        provider: "vertex_ai",
+        model: "chirp",
+        prompt_characters: Some(1000),
+        completion_characters: Some(2000),
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
     let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
     assert_eq!(prompt, "0.03");
     assert_eq!(completion, "0");
@@ -164,13 +152,16 @@ fn a_non_google_call_stays_unavailable_for_both_formulas() {
     let extras = PromptExtras::default();
     let token = token_request("anthropic", "claude-3-5-sonnet", &usage, &extras, None);
     assert_eq!(unavailable(ProviderPricing.token_cost(&token)), "anthropic");
-    let character = character_request(
-        "anthropic",
-        "claude-3-5-sonnet",
-        (Some(1), Some(2)),
-        &usage,
-        &extras,
-    );
+    let character = CharacterPriceRequest {
+        provider: "anthropic",
+        model: "claude-3-5-sonnet",
+        prompt_characters: Some(1),
+        completion_characters: Some(2),
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
     assert_eq!(
         unavailable(ProviderPricing.character_cost(&character)),
         "anthropic"

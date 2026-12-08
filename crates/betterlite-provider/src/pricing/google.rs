@@ -20,30 +20,29 @@ use betterlite_vertex::google_pricing::error::GooglePricingError;
 use betterlite_vertex::google_pricing::routing::{CostMetric, cost_router};
 use betterlite_vertex::google_pricing::studio;
 use betterlite_vertex::google_pricing::token::{TokenRequest, cost_per_token};
-use betterlite_vertex::google_pricing::usage::GoogleUsage;
+use betterlite_vertex::google_pricing::usage::{GoogleUsage, ServerToolUse};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
-// The installed Google policy: Vertex and Gemini charges run through the B1319 formulas, and their token rate
-// and regional uplift come from B068's generic calculator over the bundled model cost map.
+// The installed Google policy: B1319's formulas price Vertex and Gemini calls from B068's calculator over the bundled map.
 pub(super) fn token_cost(
     request: &TokenPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
     match request.provider {
-        "vertex_ai" | "vertex_ai_beta" => vertex_token_cost(request),
+        "vertex_ai" | "vertex_ai_beta" => vertex_cost(VertexPrice::Token(request)),
         "gemini" => studio_token_cost(request),
-        provider => Err(unavailable(provider)),
+        provider => Err(PolicyError::UnavailableAdapter(provider.to_owned())),
     }
 }
 
 pub(super) fn character_cost(
     request: &CharacterPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
-    match request.provider {
-        "vertex_ai" | "vertex_ai_beta" => vertex_character_cost(request),
-        provider => Err(unavailable(provider)),
+    if matches!(request.provider, "vertex_ai" | "vertex_ai_beta") {
+        return vertex_cost(VertexPrice::Character(request));
     }
+    Err(PolicyError::UnavailableAdapter(request.provider.to_owned()))
 }
 
 pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
@@ -52,7 +51,7 @@ pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRou
         catalog: bundled.get(),
     };
     if lookup.entry(model, Some("vertex_ai")).is_none() {
-        return Err(unavailable("vertex_ai"));
+        return Err(PolicyError::UnavailableAdapter("vertex_ai".to_owned()));
     }
     Ok(
         match cost_router(model, "vertex_ai", call_type_name(call_type)) {
@@ -62,25 +61,74 @@ pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRou
     )
 }
 
-fn vertex_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
-    let delegate = bundled_delegate(request.prompt_extras);
-    let entry = delegate
-        .lookup
-        .entry(request.model, Some(request.provider))
-        .ok_or_else(|| unavailable(request.provider))?;
-    let usage = google_usage(request.usage);
-    cost_per_token(
-        &delegate,
-        entry,
-        &usage,
-        &TokenRequest {
+// The two vertex formulas share their inputs, so one function prepares them and picks the formula by the call's metric.
+enum VertexPrice<'call, 'request> {
+    Token(&'call TokenPriceRequest<'request>),
+    Character(&'call CharacterPriceRequest<'request>),
+}
+
+struct GooglePriceInput<'request> {
+    model: &'request str,
+    provider: &'request str,
+    service_tier: Option<&'request str>,
+    vertex_location: Option<&'request str>,
+    prompt_extras: &'request PromptExtras,
+    usage: GoogleUsage,
+    characters: Option<(Option<i64>, Option<i64>)>,
+}
+
+fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
+    let input = match price {
+        VertexPrice::Token(request) => GooglePriceInput {
             model: request.model,
-            custom_llm_provider: request.provider,
+            provider: request.provider,
             service_tier: request.service_tier,
             vertex_location: request.vertex_location,
+            prompt_extras: request.prompt_extras,
+            usage: google_usage(request.usage),
+            characters: None,
         },
-    )
-    .map_err(|error| pricing_failure(request.provider, &error))
+        VertexPrice::Character(request) => GooglePriceInput {
+            model: request.model,
+            provider: request.provider,
+            service_tier: request.service_tier,
+            vertex_location: request.vertex_location,
+            prompt_extras: request.prompt_extras,
+            usage: google_usage(request.usage),
+            characters: Some((request.prompt_characters, request.completion_characters)),
+        },
+    };
+    let delegate = bundled_delegate(input.prompt_extras);
+    let Some(entry) = delegate.lookup.entry(input.model, Some(input.provider)) else {
+        return Err(PolicyError::UnavailableAdapter(input.provider.to_owned()));
+    };
+    let formula = match input.characters {
+        None => cost_per_token(
+            &delegate,
+            entry,
+            &input.usage,
+            &TokenRequest {
+                model: input.model,
+                custom_llm_provider: input.provider,
+                service_tier: input.service_tier,
+                vertex_location: input.vertex_location,
+            },
+        ),
+        Some((prompt, completion)) => cost_per_character(
+            &delegate,
+            entry,
+            &input.usage,
+            &CharacterRequest {
+                model: input.model,
+                custom_llm_provider: input.provider,
+                prompt_characters: prompt.map(Decimal::from),
+                completion_characters: completion.map(Decimal::from),
+                service_tier: input.service_tier,
+                vertex_location: input.vertex_location,
+            },
+        ),
+    };
+    formula.map_err(|error| pricing_failure(input.provider, &error))
 }
 
 fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
@@ -88,31 +136,6 @@ fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResul
     let usage = google_usage(request.usage);
     studio::cost_per_token(&delegate, request.model, &usage, request.service_tier)
         .map_err(|error| pricing_failure(request.provider, &error))
-}
-
-fn vertex_character_cost(
-    request: &CharacterPriceRequest<'_>,
-) -> Result<GenericCostResult, PolicyError> {
-    let delegate = bundled_delegate(request.prompt_extras);
-    let entry = delegate
-        .lookup
-        .entry(request.model, Some(request.provider))
-        .ok_or_else(|| unavailable(request.provider))?;
-    let usage = google_usage(request.usage);
-    cost_per_character(
-        &delegate,
-        entry,
-        &usage,
-        &CharacterRequest {
-            model: request.model,
-            custom_llm_provider: request.provider,
-            prompt_characters: request.prompt_characters.map(Decimal::from),
-            completion_characters: request.completion_characters.map(Decimal::from),
-            service_tier: request.service_tier,
-            vertex_location: request.vertex_location,
-        },
-    )
-    .map_err(|error| pricing_failure(request.provider, &error))
 }
 
 struct GoogleDelegate<'request> {
@@ -163,7 +186,9 @@ impl GenericTokenPricing for GoogleDelegate<'_> {
         record: &CatalogEntry,
         vertex_location: Option<&str>,
     ) -> Decimal {
-        regional::vertex_endpoint_uplift(&record_of(record).unwrap_or_default(), vertex_location)
+        let serialized = serde_json::to_value(&record.prices).unwrap_or_default();
+        let prices: PriceRecord = serde_json::from_value(serialized).unwrap_or_default();
+        regional::vertex_endpoint_uplift(&prices, vertex_location)
     }
 }
 
@@ -174,15 +199,13 @@ struct GoogleLookup {
 impl GoogleLookup {
     // get_model_info: the provider-prefixed key first, then the model as the call names it
     fn entry(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<&CatalogEntry> {
-        custom_llm_provider
-            .map(|provider| format!("{}/{model}", catalog_provider(provider)))
-            .as_deref()
-            .and_then(|key| self.catalog_entry(key))
-            .or_else(|| self.catalog_entry(model))
-    }
-
-    fn catalog_entry(&self, key: &str) -> Option<&CatalogEntry> {
-        let canonical = self.catalog.lookup.get(key)?;
+        if let Some(provider) = custom_llm_provider {
+            let key = format!("{}/{model}", catalog_provider(provider));
+            if let Some(canonical) = self.catalog.lookup.get(key.as_str()) {
+                return self.catalog.entries.get(canonical.as_ref());
+            }
+        }
+        let canonical = self.catalog.lookup.get(model)?;
         self.catalog.entries.get(canonical.as_ref())
     }
 }
@@ -193,11 +216,14 @@ impl PriceLookup for GoogleLookup {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        record_of(self.entry(model, custom_llm_provider)?)
+        let entry = self.entry(model, custom_llm_provider)?;
+        serde_json::from_value(serde_json::to_value(&entry.prices).ok()?).ok()
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        self.catalog_entry(key).and_then(record_of)
+        let canonical = self.catalog.lookup.get(key)?;
+        let entry = self.catalog.entries.get(canonical.as_ref())?;
+        serde_json::from_value(serde_json::to_value(&entry.prices).ok()?).ok()
     }
 
     fn effective_priced_model(
@@ -212,11 +238,6 @@ impl PriceLookup for GoogleLookup {
             off_peak_cache_read_present: false,
         })
     }
-}
-
-// The map's price fields as the record shape B068's calculator reads, the round trip the shared catalog prices use.
-fn record_of(entry: &CatalogEntry) -> Option<PriceRecord> {
-    serde_json::from_value(serde_json::to_value(&entry.prices).ok()?).ok()
 }
 
 // get_model_info prices a vertex_ai_beta call from its vertex_ai record.
@@ -242,17 +263,13 @@ fn call_type_name(call_type: CallType) -> &'static str {
 fn google_usage(usage: &CostUsage) -> GoogleUsage {
     GoogleUsage {
         tokens: Usage::from(usage),
-        ..GoogleUsage::default()
+        server_tool_use: ServerToolUse::default(),
     }
 }
 
 // The policy seam types every refusal as one unavailable provider, so the formula's own error only reaches the log.
 fn pricing_failure(provider: &str, error: &GooglePricingError) -> PolicyError {
     tracing::warn!(provider, %error, "google pricing failed");
-    unavailable(provider)
-}
-
-fn unavailable(provider: &str) -> PolicyError {
     PolicyError::UnavailableAdapter(provider.to_owned())
 }
 

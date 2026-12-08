@@ -198,8 +198,7 @@ fn count_url(location: &str) -> String {
     )
 }
 
-// both halves of one count exchange, under a deadline so a request that never arrives fails the test instead of
-// waiting on the fixture until nextest kills it
+// both halves of one count exchange, under a deadline so a request that never arrives fails the test at once
 async fn exchange_count(
     listener: &TcpListener,
     acceptor: &TlsAcceptor,
