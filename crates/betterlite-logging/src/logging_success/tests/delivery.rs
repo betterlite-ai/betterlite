@@ -277,53 +277,41 @@ async fn success_call_skipped_for_a_stream_chunk() {
     assert!(recorded[0].call.is_none());
 }
 
-#[tokio::test]
-async fn success_call_reports_request_redaction() {
-    {
-        let mut redacted_fixture = Fixture::new();
-        redacted_fixture.set_privacy(Settings {
+async fn dispatch_chat(turn_off_message_logging: bool) -> (Vec<Recorded>, Arc<SuccessCall>) {
+    let mut fixture = Fixture::new();
+    if turn_off_message_logging {
+        fixture.set_privacy(Settings {
             turn_off_message_logging: true,
             redact_user_api_key_info: false,
         });
-        let redacted_logger = DetailLogger::new("shadow", true);
-        register_detail(&mut redacted_fixture, &redacted_logger);
-        let mut state = async_state(false);
-        let mut correlation = correlation();
-        dispatch_success_handlers(
-            &redacted_fixture.handler(),
-            &mut state,
-            &mut correlation,
-            &request(chat_result()),
-        )
-        .await;
-        let recorded = redacted_logger.calls();
-        let call = recorded[0]
-            .call
-            .as_ref()
-            .expect("the logger reads the calls");
-        assert!(call.message_logging_redacted);
-        assert_ne!(recorded[0].messages, payload().messages);
     }
-    {
-        let mut plain_fixture = Fixture::new();
-        let plain_logger = DetailLogger::new("shadow", true);
-        register_detail(&mut plain_fixture, &plain_logger);
-        let mut state = async_state(false);
-        let mut correlation = correlation();
-        dispatch_success_handlers(
-            &plain_fixture.handler(),
-            &mut state,
-            &mut correlation,
-            &request(chat_result()),
-        )
-        .await;
-        let recorded = plain_logger.calls();
-        let call = recorded[0]
-            .call
-            .as_ref()
-            .expect("the logger reads the calls");
-        assert!(!call.message_logging_redacted);
-    }
+    let logger = DetailLogger::new("shadow", true);
+    register_detail(&mut fixture, &logger);
+    let mut state = async_state(false);
+    let mut correlation = correlation();
+    dispatch_success_handlers(
+        &fixture.handler(),
+        &mut state,
+        &mut correlation,
+        &request(chat_result()),
+    )
+    .await;
+    let recorded = logger.calls();
+    let call = recorded[0]
+        .call
+        .clone()
+        .expect("the logger reads the calls");
+    (recorded, call)
+}
+
+#[tokio::test]
+async fn success_call_reports_request_redaction() {
+    let (recorded, call) = dispatch_chat(true).await;
+    assert!(call.message_logging_redacted);
+    assert_ne!(recorded[0].messages, payload().messages);
+    let (plain_recorded, plain_call) = dispatch_chat(false).await;
+    assert_eq!(plain_recorded.len(), 1);
+    assert!(!plain_call.message_logging_redacted);
 }
 
 #[tokio::test]
