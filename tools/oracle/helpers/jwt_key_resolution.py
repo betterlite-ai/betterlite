@@ -159,7 +159,6 @@ class Client(PrismaClient):
         self.delete_mode = "ok" if delete is None else delete
         self.events = events
 
-    @override
     def __getattr__(self, name: str) -> "Client":
         if name in ("db", "litellm_jwtkeymapping", "litellm_verificationtoken"):
             return self
@@ -235,6 +234,8 @@ async def answered(scenario: Scenario) -> JsonRow:
         denied = _as_proxy_exception(HTTPException(403, detail))
         return failure(denied, events)
     configured = scenario.get("fields")
+    auth_fields = JsonRow() if configured is None else configured
+    auth = LiteLLM_JWTAuth.model_validate(auth_fields)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5331
     seeded_cache = scenario.get("cache")
     seeded_keys = scenario.get("identity")
     memory = ScriptedMemory(
@@ -248,7 +249,7 @@ async def answered(scenario: Scenario) -> JsonRow:
     handler.update_environment(
         prisma_client=client,
         user_api_key_cache=cache,
-        litellm_jwtauth=LiteLLM_JWTAuth.model_validate(JsonRow() if configured is None else configured),  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5331
+        litellm_jwtauth=auth,
     )
     logging = ProxyLogging(user_api_key_cache=cache)
     object.__setattr__(user_api_key_auth, "IdentityStore", ScriptedIdentity)
