@@ -4,9 +4,12 @@ use pyo3::prelude::*;
 use pyo3::types::PyList;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
+use super::compact_operation::compact_operation;
 use super::error::{Failure, native_error};
-use super::operations;
+use super::input_items_operation::read_input_items_operation;
+use super::retrieve_operation::read_retrieve_operation;
 use super::session::LifecycleCore;
+use super::write_operation::{WriteKind, write_operation};
 
 // One Python lifecycle session: the environment, the clients and the redactor every call of it owns.
 #[pyclass(module = "betterlite._native")]
@@ -179,15 +182,15 @@ async fn answer(core: Arc<LifecycleCore>, operation: Operation, text: String) ->
 #[cfg_attr(test, mutants::skip)]
 async fn run(core: &LifecycleCore, operation: Operation, text: &str) -> Result<String, Failure> {
     match operation {
-        Operation::Get => operations::get_response(core, text).await,
-        Operation::AGet => operations::aget_response(core, text).await,
-        Operation::Delete => operations::delete_response(core, text).await,
-        Operation::ADelete => operations::adelete_response(core, text).await,
-        Operation::Cancel => operations::cancel_response(core, text).await,
-        Operation::ACancel => operations::acancel_response(core, text).await,
-        Operation::InputItems => operations::list_input_items(core, text).await,
-        Operation::AInputItems => operations::alist_input_items(core, text).await,
-        Operation::Compact => operations::compact_response(core, text).await,
-        Operation::ACompact => operations::acompact_response(core, text).await,
+        Operation::Get => read_retrieve_operation(core, text, false).await,
+        Operation::AGet => read_retrieve_operation(core, text, true).await,
+        Operation::Delete => write_operation(core, text, WriteKind::Delete).await,
+        Operation::ADelete => write_operation(core, text, WriteKind::ADelete).await,
+        Operation::Cancel => write_operation(core, text, WriteKind::Cancel).await,
+        Operation::ACancel => write_operation(core, text, WriteKind::ACancel).await,
+        Operation::InputItems => read_input_items_operation(core, text, false).await,
+        Operation::AInputItems => read_input_items_operation(core, text, true).await,
+        Operation::Compact => compact_operation(core, text, false).await,
+        Operation::ACompact => compact_operation(core, text, true).await,
     }
 }

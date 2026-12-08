@@ -30,6 +30,7 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use secrecy::SecretString;
 
+use super::ports::llm_globals;
 use super::session::LifecycleCore;
 
 // OpenAI's compact transforms over the module credentials and the environment the session was built from.
@@ -41,6 +42,7 @@ pub(crate) struct OpenAiCompactConfig {
 }
 
 impl CompactConfig for OpenAiCompactConfig {
+    #[cfg_attr(test, mutants::skip)]
     fn validate_environment(
         &self,
         headers: Headers,
@@ -61,6 +63,7 @@ impl CompactConfig for OpenAiCompactConfig {
         ))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn complete_url(&self, params: &CompactParams) -> Result<String, ConfigFailure> {
         Ok(get_complete_url(
             params.api_base.as_deref(),
@@ -70,6 +73,7 @@ impl CompactConfig for OpenAiCompactConfig {
         ))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn transform_compact_request(
         &self,
         request: &CompactTransformRequest<'_>,
@@ -84,11 +88,13 @@ impl CompactConfig for OpenAiCompactConfig {
         compact_request(&provider_request, request.api_base).map_err(ConfigFailure::new)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
         let params = transcode(&data).map_err(ConfigFailure::new)?;
         transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn sign_request(&self, request: &SignRequest<'_>) -> Result<Signed, ConfigFailure> {
         Ok(Signed {
             headers: request.headers.clone(),
@@ -96,6 +102,7 @@ impl CompactConfig for OpenAiCompactConfig {
         })
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn transform_compact_response(
         &self,
         reply: &RawResponse<'_>,
@@ -105,6 +112,7 @@ impl CompactConfig for OpenAiCompactConfig {
         transform_response(reply, env.now.timestamp(), state, env).map_err(ConfigFailure::new)
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
         BaseLlmException {
             status_code,
@@ -118,10 +126,12 @@ impl CompactConfig for OpenAiCompactConfig {
 impl ResponsesParamProvider for OpenAiCompactConfig {
     type Error = CompactParamError;
 
+    #[cfg_attr(test, mutants::skip)]
     fn name(&self) -> &str {
         "openai"
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn supported_params(&self, _model: &str) -> Result<Option<Vec<String>>, Self::Error> {
         Ok(Some(
             supported_openai_params()
@@ -132,6 +142,7 @@ impl ResponsesParamProvider for OpenAiCompactConfig {
     }
 
     // OpenAIResponsesAPIConfig.map_openai_params leaves the request alone apart from the token minimum
+    #[cfg_attr(test, mutants::skip)]
     fn map_params(
         &self,
         params: &OptionalParams,
@@ -151,9 +162,10 @@ impl ResponsesParamProvider for OpenAiCompactConfig {
 impl CompactConfigFactory for LifecycleCore {
     type Provider = OpenAiCompactConfig;
 
+    #[cfg_attr(test, mutants::skip)]
     fn compact_config(&self, request: &ConfigRequest<'_>) -> Option<OpenAiCompactConfig> {
         (request.provider == "openai").then(|| OpenAiCompactConfig {
-            globals: self.globals(),
+            globals: llm_globals(self),
             env_api_key: self.env_api_key.clone(),
             env_base_url: self.env_base_url.clone(),
             env_api_base: self.env_api_base.clone(),

@@ -1,10 +1,14 @@
 mod compact;
+mod compact_operation;
 mod convert;
 mod error;
+mod input_items_operation;
 mod native;
 mod operations;
 mod ports;
+mod retrieve_operation;
 mod session;
+mod write_operation;
 
 use error::NativeResponseLifecycleError;
 use native::NativeResponseLifecycleSession;

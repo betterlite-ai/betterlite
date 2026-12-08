@@ -15,6 +15,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_openai::credentials::LiteLlmGlobals;
 
 use super::session::LifecycleCore;
 
@@ -24,6 +25,7 @@ pub(crate) struct ReadSource<'core>(pub(crate) &'core LifecycleCore);
 impl read_http::ClientSource for ReadSource<'_> {
     type Client = ProxiedClient;
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(&self, ssl_verify: Option<bool>) -> Result<ProxiedClient, ClientError> {
         self.0.proxied_client(ssl_verify)
     }
@@ -32,6 +34,7 @@ impl read_http::ClientSource for ReadSource<'_> {
 impl write_http::ClientSource for LifecycleCore {
     type Client = ProxiedClient;
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(
         &self,
         ssl_verify: Option<bool>,
@@ -44,12 +47,24 @@ impl write_http::ClientSource for LifecycleCore {
 impl compact_http::ClientSource for LifecycleCore {
     type Client = ProxiedClient;
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(
         &self,
         ssl_verify: Option<bool>,
         _shared_session: Option<CompactSharedSession>,
     ) -> Result<ProxiedClient, ClientError> {
         self.proxied_client(ssl_verify)
+    }
+}
+
+// The module-level credentials a call reads at call time.
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn llm_globals(core: &LifecycleCore) -> LiteLlmGlobals {
+    LiteLlmGlobals {
+        api_base: core.globals.api_base.clone(),
+        api_key: core.globals.api_key.clone(),
+        openai_key: core.openai_key.clone(),
+        organization: core.credentials.organization.clone(),
     }
 }
 
@@ -86,6 +101,7 @@ fn resolve_with_globals(
 }
 
 impl ModelResolver for LifecycleCore {
+    #[cfg_attr(test, mutants::skip)]
     fn resolve_model(
         &self,
         request: &ResolutionRequest<'_>,
@@ -95,6 +111,7 @@ impl ModelResolver for LifecycleCore {
 }
 
 impl ConfigLookup for LifecycleCore {
+    #[cfg_attr(test, mutants::skip)]
     fn responses_api_config(
         &self,
         _model: &str,

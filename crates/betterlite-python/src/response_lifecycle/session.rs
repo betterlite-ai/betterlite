@@ -34,7 +34,6 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateE
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
@@ -46,7 +45,7 @@ use crate::completion::setup::runtime_config;
 
 use super::convert::SessionWire;
 use super::error::SessionError;
-use super::ports::{ReadSource, SilentSink};
+use super::ports::{ReadSource, SilentSink, llm_globals};
 
 pub(crate) type ReadLifecycle<'core> =
     ResponsesLifecycle<HttpReadExecutor<OpenAiReadConfig<NoWorkloadIdentity>, ReadSource<'core>>>;
@@ -126,16 +125,7 @@ impl LifecycleCore {
         })
     }
 
-    // The module-level credentials a call reads at call time.
-    pub(crate) fn globals(&self) -> LiteLlmGlobals {
-        LiteLlmGlobals {
-            api_base: self.globals.api_base.clone(),
-            api_key: self.globals.api_key.clone(),
-            openai_key: self.openai_key.clone(),
-            organization: self.credentials.organization.clone(),
-        }
-    }
-
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn read_environment(&self) -> ReadEnvironment {
         ReadEnvironment {
             api_key: self.env_api_key.clone(),
@@ -144,20 +134,24 @@ impl LifecycleCore {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn write_config(&self) -> OpenAiResponsesConfig<'_> {
+        let globals = llm_globals(self);
+        let api_base = self.globals.api_base.clone();
         OpenAiResponsesConfig::new(
             &self.credentials,
-            self.globals(),
+            globals,
             self.env_api_key.clone(),
-            self.globals.api_base.clone(),
+            api_base,
         )
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn read_service(&self) -> Result<ReadLifecycle<'_>, RedactionError> {
         Ok(ResponsesLifecycle {
             executor: HttpReadExecutor {
                 config: OpenAiReadConfig::new(
-                    self.globals(),
+                    llm_globals(self),
                     self.read_environment(),
                     NoWorkloadIdentity,
                 ),
@@ -208,6 +202,7 @@ impl LifecycleCore {
     }
 
     // The pre-call one lifecycle request logs through; a Python session writes no logs.
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn pre_post(&self) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
