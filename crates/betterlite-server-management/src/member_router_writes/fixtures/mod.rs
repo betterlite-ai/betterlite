@@ -12,10 +12,14 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::{DeploymentSpec, InvalidDeployment};
 use serde::Serialize;
 
+pub mod scenario;
 pub mod wiring;
 
-pub fn caller(json: &str) -> Result<UserAPIKeyAuth, AuthError> {
-    let fields: BTreeMap<String, JsonData> = serde_json::from_str(json).map_err(AuthError::Json)?;
+// the caller travels as JSON text because AuthInput reads the key's serde map, not our JsonObject
+pub fn caller(json: &JsonObject) -> Result<UserAPIKeyAuth, AuthError> {
+    let encoded = serde_json::to_string(json).map_err(AuthError::Json)?;
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(&encoded).map_err(AuthError::Json)?;
     UserAPIKeyAuth::construct(AuthInput::Dict(fields))
 }
 
@@ -114,14 +118,14 @@ pub fn membership_row(
     team_id: &str,
     allowed: Option<&[&str]>,
 ) -> Result<LiteLLMTeamMembership, serde_json::Error> {
-    let wire = MembershipWire {
+    let budget = allowed.map(|models| BudgetWire {
+        allowed_models: models.to_vec(),
+    });
+    serde_json::from_str(&serde_json::to_string(&MembershipWire {
         user_id,
         team_id,
-        litellm_budget_table: allowed.map(|models| BudgetWire {
-            allowed_models: models.to_vec(),
-        }),
-    };
-    serde_json::from_str(&serde_json::to_string(&wire)?)
+        litellm_budget_table: budget,
+    })?)
 }
 
 #[derive(Serialize)]
@@ -137,14 +141,13 @@ pub fn organization_row(
     organization_id: &str,
     models: &[&str],
 ) -> Result<OrganizationTable, serde_json::Error> {
-    let wire = OrganizationWire {
+    serde_json::from_str(&serde_json::to_string(&OrganizationWire {
         organization_id,
         budget_id: "budget-1",
         created_by: "fixture",
         updated_by: "fixture",
         models: models.to_vec(),
-    };
-    serde_json::from_str(&serde_json::to_string(&wire)?)
+    })?)
 }
 
 #[derive(Serialize)]
@@ -153,22 +156,22 @@ struct ProjectWire<'wire> {
     #[serde(skip_serializing_if = "Option::is_none")]
     team_id: Option<&'wire str>,
     blocked: bool,
-    models: Vec<&'wire str>,
+    models: &'wire [String],
 }
 
 pub fn project_row(
     project_id: &str,
     team_id: Option<&str>,
     blocked: bool,
-    models: &[&str],
+    models: &[String],
 ) -> Result<ProjectTable, serde_json::Error> {
-    let wire = ProjectWire {
+    let encoded = serde_json::to_vec(&ProjectWire {
         project_id,
         team_id,
         blocked,
-        models: models.to_vec(),
-    };
-    serde_json::from_str(&serde_json::to_string(&wire)?)
+        models,
+    })?;
+    serde_json::from_slice(&encoded)
 }
 
 pub fn deployment(model_name: &str, model: &str) -> Result<DeploymentSpec, InvalidDeployment> {

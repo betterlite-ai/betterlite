@@ -6,9 +6,12 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::member_router_writes::dependencies::MemberRouterServices;
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::member_router_writes::{
-    MemberAutoRouterWrite, MemberRouterWriteRequest, authorize_member_auto_router_write,
+    MemberAutoRouterWrite, MemberRouterWriteRequest, authorize_member_router_write,
 };
 use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
+
+#[cfg(test)]
+mod tests;
 
 // B834 wires the key, the SQL port, the shared admission, the catalog and the cipher the policy needs
 pub struct MemberRouterPolicy<'service> {
@@ -35,6 +38,6 @@ impl MemberRouterWrite for MemberRouterPolicy<'_> {
                 MemberRouterWriteRequest::Update { patch, existing }
             }
         };
-        authorize_member_auto_router_write(&self.caller, team, &request, &self.services).await
+        authorize_member_router_write(&self.caller, team, &request, &self.services).await
     }
 }

@@ -5,7 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::complexity_config::keys::COMPLEXITY_ROUTER_CONFIG_KEYS;
 use betterlite_router::tier_definitions::checks::ClassifierKind;
 
-use super::body::{object, text};
+use super::body::text;
 use super::error::MemberRouterError;
 
 mod rules;
@@ -26,6 +26,18 @@ const DEFAULT_TIERS: [(&str, &str); 4] = [
     ("REASONING", "claude-sonnet-4-20250514"),
 ];
 
+const CLASSIFIER_KINDS: [(&str, ClassifierKind); 9] = [
+    ("heuristic", ClassifierKind::Heuristic),
+    ("heuristic_v2", ClassifierKind::HeuristicV2),
+    ("llm", ClassifierKind::Llm),
+    ("capability", ClassifierKind::Capability),
+    ("llm_v2", ClassifierKind::LlmV2),
+    ("custom", ClassifierKind::Custom),
+    ("heuristic_first", ClassifierKind::HeuristicFirst),
+    ("hybrid", ClassifierKind::Hybrid),
+    ("jev", ClassifierKind::Jev),
+];
+
 type ParsedTier = (String, bool, Vec<(String, JsonObject)>);
 
 type IncomingConfigs = Vec<(String, String, JsonObject)>;
@@ -36,51 +48,32 @@ fn invalid(location: &str) -> MemberRouterError {
     }
 }
 
-// _MemberComplexityRouterConfig is extra=forbid, so a key outside the router config model is a member error
-fn reject_unknown_keys(raw: &JsonObject) -> Result<(), MemberRouterError> {
-    for key in raw.keys() {
-        if !COMPLEXITY_ROUTER_CONFIG_KEYS.contains(&key.as_str()) {
-            return Err(invalid(key));
-        }
-    }
-    Ok(())
-}
-
-fn reject_plugins(raw: &JsonObject) -> Result<(), MemberRouterError> {
-    for field in [PLUGINS_FIELD, CLASSIFIER_PLUGIN_FIELD] {
-        if raw
-            .get(field)
-            .is_some_and(|value| !matches!(value, Json::Null))
-        {
-            return Err(invalid(field));
-        }
-    }
-    Ok(())
-}
-
-fn entry_params(fields: &JsonObject) -> Result<JsonObject, MemberRouterError> {
+fn entry_params(fields: &JsonObject) -> Option<JsonObject> {
     match fields.get("litellm_params") {
-        None | Some(Json::Null) => Ok(JsonObject::new()),
-        Some(Json::Object(params)) => Ok(params.clone()),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_)) => {
-            Err(invalid("litellm_params"))
-        }
+        None | Some(Json::Null) => Some(JsonObject::new()),
+        Some(Json::Object(params)) => Some(params.clone()),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_)) => None,
     }
 }
 
-fn parse_entry(value: &Json, allow_text: bool) -> Result<(String, JsonObject), MemberRouterError> {
+fn parse_entry(value: &Json) -> Result<(String, JsonObject), MemberRouterError> {
     match value {
-        Json::Text(name) if allow_text => Ok((name.clone(), JsonObject::new())),
-        Json::Object(fields) => {
-            let name = text(fields.get("model_name"))
-                .ok_or_else(|| invalid("model_name"))?
-                .to_owned();
-            Ok((name, entry_params(fields)?))
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_) => {
-            Err(invalid(TIERS_FIELD))
-        }
+        Json::Text(name) => Ok((name.clone(), JsonObject::new())),
+        Json::Object(_) => parse_object_entry(value),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => Err(invalid(TIERS_FIELD)),
     }
+}
+
+// tier_model_configs lists objects, where a tier also takes a bare model name
+fn parse_object_entry(value: &Json) -> Result<(String, JsonObject), MemberRouterError> {
+    let Json::Object(fields) = value else {
+        return Err(invalid(CONFIGS_FIELD));
+    };
+    let name = text(fields.get("model_name"))
+        .ok_or_else(|| invalid("model_name"))?
+        .to_owned();
+    let params = entry_params(fields).ok_or_else(|| invalid("litellm_params"))?;
+    Ok((name, params))
 }
 
 fn parse_tier(value: &Json) -> Result<(bool, Vec<(String, JsonObject)>), MemberRouterError> {
@@ -92,7 +85,7 @@ fn parse_tier(value: &Json) -> Result<(bool, Vec<(String, JsonObject)>), MemberR
     let listed = matches!(value, Json::List(_));
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
-        let (model, params) = parse_entry(item, true)?;
+        let (model, params) = parse_entry(item)?;
         if entries
             .iter()
             .any(|(seen, _params): &(String, JsonObject)| seen == &model)
@@ -105,23 +98,21 @@ fn parse_tier(value: &Json) -> Result<(bool, Vec<(String, JsonObject)>), MemberR
 }
 
 fn parse_tiers(raw: &JsonObject) -> Result<Option<Vec<ParsedTier>>, MemberRouterError> {
-    let Some(value) = raw.get(TIERS_FIELD) else {
-        return Ok(None);
+    let value = match raw.get(TIERS_FIELD) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(value) => value,
     };
     let Json::Object(fields) = value else {
-        return match value {
-            Json::Null => Ok(None),
-            Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_) | Json::Object(_) => {
-                Err(invalid(TIERS_FIELD))
-            }
-        };
+        return Err(invalid(TIERS_FIELD));
     };
-    let mut tiers = Vec::with_capacity(fields.len());
-    for (name, value) in fields {
-        let (listed, entries) = parse_tier(value)?;
-        tiers.push((name.clone(), listed, entries));
-    }
-    Ok(Some(tiers))
+    fields
+        .iter()
+        .map(|(name, tier)| {
+            let (listed, entries) = parse_tier(tier)?;
+            Ok((name.clone(), listed, entries))
+        })
+        .collect::<Result<Vec<ParsedTier>, MemberRouterError>>()
+        .map(Some)
 }
 
 fn parse_configs(raw: &JsonObject) -> Result<Option<IncomingConfigs>, MemberRouterError> {
@@ -129,21 +120,19 @@ fn parse_configs(raw: &JsonObject) -> Result<Option<IncomingConfigs>, MemberRout
         return Ok(None);
     };
     let Json::Object(fields) = value else {
-        return match value {
-            Json::Null => Ok(None),
-            Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_) | Json::Object(_) => {
-                Err(invalid(CONFIGS_FIELD))
-            }
-        };
+        if matches!(value, Json::Null) {
+            return Ok(None);
+        }
+        return Err(invalid(CONFIGS_FIELD));
     };
-    let mut entries = Vec::new();
+    let mut entries = IncomingConfigs::new();
     for (tier, items) in fields {
         let Json::List(items) = items else {
             return Err(invalid(CONFIGS_FIELD));
         };
         for item in items {
-            let (model, params) = parse_entry(item, false)?;
-            entries.push((tier.clone(), model, params));
+            let (name, params) = parse_object_entry(item)?;
+            entries.push((tier.clone(), name, params));
         }
     }
     Ok(Some(entries))
@@ -164,59 +153,19 @@ fn tiers_json(tiers: &[ParsedTier]) -> JsonObject {
 }
 
 fn classifier_kind(raw: &JsonObject) -> Result<ClassifierKind, MemberRouterError> {
-    match raw.get(CLASSIFIER_FIELD) {
-        None | Some(Json::Null) => Ok(ClassifierKind::Heuristic),
-        Some(Json::Text(name)) => match name.as_str() {
-            "heuristic" => Ok(ClassifierKind::Heuristic),
-            "heuristic_v2" => Ok(ClassifierKind::HeuristicV2),
-            "llm" => Ok(ClassifierKind::Llm),
-            "capability" => Ok(ClassifierKind::Capability),
-            "llm_v2" => Ok(ClassifierKind::LlmV2),
-            "custom" => Ok(ClassifierKind::Custom),
-            "heuristic_first" => Ok(ClassifierKind::HeuristicFirst),
-            "hybrid" => Ok(ClassifierKind::Hybrid),
-            "jev" => Ok(ClassifierKind::Jev),
-            _ => Err(invalid(CLASSIFIER_FIELD)),
-        },
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(invalid(CLASSIFIER_FIELD))
+    let Some(value) = raw.get(CLASSIFIER_FIELD) else {
+        return Ok(ClassifierKind::Heuristic);
+    };
+    let Json::Text(name) = value else {
+        if matches!(value, Json::Null) {
+            return Ok(ClassifierKind::Heuristic);
         }
-    }
-}
-
-// the base model's classifier cross-field rules, which a member config still has to pass
-fn validate_classifier(raw: &JsonObject, kind: ClassifierKind) -> Result<(), MemberRouterError> {
-    let llm_config = matches!(raw.get(LLM_CONFIG_FIELD), Some(Json::Object(_)));
-    let jev_config = raw
-        .get(JEV_FIELD)
-        .is_some_and(|value| !matches!(value, Json::Null));
-    if (kind.uses_llm() && !llm_config)
-        || kind == ClassifierKind::Custom
-        || (kind == ClassifierKind::Jev) != jev_config
-    {
-        return Err(invalid(""));
-    }
-    Ok(())
-}
-
-fn semantic_flag(raw: &JsonObject) -> Result<bool, MemberRouterError> {
-    match raw.get(SEMANTIC_FIELD) {
-        None | Some(Json::Null) => Ok(false),
-        Some(Json::Bool(flag)) => Ok(*flag),
-        Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(invalid(SEMANTIC_FIELD))
-        }
-    }
-}
-
-fn validate_semantic(raw: &JsonObject, semantic: bool) -> Result<(), MemberRouterError> {
-    let embedding = matches!(raw.get("embedding_model"), Some(Json::Text(_)));
-    let rules =
-        matches!(raw.get("keyword_tier_rules"), Some(Json::List(items)) if !items.is_empty());
-    if semantic && (!embedding || !rules) {
-        return Err(invalid(""));
-    }
-    Ok(())
+        return Err(invalid(CLASSIFIER_FIELD));
+    };
+    CLASSIFIER_KINDS
+        .iter()
+        .find_map(|(spelling, kind)| (*spelling == name.as_str()).then_some(*kind))
+        .ok_or_else(|| invalid(CLASSIFIER_FIELD))
 }
 
 // the tier entries LiteLLM's normalized config hands the generation-parameter check
@@ -280,21 +229,67 @@ fn build_normalized(
     normalized
 }
 
+// _MemberComplexityRouterConfig's member key set and its closed plugins
+fn check_config_keys(raw: &JsonObject) -> Result<(), MemberRouterError> {
+    for key in raw.keys() {
+        if !COMPLEXITY_ROUTER_CONFIG_KEYS.contains(&key.as_str()) {
+            return Err(invalid(key));
+        }
+    }
+    for field in [PLUGINS_FIELD, CLASSIFIER_PLUGIN_FIELD] {
+        if raw
+            .get(field)
+            .is_some_and(|value| !matches!(value, Json::Null))
+        {
+            return Err(invalid(field));
+        }
+    }
+    Ok(())
+}
+
+// the classifier fields must agree with their kind, as the member config model demands
+fn classifier_flags(raw: &JsonObject) -> Result<ClassifierKind, MemberRouterError> {
+    let kind = classifier_kind(raw)?;
+    let llm_config = matches!(raw.get(LLM_CONFIG_FIELD), Some(Json::Object(_)));
+    let jev_config = raw
+        .get(JEV_FIELD)
+        .is_some_and(|value| !matches!(value, Json::Null));
+    if (kind.uses_llm() && !llm_config)
+        || kind == ClassifierKind::Custom
+        || (kind == ClassifierKind::Jev) != jev_config
+    {
+        return Err(invalid(""));
+    }
+    Ok(kind)
+}
+
+// semantic_keyword_matching, which needs an embedding model and keyword rules when it is on
+fn semantic_flag(raw: &JsonObject) -> Result<bool, MemberRouterError> {
+    let semantic = match raw.get(SEMANTIC_FIELD) {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(flag)) => *flag,
+        Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(invalid(SEMANTIC_FIELD));
+        }
+    };
+    let embedding = matches!(raw.get("embedding_model"), Some(Json::Text(_)));
+    let keyword_rules =
+        matches!(raw.get("keyword_tier_rules"), Some(Json::List(items)) if !items.is_empty());
+    if semantic && (!embedding || !keyword_rules) {
+        return Err(invalid(""));
+    }
+    Ok(semantic)
+}
+
 // validate_member_auto_router_config: the member field set, the tier shapes and the per-tier generation settings
-pub fn validate_member_auto_router_config(
-    raw: &JsonObject,
-) -> Result<JsonObject, MemberRouterError> {
-    reject_unknown_keys(raw)?;
-    reject_plugins(raw)?;
-    let tiers = parse_tiers(raw)?;
-    let configs = parse_configs(raw)?;
+pub fn validate_member_config(raw: &JsonObject) -> Result<JsonObject, MemberRouterError> {
+    check_config_keys(raw)?;
+    let (tiers, configs) = (parse_tiers(raw)?, parse_configs(raw)?);
     for params in effective_entries(tiers.as_deref(), configs.as_ref()) {
         rules::validate_params(&params)?;
     }
     rules::validate_jev(raw)?;
-    let kind = classifier_kind(raw)?;
-    validate_classifier(raw, kind)?;
+    let kind = classifier_flags(raw)?;
     let semantic = semantic_flag(raw)?;
-    validate_semantic(raw, semantic)?;
     Ok(build_normalized(raw, tiers.as_deref(), kind, semantic))
 }

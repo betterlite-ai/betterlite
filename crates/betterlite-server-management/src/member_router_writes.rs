@@ -1,23 +1,15 @@
-use std::collections::BTreeSet;
-
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::Timestamp;
-use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
-use crate::model_effective_fields::{decrypted_model, decrypted_text};
-
-use self::body::{
-    CREATE_TOP_FIELDS, InfoSet, STRATEGY_PARAM_FIELDS, StoredRow, config_of, default_model_of,
-    info_of, object, outside, text,
-};
+use self::body::{CONFIG_FIELD, INFO_FIELDS, InfoSet};
 use self::caller::MemberRouterCaller;
-use self::config::validate_member_auto_router_config;
-use self::dependencies::{MemberRouterServices, authorize_member_auto_router_dependencies};
+use self::dependencies::MemberRouterServices;
 use self::error::MemberRouterError;
 
 pub mod body;
@@ -27,14 +19,12 @@ pub mod dependencies;
 pub mod error;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
+#[cfg(test)]
+mod tests;
+mod write;
 
-// KeyManagementRoutes.AUTO_ROUTER_MANAGE and UI_TEAM_ID from LiteLLM's proxy types
+// KeyManagementRoutes.AUTO_ROUTER_MANAGE from LiteLLM's proxy types
 const AUTO_ROUTER_MANAGE: &str = "/auto_router/manage";
-const UI_TEAM_ID: &str = "litellm-dashboard";
-const DEFAULT_MODEL_FIELD: &str = "complexity_router_default_model";
-const CONFIG_FIELD: &str = "complexity_router_config";
-// updateDeployment's declared fields; a patch naming any of them joins the restricted-field check
-const PATCH_TOP_FIELDS: [&str; 4] = ["model_name", "litellm_params", "model_info", "blocked"];
 
 // MemberAutoRouterWrite: the identity and configuration a member write may persist
 #[derive(Clone)]
@@ -57,7 +47,7 @@ pub enum MemberRouterWriteRequest<'body> {
 }
 
 // authorize_member_auto_router_team, without the premium_user gate betterlite does not run
-fn authorize_member_auto_router_team(
+fn check_member_router_team(
     profile: &MemberRouterCaller,
     team: &LiteLLMTeamTable,
 ) -> Result<(), MemberRouterError> {
@@ -122,155 +112,38 @@ fn check_info(
     stored_id: Option<&str>,
     require_stored_id: bool,
 ) -> Result<(), MemberRouterError> {
+    let restricted = info
+        .fields_set
+        .iter()
+        .any(|field| !INFO_FIELDS.contains(&field.as_str()));
     let foreign_team = info
         .team_id
         .as_deref()
-        .is_some_and(|team_id| team_id != team.fields.base.team_id);
-    let renamed_id = require_stored_id && info.id.as_deref() != stored_id;
-    if info.changes_restricted_fields() || foreign_team || renamed_id {
+        .is_some_and(|team_id| team_id != team.fields.base.team_id.as_str());
+    // ModelInfo generates an id in LiteLLM, so a patch's id never equals a stored row that has none
+    let renamed_id = require_stored_id && (stored_id.is_none() || info.id.as_deref() != stored_id);
+    if restricted || foreign_team || renamed_id {
         return Err(MemberRouterError::Ownership);
     }
     Ok(())
 }
 
-async fn create_write(
-    caller: &UserAPIKeyAuth,
-    profile: &MemberRouterCaller,
-    team: &LiteLLMTeamTable,
-    request: &JsonObject,
-    services: &MemberRouterServices<'_>,
-) -> Result<MemberAutoRouterWrite, MemberRouterError> {
-    let fields_set: BTreeSet<String> = request.keys().cloned().collect();
-    let params = object(request.get("litellm_params"))
-        .ok_or_else(|| MemberRouterError::invalid("litellm_params"))?;
-    let params_set: BTreeSet<String> = params.keys().cloned().collect();
-    if outside(&fields_set, &CREATE_TOP_FIELDS) || outside(&params_set, &STRATEGY_PARAM_FIELDS) {
-        return Err(MemberRouterError::ForbiddenFields);
-    }
-    let info = info_of(request).unwrap_or_else(|| InfoSet::parse(&JsonObject::new()));
-    check_info(&info, team, None, false)?;
-    let model = text(params.get("model"))
-        .ok_or_else(|| MemberRouterError::invalid("litellm_params.model"))?;
-    if !is_complexity_model(Some(model)) {
-        return Err(MemberRouterError::NotComplexity);
-    }
-    let public_name =
-        text(request.get("model_name")).ok_or_else(|| MemberRouterError::invalid("model_name"))?;
-    check_public_name(public_name)?;
-    let raw_config = config_of(params).ok_or(MemberRouterError::ConfigRequired)?;
-    let config = validate_member_auto_router_config(&config_object(&raw_config)?)?;
-    let default_model = default_model_of(params);
-    authorize_member_auto_router_dependencies(
-        &config,
-        default_model.as_deref(),
-        profile,
-        team,
-        services,
-    )
-    .await?;
-    Ok(MemberAutoRouterWrite {
-        actor: caller.clone(),
-        team_id: team.fields.base.team_id.clone(),
-        model_id: None,
-        public_name: public_name.to_owned(),
-        updated_at: None,
-        config,
-        default_model,
-    })
-}
-
-async fn update_write(
-    caller: &UserAPIKeyAuth,
-    profile: &MemberRouterCaller,
-    team: &LiteLLMTeamTable,
-    patch: &JsonObject,
-    existing: &JsonObject,
-    services: &MemberRouterServices<'_>,
-) -> Result<MemberAutoRouterWrite, MemberRouterError> {
-    let stored = StoredRow::parse(existing)?;
-    if stored.created_by.as_deref() != profile.user_id.as_deref() {
-        return Err(MemberRouterError::NotOwner);
-    }
-    let fields_set: BTreeSet<String> = PATCH_TOP_FIELDS
-        .into_iter()
-        .filter(|field| patch.contains_key(*field))
-        .map(str::to_owned)
-        .collect();
-    let params = object(patch.get("litellm_params"));
-    let params_set: BTreeSet<String> =
-        params.map_or_else(BTreeSet::new, |fields| fields.keys().cloned().collect());
-    // an updateDeployment's own fields_set excludes unknown top-level keys; params keeps every key it was sent
-    if params.is_none()
-        || outside(&fields_set, &CREATE_TOP_FIELDS)
-        || outside(&params_set, &STRATEGY_PARAM_FIELDS)
-    {
-        return Err(MemberRouterError::ForbiddenFields);
-    }
-    if let Some(info) = info_of(patch) {
-        check_info(&info, team, stored.info_id().as_deref(), true)?;
-    }
-    let existing_model = decrypted_model(services.cipher, stored.params.get("model"));
-    let written = params
-        .and_then(|fields| text(fields.get("model")))
-        .map(str::to_owned)
-        .or_else(|| existing_model.clone());
-    if !is_complexity_model(written.as_deref()) || written != existing_model {
-        return Err(MemberRouterError::NotComplexity);
-    }
-    let public_name = stored
-        .team_public_name()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| stored.model_name.clone());
-    check_public_name(&public_name)?;
-    let renamed = text(patch.get("model_name"))
-        .is_some_and(|name| name != public_name && name != stored.model_name);
-    if renamed {
-        return Err(MemberRouterError::Rename);
-    }
-    let raw_config = params
-        .and_then(config_of)
-        .or_else(|| config_of(&stored.params))
-        .ok_or(MemberRouterError::ConfigRequired)?;
-    let config = validate_member_auto_router_config(&config_object(&raw_config)?)?;
-    let default_model = match params.and_then(default_model_of) {
-        Some(model) => Some(model),
-        None => default_model_of(&stored.params)
-            .map(|model| decrypted_text(services.cipher, model.as_str(), DEFAULT_MODEL_FIELD)),
-    };
-    authorize_member_auto_router_dependencies(
-        &config,
-        default_model.as_deref(),
-        profile,
-        team,
-        services,
-    )
-    .await?;
-    Ok(MemberAutoRouterWrite {
-        actor: caller.clone(),
-        team_id: team.fields.base.team_id.clone(),
-        model_id: stored.info_id(),
-        public_name,
-        updated_at: stored.updated_at,
-        config,
-        default_model,
-    })
-}
-
 // authorize_member_auto_router_write: the team gate, the ownership rules, the config and its dependencies
-pub async fn authorize_member_auto_router_write(
+pub async fn authorize_member_router_write(
     caller: &UserAPIKeyAuth,
     team: &LiteLLMTeamTable,
     request: &MemberRouterWriteRequest<'_>,
     services: &MemberRouterServices<'_>,
 ) -> Result<MemberAutoRouterWrite, MemberRouterError> {
     let profile = MemberRouterCaller::read(caller)?;
-    authorize_member_auto_router_team(&profile, team)?;
+    check_member_router_team(&profile, team)?;
     match request {
         MemberRouterWriteRequest::Create(body) => {
-            create_write(caller, &profile, team, body, services).await
+            write::create_write(caller, &profile, team, body, services).await
         }
         MemberRouterWriteRequest::Update { patch, existing } => {
-            update_write(caller, &profile, team, patch, existing, services).await
+            let bodies = write::UpdateBodies { patch, existing };
+            write::update_write(caller, &profile, team, bodies, services).await
         }
     }
 }

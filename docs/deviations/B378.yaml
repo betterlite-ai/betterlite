@@ -1,0 +1,12 @@
+task: B378
+deviations:
+  - what: Auto-router capability counts and tuning quotas do not restrict configuration.
+    why: The accepted product decision enables all MIT features without a paid tier.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/auto_router_tuning_baseline.py#L147-L174
+  - what: The premium_user gate is removed, so a member reaches the team gate without a LiteLLM license, where LiteLLM answers 403 with CommonProxyErrors.not_premium_user.value unless premium_user is true.
+    why: betterlite has no licensing subsystem, so there is no premium flag to read; the license answer belongs to the licensing work, not this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_permissions.py#L109-L111
+  - what: The member config check enforces the member field set, the tier shapes, the per-tier generation-parameter bounds and the Jev classifier rules, but not the remaining ComplexityRouterConfig cross-field validators, so a config LiteLLM rejects as a model error (plan_mode_min_tier naming no active tier, a missing capability_classifier_config or llm_v2_config, heuristic_first and hybrid limits, adaptive pool rules, custom dimension limits, stall settings) is accepted.
+    why: Those rules live in the loader's resolver that the predecessor complexity-config write service runs; this task validates the member model's own additions over the same config instead of porting pydantic's model a second time.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/config.py#L1605-L1961
+kept_bugs: []

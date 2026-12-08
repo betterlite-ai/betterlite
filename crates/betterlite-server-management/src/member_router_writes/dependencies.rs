@@ -21,7 +21,10 @@ use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use betterlite_server_base::router_dependencies::dependencies::strategy_router_dependencies;
 use betterlite_server_base::router_dependencies::{
@@ -57,11 +60,31 @@ struct DependencyObjects {
     project: Option<ProjectTable>,
 }
 
+// CatalogLookup's inferred_provider is a bare dyn Fn, so the services hold its parts and build the lookup per read
+pub struct MemberCatalog<'catalog> {
+    pub catalog: &'catalog DeploymentCatalog,
+    pub model_group_alias: &'catalog AliasMap,
+    pub routing_groups: &'catalog RoutingGroupIndex,
+    pub inferred_provider: &'catalog (dyn Fn(&str) -> Option<String> + Send + Sync),
+}
+
+impl MemberCatalog<'_> {
+    #[must_use]
+    pub fn lookup(&self) -> CatalogLookup<'_> {
+        CatalogLookup {
+            catalog: self.catalog,
+            model_group_alias: self.model_group_alias,
+            routing_groups: self.routing_groups,
+            inferred_provider: self.inferred_provider,
+        }
+    }
+}
+
 // the collaborators B343 wires: the SQL port, the shared admission, the model catalog and the cipher
 pub struct MemberRouterServices<'service> {
     pub objects: Option<&'service dyn DependencyObjectRows>,
     pub admission: &'service TeamAdmission<'service>,
-    pub catalog: &'service CatalogLookup<'service>,
+    pub catalog: MemberCatalog<'service>,
     pub lookup: Option<&'service TeamLookup>,
     pub cipher: &'service DbCipher,
 }
@@ -134,9 +157,8 @@ impl DependencyCheck<'_> {
             return Ok(());
         }
         let team_id = Some(self.team.fields.base.team_id.as_str());
-        let deployments = self
-            .services
-            .catalog
+        let lookup = self.services.catalog.lookup();
+        let deployments = lookup
             .get_model_list(Some(dependency.model_name.as_str()), team_id)
             .map_err(MemberRouterError::Lookup)?;
         let strategy = deployments.iter().any(|deployment| {
@@ -154,15 +176,27 @@ impl DependencyCheck<'_> {
     }
 
     async fn grants(&self, dependency: &StrategyRouterDependency) -> Result<(), MemberRouterError> {
+        self.entity_grants(dependency).await?;
+        self.object_grants(dependency)
+    }
+
+    // the team, key and loaded-membership grants every dependency passes through
+    async fn entity_grants(
+        &self,
+        dependency: &StrategyRouterDependency,
+    ) -> Result<(), MemberRouterError> {
         let requested = RequestedModels::One(dependency.model_name.clone());
-        let empty_aliases = BTreeMap::new();
-        let request = TeamAccessRequest {
-            team: Some(self.team),
-            team_aliases: self.aliases,
-            key_aliases: &empty_aliases,
-            lookup: self.services.lookup,
-        };
-        can_team_access_model(&requested, &request, self.services.admission.models).await?;
+        can_team_access_model(
+            &requested,
+            &TeamAccessRequest {
+                team: Some(self.team),
+                team_aliases: self.aliases,
+                key_aliases: &BTreeMap::new(),
+                lookup: self.services.lookup,
+            },
+            self.services.admission.models,
+        )
+        .await?;
         can_key_call_model(
             &requested,
             self.scoped_actor,
@@ -179,22 +213,31 @@ impl DependencyCheck<'_> {
         };
         check_team_member_model_access(self.services.admission, &member_request)
             .await
-            .map_err(|error| {
-                MemberRouterError::Denied(EntityModelAccessError::from_member(error))
-            })?;
-        if let Some(organization) = self.objects.organization.as_ref() {
+            .map_err(|error| MemberRouterError::Denied(EntityModelAccessError::from_member(error)))
+    }
+
+    // the optional organization and project allowlists, when the caller's team has those rows
+    fn object_grants(
+        &self,
+        dependency: &StrategyRouterDependency,
+    ) -> Result<(), MemberRouterError> {
+        let requested = RequestedModels::One(dependency.model_name.clone());
+        let aliases = BTreeMap::new();
+        let organization = self.objects.organization.as_ref();
+        if let Some(row) = organization {
             can_org_access_model(
                 &requested,
-                Some(organization),
-                &empty_aliases,
+                Some(row),
+                &aliases,
                 self.services.admission.models,
             )?;
         }
-        if let Some(project) = self.objects.project.as_ref() {
+        let project = self.objects.project.as_ref();
+        if let Some(row) = project {
             can_project_access_model(
                 &requested,
-                Some(project),
-                &empty_aliases,
+                Some(row),
+                &aliases,
                 self.services.admission.models,
             )?;
         }
@@ -208,7 +251,7 @@ impl DependencyCheck<'_> {
 }
 
 // authorize_member_auto_router_dependencies: team blocked, the scoped actor, the rows, then each dependency
-pub async fn authorize_member_auto_router_dependencies(
+pub async fn authorize_router_dependencies(
     config: &JsonObject,
     default_model: Option<&str>,
     caller: &MemberRouterCaller,

@@ -1,0 +1,32 @@
+kind: probe
+name: member-router-writes-ownership-fields-rejected
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      member_router_writes:
+        caller: {user_id: user-1, user_role: internal_user, team_id: team-1}
+        team:
+          team_id: team-1
+          models: [gpt-4o-mini]
+          members: [user-1]
+        membership: {user_id: user-1, team_id: team-1}
+        catalog:
+          - {model_name: gpt-4o-mini, model: openai/gpt-4o-mini}
+        write:
+          kind: update
+          patch:
+            litellm_params: {api_base: https://example.invalid}
+          existing:
+            model_name: my-router
+            litellm_params:
+              model: auto_router/complexity_router
+              complexity_router_config:
+                tiers: {SIMPLE: gpt-4o-mini}
+              complexity_router_default_model: gpt-4o-mini
+            model_info: {id: router-1, team_id: team-1}
+            created_by: user-1
+compare:
+  ignore:
+    - pointer: /error/message
+      why: betterlite words the restricted-field refusal itself
