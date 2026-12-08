@@ -276,6 +276,33 @@ async fn common_alerts_forward_the_tenant_budget() {
     assert_eq!(tenant.event_group, EntityType::Project);
 }
 
+#[tokio::test]
+async fn common_alerts_forward_the_organization_budget() {
+    let (slack, tasks, sink) = recording_alerts();
+    TenantAlertSink::schedule(
+        &sink,
+        TenantAlert {
+            kind: TenantAlertKind::OrganizationBudget,
+            event_group: TenantEventGroup::Organization,
+            spend: Decimal::new(55, 1),
+            max_budget: Some(Decimal::new(6, 0)),
+            soft_budget: None,
+            token: None,
+            user_id: None,
+            team_id: None,
+            team_alias: None,
+            organization_id: Some("org-1".to_owned()),
+        },
+    );
+    let calls = recorded(&slack, tasks).await;
+    let organization = forwarded(&calls, BudgetAlertKind::OrganizationBudget);
+    assert_eq!(organization.spend, Decimal::new(55, 1));
+    assert_eq!(organization.max_budget, Some(Decimal::new(6, 0)));
+    assert_eq!(organization.organization_id.as_deref(), Some("org-1"));
+    assert_eq!(organization.event_group, EntityType::Organization);
+    assert!(organization.token.is_none());
+}
+
 fn recording_alerts() -> (Arc<RecordingSlack>, TaskTracker, CommonAlerts) {
     let slack = Arc::new(RecordingSlack::default());
     let alerts = Arc::new(Mutex::new(Some(Arc::new(proxy_alerts(Arc::clone(&slack))))));
