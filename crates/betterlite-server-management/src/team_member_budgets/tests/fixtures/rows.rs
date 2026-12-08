@@ -78,21 +78,6 @@ impl TeamRow {
         self
     }
 
-    pub(crate) fn organization(mut self, organization_id: &str) -> Self {
-        self.organization_id = Some(organization_id.to_owned());
-        self
-    }
-
-    pub(crate) fn alias(mut self, team_alias: &str) -> Self {
-        self.team_alias = Some(team_alias.to_owned());
-        self
-    }
-
-    pub(crate) fn duration(mut self, budget_duration: &str) -> Self {
-        self.budget_duration = Some(budget_duration.to_owned());
-        self
-    }
-
     pub(crate) fn build(self) -> LiteLLMTeamTable {
         LiteLLMTeamTable {
             fields: self.into_fields(),
@@ -157,9 +142,8 @@ pub(crate) struct BudgetRow {
 
 impl BudgetRow {
     pub(crate) fn new(budget_id: &str) -> Self {
-        let budget_id = budget_id.to_owned();
         Self {
-            budget_id,
+            budget_id: budget_id.to_owned(),
             max_budget: None,
             tpm_limit: None,
             rpm_limit: None,
@@ -175,24 +159,6 @@ impl BudgetRow {
 
     pub(crate) fn tpm(mut self, limit: i64) -> Self {
         self.tpm_limit = Some(limit);
-        self
-    }
-
-    pub(crate) fn rpm(mut self, limit: i64) -> Self {
-        self.rpm_limit = Some(limit);
-        self
-    }
-
-    pub(crate) fn duration(mut self, budget_duration: &str) -> Self {
-        self.budget_duration = Some(budget_duration.to_owned());
-        self
-    }
-
-    pub(crate) fn models(mut self, allowed_models: &[&str]) -> Self {
-        self.allowed_models = allowed_models
-            .iter()
-            .map(|model| (*model).to_owned())
-            .collect();
         self
     }
 
@@ -274,32 +240,6 @@ impl Patch {
 
     pub(crate) fn tpm(mut self, limit: i64) -> Self {
         self.tpm_limit = Some(limit);
-        self
-    }
-
-    pub(crate) fn rpm(mut self, limit: i64) -> Self {
-        self.rpm_limit = Some(limit);
-        self
-    }
-
-    pub(crate) fn duration(mut self, budget_duration: &str) -> Self {
-        self.budget_duration = Some(budget_duration.to_owned());
-        self
-    }
-
-    pub(crate) fn models(mut self, allowed_models: &[&str]) -> Self {
-        self.allowed_models = Some(
-            allowed_models
-                .iter()
-                .map(|model| (*model).to_owned())
-                .collect(),
-        );
-        self
-    }
-
-    pub(crate) fn supplied(mut self, fields: &[&str]) -> Self {
-        self.supplied
-            .extend(fields.iter().map(|field| (*field).to_owned()));
         self
     }
 

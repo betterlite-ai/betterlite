@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -317,11 +319,10 @@ impl MemberBudgetTransaction for MemoryTransaction {
         };
         apply_values(row, &values);
         let keep = meaningful(row);
-        if !keep {
-            if let Some(index) = existing {
-                state.memberships[index].budget = None;
-            }
+        if !keep && let Some(index) = existing {
+            state.memberships[index].budget = None;
         }
+        drop(state);
         Ok(())
     }
 
@@ -341,7 +342,7 @@ impl MemberBudgetTransaction for MemoryTransaction {
 
     async fn commit(&mut self) -> Result<(), TeamMemberBudgetError> {
         self.log.record("commit".to_owned());
-        let staged = std::mem::take(&mut *self.staged.lock().expect("staged"));
+        let staged = mem::take(&mut *self.staged.lock().expect("staged"));
         *self.live.lock().expect("state") = staged;
         Ok(())
     }
@@ -483,6 +484,6 @@ fn meaningful(row: &BudgetRow) -> bool {
 
 fn injected_failure() -> TeamMemberBudgetError {
     TeamMemberBudgetError::Database(MembershipDatabaseError::Decode(serde_json::Error::io(
-        std::io::Error::other("injected transaction failure"),
+        io::Error::other("injected transaction failure"),
     )))
 }

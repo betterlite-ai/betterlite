@@ -31,10 +31,10 @@ pub const fn should_create_budget(limits: &MemberBudgetLimits) -> bool {
 // team-<alias with spaces replaced by hyphens>-budget-<uuid hex>, or team-budget-<uuid hex>
 #[must_use]
 pub fn generated_budget_id(team_alias: Option<&str>, hex: &str) -> String {
-    match team_alias {
-        Some(alias) => format!("team-{}-budget-{hex}", alias.replace(' ', "-")),
-        None => format!("team-budget-{hex}"),
-    }
+    team_alias.map_or_else(
+        || format!("team-budget-{hex}"),
+        |alias| format!("team-{}-budget-{hex}", alias.replace(' ', "-")),
+    )
 }
 
 // The member duration wins when sent, even as null; otherwise the team's non-empty duration, then the member's

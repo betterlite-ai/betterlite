@@ -13,7 +13,7 @@ use super::metadata::set_metadata_budget_id;
 use super::ports::{BudgetIdGenerator, MemberBudgetWrites, TeamBudgetDefaults};
 use super::pure::clean_team_member_fields;
 
-fn empty_update(budget_id: String) -> UpdateBudgetRequest {
+const fn empty_update(budget_id: String) -> UpdateBudgetRequest {
     UpdateBudgetRequest {
         budget_id,
         max_budget: None,
@@ -46,7 +46,9 @@ fn supplied_update(
     }
     let duration_supplied = supplied.contains("team_member_budget_duration");
     if limits.team_member_budget_duration.is_some() || duration_supplied {
-        request.budget_duration = limits.team_member_budget_duration.clone();
+        request
+            .budget_duration
+            .clone_from(&limits.team_member_budget_duration);
         request.supplied.insert("budget_duration");
         if request.budget_duration.is_none() {
             request.supplied.insert("budget_reset_at");
@@ -80,23 +82,20 @@ pub async fn upsert_team_member_budget_table(
     updated_kv: &mut BTreeMap<String, JsonData>,
     request: UpsertTeamMemberBudget<'_>,
 ) -> Result<(), TeamMemberBudgetError> {
-    match defaults.default_budget_id(request.metadata) {
-        Some(budget_id) => {
-            let update = supplied_update(budget_id, &request.limits, request.supplied);
-            let written = writes.update_budget(update).await?;
-            tracing::info!(budget_id = %written, "Updated team member budget table");
-            set_metadata_budget_id(updated_kv, &written)?;
-        }
-        None => {
-            let create = NewTeamMemberBudget {
-                team_alias: request.team_alias,
-                team_budget_duration: request.team_budget_duration,
-                limits: request.limits,
-                supplied: request.supplied,
-            };
-            // ast-grep-ignore: no-long-names
-            create_team_member_budget_table(writes, ids, updated_kv, create).await?;
-        }
+    if let Some(budget_id) = defaults.default_budget_id(request.metadata) {
+        let update = supplied_update(budget_id, &request.limits, request.supplied);
+        let written = writes.update_budget(update).await?;
+        tracing::info!(budget_id = %written, "Updated team member budget table");
+        set_metadata_budget_id(updated_kv, &written)?;
+    } else {
+        let create = NewTeamMemberBudget {
+            team_alias: request.team_alias,
+            team_budget_duration: request.team_budget_duration,
+            limits: request.limits,
+            supplied: request.supplied,
+        };
+        // ast-grep-ignore: no-long-names
+        create_team_member_budget_table(writes, ids, updated_kv, create).await?;
     }
     clean_team_member_fields(updated_kv);
     Ok(())
@@ -120,8 +119,8 @@ async fn apply_update(
     updated_kv: &mut BTreeMap<String, JsonData>,
     update: Option<UpdateBudgetRequest>,
 ) -> Result<(), TeamMemberBudgetError> {
-    if let Some(update) = update {
-        writes.update_budget(update).await?;
+    if let Some(request) = update {
+        writes.update_budget(request).await?;
     }
     clean_team_member_fields(updated_kv);
     Ok(())

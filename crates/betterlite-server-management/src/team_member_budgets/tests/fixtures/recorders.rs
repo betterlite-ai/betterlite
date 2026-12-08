@@ -61,8 +61,8 @@ impl FakeBackfill {
     pub(crate) fn budget_of(&self, team_id: &str, user_id: &str) -> Option<String> {
         self.backfill_rows(team_id)
             .into_iter()
-            .find(|membership| membership.user_id == user_id)
-            .and_then(|membership| membership.budget_id)
+            .find(|membership| membership.user_id == user_id)?
+            .budget_id
     }
 
     pub(crate) fn users_with_budget(&self, team_id: &str, budget_id: &str) -> Vec<String> {
@@ -130,6 +130,7 @@ impl TeamMembershipBackfill for FakeBackfill {
                 created = created.saturating_add(1);
             }
         }
+        drop(rows);
         Ok(created)
     }
 
