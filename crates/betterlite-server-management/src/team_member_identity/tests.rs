@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_rows::member::MemberRole;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::time::timeout;
 
@@ -236,30 +237,42 @@ async fn unavailable_team_403() {
     );
 }
 
+#[rstest]
+#[case::zero_budget(Some(Decimal::ZERO), None, None)]
+#[case::empty_duration(None, Some(""), None)]
+#[case::empty_models(None, None, Some(Vec::new()))]
 #[tokio::test]
-async fn self_join_controls_403() {
+async fn self_join_controls_403(
+    #[case] max_budget_in_team: Option<Decimal>,
+    #[case] budget_duration: Option<&str>,
+    #[case] allowed_models: Option<Vec<String>>,
+) {
     let team = support::team_base("team-1", None, Vec::new());
     let caller = support::team_caller(Some("u1"), None);
     let available = support::teams(&["team-1"]);
-    let access = support::access(None);
-    let self_member = support::member(Some("u1"), None, MemberRole::User);
-    let budget = support::request(
-        OneOrMany::One(self_member.clone()),
-        Some(Decimal::ZERO),
-        None,
-        None,
+    let request = support::request(
+        OneOrMany::One(support::member(Some("u1"), None, MemberRole::User)),
+        max_budget_in_team,
+        budget_duration,
+        allowed_models,
     );
-    let duration = support::request(OneOrMany::One(self_member.clone()), None, Some(""), None);
-    let models = support::request(OneOrMany::One(self_member), None, None, Some(Vec::new()));
-    let message = "Available-team self-join cannot set per-member budget or model controls (max_budget_in_team, budget_duration, allowed_models); these are admin-only.";
-    for request in [&budget, &duration, &models] {
-        let error = support::permissions(&access, &team, request, &caller, Some(&available))
-            .await
-            .unwrap_err();
-        let rejected = support::failure(&error);
-        assert_eq!(rejected.status, StatusCode::FORBIDDEN);
-        assert_eq!(rejected.detail, support::detail(message));
-    }
+    let error = support::permissions(
+        &support::access(None),
+        &team,
+        &request,
+        &caller,
+        Some(&available),
+    )
+    .await
+    .unwrap_err();
+    let rejected = support::failure(&error);
+    assert_eq!(rejected.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        rejected.detail,
+        support::detail(
+            "Available-team self-join cannot set per-member budget or model controls (max_budget_in_team, budget_duration, allowed_models); these are admin-only."
+        )
+    );
 }
 
 #[tokio::test]
@@ -292,47 +305,40 @@ async fn self_join_admin_403() {
     );
 }
 
+#[rstest]
+#[case::other_user(Some("u1"), Some("u2"), None)]
+#[case::by_email(Some("u1"), None, Some("u1@example.com"))]
+#[case::empty_caller(Some(""), Some("u1"), None)]
 #[tokio::test]
-async fn self_join_identity_403() {
+async fn self_join_identity_403(
+    #[case] caller_id: Option<&str>,
+    #[case] member_id: Option<&str>,
+    #[case] member_email: Option<&str>,
+) {
     let team = support::team_base("team-1", None, Vec::new());
     let available = support::teams(&["team-1"]);
-    let access = support::access(None);
-    let caller = support::team_caller(Some("u1"), None);
-    let other = support::request(
-        OneOrMany::One(support::member(Some("u2"), None, MemberRole::User)),
+    let caller = support::team_caller(caller_id, None);
+    let request = support::request(
+        OneOrMany::One(support::member(member_id, member_email, MemberRole::User)),
         None,
         None,
         None,
     );
-    let by_email = support::request(
-        OneOrMany::One(support::member(
-            None,
-            Some("u1@example.com"),
-            MemberRole::User,
-        )),
-        None,
-        None,
-        None,
+    let error = support::permissions(
+        &support::access(None),
+        &team,
+        &request,
+        &caller,
+        Some(&available),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        support::failure(&error).detail,
+        support::detail(
+            "Available-team self-join can only add the caller (user_id must match the authenticated user's user_id)."
+        )
     );
-    let anonymous = support::request(
-        OneOrMany::One(support::member(Some("u1"), None, MemberRole::User)),
-        None,
-        None,
-        None,
-    );
-    let message = "Available-team self-join can only add the caller (user_id must match the authenticated user's user_id).";
-    let requests = [&other, &by_email];
-    for request in requests {
-        let error = support::permissions(&access, &team, request, &caller, Some(&available))
-            .await
-            .unwrap_err();
-        assert_eq!(support::failure(&error).detail, support::detail(message));
-    }
-    let empty_caller = support::team_caller(Some(""), None);
-    let error = support::permissions(&access, &team, &anonymous, &empty_caller, Some(&available))
-        .await
-        .unwrap_err();
-    assert_eq!(support::failure(&error).detail, support::detail(message));
 }
 
 #[tokio::test]
