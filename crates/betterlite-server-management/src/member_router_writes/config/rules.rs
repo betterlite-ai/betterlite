@@ -52,7 +52,7 @@ fn check_thinking(value: &Json) -> Result<(), MemberRouterError> {
                 }
             }
             "budget_tokens" => {
-                if !within(inner, Bound::Whole(1.0, TOKEN_LIMIT)) {
+                if !within(inner, &Bound::Whole(1.0, TOKEN_LIMIT)) {
                     return Err(invalid("thinking.budget_tokens"));
                 }
             }
@@ -69,14 +69,14 @@ enum Bound {
     Magnitude(f64),
 }
 
-fn within(value: &Json, bound: Bound) -> bool {
+fn within(value: &Json, bound: &Bound) -> bool {
     let Some(number) = number(value) else {
         return matches!(value, Json::Null);
     };
     if !number.is_finite() {
         return false;
     }
-    match bound {
+    match *bound {
         Bound::Whole(low, high) => number.fract() == 0.0 && (low..=high).contains(&number),
         Bound::Decimal(low, high) => (low..=high).contains(&number),
         Bound::Magnitude(limit) => number.abs() <= limit,
@@ -90,14 +90,14 @@ fn accepted_param(key: &str, value: &Json) -> Result<bool, MemberRouterError> {
         "verbosity" => Ok(matches!(value, Json::Null)
             || matches!(value, Json::Text(name) if VERBOSITY.contains(&name.as_str()))),
         "max_tokens" | "max_completion_tokens" | "max_output_tokens" => {
-            Ok(within(value, Bound::Whole(1.0, TOKEN_LIMIT)))
+            Ok(within(value, &Bound::Whole(1.0, TOKEN_LIMIT)))
         }
-        "temperature" => Ok(within(value, Bound::Decimal(0.0, 2.0))),
-        "top_p" => Ok(within(value, Bound::Decimal(0.0, 1.0))),
-        "frequency_penalty" | "presence_penalty" => Ok(within(value, Bound::Magnitude(2.0))),
+        "temperature" => Ok(within(value, &Bound::Decimal(0.0, 2.0))),
+        "top_p" => Ok(within(value, &Bound::Decimal(0.0, 1.0))),
+        "frequency_penalty" | "presence_penalty" => Ok(within(value, &Bound::Magnitude(2.0))),
         "seed" => Ok(within(
             value,
-            Bound::Whole(f64::NEG_INFINITY, f64::INFINITY),
+            &Bound::Whole(f64::NEG_INFINITY, f64::INFINITY),
         )),
         "stop" => Ok(matches!(value, Json::Null | Json::Text(_))
             || matches!(value, Json::List(items) if items.iter().all(|item| matches!(item, Json::Text(_))))),
@@ -122,11 +122,11 @@ pub(super) fn validate_params(params: &JsonObject) -> Result<(), MemberRouterErr
 // JevClassifierConfig's scalar settings; a null takes the field's default
 fn jev_scalar_ok(key: &str, inner: &Json) -> bool {
     match key {
-        "timeout_ms" => within(inner, Bound::Whole(1.0, f64::INFINITY)),
+        "timeout_ms" => within(inner, &Bound::Whole(1.0, f64::INFINITY)),
         "circuit_breaker_enabled" => matches!(inner, Json::Null | Json::Bool(_)),
         "circuit_breaker_cooldown_seconds" => {
             matches!(inner, Json::Null)
-                || number(inner).is_some_and(|number| number.is_finite() && number > 0.0)
+                || number(inner).is_some_and(|number| number.is_finite() && number > 0.0_f64)
         }
         _ => false,
     }
@@ -143,7 +143,7 @@ fn jev_text(key: &str, inner: &Json) -> Result<Option<String>, MemberRouterError
     };
     let blank = (key == "deployment_name" && text.as_deref() == Some(""))
         || ((key == "api_key" || key == "instructions")
-            && text.as_deref().is_some_and(|text| text.trim().is_empty()));
+            && text.as_deref().is_some_and(|inner| inner.trim().is_empty()));
     if blank {
         return Err(invalid(&format!("{JEV_FIELD}.{key}")));
     }

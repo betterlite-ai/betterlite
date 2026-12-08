@@ -17,7 +17,7 @@ pub const CONFIG_FIELD: &str = "complexity_router_config";
 pub const DEFAULT_MODEL_FIELD: &str = "complexity_router_default_model";
 
 #[must_use]
-pub fn text(value: Option<&Json>) -> Option<&str> {
+pub const fn text(value: Option<&Json>) -> Option<&str> {
     match value {
         Some(Json::Text(text)) => Some(text.as_str()),
         None | Some(_) => None,
@@ -25,7 +25,7 @@ pub fn text(value: Option<&Json>) -> Option<&str> {
 }
 
 #[must_use]
-pub fn object(value: Option<&Json>) -> Option<&JsonObject> {
+pub const fn object(value: Option<&Json>) -> Option<&JsonObject> {
     match value {
         Some(Json::Object(fields)) => Some(fields),
         None | Some(_) => None,
@@ -103,8 +103,8 @@ impl StoredRow {
 fn timestamp(value: Option<&Json>) -> Result<Option<Timestamp>, MemberRouterError> {
     match value {
         None | Some(Json::Null) => Ok(None),
-        Some(value) => {
-            let encoded = serde_json::to_string(value).map_err(MemberRouterError::Row)?;
+        Some(present) => {
+            let encoded = serde_json::to_string(present).map_err(MemberRouterError::Row)?;
             let stamp = serde_json::from_str(&encoded).map_err(MemberRouterError::Row)?;
             Ok(Some(stamp))
         }

@@ -12,14 +12,15 @@ use betterlite_server_management::member_router_writes::fixtures::scenario::outc
 };
 use betterlite_server_management::member_router_writes::fixtures::scenario::run::run_scenario;
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 
 mod boundaries;
 
 const MANAGE: &str = "/auto_router/manage";
 
-fn object(value: Value) -> JsonObject {
-    serde_json::from_value(value).unwrap()
+fn object<T: Serialize>(value: T) -> JsonObject {
+    serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
 }
 
 fn names(values: &[&str]) -> Vec<String> {
@@ -469,7 +470,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 )]
 #[tokio::test]
 async fn member_router_writes_behaviors(#[case] scenario: Scenario, #[case] expected: Expect) {
-    let outcome = run_scenario(&scenario).await.unwrap();
+    let outcome = Box::pin(run_scenario(&scenario)).await.unwrap();
     match expected {
         Expect::Grant(grant) => assert_grant(outcome, &grant),
         Expect::Refusal(status, message) => assert_refusal(outcome, status, message),

@@ -29,40 +29,26 @@ const fn default_objects() -> bool {
     true
 }
 
+// a scenario names only the team fields it changes; the rest come from Default
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct TeamInput {
-    #[serde(default = "default_team_id")]
     pub team_id: String,
-    #[serde(default)]
     pub models: Vec<String>,
-    #[serde(default)]
     pub members: Vec<String>,
-    #[serde(default = "default_permissions")]
     pub permissions: Option<Vec<String>>,
-    #[serde(default)]
     pub blocked: bool,
-    #[serde(default)]
     pub organization_id: Option<String>,
-    #[serde(default)]
     pub aliases: BTreeMap<String, String>,
-}
-
-fn default_team_id() -> String {
-    "team-1".to_owned()
-}
-
-fn default_permissions() -> Option<Vec<String>> {
-    Some(vec!["/auto_router/manage".to_owned()])
 }
 
 impl Default for TeamInput {
     fn default() -> Self {
         Self {
-            team_id: default_team_id(),
+            team_id: "team-1".to_owned(),
             models: Vec::new(),
             members: Vec::new(),
-            permissions: default_permissions(),
+            permissions: Some(vec!["/auto_router/manage".to_owned()]),
             blocked: false,
             organization_id: None,
             aliases: BTreeMap::new(),

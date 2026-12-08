@@ -188,6 +188,7 @@ pub fn deployment(model_name: &str, model: &str) -> Result<DeploymentSpec, Inval
     )
 }
 
+#[must_use]
 pub fn catalog(specs: Vec<DeploymentSpec>) -> DeploymentCatalog {
     let mut catalog = DeploymentCatalog::default();
     for spec in specs {

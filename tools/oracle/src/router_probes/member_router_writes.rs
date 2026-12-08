@@ -26,10 +26,10 @@ pub(crate) fn run(
         .map_err(|error| OperationError::InvalidRequest {
             message: error.to_string(),
         })?;
-    let outcome = runtime.block_on(run_scenario(&input.0)).map_err(|error| {
-        OperationError::InvalidRequest {
+    let outcome = runtime
+        .block_on(Box::pin(run_scenario(&input.0)))
+        .map_err(|error| OperationError::InvalidRequest {
             message: error.to_string(),
-        }
-    })?;
+        })?;
     Ok(ProbeOutput::MemberRouterWrites(Output(Box::new(outcome))))
 }

@@ -71,10 +71,8 @@ pub(super) async fn create_write(
     services: &MemberRouterServices<'_>,
 ) -> Result<MemberAutoRouterWrite, MemberRouterError> {
     let params = create_params(request)?;
-    let info = match object(request.get("model_info")) {
-        Some(fields) => info_set(fields),
-        None => info_set(&JsonObject::new()),
-    };
+    let info =
+        object(request.get("model_info")).map_or_else(|| info_set(&JsonObject::new()), info_set);
     check_info(&info, team, None, false)?;
     let (public_name, config, default_model) = create_identity(request, params)?;
     authorize_router_dependencies(&config, default_model.as_deref(), profile, team, services)
@@ -120,8 +118,7 @@ fn update_model(
 fn update_public_name(patch: &JsonObject, stored: &StoredRow) -> Result<String, MemberRouterError> {
     // a stored empty name stays as given, so the name check refuses it like any other empty name
     let public_name = text(stored.info.get("team_public_model_name"))
-        .map(str::to_owned)
-        .unwrap_or_else(|| stored.model_name.clone());
+        .map_or_else(|| stored.model_name.clone(), str::to_owned);
     check_public_name(&public_name)?;
     let renamed = text(patch.get("model_name"))
         .is_some_and(|name| name != public_name && name != stored.model_name);
@@ -148,11 +145,13 @@ fn update_default_model(
     stored_params: &JsonObject,
     cipher: &DbCipher,
 ) -> Option<String> {
-    match text(params.get(DEFAULT_MODEL_FIELD)) {
-        Some(model) => Some(model.to_owned()),
-        None => text(stored_params.get(DEFAULT_MODEL_FIELD))
-            .map(|model| decrypted_text(cipher, model, DEFAULT_MODEL_FIELD)),
-    }
+    text(params.get(DEFAULT_MODEL_FIELD)).map_or_else(
+        || {
+            text(stored_params.get(DEFAULT_MODEL_FIELD))
+                .map(|model| decrypted_text(cipher, model, DEFAULT_MODEL_FIELD))
+        },
+        |model| Some(model.to_owned()),
+    )
 }
 
 // an update's two bodies: the patch the caller sends and the stored row it edits

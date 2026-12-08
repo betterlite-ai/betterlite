@@ -51,7 +51,7 @@ fn catalog_of(scenario: &Scenario) -> Result<DeploymentCatalog, ScenarioError> {
     Ok(catalog(specs))
 }
 
-fn write_request(write: &WriteInput) -> MemberRouterWriteRequest<'_> {
+const fn write_request(write: &WriteInput) -> MemberRouterWriteRequest<'_> {
     match write {
         WriteInput::Create { deployment } => MemberRouterWriteRequest::Create(deployment),
         WriteInput::Update { patch, existing } => {
@@ -67,16 +67,17 @@ fn outcome_of(
         Ok(grant) => Ok(Outcome::Ok {
             grant: grant_view(&grant)?,
         }),
-        Err(error) => match error.rejection() {
-            Some(rejection) => Ok(Outcome::Failed {
-                error: error_view(&rejection),
-            }),
-            None => Err(ScenarioError::Member(error)),
-        },
+        Err(error) => error.rejection().map_or_else(
+            || Err(ScenarioError::Member(error)),
+            |rejection| {
+                Ok(Outcome::Failed {
+                    error: error_view(&rejection),
+                })
+            },
+        ),
     }
 }
 
-#[must_use]
 pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError> {
     let auth = caller(&scenario.caller)?;
     let table = team_table(scenario)?;
@@ -84,7 +85,7 @@ pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError>
     let organization = organization_rows(scenario)?;
     let project = scenario.project.as_ref().map(project_of).transpose()?;
     let catalog = catalog_of(scenario)?;
-    let objects = ObjectsPort {
+    let objects: &dyn DependencyObjectRows = &ObjectsPort {
         membership,
         organization,
         project,
@@ -104,7 +105,7 @@ pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError>
     };
     let cipher = keyless_cipher();
     let services = MemberRouterServices {
-        objects: scenario.objects.then_some(&objects),
+        objects: scenario.objects.then_some(objects),
         admission: &admission,
         catalog: member_catalog,
         lookup: None,

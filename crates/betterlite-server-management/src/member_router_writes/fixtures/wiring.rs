@@ -76,6 +76,7 @@ static NO_DEFAULTS: NoDefaults = NoDefaults;
 static NO_DURATIONS: NoDurations = NoDurations;
 static NO_MEMBERSHIPS: NoMemberships = NoMemberships;
 
+#[must_use]
 pub fn admission<'deps>(models: &'deps ModelAccessContext<'deps>) -> TeamAdmission<'deps> {
     TeamAdmission {
         reader: &NO_SPEND,
@@ -89,6 +90,7 @@ pub fn admission<'deps>(models: &'deps ModelAccessContext<'deps>) -> TeamAdmissi
     }
 }
 
+#[must_use]
 pub fn model_context(global_aliases: &BTreeMap<String, String>) -> ModelAccessContext<'_> {
     ModelAccessContext {
         view: None,
@@ -153,7 +155,8 @@ impl DependencyObjectRows for ObjectsPort {
     }
 }
 
-pub fn keyless_cipher() -> DbCipher {
+#[must_use]
+pub const fn keyless_cipher() -> DbCipher {
     StoredCipher {
         settings: CipherSettings {
             signing_key: None,

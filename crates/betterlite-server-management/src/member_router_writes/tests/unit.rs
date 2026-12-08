@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
-use betterlite_auth::auth_key_budgets::spend::SpendReader;
-use betterlite_auth::budget_primitives::window_start::DurationParser;
+use betterlite_auth::auth_key_budgets::spend::SpendReader as _;
+use betterlite_auth::budget_primitives::window_start::DurationParser as _;
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::user_roles::UserRole;

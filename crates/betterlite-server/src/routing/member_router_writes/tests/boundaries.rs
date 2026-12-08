@@ -716,18 +716,18 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
 async fn member_router_writes_boundaries(#[case] scenario: Scenario, #[case] expected: Expect) {
     match &expected {
         Expect::Internal(message) => {
-            let error = run_scenario(&scenario).await.unwrap_err();
+            let error = Box::pin(run_scenario(&scenario)).await.unwrap_err();
             assert_eq!(error.to_string(), *message);
             return;
         }
         Expect::Cancelled => {
-            let pending = tokio::time::timeout(PAUSE, run_scenario(&scenario)).await;
+            let pending = Box::pin(tokio::time::timeout(PAUSE, run_scenario(&scenario))).await;
             let _elapsed = pending.expect_err("the pending membership read must time out");
             return;
         }
         Expect::Grant(_) | Expect::Refusal(_, _) | Expect::Denial(_, _, _) => {}
     }
-    let outcome = run_scenario(&scenario).await.unwrap();
+    let outcome = Box::pin(run_scenario(&scenario)).await.unwrap();
     match expected {
         Expect::Grant(grant) => assert_grant(outcome, &grant),
         Expect::Refusal(status, message) => assert_refusal(outcome, status, message),

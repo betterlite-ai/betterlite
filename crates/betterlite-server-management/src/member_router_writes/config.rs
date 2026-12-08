@@ -127,10 +127,10 @@ fn parse_configs(raw: &JsonObject) -> Result<Option<IncomingConfigs>, MemberRout
     };
     let mut entries = IncomingConfigs::new();
     for (tier, items) in fields {
-        let Json::List(items) = items else {
+        let Json::List(listed) = items else {
             return Err(invalid(CONFIGS_FIELD));
         };
-        for item in items {
+        for item in listed {
             let (name, params) = parse_object_entry(item)?;
             entries.push((tier.clone(), name, params));
         }
@@ -173,7 +173,7 @@ fn effective_entries(
     tiers: Option<&[ParsedTier]>,
     configs: Option<&IncomingConfigs>,
 ) -> Vec<JsonObject> {
-    let Some(tiers) = tiers else {
+    let Some(present) = tiers else {
         return configs.map_or_else(Vec::new, |entries| {
             entries
                 .iter()
@@ -188,7 +188,7 @@ fn effective_entries(
         }
     }
     let mut effective = Vec::new();
-    for (tier, _listed, entries) in tiers {
+    for (tier, _listed, entries) in present {
         for (model, params) in entries {
             let configured = incoming
                 .get(&(tier.as_str(), model.as_str()))
@@ -212,7 +212,7 @@ fn build_normalized(
             normalized.insert(key.clone(), value.clone());
         }
     }
-    let tiers = tiers.map_or_else(
+    let resolved = tiers.map_or_else(
         || {
             JsonObject::from_iter(
                 DEFAULT_TIERS.map(|(tier, model)| (tier.to_owned(), Json::Text(model.to_owned()))),
@@ -220,7 +220,7 @@ fn build_normalized(
         },
         tiers_json,
     );
-    normalized.insert(TIERS_FIELD.to_owned(), Json::Object(tiers));
+    normalized.insert(TIERS_FIELD.to_owned(), Json::Object(resolved));
     normalized.insert(
         CLASSIFIER_FIELD.to_owned(),
         Json::Text(kind.name().to_owned()),

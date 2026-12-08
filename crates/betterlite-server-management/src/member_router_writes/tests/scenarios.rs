@@ -257,7 +257,7 @@ const PAUSE: Duration = Duration::from_secs(2);
 )]
 #[tokio::test]
 async fn member_router_writes_scenarios(#[case] scenario: Scenario, #[case] expected: Expect) {
-    let run = timeout(PAUSE, run_scenario(&scenario))
+    let run = Box::pin(timeout(PAUSE, run_scenario(&scenario)))
         .await
         .expect("the scenario finished within the pause");
     match expected {

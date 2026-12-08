@@ -433,7 +433,7 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
 )]
 #[tokio::test]
 async fn member_router_writes_refusals(#[case] scenario: Scenario, #[case] expected: Expect) {
-    let run = timeout(PAUSE, run_scenario(&scenario))
+    let run = Box::pin(timeout(PAUSE, run_scenario(&scenario)))
         .await
         .expect("the scenario finished within the pause");
     match expected {
@@ -459,6 +459,8 @@ async fn a_pending_object_read_keeps_the_write_waiting() {
         world(create("my-router", SIMPLE, None)),
         FailureInput::Pending,
     );
-    let elapsed = timeout(PAUSE, run_scenario(&scenario)).await.unwrap_err();
+    let elapsed = Box::pin(timeout(PAUSE, run_scenario(&scenario)))
+        .await
+        .unwrap_err();
     assert!(elapsed.to_string().starts_with("deadline"));
 }
