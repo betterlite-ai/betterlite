@@ -18,7 +18,6 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use rust_decimal::Decimal;
@@ -143,7 +142,7 @@ fn target_model_denied() {
     let exception = error
         .proxy_exception()
         .expect("the denial carries the proxy exception");
-    assert_eq!(exception.code, ExceptionCode::Status(403));
+    assert_eq!(exception.code, "403");
     assert_eq!(exception.param.as_deref(), Some("model"));
 }
 
