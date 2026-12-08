@@ -16,8 +16,8 @@ use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
 use crate::auth_backend_dispatch::ports::{
-    AccountEmail, LookupFailure, MappingOutcome, ModelFacts, PendingAutoRegister, Ports,
-    RequestContext,
+    AccountEmail, BUDGETS_MISSING, LookupFailure, MappingOutcome, ModelFacts, PendingAutoRegister,
+    Ports, RequestContext,
 };
 use crate::auth_backend_dispatch::settings::DispatchSettings;
 use crate::auth_backend_dispatch::standard::ADMIN_SENTINEL;
@@ -745,6 +745,31 @@ async fn project_fields_before_budget() {
         parts.models.team_id.lock().unwrap().clone(),
         Some("team-1".to_owned())
     );
+}
+
+#[tokio::test]
+async fn budget_port_missing_fails_closed() {
+    let parts = Parts::new(token(&[("user_id", "user-1")]));
+    let mut ports = parts.ports();
+    ports.budgets = None;
+    let fixture = Fixture::new();
+    let failure = dispatch_jwt(
+        JwtDispatch {
+            token: secret(IDP_JWT),
+            request: fixture.request(),
+            database: false,
+        },
+        &ports,
+        &DispatchSettings::default(),
+    )
+    .await
+    .err()
+    .expect("a non-zero-cost model without a budget implementation is refused");
+    let AuthFailure::Proxy { exception, .. } = failure else {
+        panic!("the missing budget implementation is a named server error");
+    };
+    assert_eq!(exception.message, BUDGETS_MISSING);
+    assert_eq!(exception.code, "500");
 }
 
 #[tokio::test]

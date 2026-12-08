@@ -6,8 +6,9 @@ use crate::subject_state::user_scim_deactivated;
 use super::dispatch::JwtDispatch;
 use super::errors;
 use super::ports::{
-    AuthenticatedKey, BACKEND_MISSING, MAPPING_MISSING, MODELS_MISSING, ModelFacts, ModelRequest,
-    PROJECTS_MISSING, PendingAutoRegister, Ports, RegistrationIdentity, RequestContext,
+    AuthenticatedKey, BACKEND_MISSING, BUDGETS_MISSING, MAPPING_MISSING, MODELS_MISSING,
+    ModelFacts, ModelRequest, PROJECTS_MISSING, PendingAutoRegister, Ports, RegistrationIdentity,
+    RequestContext,
 };
 use super::settings::DispatchSettings;
 
@@ -78,9 +79,10 @@ pub async fn authorize(
         let project = projects.find(&project_id).await?;
         copy_project(&mut token, project.as_ref());
     }
-    if !facts.zero_cost
-        && let Some(budgets) = ports.budgets.as_deref()
-    {
+    if !facts.zero_cost {
+        let Some(budgets) = ports.budgets.as_deref() else {
+            return Err(errors::missing(BUDGETS_MISSING));
+        };
         budgets.check(&token, &facts.budget_names).await?;
     }
     Ok(token)

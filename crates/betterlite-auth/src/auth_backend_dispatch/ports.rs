@@ -156,6 +156,8 @@ pub const AGENTS_MISSING: &str = "litellm_jwtauth virtual key mapping is configu
 pub const MAPPING_MISSING: &str = "litellm_jwtauth virtual key mapping is configured but no JWT key mapping implementation was installed";
 pub const VERIFICATION_MISSING: &str = "litellm_jwtauth virtual key mapping is configured but no JWT claims verification was installed";
 pub const MODELS_MISSING: &str = "the JWT auth path needs a model resolver but none was installed";
+pub const BUDGETS_MISSING: &str =
+    "the JWT auth path needs a user budget implementation but none was installed";
 pub const PROJECTS_MISSING: &str =
     "the JWT auth path needs a project lookup but none was installed";
 
