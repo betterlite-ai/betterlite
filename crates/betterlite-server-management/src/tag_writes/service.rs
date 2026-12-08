@@ -219,6 +219,19 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
             detail: format!("404: Model {model_id} not found in database"),
         });
     };
+    let params = params_object(stored)?;
+    let tagged = tagged_params(params, tag)?;
+    let encoded =
+        serde_json::to_string(&JsonData::Object(tagged)).map_err(|error| TagWriteError {
+            detail: error.to_string(),
+        })?;
+    store
+        .store_model_params(model_id, JsonData::String(encoded))
+        .await
+}
+
+// Prisma hands the column back parsed or as text; anything but an object is betterlite's own 500.
+fn params_object(stored: JsonData) -> Result<BTreeMap<String, JsonData>, TagWriteError> {
     let parsed = match stored {
         JsonData::String(text) => {
             serde_json::from_str::<JsonData>(&text).map_err(|error| TagWriteError {
@@ -227,11 +240,19 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
         }
         other => other,
     };
-    let JsonData::Object(mut params) = parsed else {
+    let JsonData::Object(params) = parsed else {
         return Err(TagWriteError {
             detail: String::from("the stored litellm_params is not an object"),
         });
     };
+    Ok(params)
+}
+
+// The tags key defaults to an empty list, and a present tag is kept instead of appended twice.
+fn tagged_params(
+    mut params: BTreeMap<String, JsonData>,
+    tag: &str,
+) -> Result<BTreeMap<String, JsonData>, TagWriteError> {
     let mut tags = match params.remove("tags") {
         None | Some(JsonData::Null) => Vec::new(),
         Some(JsonData::Array(tags)) => tags,
@@ -247,11 +268,5 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
         tags.push(entry);
     }
     params.insert(String::from("tags"), JsonData::Array(tags));
-    let encoded =
-        serde_json::to_string(&JsonData::Object(params)).map_err(|error| TagWriteError {
-            detail: error.to_string(),
-        })?;
-    store
-        .store_model_params(model_id, JsonData::String(encoded))
-        .await
+    Ok(params)
 }

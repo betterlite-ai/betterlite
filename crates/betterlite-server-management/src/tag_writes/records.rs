@@ -56,61 +56,81 @@ impl TagRequest {
     // model_dump(exclude_none=True): every field the model declares that is not None.
     #[must_use]
     pub fn model_dump(&self) -> BTreeMap<String, JsonData> {
-        let fields: [(&str, Option<JsonData>); 12] = [
-            ("name", Some(JsonData::String(self.name.clone()))),
-            (
-                "description",
-                self.description.clone().map(JsonData::String),
-            ),
-            (
-                "models",
-                self.models.as_ref().map(|models| {
-                    JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
-                }),
-            ),
-            (
-                "model_info",
-                self.model_info.as_ref().map(|info| {
-                    JsonData::Object(
-                        info.iter()
-                            .map(|(id, name)| (id.clone(), JsonData::String(name.clone())))
-                            .collect(),
-                    )
-                }),
-            ),
-            ("budget_id", self.budget_id.clone().map(JsonData::String)),
-            ("max_budget", self.max_budget.map(amount_value)),
-            ("soft_budget", self.soft_budget.map(amount_value)),
-            (
-                "max_parallel_requests",
-                self.max_parallel_requests
-                    .map(|limit| JsonData::Number(Number::from(limit))),
-            ),
-            (
-                "tpm_limit",
-                self.tpm_limit
-                    .map(|limit| JsonData::Number(Number::from(limit))),
-            ),
-            (
-                "rpm_limit",
-                self.rpm_limit
-                    .map(|limit| JsonData::Number(Number::from(limit))),
-            ),
-            (
-                "model_max_budget",
-                self.model_max_budget
-                    .as_ref()
-                    .map(|payload| JsonData::Object(payload.0.clone())),
-            ),
-            (
-                "budget_duration",
-                self.budget_duration.clone().map(JsonData::String),
-            ),
-        ];
-        fields
-            .into_iter()
-            .filter_map(|(name, value)| value.map(|value| (name.to_owned(), value)))
-            .collect()
+        let mut dump = BTreeMap::new();
+        self.dump_tag_fields(&mut dump);
+        self.dump_budget_fields(&mut dump);
+        dump
+    }
+
+    fn dump_tag_fields(&self, dump: &mut BTreeMap<String, JsonData>) {
+        dump.insert(String::from("name"), JsonData::String(self.name.clone()));
+        if let Some(description) = &self.description {
+            dump.insert(
+                String::from("description"),
+                JsonData::String(description.clone()),
+            );
+        }
+        if let Some(models) = &self.models {
+            dump.insert(
+                String::from("models"),
+                JsonData::Array(models.iter().cloned().map(JsonData::String).collect()),
+            );
+        }
+        if let Some(info) = &self.model_info {
+            dump.insert(
+                String::from("model_info"),
+                JsonData::Object(
+                    info.iter()
+                        .map(|(id, name)| (id.clone(), JsonData::String(name.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(budget_id) = &self.budget_id {
+            dump.insert(
+                String::from("budget_id"),
+                JsonData::String(budget_id.clone()),
+            );
+        }
+    }
+
+    fn dump_budget_fields(&self, dump: &mut BTreeMap<String, JsonData>) {
+        if let Some(amount) = self.max_budget {
+            dump.insert(String::from("max_budget"), amount_value(amount));
+        }
+        if let Some(amount) = self.soft_budget {
+            dump.insert(String::from("soft_budget"), amount_value(amount));
+        }
+        if let Some(limit) = self.max_parallel_requests {
+            dump.insert(
+                String::from("max_parallel_requests"),
+                JsonData::Number(Number::from(limit)),
+            );
+        }
+        if let Some(limit) = self.tpm_limit {
+            dump.insert(
+                String::from("tpm_limit"),
+                JsonData::Number(Number::from(limit)),
+            );
+        }
+        if let Some(limit) = self.rpm_limit {
+            dump.insert(
+                String::from("rpm_limit"),
+                JsonData::Number(Number::from(limit)),
+            );
+        }
+        if let Some(payload) = &self.model_max_budget {
+            dump.insert(
+                String::from("model_max_budget"),
+                JsonData::Object(payload.0.clone()),
+            );
+        }
+        if let Some(duration) = &self.budget_duration {
+            dump.insert(
+                String::from("budget_duration"),
+                JsonData::String(duration.clone()),
+            );
+        }
     }
 }
 

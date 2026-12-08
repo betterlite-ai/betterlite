@@ -10,6 +10,7 @@ use crate::tag_writes::decode::{
     TagDecodeError, decode_tag_request, tag_delete_from_value, tag_info_from_value,
 };
 use crate::tag_writes::ports::{BudgetHandoff, DeploymentLookup, TagCacheEviction, TagStore};
+use crate::tag_writes::records::TagWriteResponse;
 use crate::tag_writes::service::{DATABASE_NOT_CONNECTED, TagWriteService};
 
 mod corpus;
@@ -47,6 +48,11 @@ async fn create_writes_budget_tag_cache_and_deployment() {
         )
         .await
         .unwrap();
+    assert_create_response(&response);
+    assert_create_sequence(&fake);
+}
+
+fn assert_create_response(response: &TagWriteResponse) {
     assert_eq!(response.message, "Tag alpha created successfully");
     assert_eq!(response.tag.name, "alpha");
     assert_eq!(response.tag.description.as_deref(), Some("first"));
@@ -60,25 +66,38 @@ async fn create_writes_budget_tag_cache_and_deployment() {
     );
     assert_eq!(response.tag.created_at, "2026-01-01T00:00:00");
     assert_eq!(response.tag.created_by.as_deref(), Some("writer"));
+}
+
+fn assert_create_sequence(fake: &Fake) {
     let events = fake.events();
-    let [
-        Event::Find(found),
-        Event::Budget(existing, cleared),
-        Event::ModelNames(names),
-        Event::Create(data),
-        Event::Evict(keys),
-        Event::Deployments(first_model),
-        Event::Deployments(second_model),
-        Event::ModelParams(model_id),
-        Event::StoreParams(stored_id, params),
-    ] = events.as_slice()
-    else {
-        panic!("the create issued unexpected events: {events:?}");
+    assert_eq!(events.len(), 9);
+    assert_eq!(events[0], Event::Find(String::from("alpha")));
+    let Event::Budget(existing, cleared) = &events[1] else {
+        panic!("the create skipped the budget handoff: {events:?}");
     };
-    assert_eq!(found, "alpha");
     assert!(existing.is_none());
-    assert!(!cleared);
+    assert!(!*cleared);
+    let Event::ModelNames(names) = &events[2] else {
+        panic!("the create did not resolve model names: {events:?}");
+    };
     assert_eq!(names.as_slice(), ["model-1", "gpt-4o"]);
+    assert_create_row(&events);
+    assert_eq!(
+        events[4],
+        Event::Evict(vec![
+            String::from("tag:alpha"),
+            String::from("tag_registry"),
+        ])
+    );
+    assert_eq!(events[5], Event::Deployments(String::from("model-1")));
+    assert_eq!(events[6], Event::Deployments(String::from("gpt-4o")));
+    assert_create_params(&events);
+}
+
+fn assert_create_row(events: &[Event]) {
+    let Event::Create(data) = &events[3] else {
+        panic!("the create wrote no tag row: {events:?}");
+    };
     assert_eq!(
         data.get("tag_name"),
         Some(&JsonData::String(String::from("alpha")))
@@ -101,13 +120,13 @@ async fn create_writes_budget_tag_cache_and_deployment() {
         data.get("created_by"),
         Some(&JsonData::String(String::from("writer")))
     );
-    assert_eq!(
-        keys.as_slice(),
-        [String::from("tag:alpha"), String::from("tag_registry")]
-    );
-    assert_eq!(first_model, "model-1");
-    assert_eq!(second_model, "gpt-4o");
-    assert_eq!(model_id, "deployment-1");
+}
+
+fn assert_create_params(events: &[Event]) {
+    assert_eq!(events[7], Event::ModelParams(String::from("deployment-1")));
+    let Event::StoreParams(stored_id, params) = &events[8] else {
+        panic!("the create stored no params: {events:?}");
+    };
     assert_eq!(stored_id, "deployment-1");
     let JsonData::String(text) = params else {
         panic!("the stored params are JSON text");

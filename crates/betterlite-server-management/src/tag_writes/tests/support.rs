@@ -148,33 +148,9 @@ impl TagStore for Fake {
         let Some(record) = state.tags.get_mut(name) else {
             return Ok(None);
         };
-        if let Some(value) = data.get("description") {
-            record.description = if let JsonData::String(text) = value {
-                Some(text.clone())
-            } else {
-                None
-            };
-        }
-        if let Some(JsonData::Array(items)) = data.get("models") {
-            record.models = Some(
-                items
-                    .iter()
-                    .filter_map(|item| match item {
-                        JsonData::String(text) => Some(text.clone()),
-                        JsonData::Null
-                        | JsonData::Bool(_)
-                        | JsonData::Number(_)
-                        | JsonData::Array(_)
-                        | JsonData::Object(_) => None,
-                    })
-                    .collect(),
-            );
-        }
-        if let Some(JsonData::String(budget_id)) = data.get("budget_id") {
-            record.budget_id = Some(budget_id.clone());
-        } else if data.contains_key("budget_id") {
-            record.budget_id = None;
-        }
+        apply_description(record, &data);
+        apply_models(record, &data);
+        apply_budget_id(record, &data);
         Ok(Some(record.clone()))
     }
 
@@ -296,66 +272,63 @@ fn naive(text: &str) -> NaiveDateTime {
 }
 
 fn row_from_create(name: &str, data: &BTreeMap<String, JsonData>) -> TagRecord {
-    TagRecord {
+    let mut record = TagRecord {
         tag_name: name.to_owned(),
-        description: match data.get("description") {
-            Some(JsonData::String(text)) => Some(text.clone()),
-            Some(
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::Array(_)
-                | JsonData::Object(_),
-            )
-            | None => None,
-        },
-        models: match data.get("models") {
-            Some(JsonData::Array(items)) => Some(
-                items
-                    .iter()
-                    .filter_map(|item| match item {
-                        JsonData::String(text) => Some(text.clone()),
-                        JsonData::Null
-                        | JsonData::Bool(_)
-                        | JsonData::Number(_)
-                        | JsonData::Array(_)
-                        | JsonData::Object(_) => None,
-                    })
-                    .collect(),
-            ),
-            Some(
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::String(_)
-                | JsonData::Object(_),
-            )
-            | None => None,
-        },
-        budget_id: match data.get("budget_id") {
-            Some(JsonData::String(budget_id)) => Some(budget_id.clone()),
-            Some(
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::Array(_)
-                | JsonData::Object(_),
-            )
-            | None => None,
-        },
+        description: None,
+        models: None,
+        budget_id: None,
         created_at: Timestamp::Naive(naive("2026-01-01T00:00:00")),
         updated_at: Timestamp::Naive(naive("2026-01-01T00:00:00")),
-        created_by: match data.get("created_by") {
-            Some(JsonData::String(created_by)) => Some(created_by.clone()),
-            Some(
+        created_by: None,
+    };
+    apply_description(&mut record, data);
+    apply_models(&mut record, data);
+    apply_budget_id(&mut record, data);
+    apply_created_by(&mut record, data);
+    record
+}
+
+fn apply_description(record: &mut TagRecord, data: &BTreeMap<String, JsonData>) {
+    let Some(value) = data.get("description") else {
+        return;
+    };
+    record.description = if let JsonData::String(text) = value {
+        Some(text.clone())
+    } else {
+        None
+    };
+}
+
+fn apply_models(record: &mut TagRecord, data: &BTreeMap<String, JsonData>) {
+    let Some(JsonData::Array(items)) = data.get("models") else {
+        return;
+    };
+    record.models = Some(
+        items
+            .iter()
+            .filter_map(|item| match item {
+                JsonData::String(text) => Some(text.clone()),
                 JsonData::Null
                 | JsonData::Bool(_)
                 | JsonData::Number(_)
                 | JsonData::Array(_)
-                | JsonData::Object(_),
-            )
-            | None => None,
-        },
+                | JsonData::Object(_) => None,
+            })
+            .collect(),
+    );
+}
+
+fn apply_budget_id(record: &mut TagRecord, data: &BTreeMap<String, JsonData>) {
+    if let Some(JsonData::String(budget_id)) = data.get("budget_id") {
+        record.budget_id = Some(budget_id.clone());
+    } else if data.contains_key("budget_id") {
+        record.budget_id = None;
+    }
+}
+
+fn apply_created_by(record: &mut TagRecord, data: &BTreeMap<String, JsonData>) {
+    if let Some(JsonData::String(created_by)) = data.get("created_by") {
+        record.created_by = Some(created_by.clone());
     }
 }
 
