@@ -32,8 +32,7 @@ struct RawLiteLlm {
     internal_user_budget_duration: Option<String>,
 }
 
-// litellm.max_internal_user_budget and litellm.internal_user_budget_duration: the missing-key defaults
-// get_new_internal_user_defaults reads out of litellm.default_internal_user_params, kept apart here.
+// the globals get_new_internal_user_defaults falls back on when default_internal_user_params omits a key
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub max_internal_user_budget: Option<Decimal>,
@@ -83,14 +82,19 @@ impl Settings {
         let values = params.map(|params| &params.values);
         let models = models_value(values.and_then(|values| values.get("models")))?;
         let max_budget = budget_value(self, values.and_then(|values| values.get("max_budget")))?;
-        let budget_duration = duration_value(
-            self,
+        let budget_duration = text_parameter(
             values.and_then(|values| values.get("budget_duration")),
+            self.internal_user_budget_duration.clone(),
+            &format!("{PARAMS_PATH}.budget_duration"),
         )?;
         // `user_email or user_info.get(...)`: a truthy supplied email short-circuits the configured one
         let user_email = match supplied_email {
             Some(email) if !email.is_empty() => Some(email.to_owned()),
-            _ => email_value(values.and_then(|values| values.get("user_email")))?,
+            _ => text_parameter(
+                values.and_then(|values| values.get("user_email")),
+                None,
+                &format!("{PARAMS_PATH}.user_email"),
+            )?,
         };
         Ok(InternalUserDefaults {
             user_id: user_id.to_owned(),
@@ -103,12 +107,7 @@ impl Settings {
 }
 
 impl InternalUserDefaults {
-    // the dict get_new_internal_user_defaults returns, with every None field dropped and the fixed role added
-    pub fn to_json(&self) -> Result<JsonData, ConfigError> {
-        Ok(JsonData::Object(self.fields()?))
-    }
-
-    // the same dict as create data: user table column names mapped to their JSON values
+    // the dict get_new_internal_user_defaults returns: user table column names mapped to their JSON values
     pub fn fields(&self) -> Result<BTreeMap<String, JsonData>, ConfigError> {
         let mut fields = BTreeMap::new();
         fields.insert("user_id".to_owned(), JsonData::String(self.user_id.clone()));
@@ -182,7 +181,7 @@ fn budget_value(
     };
     match value {
         JsonData::Null => Ok(None),
-        JsonData::Number(number) => number_decimal(number)
+        JsonData::Number(number) => text_decimal(&number.to_string())
             .map(Some)
             .ok_or_else(|| invalid(&format!("{PARAMS_PATH}.max_budget"))),
         JsonData::String(text) => text_decimal(text)
@@ -194,34 +193,20 @@ fn budget_value(
     }
 }
 
-fn duration_value(
-    settings: &Settings,
+// a text param: absent takes the caller's default, null drops the key, a string is kept, any other type is an error
+fn text_parameter(
     value: Option<&JsonData>,
+    absent: Option<String>,
+    path: &str,
 ) -> Result<Option<String>, ConfigError> {
-    let Some(value) = value else {
-        return Ok(settings.internal_user_budget_duration.clone());
-    };
     match value {
-        JsonData::Null => Ok(None),
-        JsonData::String(text) => Ok(Some(text.clone())),
-        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => {
-            Err(invalid(&format!("{PARAMS_PATH}.budget_duration")))
-        }
-    }
-}
-
-fn email_value(value: Option<&JsonData>) -> Result<Option<String>, ConfigError> {
-    match value {
-        None | Some(JsonData::Null) => Ok(None),
+        None => Ok(absent),
+        Some(JsonData::Null) => Ok(None),
         Some(JsonData::String(text)) => Ok(Some(text.clone())),
         Some(
             JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_),
-        ) => Err(invalid(&format!("{PARAMS_PATH}.user_email"))),
+        ) => Err(invalid(path)),
     }
-}
-
-fn number_decimal(number: &Number) -> Option<Decimal> {
-    text_decimal(&number.to_string())
 }
 
 fn text_decimal(text: &str) -> Option<Decimal> {

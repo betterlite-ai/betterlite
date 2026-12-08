@@ -75,9 +75,11 @@ impl Helper for Op {
         let defaults = settings
             .internal_user_defaults(params.as_ref(), &input.user_id, input.user_email.as_deref())
             .map_err(|error| invalid(error.to_string()))?;
-        let value = defaults
-            .to_json()
-            .map_err(|error| invalid(error.to_string()))?;
+        let value = JsonData::Object(
+            defaults
+                .fields()
+                .map_err(|error| invalid(error.to_string()))?,
+        );
         serde_json::to_value(value).map_err(|error| invalid(error.to_string()))
     }
 }

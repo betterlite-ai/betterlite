@@ -49,11 +49,7 @@ fn money(text: &str) -> Decimal {
 }
 
 fn object_fields(defaults: &InternalUserDefaults) -> BTreeMap<String, JsonData> {
-    let json = defaults.to_json().expect("the defaults serialize");
-    let JsonData::Object(fields) = json else {
-        panic!("the defaults serialize to an object");
-    };
-    fields
+    defaults.fields().expect("the defaults serialize")
 }
 
 #[test]
