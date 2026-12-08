@@ -97,6 +97,24 @@ async fn session_live_grants() {
     assert_eq!(harness.refresh_calls.load(Ordering::Relaxed), 1);
 }
 
+// a session token whose grants were revoked between requests fails authentication before any role check
+#[tokio::test]
+async fn session_refresh_denied() {
+    let harness = Harness::default();
+    *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(
+        r#"{"token":"tok-session","user_id":"u1","is_session_token":true}"#,
+    )));
+    *harness.refreshed.lock().unwrap() = RefreshScript::Denial;
+    let key = presented("sk-test-key-abcdef1234");
+    let deps = dependencies(&harness);
+    let call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
+    let error = failure(cached_session(&deps, &call).await);
+    assert_eq!(error.error_type, ProxyErrorTypes::AuthError.to_string());
+    assert_eq!(error.param.as_deref(), Some("None"));
+    assert_eq!(error.code, "403");
+    assert_eq!(harness.refresh_calls.load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn ui_blob_disabled() {
     let harness = Harness::default();
