@@ -1,7 +1,7 @@
 id: B8589
 title: Serve the A2A invoke and agent card routes
 description: >-
-  Build the two route handlers of LiteLLM's proxy/agent_endpoints/a2a_endpoints.py in betterlite-server, module `a2a_routes` under agent_endpoints (crates/betterlite-server/src/agent_endpoints/a2a_routes.rs and a2a_routes/**): `get_agent_card` and `invoke_agent_a2a`, plus `_get_agent` and the `_PASCAL_TO_WIRE` table. `pub fn routes()` returns the axum router like the sibling route modules; B8648 mounts it. Every path sits behind the normal key check and carries the tag "[beta] A2A Agents". The helpers around these handlers are built already or elsewhere: B4788's a2a_forwarding (`jsonrpc_error`, `caller_identity_headers`, `forwarding_headers`, the backend auth header, `enforce_inbound_trace_id`, `validate_push_url`, `forward_jsonrpc`), B4789's a2a_stream (`relay_message_stream` for message/stream and the SSE relay for tasks/resubscribe), B6950's send params reader and B4812's request, response and card conversion. The served version of a request is `_served_version` (a2a_endpoints.py L120-L132), built here: the agent's agent_card_params.protocolVersion when it is "0.3" or "1.0"; otherwise "1.0" for a PascalCase method or an a2a-version header starting with "1.", else "0.3". This task is the HTTP layer that calls them in LiteLLM's order.
+  Build the two route handlers of LiteLLM's proxy/agent_endpoints/a2a_endpoints.py in betterlite-server, module `a2a_routes` under agent_endpoints (crates/betterlite-server-mcp/src/agent_endpoints/a2a_routes.rs and a2a_routes/**): `get_agent_card` and `invoke_agent_a2a`, plus `_get_agent` and the `_PASCAL_TO_WIRE` table. `pub fn routes()` returns the axum router like the sibling route modules; B8648 mounts it. Every path sits behind the normal key check and carries the tag "[beta] A2A Agents". The helpers around these handlers are built already or elsewhere: B4788's a2a_forwarding (`jsonrpc_error`, `caller_identity_headers`, `forwarding_headers`, the backend auth header, `enforce_inbound_trace_id`, `validate_push_url`, `forward_jsonrpc`), B4789's a2a_stream (`relay_message_stream` for message/stream and the SSE relay for tasks/resubscribe), B6950's send params reader and B4812's request, response and card conversion. The served version of a request is `_served_version` (a2a_endpoints.py L120-L132), built here: the agent's agent_card_params.protocolVersion when it is "0.3" or "1.0"; otherwise "1.0" for a PascalCase method or an a2a-version header starting with "1.", else "0.3". This task is the HTTP layer that calls them in LiteLLM's order.
 
   Agent card. GET `/a2a/{agent_id}/.well-known/agent-card.json` and GET `/a2a/{agent_id}/.well-known/agent.json` share one handler. Look the agent up by id or name through B8231's `get_agent_with_read_through`; none is 404 "Agent '<agent_id>' not found". B4780's `is_agent_allowed(agent.agent_id, caller)` false is 403 "Agent '<agent_id>' is not allowed for your key/team. Contact proxy admin for access.". Empty agent_card_params is 404 "Agent '<agent_id>' has no agent card configured". Otherwise build the proxy URL with B7323's custom route URL for route `a2a/<agent_id>` from the request base URL, deep-copy the card, set its `url`, and set `url` on the first entry of `supportedInterfaces` when that is a non-empty list; convert the card to the served version and answer it as JSON. An HTTP error passes through; any other error logs "Error getting agent card: %s" and answers 500 with the error text as detail.
 
@@ -16,12 +16,12 @@ description: >-
 
   A2A stream hooks (a2a_routes/stream_hooks.rs). LiteLLM sends both A2A streams through ProxyBaseLLMRequestProcessing.async_streaming_data_generator (a2a_endpoints.py L393 and L523) with A2A serializers, so agent guardrails and the failure hook see the events. B9720 builds that generator as `SharedStreamGenerator` with a `ChunkFraming` port for the serializers; this task writes the A2A side. `A2aStreamHooks<Key, H>` implements B4789's `StreamHooks` (`serve(&self, events: JsonStream) -> HookedStream`) for one request and holds the generator, the key, the request data and the request parts. serve turns each event into a B8602 `StreamItem`: a JSON object becomes a Plain chunk with empty hidden params, a string becomes Text, any other JSON value becomes Bytes holding its JSON text, and an Err(StreamError) becomes a B8604 `StreamFailure` with its Display text, kind Other, no type, param Missing and no status. It runs them through B9720's `generate` with an A2A framing whose Out is `A2aOut`, the closed set `Event(Value)` or `Failed(String)`. frame_chunk turns a chunk back into its body object, Text into a JSON string, and Bytes into the JSON value they hold, or, when they don't parse, a string of their text decoded by betterlite_models::utf8_text::decode_replacing_invalid (B10180's one errors="replace" decoder). frame_tail gives None, and frame_failure gives Failed with the exception's message, the field both A2A error serializers read. serve then maps Event to Ok, Failed to Err(StreamFailure::Failed { message }) and a StreamAbort to Err(StreamFailure::Rejected { status, detail }), B4789's two failure kinds. Tests for it start with `stream_`.
 
-  Crate wiring. B4788's forwarding helpers, B4789's relays and its StreamHooks port live in betterlite-proxy. crates/betterlite-server/Cargo.toml doesn't list that crate on main, so add it as a path dependency when it is not there yet. betterlite-proxy doesn't depend on betterlite-server, so this adds no cycle.
+  Crate wiring. B4788's forwarding helpers, B4789's relays and its StreamHooks port live in betterlite-proxy. crates/betterlite-server-mcp/Cargo.toml doesn't list that crate on main, so add it as a path dependency when it is not there yet. betterlite-proxy doesn't depend on betterlite-server, so this adds no cycle.
 scope:
   paths:
-    - crates/betterlite-server/src/agent_endpoints/a2a_routes.rs
-    - crates/betterlite-server/src/agent_endpoints/a2a_routes/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-mcp/src/agent_endpoints/a2a_routes.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/a2a_routes/**
+    - crates/betterlite-server-mcp/Cargo.toml
     - Cargo.lock
     - tools/oracle/helpers/b8589.py
     - tools/oracle/helpers/b8589/**
@@ -67,19 +67,19 @@ checks:
   commands:
     - id: route-tests
       why: a route path, method or key check is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::route_/)'
     - id: card-tests
       why: the agent card route is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::card_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::card_/)'
     - id: invoke-tests
       why: the invoke checks, body edits, preparation or headers are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::invoke_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::invoke_/)'
     - id: dispatch-tests
       why: the method dispatch or the error answers are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::dispatch_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::dispatch_/)'
     - id: stream-hooks-tests
       why: the A2A stream hooks are missing, change an event on its way through the generator, or map a failure to the wrong StreamFailure
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::stream_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::a2a_routes::tests::stream_/)'
 oracle_cases: []
 deviations:
   - what: "A body that is not valid JSON answers -32603 with 500 and the message Internal error: followed by betterlite's parse error text."

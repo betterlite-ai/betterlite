@@ -144,8 +144,8 @@ description: >-
   Public hub page transcripts. B9693 proves the admin AI Hub table's model group reads; the public side of each publish flow is this task's, since it mounts the public routes. The public page (app/model_hub_table with publicPage true) calls GET /public/model_hub with no auth and only Content-Type and shows an empty list on a non-2xx. public_model_hub reads GET /public/model_hub/info for useful_links, GET /public/agent_hub, GET /public/mcp_hub and GET /public/skill_hub, all without auth, the list through GET /public/v1/model_hub?page=1&page_size=50&sort=model_group, adding q=<trimmed search>, sort=-<field> for descending and filter[providers][in]=a,b, filter[mode][in]=... or filter[features][in]=... joined by commas, and the three facets through GET /public/v1/model_hub/{providers,modes,features}?page_size=100. The admin writes these cases send first: POST /model_group/make_public {model_groups:[...]} with the full selected list (B839); agents from GET /v1/agents (B4784, mounted by B8647) and POST /v1/agents/make_public {agent_ids:[...]} (B4786); MCP servers from GET /v1/mcp/server (B4720, mounted by B8625) and POST /v1/mcp/make_public {mcp_server_ids:[...]} (B4721, mounted by B8627); skills from GET /claude-code/plugins?enabled_only=false (B993) and one POST /claude-code/plugins/<name>/enable or /disable per skill whose state changes, sent in parallel (B992); useful links saved with POST /model_hub/update_useful_links {useful_links: {name: url or {url, index}}} with the whole map (B839). Add these transcripts under tools/oracle/cases/ui/model-hub/: model-publish-then-public-lists (two groups published, then /public/model_hub and /public/v1/model_hub list only those), agent-publish-then-agent-hub, mcp-publish-then-mcp-hub, skill-toggle-then-skill-hub (one enabled and one disabled, then enabled_only=true and /public/skill_hub), useful-links-then-info (an indexed and a plain link), public-list-default-query (the page's exact default query), public-list-search-sort-filters (q, a descending sort and all three filters) and public-facets-page-size. The agent, MCP and skill publish transcripts also send their write as an internal_user and as a proxy_admin_viewer and keep the 403 bodies. Use B860's Postgres fixture with B9942's bootstrap, two configured model groups with model_info metadata, one stored agent, one stored MCP server and two registered plugins.
 scope:
   paths:
-    - crates/betterlite-server/src/public_endpoints/hub_surface.rs
-    - crates/betterlite-server/src/public_endpoints/hub_surface/**
+    - crates/betterlite-server-ops/src/public_endpoints/hub_surface.rs
+    - crates/betterlite-server-ops/src/public_endpoints/hub_surface/**
     - crates/betterlite-server/src/app/admin/public_hubs.rs
     - crates/betterlite-server/src/app/admin/public_hubs/**
     - tools/oracle/cases/public/hub-composition/**
@@ -218,7 +218,7 @@ checks:
   commands:
     - id: surface-tests
       why: A remaining handler changes its wire projection, captures stale data or hides a fallback failure.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^public_endpoints::hub_surface::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::hub_surface::/)'
     - id: composition-tests
       why: The real application omits a mount, duplicates a route, bypasses v1 auth or reads a second registry/settings instance.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::public_hubs::/)'

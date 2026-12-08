@@ -1,0 +1,8 @@
+kind: helper
+name: router-model-info-gpt-5-model
+call:
+  b10260:
+    model: gpt-5
+    custom_llm_provider: openai
+compare: {ignore: []}
+env: {}

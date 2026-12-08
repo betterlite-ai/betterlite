@@ -23,8 +23,8 @@ use crate::alerting::deployment_reports::DeploymentReports;
 use crate::alerting::deployment_reports::daily_report::DailyReportRouter;
 use crate::alerting::deployment_reports::daily_report_scheduler::ReportJitter;
 use crate::alerting::deployment_reports::deployment_metrics::DailyReportCache;
-use crate::alerting::model_alerts::ModelAlertSender;
-use crate::alerting::model_alerts::model_deprecation::{AlertPodLock, AlertSleeper};
+use crate::model_alerts::ModelAlertSender;
+use crate::model_alerts::model_deprecation::{AlertPodLock, AlertSleeper};
 use crate::model_deprecation::clock::UtcClock;
 
 pub(crate) const NOW_SECONDS: f64 = 1_767_225_600.0_f64;

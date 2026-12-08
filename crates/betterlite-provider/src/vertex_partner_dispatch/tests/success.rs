@@ -9,10 +9,12 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::{EXCHANGE_TIMEOUT, input, production_handlers, request_complete, seed_credentials};
-use crate::vertex_partner_dispatch::{
-    VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
+use super::{
+    EXCHANGE_TIMEOUT, client, input, production_handlers, request_complete, seed_credentials,
 };
+use crate::vertex_partner_dispatch::completion;
+use crate::vertex_partner_dispatch::error::VertexPartnerCompletionError;
+use crate::vertex_partner_dispatch::{VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute};
 
 const CHAT: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
 const SSE: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -84,7 +86,10 @@ pub(super) async fn invoke(
     mut request: VertexPartnerInput,
     response: String,
     status: u16,
-) -> (Result<VertexPartnerResult, VertexAiError>, JoinSet<String>) {
+) -> (
+    Result<VertexPartnerResult, VertexPartnerCompletionError>,
+    JoinSet<String>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -94,7 +99,12 @@ pub(super) async fn invoke(
     seed_credentials(&handlers);
     let result = timeout(
         EXCHANGE_TIMEOUT,
-        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
+        Box::pin(completion(
+            request,
+            &ModelCatalog::default(),
+            &handlers,
+            &client(),
+        )),
     )
     .await
     .unwrap();
@@ -167,16 +177,22 @@ async fn openai_error_preserves_status_and_headers() {
     request.api_base = Some(format!("http://{address}"));
     let error = timeout(
         EXCHANGE_TIMEOUT,
-        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
+        Box::pin(completion(
+            request,
+            &ModelCatalog::default(),
+            &handlers,
+            &client(),
+        )),
     )
     .await
     .unwrap()
     .err()
     .unwrap();
-    assert_eq!(error.status_code, 429);
-    assert!(error.message.contains("denied"));
+    let failure = execute_error(error);
+    assert_eq!(failure.status_code, 429);
+    assert!(failure.message.contains("denied"));
     assert_eq!(
-        error
+        failure
             .headers
             .unwrap()
             .get("x-upstream-marker")
@@ -196,11 +212,28 @@ async fn claude_remote_media_uses_url_policy() {
     ).unwrap();
     let error = timeout(
         EXCHANGE_TIMEOUT,
-        Box::pin(completion(request, &ModelCatalog::default(), &handlers)),
+        Box::pin(completion(
+            request,
+            &ModelCatalog::default(),
+            &handlers,
+            &client(),
+        )),
     )
     .await
     .unwrap()
     .err()
     .unwrap();
-    assert!(error.message.contains("rejected"));
+    assert!(execute_error(error).message.contains("rejected"));
+}
+
+// the provider's own answer, which keeps its status, message and headers
+pub(super) fn execute_error(error: VertexPartnerCompletionError) -> VertexAiError {
+    match error {
+        VertexPartnerCompletionError::Execute(source) => source,
+        other @ (VertexPartnerCompletionError::Configured(_)
+        | VertexPartnerCompletionError::Credentials(_)
+        | VertexPartnerCompletionError::Prepare(_)) => {
+            panic!("the failure is the provider's answer, not {other:?}")
+        }
+    }
 }

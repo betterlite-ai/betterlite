@@ -3,6 +3,7 @@ use super::error::{CallFailure, Raised, SessionError, raised, resolution_failure
 use crate::completion::setup::{ModuleCredentials, openai_defaults, outbound_client};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
@@ -163,9 +164,12 @@ impl TextSession {
         &self,
         deployment: &ChatDeployment,
     ) -> Result<ChatExecutor, CallFailure> {
+        let deployments = vec![deployment.clone()];
         Ok(ChatExecutor {
+            vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: self.client.clone(),
-            deployments: vec![deployment.clone()],
+            deployments,
             catalog: self.capabilities.clone(),
             random: Mutex::new(StdRng::seed_from_u64(0_u64)),
             clock: || 0_u64,

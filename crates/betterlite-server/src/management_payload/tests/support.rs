@@ -22,13 +22,13 @@ use chrono::{DateTime, Utc};
 use opentelemetry::trace::SpanContext;
 use serde::Serialize;
 
-use crate::alerting::model_alerts::ModelAlertSender;
-use crate::alerting::model_alerts::key_event::VirtualKeyEvent;
 use crate::management_payload::alerts::ManagementAlertTransport;
 use crate::management_payload::otel_span::{
     ManagementHttpRequest, ManagementSpanCall, ManagementSpanDeps, ManagementSpanError,
     ManagementSpanTransport, emit_management_span,
 };
+use crate::model_alerts::ModelAlertSender;
+use crate::model_alerts::key_event::VirtualKeyEvent;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the fake transport failed")]

@@ -22,7 +22,7 @@ use crate::token_refresh::ensure_access_token;
 pub mod cache;
 mod delegation;
 pub mod error;
-mod fake_response;
+pub mod fake_response;
 mod plan;
 mod sync;
 mod tests;

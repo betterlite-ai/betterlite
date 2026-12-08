@@ -25,7 +25,6 @@ use uuid::Uuid;
 use crate::judge_targets::call::JudgeCall;
 use crate::judge_targets::error::JudgeDispatchError;
 use crate::judge_targets::sdk::JudgeSdk;
-use crate::plugin_routes::routes::Identity;
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -41,6 +40,7 @@ use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEva
 use crate::shadow_result_aggregation::legs::LegRow;
 use crate::shadow_result_aggregation::responses::LegAttemptCount;
 use crate::shadow_result_aggregation::targets::target_type_name;
+use betterlite_server_base::caller_identity::Identity;
 use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 
 pub(super) const JUDGE: &str = "judge-model";
