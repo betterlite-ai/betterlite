@@ -156,8 +156,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || MODEL_DEPRECATION_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
-        || route == ADD_PATH
-        || route == DELETE_PATH
+        || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
