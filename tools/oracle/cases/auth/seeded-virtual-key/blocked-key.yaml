@@ -1,0 +1,25 @@
+# A blocked key gets LiteLLM's exact blocked-key 401, message included.
+name: seeded-virtual-key-blocked-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers:
+    authorization: Bearer sk-blocked-token
+  body: null
+database:
+  seed:
+    users: [{user_id: blocked-owner}]
+    keys: [{token: sk-blocked-token, user_id: blocked-owner, role: internal_user, blocked: true}]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

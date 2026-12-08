@@ -1,0 +1,28 @@
+# An sk- key with no row gets LiteLLM's invalid-lookup 401: the same status, type, param and
+# code. The message keeps LiteLLM's text but drops the "Key Hash (Token) =..." clause, the
+# deviation B2326 records, so the message pointer is ignored and every other field compares.
+name: seeded-virtual-key-unknown-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers:
+    authorization: Bearer sk-not-seeded-token
+  body: null
+database:
+  seed:
+    users: [{user_id: seeded-owner}]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite's invalid-lookup message omits the key hash segment, B2326's recorded deviation.
