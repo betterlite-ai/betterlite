@@ -12,10 +12,10 @@ pub(super) fn encoded(
     value: Option<&BTreeMap<String, JsonData>>,
     absent: &str,
 ) -> Result<JsonData, serde_json::Error> {
-    match value {
-        Some(present) => Ok(JsonData::Object(present.clone())),
-        None => serde_json::from_str(absent),
-    }
+    value.map_or_else(
+        || serde_json::from_str(absent),
+        |present| Ok(JsonData::Object(present.clone())),
+    )
 }
 
 // a float column keeps Python's number, so the stored decimal is written without trailing zeros
