@@ -1235,3 +1235,25 @@ async fn response_bodies_project_the_rows() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains(r#""detail""#));
 }
+
+#[tokio::test]
+async fn delete_missing_membership_answers_internal_error() {
+    let store = seeded(
+        r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}]}"#,
+        MemberFaults::default(),
+    );
+    let caller = member_caller("proxy_admin");
+    let context = DeleteContext {
+        store: Some(&store),
+        access: &store,
+        caller: &caller,
+    };
+    let missing = delete_members(&context, &base(Some("member"), None, "org-1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, MemberError::Storage(_)));
+    let (status, body) = answered(delete_response(Err(missing))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains(r#""message":"Internal server error""#));
+    assert!(body.contains(r#""type":"internal_server_error""#));
+}
