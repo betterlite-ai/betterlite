@@ -23,6 +23,8 @@ HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
 DELETED: Final[TypeAdapter[DeleteResponseResult]] = TypeAdapter(DeleteResponseResult)
 PAGE: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 RAW_BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+# the lax body's fields vary, so model_construct is called through a plain callable
+CONSTRUCT: Final[Callable[..., ResponsesAPIResponse]] = ResponsesAPIResponse.model_construct
 SETTINGS: Final[tuple[str, ...]] = ("api_key", "api_base", "openai_key", "drop_params")
 DROPPED: Final[tuple[str, ...]] = ("litellm_logging_obj",)
 IDENTITY: Final[tuple[str, ...]] = (
@@ -210,5 +212,5 @@ def compact_answered(value: JsonValue) -> ResponsesAPIResponse:
     try:
         response = RESPONSE.validate_python(raw)
     except ValidationError:
-        response = ResponsesAPIResponse.model_construct(None, **raw)
+        response = CONSTRUCT(None, **raw)
     return stamped(response, envelope.get("hidden_params"))
