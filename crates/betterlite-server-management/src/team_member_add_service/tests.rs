@@ -59,7 +59,16 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-CREATE TRIGGER test_fail_team_write BEFORE UPDATE ON "LiteLLM_TeamTable" FOR EACH ROW EXECUTE FUNCTION test_fail_team_write();"#;
+CREATE TRIGGER test_fail_team_write BEFORE UPDATE ON "LiteLLM_TeamTable" FOR EACH ROW EXECUTE FUNCTION test_fail_team_write();
+CREATE OR REPLACE FUNCTION test_vanish_team() RETURNS TRIGGER AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM test_failures WHERE "stage" = 'vanish') THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER test_vanish_team BEFORE UPDATE ON "LiteLLM_TeamTable" FOR EACH ROW EXECUTE FUNCTION test_vanish_team();"#;
 
 #[derive(Parser)]
 struct PostgresEnvironment {
@@ -533,6 +542,31 @@ async fn add_reuses_the_user_registered_with_the_email() {
     assert_eq!(roster[0].base.user_id.as_deref(), Some("test-known"));
     assert_eq!(harness.count(COUNT_USERS, &[&"test-known"]).await, 1);
     assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-known"]).await, 1);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn vanished_team_at_the_roster_write_is_404_and_rolls_back() {
+    let harness = Harness::open(2).await;
+    let existing = member(Some("test-existing"), None);
+    let seeded = serde_json::to_string(std::slice::from_ref(&existing)).expect("the seeded roster");
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    harness.exec(INSERT_FAILURE, &[&"vanish"]).await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let mut team_row = team("test-team", &[existing.clone()]);
+    let call = request("test-team", vec![member(Some("test-added"), None)]);
+    let error = add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
+        .await
+        .expect_err("the roster write found no team");
+    assert_eq!(
+        error.to_string(),
+        "Team=test-team was deleted while this member add was running"
+    );
+    assert_eq!(error.status(), 404);
+    assert_eq!(harness.count(COUNT_USERS, &[&"test-added"]).await, 0);
+    assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-added"]).await, 0);
+    let stored_text = roster_text(&harness, "test-team").await;
+    assert_eq!(parsed_roster(&stored_text), vec![existing]);
     harness.close().await;
 }
 
