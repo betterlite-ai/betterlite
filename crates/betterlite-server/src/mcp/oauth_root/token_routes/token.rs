@@ -14,12 +14,12 @@ use secrecy::SecretString;
 
 use super::reply::{flow_error_response, server_not_found, token_reply_response};
 use super::{required_form, signing_setup};
-use crate::api::request_form::last_value;
 use crate::mcp::oauth_root::{
     JwtSigner, OauthRoot, RootState, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
 };
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth, TokenArgs};
 use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
+use crate::request_form::last_value;
 
 // The form parse and FastAPI's required fields, then the gateway client branch or a server exchange.
 #[rustfmt::skip]

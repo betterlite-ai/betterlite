@@ -20,7 +20,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
-use crate::api::request_body::read_request_body;
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -28,6 +27,7 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
 use crate::auth::jwt_verification;
 use crate::auth::{headers_json, prefetch_stage, query_json};
+use crate::request_body::read_request_body;
 use crate::state::ServerState;
 
 use super::PreAuthenticated;

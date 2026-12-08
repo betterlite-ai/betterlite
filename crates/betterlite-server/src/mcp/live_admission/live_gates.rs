@@ -1,9 +1,9 @@
 use self::mapping::{GateRejection, map_common_failure, map_proxy_failure};
 use super::{AdmissionGates, AdmissionRequest, GateFailure};
-use crate::api::request_body::read_request_body;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
 use crate::auth::central_auth_checks::{ChecksFacts, run_checks};
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
+use crate::request_body::read_request_body;
 use crate::state::{
     auth_request_policy::Slot as PolicySlot, central_auth_checks::Slot as CommonSlot,
     virtual_key_routes::Slot as RouteSlot,

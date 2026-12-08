@@ -17,7 +17,6 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::Serialize;
 
-use crate::alerting::model_alerts::key_event::VirtualKeyEvent;
 use crate::failure_hook::ports::Clock;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::eviction::{ManagementCacheEviction, delete_cached_keys};
@@ -28,6 +27,7 @@ use crate::management_payload::otel_span::{
     ManagementHttpRequest, ManagementSpanCall, ManagementSpanDeps, ManagementSpanError,
     ManagementSpanTransport, emit_management_span,
 };
+use crate::model_alerts::key_event::VirtualKeyEvent;
 
 // Everything the route knows before the handler runs; the http_request is read only when a span is sent
 pub struct ManagementCall<'call> {

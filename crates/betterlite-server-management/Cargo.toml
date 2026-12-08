@@ -53,7 +53,7 @@ deadpool-postgres.workspace = true
 email_address = "0.2.9"
 encoding_rs = "0.8.42"
 form_urlencoded = "1.2.2"
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 getrandom = "0.4.3"
 hex.workspace = true
 http = "1.5.0"
@@ -99,13 +99,16 @@ betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
+chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.5"
 regex.workspace = true
 rquickjs = "0.14.0"
 rstest = "=0.27.0"
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

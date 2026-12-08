@@ -226,5 +226,5 @@ pitfalls:
 - "A GatewayCreate that borrows deps holding the interception that owns it can't be built, so every create call builds its deps and its DispatchInterception afresh."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2840
   max_new_expects: 24

@@ -5,10 +5,10 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 
-use crate::alerting::model_alerts::key_event::VirtualKeyEvent;
 use crate::management_effects::eviction::ManagementCacheEviction;
 use crate::management_payload::alerts::ManagementAlertTransport;
 use crate::management_payload::otel_span::ManagementSpanTransport;
+use crate::model_alerts::key_event::VirtualKeyEvent;
 
 // the one-place effects of this route: no alert, no span transport and no cached key to evict
 pub(super) struct NoManagementEffects;
