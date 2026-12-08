@@ -12,4 +12,7 @@ deviations:
   - what: "A missing provider raises `APIConnectionError` with status 500 instead of LiteLLM's `ValueError`, and only the OpenAI provider is served; another provider raises the same class with LiteLLM's \"GET responses is not supported for <provider>\" message."
     why: "The provider check runs in the native layer, where a Python `ValueError` has no JSON form, and the class comes from the error table B933, B1116 and B934 already map their local failures through."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1730-L1742
+  - what: "`get`, `cancel` and `compact` results carry `_hidden_params[\"custom_llm_provider\"]` from the native envelope, a key LiteLLM stamps only on create."
+    why: "The native answer carries the provider beside the body, and stamping it there lets a callback read the provider without decoding the response id; LiteLLM's only stamp of that key is in `create_responses`."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
 kept_bugs: []
