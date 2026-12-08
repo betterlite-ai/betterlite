@@ -427,6 +427,7 @@ fn with_health_without_a_snapshot_keeps_the_row() {
     };
     let updated = with_health(plain, Some(&snapshot));
     assert_eq!(updated.health_status.as_deref(), Some("healthy"));
+    assert_eq!(updated.health_response_time, Some(1.5));
     assert_eq!(
         updated.health_checked_at.as_deref(),
         Some("2026-01-02T03:04:05+00:00")
