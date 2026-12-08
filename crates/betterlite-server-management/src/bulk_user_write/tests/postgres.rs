@@ -100,6 +100,7 @@ CREATE TRIGGER refuse_user_update BEFORE UPDATE ON "LiteLLM_UserTable"
 "#;
 const SEED_TEAM_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "metadata", "default_team_member_models") VALUES ($1, $2::jsonb, $3::jsonb, $4)"#;
 const SEED_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by") VALUES ($1, $2, 'seed', 'seed')"#;
+const SEED_MEMBERSHIP_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("team_id", "user_id", "budget_id") VALUES ($1, $2, NULL)"#;
 const TEAM_ROSTER_SQL: &str =
     r#"SELECT "members_with_roles" #>> '{}' FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
 const MEMBERSHIPS_SQL: &str = r#"SELECT "user_id", "budget_id" FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1 ORDER BY "user_id""#;
@@ -386,7 +387,10 @@ async fn seed_pinned_rows(pool: &Pool) {
     )
     .await;
     seed_team(pool, "t-locked", "[]", "{}", &[]).await;
+    seed_team(pool, "t-dup", "[]", "{}", &[]).await;
     seed_budget(pool, "b-existing", 1.0).await;
+    let parameters: [&(dyn ToSql + Sync); 2] = [&"t-dup", &"u-dup"];
+    execute(pool, SEED_MEMBERSHIP_SQL, &parameters).await;
 }
 
 async fn seed_failure_teams(pool: &Pool) {
@@ -785,6 +789,28 @@ async fn detach_keeps_stale_teams(pool: &Pool) {
     assert_eq!(membership_count(pool, "t-refused").await, 0);
 }
 
+async fn duplicate_membership(pool: &Pool) {
+    let session = PostgresTeamRoster { store: store(pool) };
+    let written = write_team(
+        &session,
+        &support::team("t-dup", &[]),
+        &[assignment("u-dup", None, TeamUserRole::User, None)],
+        &DatabaseBudgets::new(),
+    )
+    .await;
+    assert!(written.failed.is_empty());
+    assert!(written.added.contains("u-dup"));
+    assert_eq!(
+        roster(pool, "t-dup").await,
+        vec![support::member("u-dup", MemberRole::User)]
+    );
+    assert_eq!(membership_count(pool, "t-dup").await, 1);
+    assert_eq!(
+        membership_budgets(pool, "t-dup").await,
+        vec![("u-dup".to_owned(), None)]
+    );
+}
+
 async fn single_create(pool: &Pool) {
     let users = PostgresUserTable { store: store(pool) };
     let payload = UserCreateData {
@@ -846,6 +872,7 @@ pub(super) async fn pinned_rows() {
     assert_pinned_users(&pool).await;
     pinned_rosters(&pool, &created).await;
     pinned_lock_order(&pool).await;
+    duplicate_membership(&pool).await;
     close(fixture, pool).await;
 }
 
