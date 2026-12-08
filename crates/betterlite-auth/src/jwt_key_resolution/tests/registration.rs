@@ -35,10 +35,7 @@ async fn auto_register_after_policy() {
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -90,10 +87,7 @@ async fn resolve_or_register_answers_the_mapped_claim() {
     let keys = key_creator(&events, "sk-generated");
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -136,10 +130,7 @@ async fn registration_race() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -173,10 +164,7 @@ async fn registration_write_order() {
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -213,10 +201,7 @@ async fn orphan_delete_warns() {
     let keys = key_creator(&events, "sk-orphan");
     let mappings = TestMappingWrite::with_delete_failure(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -244,10 +229,7 @@ async fn winner_disappeared() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -282,10 +264,7 @@ async fn mapping_insert_failed_leaves_the_key() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::failing_create(&events, "insert failed");
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -316,10 +295,7 @@ async fn cache_write_failed_leaves_both_rows() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &identity,
+        lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );

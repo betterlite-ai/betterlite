@@ -9,6 +9,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
 use tokio_postgres::NoTls;
+use tokio_postgres::types::ToSql;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -17,7 +18,7 @@ use crate::auth_key_lookup::jwt::DatabaseJwtMappings;
 use crate::master_database_auth::ports::MasterKeyResolver;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-use super::super::ports::{KeyCreator, NewKey, NewMapping};
+use super::super::ports::{KeyCreator, MappingWrite, MappingWriteError, NewKey, NewMapping};
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE "LiteLLM_JWTKeyMapping" (
@@ -161,54 +162,51 @@ pub(super) struct PgMappingWrite {
     pub(super) pool: Pool,
 }
 
-#[async_trait]
-impl super::super::ports::MappingWrite for PgMappingWrite {
-    async fn create(
+impl PgMappingWrite {
+    async fn execute(
         &self,
-        mapping: NewMapping<'_>,
-    ) -> Result<(), super::super::ports::MappingWriteError> {
-        let client =
-            self.pool.get().await.map_err(|error| {
-                super::super::ports::MappingWriteError::message(error.to_string())
-            })?;
+        statement: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(), MappingWriteError> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|error| MappingWriteError::message(error.to_string()))?;
         client
-            .execute(
-                r#"INSERT INTO "LiteLLM_JWTKeyMapping"
-                   (id, token, jwt_issuer, jwt_claim_name, jwt_claim_value, is_active, created_by, updated_by)
-                   VALUES ($1, $2, $3, $4, $5, true, $6, $7)"#,
-                &[
-                    &Uuid::new_v4().to_string(),
-                    &mapping.token,
-                    &mapping.jwt_issuer,
-                    &mapping.jwt_claim_name,
-                    &mapping.jwt_claim_value,
-                    &mapping.created_by,
-                    &mapping.updated_by,
-                ],
-            )
+            .execute(statement, params)
             .await
             .map(|_count| ())
-            .map_err(|error| {
-                super::super::ports::MappingWriteError::message(error.to_string())
-            })
+            .map_err(|error| MappingWriteError::message(error.to_string()))
+    }
+}
+
+#[async_trait]
+impl MappingWrite for PgMappingWrite {
+    async fn create(&self, mapping: NewMapping<'_>) -> Result<(), MappingWriteError> {
+        self.execute(
+            r#"INSERT INTO "LiteLLM_JWTKeyMapping"
+               (id, token, jwt_issuer, jwt_claim_name, jwt_claim_value, is_active, created_by, updated_by)
+               VALUES ($1, $2, $3, $4, $5, true, $6, $7)"#,
+            &[
+                &Uuid::new_v4().to_string(),
+                &mapping.token,
+                &mapping.jwt_issuer,
+                &mapping.jwt_claim_name,
+                &mapping.jwt_claim_value,
+                &mapping.created_by,
+                &mapping.updated_by,
+            ],
+        )
+        .await
     }
 
-    async fn delete_key(
-        &self,
-        token_hash: &str,
-    ) -> Result<(), super::super::ports::MappingWriteError> {
-        let client =
-            self.pool.get().await.map_err(|error| {
-                super::super::ports::MappingWriteError::message(error.to_string())
-            })?;
-        client
-            .execute(
-                r#"DELETE FROM "LiteLLM_VerificationToken" WHERE token = $1"#,
-                &[&token_hash],
-            )
-            .await
-            .map(|_count| ())
-            .map_err(|error| super::super::ports::MappingWriteError::message(error.to_string()))
+    async fn delete_key(&self, token_hash: &str) -> Result<(), MappingWriteError> {
+        self.execute(
+            r#"DELETE FROM "LiteLLM_VerificationToken" WHERE token = $1"#,
+            &[&token_hash],
+        )
+        .await
     }
 }
 

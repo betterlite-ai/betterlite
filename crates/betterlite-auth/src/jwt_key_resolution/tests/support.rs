@@ -49,18 +49,15 @@ pub(super) fn lookup_deps<'deps>(
 }
 
 pub(super) fn registration_deps<'deps>(
-    settings: &'deps Settings,
-    source: Option<&'deps dyn JwtMappingSource>,
-    cache: &'deps dyn MappingCache,
-    identity: &'deps dyn MasterKeyResolver,
+    lookup: LookupDependencies<'deps>,
     keys: &'deps dyn KeyCreator,
     mappings: &'deps dyn MappingWrite,
 ) -> AutoRegisterDependencies<'deps> {
     AutoRegisterDependencies {
-        settings,
-        source,
-        cache,
-        identity,
+        settings: lookup.settings,
+        source: lookup.source,
+        cache: lookup.cache,
+        identity: lookup.identity,
         keys,
         mappings,
     }
@@ -91,12 +88,14 @@ pub(super) fn settings(
     behavior: UnregisteredClientBehavior,
     claim_field: Option<&str>,
 ) -> Settings {
+    let virtual_keys = VirtualKeyFields {
+        virtual_key_claim_field: claim_field.map(str::to_owned),
+        unregistered_client: behavior,
+        // ast-grep-ignore: no-default-struct-update - the tests keep the group's 300 second mapping ttl
+        ..VirtualKeyFields::default()
+    };
     Settings {
-        virtual_keys: VirtualKeyFields {
-            virtual_key_claim_field: claim_field.map(str::to_owned),
-            virtual_key_mapping_cache_ttl: 300.0_f64,
-            unregistered_client: behavior,
-        },
+        virtual_keys,
         // ast-grep-ignore: no-default-struct-update - only the virtual-key group matters to these tests
         ..Settings::default()
     }
@@ -158,15 +157,19 @@ pub(super) fn cache_failure() -> AuthFailure {
     }
 }
 
-pub(super) fn database_failure() -> AuthFailure {
-    AuthFailure::Database(DbError {
+fn prisma_error(message: &str) -> DbError {
+    DbError {
         error_type: ErrorType::Prisma,
-        message: "connection reset".to_owned(),
+        message: message.to_owned(),
         code: None,
         meta_code: None,
         traceback_modules: Vec::new(),
         cause: None,
-    })
+    }
+}
+
+pub(super) fn database_failure() -> AuthFailure {
+    AuthFailure::Database(prisma_error("connection reset"))
 }
 
 pub(super) fn identity_failure() -> AuthFailure {
@@ -186,14 +189,7 @@ pub(super) fn mapping_row(issuer: &str, claim: &str, value: &str, token: &str) -
 }
 
 pub(super) fn read_failure() -> JwtError {
-    JwtError::Lookup(DbLookupError::Database(DbError {
-        error_type: ErrorType::Prisma,
-        message: "connection reset".to_owned(),
-        code: None,
-        meta_code: None,
-        traceback_modules: Vec::new(),
-        cause: None,
-    }))
+    JwtError::Lookup(DbLookupError::Database(prisma_error("connection reset")))
 }
 
 pub(super) struct TestCache {
@@ -270,33 +266,32 @@ pub(super) struct ScriptedSource {
     answers: Mutex<Answers>,
 }
 
+impl ScriptedSource {
+    fn new(events: &Events, answers: Answers) -> Self {
+        Self {
+            events: Arc::clone(events),
+            answers: Mutex::new(answers),
+        }
+    }
+}
+
 pub(super) fn filtering_source(
     events: &Events,
     rows: Vec<(JwtMappingRow, bool)>,
 ) -> ScriptedSource {
-    ScriptedSource {
-        events: Arc::clone(events),
-        answers: Mutex::new(Answers::Rows(rows)),
-    }
+    ScriptedSource::new(events, Answers::Rows(rows))
 }
 
 pub(super) fn scripted_source(events: &Events, responses: Vec<Option<&str>>) -> ScriptedSource {
-    ScriptedSource {
-        events: Arc::clone(events),
-        answers: Mutex::new(Answers::Sequence(
-            responses
-                .into_iter()
-                .map(|response| response.map(str::to_owned))
-                .collect(),
-        )),
-    }
+    let sequence = responses
+        .into_iter()
+        .map(|response| response.map(str::to_owned))
+        .collect();
+    ScriptedSource::new(events, Answers::Sequence(sequence))
 }
 
 pub(super) fn failing_source(events: &Events) -> ScriptedSource {
-    ScriptedSource {
-        events: Arc::clone(events),
-        answers: Mutex::new(Answers::Failure),
-    }
+    ScriptedSource::new(events, Answers::Failure)
 }
 
 #[async_trait]

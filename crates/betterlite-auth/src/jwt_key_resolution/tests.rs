@@ -785,10 +785,7 @@ async fn postgres_failure_effects() {
         key: key("hash-blocked-winner", None, None),
     };
     let blocked_register = registration_deps(
-        &settings,
-        None,
-        &cache,
-        &blocked_identity,
+        lookup_deps(&settings, None, &cache, &blocked_identity),
         &blocked_keys,
         &blocked_mappings,
     );
@@ -854,10 +851,7 @@ async fn postgres_failure_effects() {
         key: key("hash-race-winner", None, None),
     };
     let race_register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &race_identity,
+        lookup_deps(&settings, Some(&source), &cache, &race_identity),
         &race_keys,
         &race_mappings,
     );
@@ -932,10 +926,7 @@ async fn postgres_failure_effects() {
     };
     let (logs, _guard) = capture_logs();
     let keep_register = registration_deps(
-        &settings,
-        Some(&source),
-        &cache,
-        &keep_identity,
+        lookup_deps(&settings, Some(&source), &cache, &keep_identity),
         &keep_keys,
         &keep_mappings,
     );
