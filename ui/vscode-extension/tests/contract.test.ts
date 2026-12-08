@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { createGatewayClient, summarizeErrorBody, type GatewayConfig } from "../src/gateway";
 import { buildChatCompletionParams, type ChatRequestInput } from "../src/messages";
-import { parseModelGroups } from "../src/models";
+import type { ModelGroupInfo } from "../src/models";
 import { responseParts, type ResponsePart } from "../src/stream";
 import { serverSentEvents, startLocalGateway, type LocalGateway, type RecordedRequest, type ReplyHandler } from "./local-gateway";
 
@@ -76,6 +76,84 @@ const BAD_KEY_MESSAGE = "LiteLLM Virtual Key expected. Received=wron****-key, ex
 const BAD_KEY_BODY = JSON.stringify({ error: { message: BAD_KEY_MESSAGE, type: "auth_error", param: "None", code: "401" } });
 
 const FIXTURE_CASES: ReadonlySet<string> = new Set(["model-group-info", "model-group-info-efforts"]);
+
+const PROXY_FIELDS: readonly string[] = [
+  "model_group",
+  "providers",
+  "max_input_tokens",
+  "max_output_tokens",
+  "input_cost_per_token",
+  "output_cost_per_token",
+  "input_cost_per_pixel",
+  "mode",
+  "tpm",
+  "rpm",
+  "itpm",
+  "otpm",
+  "supports_parallel_function_calling",
+  "supports_vision",
+  "supports_web_search",
+  "supports_url_context",
+  "supports_reasoning",
+  "supports_function_calling",
+  "supports_fast_mode",
+  "supported_reasoning_efforts",
+  "supported_openai_params",
+  "configurable_clientside_auth_params",
+  "is_public_model_group",
+  "health_status",
+  "health_response_time",
+  "health_checked_at",
+];
+
+const FIXTURE_GROUPS = new Map<string, readonly ModelGroupInfo[]>([
+  [
+    "model-group-info",
+    [
+      {
+        modelGroup: "oracle-chat",
+        providers: ["openai"],
+        mode: "chat",
+        maxInputTokens: 128000,
+        maxOutputTokens: 16384,
+        inputCostPerToken: 2.5e-6,
+        outputCostPerToken: 1e-5,
+        supportsVision: true,
+        supportsFunctionCalling: true,
+        supportedReasoningEfforts: [],
+      },
+      {
+        modelGroup: "oracle-embed",
+        providers: ["openai"],
+        mode: "embedding",
+        maxInputTokens: undefined,
+        maxOutputTokens: undefined,
+        inputCostPerToken: undefined,
+        outputCostPerToken: undefined,
+        supportsVision: false,
+        supportsFunctionCalling: false,
+        supportedReasoningEfforts: [],
+      },
+    ],
+  ],
+  [
+    "model-group-info-efforts",
+    [
+      {
+        modelGroup: "oracle-reasoning",
+        providers: ["openai"],
+        mode: "chat",
+        maxInputTokens: undefined,
+        maxOutputTokens: undefined,
+        inputCostPerToken: undefined,
+        outputCostPerToken: undefined,
+        supportsVision: false,
+        supportsFunctionCalling: false,
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+    ],
+  ],
+]);
 
 interface CaseRequest {
   readonly method: string;
@@ -201,13 +279,24 @@ const expectRecordedRequest = (caseFile: CaseFile, gateway: LocalGateway): Recor
 const runFixtureCase = async (caseFile: CaseFile): Promise<void> => {
   const fixtureText = await readFile(new URL(`./fixtures/${caseFile.id}.json`, import.meta.url), "utf8");
   const fixture: unknown = JSON.parse(fixtureText);
+  const rows = asRecord(fixture, caseFile.id).data;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error(`${caseFile.id} fixture has no rows`);
+  }
+  for (const [index, row] of rows.entries()) {
+    expect(Object.keys(asRecord(row, `${caseFile.id}.data[${index}]`)).sort()).toEqual([...PROXY_FIELDS].sort());
+  }
+  const expectedGroups = FIXTURE_GROUPS.get(caseFile.id);
+  if (expectedGroups === undefined) {
+    throw new Error(`no expected groups for ${caseFile.id}`);
+  }
   const gateway = await startGateway((_request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(fixtureText);
   });
   const result = await createGatewayClient().listModelGroups(configFor(caseFile, gateway.url), new AbortController().signal);
   expectRecordedRequest(caseFile, gateway);
-  expect(result).toEqual(parseModelGroups(fixture));
+  expect(result).toEqual({ kind: "ok", groups: expectedGroups });
 };
 
 const runDiscoveryBadKeyCase = async (caseFile: CaseFile): Promise<void> => {
