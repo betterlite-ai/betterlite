@@ -21,15 +21,18 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, Utc};
-use clap::Parser;
+use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tokio_postgres::NoTls;
 
 use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 use crate::member_request_contracts::team::DeleteTeamRequest;
 use crate::team_delete::archive::{DeletedTeam, deleted_records};
+use crate::team_delete::error::TeamDeleteError;
 use crate::team_delete::fixtures::decode::team_from_json;
 use crate::team_delete::fixtures::run::{FixedClock, Outcome, run, run_with_tables};
 use crate::team_delete::fixtures::world::{CallerSpec, Spec, Stage};
@@ -71,19 +74,6 @@ fn spec(team_ids: &[&str]) -> Spec {
     }
 }
 
-fn as_user(mut spec: Spec, user_id: &str) -> Spec {
-    spec.caller = CallerSpec {
-        user_id: Some(user_id.to_owned()),
-        user_role: None,
-        api_key: Some(String::from(CALLEE)),
-        team_id: None,
-        metadata: None,
-        team_metadata: None,
-        org_admin: false,
-    };
-    spec
-}
-
 fn team(id: &str, alias: &str, roster: &str) -> JsonData {
     object(&format!(
         r#"{{"team_id":"{id}","team_alias":"{alias}","admins":[],"members":[],"members_with_roles":{roster},"metadata":{{}},"model_spend":{{}},"model_max_budget":{{}},"models":[],"created_at":"2026-01-01T00:00:00","updated_at":"2026-01-01T00:00:00"}}"#
@@ -97,13 +87,13 @@ fn key(token: &str, team_id: &str, user_id: &str) -> JsonData {
 }
 
 fn user(user_id: &str, email: &str, teams: &[&str]) -> JsonData {
-    let teams = teams
+    let joined = teams
         .iter()
         .map(|team_id| format!(r#""{team_id}""#))
         .collect::<Vec<String>>()
         .join(",");
     object(&format!(
-        r#"{{"user_id":"{user_id}","user_email":"{email}","teams":[{teams}]}}"#
+        r#"{{"user_id":"{user_id}","user_email":"{email}","teams":[{joined}]}}"#
     ))
 }
 
@@ -124,7 +114,8 @@ async fn delete_empty_and_null() {
     assert!(empty.team_ids.is_empty());
     let null =
         DeleteTeamRequest::from_value(&serde_json::from_str(r#"{"team_ids":null}"#).unwrap());
-    assert!(null.is_err());
+    let rejected = null.unwrap_err();
+    assert!(rejected.to_string().contains("expected a sequence"));
     let repeated = DeleteTeamRequest::from_value(
         &serde_json::from_str(r#"{"team_ids":["b","a","b"]}"#).unwrap(),
     )
@@ -146,8 +137,7 @@ async fn delete_empty_and_null() {
     );
 }
 
-#[tokio::test]
-async fn all_targets_before_archive() {
+fn all_targets_input() -> Spec {
     let mut input = spec(&["team-two", "team-one"]);
     input.teams = vec![
         team(
@@ -171,40 +161,44 @@ async fn all_targets_before_archive() {
         user("u2", "two@example.com", &["team-two"]),
     ];
     input.memberships = vec![membership("u1", "team-one"), membership("u2", "team-two")];
-    let outcome = run(&input).await.unwrap();
+    input
+}
+
+const ALL_TARGETS_EVENTS: &[&str] = &[
+    "read:team-two",
+    "read:team-one",
+    "archive:team-two,team-one",
+    "keys:team-two,team-one",
+    "key_archive:key-two,key-one",
+    "key_delete:team-two,team-one",
+    "key_cache:key-two,key-one",
+    "jwt_evict:jwt-one,jwt-two",
+    "models:team-two,team-one",
+    "user_sweep:team-two",
+    "user_sweep:team-one",
+    "membership_delete:team-two,team-one",
+    "final_lock:team-one",
+    "final_lock:team-two",
+    "final_delete:team-two,team-one",
+    "final_user_sweep:team-two",
+    "final_user_sweep:team-one",
+    "final_membership_delete:team-two,team-one",
+    "team_cache:team-two:alias-two",
+    "team_cache:team-one:alias-one",
+    "member_evict:u2",
+    "member_spend:team-two:u2",
+    "member_evict:u1",
+    "member_spend:team-one:u1",
+    "sync:team-two",
+    "sync:team-one",
+];
+
+#[tokio::test]
+async fn all_targets_before_archive() {
+    let outcome = run(&all_targets_input()).await.unwrap();
     assert_eq!(outcome.deleted_teams, vec!["team-two", "team-one"]);
     assert_eq!(outcome.archives.len(), 2);
-    assert_eq!(
-        outcome.events,
-        vec![
-            "read:team-two",
-            "read:team-one",
-            "archive:team-two,team-one",
-            "keys:team-two,team-one",
-            "key_archive:key-two,key-one",
-            "key_delete:team-two,team-one",
-            "key_cache:key-two,key-one",
-            "jwt_evict:jwt-one,jwt-two",
-            "models:team-two,team-one",
-            "user_sweep:team-two",
-            "user_sweep:team-one",
-            "membership_delete:team-two,team-one",
-            "final_lock:team-one",
-            "final_lock:team-two",
-            "final_delete:team-two,team-one",
-            "final_user_sweep:team-two",
-            "final_user_sweep:team-one",
-            "final_membership_delete:team-two,team-one",
-            "team_cache:team-two:alias-two",
-            "team_cache:team-one:alias-one",
-            "member_evict:u2",
-            "member_spend:team-two:u2",
-            "member_evict:u1",
-            "member_spend:team-one:u1",
-            "sync:team-two",
-            "sync:team-one",
-        ]
-    );
+    assert_eq!(outcome.events, ALL_TARGETS_EVENTS);
     assert!(outcome.teams.is_empty());
     assert!(outcome.memberships.is_empty());
 }
@@ -223,13 +217,13 @@ async fn read_error_is_404() {
     let mut failing = spec(&["team-one"]);
     failing.teams = vec![team("team-one", "alias-one", "[]")];
     failing.fail_at = Some(Stage::Read);
-    let outcome = run(&failing).await.unwrap();
+    let failed = run(&failing).await.unwrap();
     assert_eq!(
-        errors(&outcome),
+        errors(&failed),
         ("Team not found, passed team_id=team-one", 404)
     );
-    assert_eq!(outcome.events, vec!["read:team-one"]);
-    assert!(outcome.archives.is_empty());
+    assert_eq!(failed.events, vec!["read:team-one"]);
+    assert!(failed.archives.is_empty());
 }
 
 #[tokio::test]
@@ -243,62 +237,49 @@ async fn stage_failure_stops_before_archive() {
     assert!(outcome.deleted.is_empty());
 }
 
-#[tokio::test]
-async fn delete_scope_matrix() {
-    let seed = |caller: CallerSpec| Spec {
+fn scope_caller(user_id: &str, user_role: Option<&str>, org_admin: bool) -> CallerSpec {
+    CallerSpec {
+        user_id: Some(user_id.to_owned()),
+        user_role: user_role.map(String::from),
+        api_key: Some(String::from(CALLEE)),
+        team_id: None,
+        metadata: None,
+        team_metadata: None,
+        org_admin,
+    }
+}
+
+fn delete_scope_input(caller: CallerSpec) -> Spec {
+    Spec {
         teams: vec![object(
             r#"{"team_id":"team-one","team_alias":"alias-one","organization_id":"org-one","members_with_roles":[{"user_id":"team-admin","user_email":null,"role":"admin"}],"metadata":{},"model_spend":{},"model_max_budget":{},"created_at":"2026-01-01T00:00:00","updated_at":"2026-01-01T00:00:00"}"#,
         )],
         caller,
         ..spec(&["team-one"])
-    };
-    let admin = run(&seed(CallerSpec {
-        user_id: Some(String::from("team-admin")),
-        user_role: None,
-        api_key: Some(String::from(CALLEE)),
-        team_id: None,
-        metadata: None,
-        team_metadata: None,
-        org_admin: false,
-    }))
-    .await
-    .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn delete_scope_matrix() {
+    let admin = run(&delete_scope_input(scope_caller("team-admin", None, false)))
+        .await
+        .unwrap();
     assert_eq!(admin.status, 200);
-    let proxy = run(&seed(CallerSpec {
-        user_id: Some(String::from("proxy-admin")),
-        user_role: Some(String::from("proxy_admin")),
-        api_key: Some(String::from(CALLEE)),
-        team_id: None,
-        metadata: None,
-        team_metadata: None,
-        org_admin: false,
-    }))
+    let proxy = run(&delete_scope_input(scope_caller(
+        "proxy-admin",
+        Some("proxy_admin"),
+        false,
+    )))
     .await
     .unwrap();
     assert_eq!(proxy.status, 200);
-    let organization = run(&seed(CallerSpec {
-        user_id: Some(String::from("org-admin")),
-        user_role: None,
-        api_key: Some(String::from(CALLEE)),
-        team_id: None,
-        metadata: None,
-        team_metadata: None,
-        org_admin: true,
-    }))
-    .await
-    .unwrap();
+    let organization = run(&delete_scope_input(scope_caller("org-admin", None, true)))
+        .await
+        .unwrap();
     assert_eq!(organization.status, 200);
-    let outsider = run(&seed(CallerSpec {
-        user_id: Some(String::from("outsider")),
-        user_role: None,
-        api_key: Some(String::from(CALLEE)),
-        team_id: None,
-        metadata: None,
-        team_metadata: None,
-        org_admin: false,
-    }))
-    .await
-    .unwrap();
+    let outsider = run(&delete_scope_input(scope_caller("outsider", None, false)))
+        .await
+        .unwrap();
     assert_eq!(
         errors(&outsider),
         ("You do not have access to this team", 403)
@@ -307,15 +288,14 @@ async fn delete_scope_matrix() {
     assert!(outsider.archives.is_empty());
 }
 
-#[tokio::test]
-async fn archive_json() {
+fn archive_records() -> Vec<JsonValue> {
     let other = team_from_json(&team("team-two", "alias-two", "[]")).unwrap();
     let team = team_from_json(&object(
         r#"{"team_id":"team-one","team_alias":"alias-one","organization_id":"org-one","members_with_roles":[{"user_id":"u1","user_email":"one@example.com","role":"admin"}],"metadata":{"cipher":"sealed-text"},"model_spend":{"m1":10.5},"model_max_budget":{"m1":20.5},"router_settings":{"num_retries":2},"budget_limits":[{"budget_duration":"1d","max_budget":1.5}],"default_team_member_models":["m1"],"model_id":7,"created_at":"2026-01-01T00:00:00","updated_at":"2026-01-02T00:00:00"}"#,
     ))
     .unwrap();
     let deleted_at = DateTime::<Utc>::UNIX_EPOCH;
-    let records = deleted_records(&[
+    deleted_records(&[
         DeletedTeam {
             team: &team,
             deleted_at,
@@ -331,7 +311,10 @@ async fn archive_json() {
             litellm_changed_by: None,
         },
     ])
-    .unwrap();
+    .unwrap()
+}
+
+fn assert_archive_fields(records: &[JsonValue]) {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["deleted_at"], records[1]["deleted_at"]);
     assert_eq!(records[0]["deleted_by"], "admin-user");
@@ -346,15 +329,21 @@ async fn archive_json() {
     assert_eq!(metadata["cipher"], "sealed-text");
     let spend: JsonValue =
         serde_json::from_str(records[0]["model_spend"].as_str().unwrap()).unwrap();
-    assert_eq!(spend["m1"].as_f64(), Some(10.5));
+    assert_eq!(spend["m1"].as_f64(), Some(10.5_f64));
     let settings: JsonValue =
         serde_json::from_str(records[0]["router_settings"].as_str().unwrap()).unwrap();
-    assert_eq!(settings["num_retries"], 2);
+    assert_eq!(settings["num_retries"], 2_i32);
     assert!(records[0].get("litellm_model_table").is_none());
     assert!(records[0].get("object_permission").is_none());
     assert!(records[0].get("id").is_none());
     assert!(records[0].get("budget_limits").is_none());
     assert!(records[0].get("default_team_member_models").is_none());
+}
+
+#[test]
+fn archive_json() {
+    let records = archive_records();
+    assert_archive_fields(&records);
 }
 
 #[tokio::test]
@@ -563,12 +552,12 @@ async fn empty_roster_metric_then_sync() {
         .position(|event| event == "sync:team-two")
         .unwrap();
     assert_eq!(events[sync + 1], "sync:team-one");
-    assert!(
+    assert_eq!(
         events
             .iter()
             .filter(|event| event.starts_with("sync:"))
-            .count()
-            == 2
+            .count(),
+        2_usize
     );
 }
 
@@ -718,12 +707,7 @@ fn trigger(stage: &str, table: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
-    let db = database(&pg_seed()).await;
-    let outcome = run_pg(&db, &pg_spec()).await;
-    assert_eq!(outcome.status, 200);
-    assert_eq!(outcome.deleted_teams, vec!["team-a"]);
+async fn assert_pinned_team_rows(db: &Db) {
     assert_eq!(db.scalar_i64(TEAM_COUNT).await, 0);
     let archived = db
         .scalar_text(
@@ -739,6 +723,9 @@ async fn postgres_pinned_rows() {
         .scalar_text(r#"SELECT id FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#)
         .await;
     assert!(!id.is_empty());
+}
+
+async fn assert_pinned_key_and_user_rows(db: &Db) {
     assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
     assert_eq!(
         db.scalar_i64(
@@ -773,81 +760,117 @@ async fn postgres_pinned_rows() {
             .await,
         1
     );
+}
+
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    let db = database(&pg_seed()).await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 200);
+    assert_eq!(outcome.deleted_teams, vec!["team-a"]);
+    assert_pinned_team_rows(&db).await;
+    assert_pinned_key_and_user_rows(&db).await;
+    db.close().await;
+}
+
+async fn archive_failure_effects() {
+    let db = database(&pg_seed()).await;
+    db.execute(&trigger("archive", "LiteLLM_DeletedTeamTable"))
+        .await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 500);
+    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 0);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
+    assert_eq!(
+        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
+            .await,
+        "{team-a,team-keep}"
+    );
+    db.close().await;
+}
+
+async fn key_failure_effects() {
+    let db = database(&pg_seed()).await;
+    db.execute(&trigger("key_delete", "LiteLLM_VerificationToken"))
+        .await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 500);
+    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(ARCHIVED_KEY_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
+    assert_eq!(
+        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
+            .await,
+        "{team-a,team-keep}"
+    );
+    db.close().await;
+}
+
+async fn membership_failure_effects() {
+    let db = database(&pg_seed()).await;
+    db.execute(&trigger("membership", "LiteLLM_TeamMembership"))
+        .await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 500);
+    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
+    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
+    assert_eq!(
+        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
+            .await,
+        "{team-keep}"
+    );
+    db.close().await;
+}
+
+async fn final_failure_effects() {
+    let db = database(&pg_seed()).await;
+    db.execute(&trigger("final", "LiteLLM_TeamTable")).await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 500);
+    assert_eq!(db.scalar_i64(TEAM_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
+    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 0);
+    assert_eq!(
+        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
+            .await,
+        "{team-keep}"
+    );
     db.close().await;
 }
 
 #[tokio::test]
 async fn postgres_failure_effects() {
-    let archive_db = database(&pg_seed()).await;
-    archive_db
-        .execute(&trigger("archive", "LiteLLM_DeletedTeamTable"))
-        .await;
-    let outcome = run_pg(&archive_db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(archive_db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(archive_db.scalar_i64(DELETED_TEAM_COUNT).await, 0);
-    assert_eq!(archive_db.scalar_i64(TOKEN_COUNT).await, 1);
-    assert_eq!(archive_db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
-    assert_eq!(
-        archive_db
-            .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-a,team-keep}"
-    );
-    archive_db.close().await;
+    archive_failure_effects().await;
+    key_failure_effects().await;
+    membership_failure_effects().await;
+    final_failure_effects().await;
+}
 
-    let key_db = database(&pg_seed()).await;
-    key_db
-        .execute(&trigger("key_delete", "LiteLLM_VerificationToken"))
-        .await;
-    let outcome = run_pg(&key_db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(key_db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
-    assert_eq!(key_db.scalar_i64(ARCHIVED_KEY_COUNT).await, 1);
-    assert_eq!(key_db.scalar_i64(TOKEN_COUNT).await, 1);
-    assert_eq!(key_db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(
-        key_db
-            .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-a,team-keep}"
-    );
-    key_db.close().await;
-
-    let membership_db = database(&pg_seed()).await;
-    membership_db
-        .execute(&trigger("membership", "LiteLLM_TeamMembership"))
-        .await;
-    let outcome = run_pg(&membership_db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(membership_db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(membership_db.scalar_i64(TOKEN_COUNT).await, 0);
-    assert_eq!(membership_db.scalar_i64(MEMBERSHIP_COUNT).await, 1);
-    assert_eq!(
-        membership_db
-            .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-keep}"
-    );
-    membership_db.close().await;
-
-    let final_db = database(&pg_seed()).await;
-    final_db
-        .execute(&trigger("final", "LiteLLM_TeamTable"))
-        .await;
-    let outcome = run_pg(&final_db, &pg_spec()).await;
-    assert_eq!(outcome.status, 500);
-    assert_eq!(final_db.scalar_i64(TEAM_COUNT).await, 1);
-    assert_eq!(final_db.scalar_i64(DELETED_TEAM_COUNT).await, 1);
-    assert_eq!(final_db.scalar_i64(TOKEN_COUNT).await, 0);
-    assert_eq!(final_db.scalar_i64(MEMBERSHIP_COUNT).await, 0);
-    assert_eq!(
-        final_db
-            .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-keep}"
-    );
-    final_db.close().await;
+fn spawn_delete_task(
+    store: PostgresStore,
+    invalidation: AuthInvalidation,
+    started: Arc<Notify>,
+) -> JoinSet<Result<(), TeamDeleteError>> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        started.notify_one();
+        let clock = FixedClock;
+        let tables = PostgresTeamDelete {
+            store: &store,
+            cache: &invalidation,
+            clock: &clock,
+            timeout: MEMBER_TX_TIMEOUT,
+        };
+        tables
+            .delete_teams_and_resweep(&[String::from("team-a")])
+            .await
+    });
+    tasks
 }
 
 #[tokio::test]
@@ -868,26 +891,10 @@ async fn postgres_member_add_delete_race() {
         )
         .await
         .unwrap();
-    let invalidation = invalidation();
-    let store = db.store.clone();
-    let started = Arc::new(tokio::sync::Notify::new());
-    let in_task = Arc::clone(&started);
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        in_task.notify_one();
-        let clock = FixedClock;
-        let tables = PostgresTeamDelete {
-            store: &store,
-            cache: &invalidation,
-            clock: &clock,
-            timeout: MEMBER_TX_TIMEOUT,
-        };
-        tables
-            .delete_teams_and_resweep(&[String::from("team-a")])
-            .await
-    });
+    let started = Arc::new(Notify::new());
+    let mut tasks = spawn_delete_task(db.store.clone(), invalidation(), Arc::clone(&started));
     started.notified().await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    sleep(Duration::from_millis(200)).await;
     assert_eq!(tasks.len(), 1);
     blocker.batch_execute("COMMIT").await.unwrap();
     let outcome = tasks.join_next().await.unwrap().unwrap();

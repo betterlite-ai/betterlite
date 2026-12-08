@@ -41,10 +41,8 @@ fn unprocessable(problem: ValidationIssue) -> Response {
 pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Box<Response>> {
     let value: Json =
         serde_json::from_slice(body).map_err(|_source| Box::new(unprocessable(invalid_json())))?;
-    match DeleteTeamRequest::from_value(&value) {
-        Ok(request) => Ok(request),
-        Err(_) => Err(Box::new(unprocessable(issue_for(&value)))),
-    }
+    DeleteTeamRequest::from_value(&value)
+        .map_or_else(|_| Err(Box::new(unprocessable(issue_for(&value)))), Ok)
 }
 fn issue_for(value: &Json) -> ValidationIssue {
     let Json::Object(fields) = value else {
