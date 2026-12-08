@@ -41,42 +41,10 @@ impl UserInsert {
     }
 }
 
-pub(super) fn user_insert(
-    data: &BTreeMap<String, JsonData>,
-) -> Result<UserInsert, MemberRowWriteError> {
-    let mut columns = Vec::with_capacity(data.len());
-    let mut parameters = Vec::with_capacity(data.len());
-    for (name, value) in data {
-        let target = column(name).ok_or_else(|| invalid(name))?;
-        columns.push(target.field.definition().name);
-        parameters.push(parameter(target.kind, name, value)?);
-    }
-    Ok(UserInsert {
-        columns,
-        parameters,
-    })
-}
-
-// B2362's insert_data takes the same create map as typed columns instead of a JSON payload.
-pub(super) fn user_write(
-    data: &BTreeMap<String, JsonData>,
-) -> Result<UserWrite, MemberRowWriteError> {
-    data.iter()
-        .map(|(name, value)| {
-            let target = column(name).ok_or_else(|| invalid(name))?;
-            // a JSON column keeps its value as it came, so it names no typed token
-            let token = target.token.map_or_else(
-                || Ok(TokenValue::Json(value.clone())),
-                |convert| convert(name, value),
-            )?;
-            Ok((target.field, token))
-        })
-        .collect::<Result<BTreeMap<_, _>, MemberRowWriteError>>()
-        .map(UserWrite)
-}
-
 // a create key: the user table column it names, the shape the transaction path binds it in and the repository path's token
+#[derive(Clone, Copy)]
 struct Column {
+    key: &'static str,
     field: UserColumn,
     kind: ColumnKind,
     token: Option<TokenFn>,
@@ -94,60 +62,108 @@ enum ColumnKind {
 }
 
 // the create keys get_new_internal_user_defaults, its teams assignment and a jsonified create can produce
-fn column(name: &str) -> Option<Column> {
-    Some(match name {
-        "user_id" => Column {
-            field: UserColumn::UserId,
-            kind: ColumnKind::Text,
-            token: Some(text_token),
-        },
-        "user_email" => Column {
-            field: UserColumn::UserEmail,
-            kind: ColumnKind::Text,
-            token: Some(text_token),
-        },
-        "user_role" => Column {
-            field: UserColumn::UserRole,
-            kind: ColumnKind::Text,
-            token: Some(text_token),
-        },
-        "budget_duration" => Column {
-            field: UserColumn::BudgetDuration,
-            kind: ColumnKind::Text,
-            token: Some(text_token),
-        },
-        "models" => Column {
-            field: UserColumn::Models,
-            kind: ColumnKind::Array,
-            token: Some(array_token),
-        },
-        "teams" => Column {
-            field: UserColumn::Teams,
-            kind: ColumnKind::Array,
-            token: Some(array_token),
-        },
-        "max_budget" => Column {
-            field: UserColumn::MaxBudget,
-            kind: ColumnKind::Money,
-            token: Some(money_token),
-        },
-        "metadata" => Column {
-            field: UserColumn::Metadata,
-            kind: ColumnKind::Json,
-            token: None,
-        },
-        "model_spend" => Column {
-            field: UserColumn::ModelSpend,
-            kind: ColumnKind::Json,
-            token: None,
-        },
-        "model_max_budget" => Column {
-            field: UserColumn::ModelMaxBudget,
-            kind: ColumnKind::Json,
-            token: None,
-        },
-        _ => return None,
+const COLUMNS: [Column; 10] = [
+    Column {
+        key: "user_id",
+        field: UserColumn::UserId,
+        kind: ColumnKind::Text,
+        token: Some(text_token),
+    },
+    Column {
+        key: "user_email",
+        field: UserColumn::UserEmail,
+        kind: ColumnKind::Text,
+        token: Some(text_token),
+    },
+    Column {
+        key: "user_role",
+        field: UserColumn::UserRole,
+        kind: ColumnKind::Text,
+        token: Some(text_token),
+    },
+    Column {
+        key: "budget_duration",
+        field: UserColumn::BudgetDuration,
+        kind: ColumnKind::Text,
+        token: Some(text_token),
+    },
+    Column {
+        key: "models",
+        field: UserColumn::Models,
+        kind: ColumnKind::Array,
+        token: Some(array_token),
+    },
+    Column {
+        key: "teams",
+        field: UserColumn::Teams,
+        kind: ColumnKind::Array,
+        token: Some(array_token),
+    },
+    Column {
+        key: "max_budget",
+        field: UserColumn::MaxBudget,
+        kind: ColumnKind::Money,
+        token: Some(money_token),
+    },
+    Column {
+        key: "metadata",
+        field: UserColumn::Metadata,
+        kind: ColumnKind::Json,
+        token: None,
+    },
+    Column {
+        key: "model_spend",
+        field: UserColumn::ModelSpend,
+        kind: ColumnKind::Json,
+        token: None,
+    },
+    Column {
+        key: "model_max_budget",
+        field: UserColumn::ModelMaxBudget,
+        kind: ColumnKind::Json,
+        token: None,
+    },
+];
+
+fn user_column(name: &str) -> Result<Column, MemberRowWriteError> {
+    let Some(entry) = COLUMNS.iter().find(|candidate| candidate.key == name) else {
+        return Err(invalid(name));
+    };
+    Ok(*entry)
+}
+
+pub(super) fn user_insert(
+    data: &BTreeMap<String, JsonData>,
+) -> Result<UserInsert, MemberRowWriteError> {
+    let mut columns = Vec::with_capacity(data.len());
+    let mut parameters = Vec::with_capacity(data.len());
+    for (name, value) in data {
+        let target = user_column(name)?;
+        columns.push(target.field.definition().name);
+        parameters.push(parameter(target.kind, name, value)?);
+    }
+    Ok(UserInsert {
+        columns,
+        parameters,
     })
+}
+
+// B2362's insert_data takes the same create map as typed columns instead of a JSON payload.
+pub(super) fn user_write(
+    data: &BTreeMap<String, JsonData>,
+) -> Result<UserWrite, MemberRowWriteError> {
+    data.iter()
+        .map(|(name, value)| {
+            let target = user_column(name)?;
+            // a JSON column keeps its value as it came, so it names no typed token
+            let token = target.token.map_or_else(
+                || Ok(TokenValue::Json(value.clone())),
+                |convert| convert(name, value),
+            )?;
+            Ok((target.field, token))
+        })
+        .collect::<Result<BTreeMap<_, _>, MemberRowWriteError>>()
+        .map(UserWrite)
 }
 
 // a null create value is the column's SQL NULL, never a value a typed column accepts
@@ -164,7 +180,7 @@ fn parameter(
     name: &str,
     value: &JsonData,
 ) -> Result<UserParam, MemberRowWriteError> {
-    let value: Box<dyn ToSql + Send + Sync> = match (kind, nullable(value)) {
+    let sql_value: Box<dyn ToSql + Send + Sync> = match (kind, nullable(value)) {
         (ColumnKind::Text | ColumnKind::Json, None) => Box::new(Option::<String>::None),
         (ColumnKind::Array, None) => Box::new(Option::<Vec<String>>::None),
         (ColumnKind::Money, None) => Box::new(Option::<f64>::None),
@@ -177,7 +193,7 @@ fn parameter(
         }
     };
     Ok(UserParam {
-        value,
+        value: sql_value,
         json: matches!(kind, ColumnKind::Json),
     })
 }
