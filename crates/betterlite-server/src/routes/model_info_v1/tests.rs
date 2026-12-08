@@ -455,8 +455,7 @@ async fn scope_returns_rows_without_a_database() {
     assert_eq!(row_names(&scoped), vec!["first"]);
 }
 
-// LiteLLM's by-id branch enriches the row and only adds the scope fields afterwards, so the nulls
-// the enrichment filled in survive the database step.
+// LiteLLM's by-id branch only adds the scope fields after enrichment, so the nulls survive.
 #[tokio::test]
 async fn scope_keeps_the_enriched_nulls_in_the_answer() {
     let state = state_of(CONFIG);
