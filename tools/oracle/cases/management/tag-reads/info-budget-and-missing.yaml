@@ -1,0 +1,75 @@
+# /tag/info returns a name-keyed map with the linked budget row, and a missing name is the catch block's 500.
+name: tag-reads-info-budget-and-missing
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: managed-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: tag-reads-info-budget-and-missing}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: tag-admin}
+    budgets:
+      - {budget_id: info-budget, user_id: tag-admin, max_budget: 12.5, soft_budget: 5}
+steps:
+  # the tag links to a budget row that both fixture databases seed
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: info-stored
+        description: stored tag with a budget
+        budget_id: info-budget
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tag/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /tag/updated_at
+          why: each server stamps the row with its own clock
+  # the map carries the tag fields and the budget row nested under the relation name
+  - request:
+      method: POST
+      path: /tag/info
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        names: [info-stored]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /info-stored/created_at
+          why: each server stamps the tag row with its own clock
+        - pointer: /info-stored/updated_at
+          why: each server stamps the tag row with its own clock
+        - pointer: /info-stored/litellm_budget_table/created_at
+          why: each fixture database seeds the budget row with its own clock
+        - pointer: /info-stored/litellm_budget_table/updated_at
+          why: each fixture database seeds the budget row with its own clock
+  # missing_tags is raised as a 404 and rethrown by info_tag's except block as a 500
+  - request:
+      method: POST
+      path: /tag/info
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        names: [info-stored, ghost-tag]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

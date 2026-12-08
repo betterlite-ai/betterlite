@@ -1,0 +1,114 @@
+# An internal user reads the union of the current key and every key the user owns, and nothing else.
+name: tag-reads-internal-user-owned-keys
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: managed-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: tag-reads-internal-user-owned-keys}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: bob}
+    keys:
+      - {token: sk-tag-alice, user_id: alice, role: internal_user}
+      - {token: sk-tag-alice-two, user_id: alice, role: internal_user}
+      - {token: sk-tag-bob, user_id: bob, role: internal_user}
+    daily_usage:
+      - {table: tag, id: spend-alice-stored, entity_id: alice-stored, model: gpt-4o, date: "2024-05-01", key_index: 1, spend: 2.0, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-alice-only, entity_id: alice-only, model: gpt-4o, date: "2024-06-01", key_index: 0, spend: 1.0, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-bob, entity_id: bob-tag, model: gpt-4o, date: "2024-06-01", key_index: 2, spend: 4.0, api_requests: 1, successful_requests: 1}
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: alice-stored
+        description: alice stored tag
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tag/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /tag/updated_at
+          why: each server stamps the row with its own clock
+  # alice's second key carries the stored tag's spend row, and bob's tag is outside her key set
+  - request:
+      method: GET
+      path: /tag/list
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /0/created_at
+          why: each server stamps the tag row with its own clock
+        - pointer: /0/updated_at
+          why: each server stamps the tag row with its own clock
+  # a date window narrows the spend groups and the stored lookup together
+  - request:
+      method: GET
+      path: "/tag/list?start_date=2024-06-01&end_date=2024-06-01"
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # both of alice's keys are in the daily filter; bob's row on the same date is not
+  - request:
+      method: GET
+      path: "/tag/daily/activity?start_date=2024-05-01&end_date=2024-06-01"
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
+        - pointer: /results/1/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
+  # the requested key is one alice owns, so it filters to that key's row
+  - request:
+      method: GET
+      path: "/tag/daily/activity?start_date=2024-05-01&end_date=2024-06-01&api_key=3eb89652620e6a5f6e2194623e1db2e74217ca6aae55012df56ccef22481798b"
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
