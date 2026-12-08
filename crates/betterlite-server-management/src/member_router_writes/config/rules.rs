@@ -126,7 +126,7 @@ fn jev_scalar_ok(key: &str, inner: &Json) -> bool {
         "circuit_breaker_enabled" => matches!(inner, Json::Null | Json::Bool(_)),
         "circuit_breaker_cooldown_seconds" => {
             matches!(inner, Json::Null)
-                || number(inner).is_some_and(|number| number.is_finite() && number > 0.0_f64)
+                || number(inner).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64)
         }
         _ => false,
     }
@@ -143,7 +143,7 @@ fn jev_text(key: &str, inner: &Json) -> Result<Option<String>, MemberRouterError
     };
     let blank = (key == "deployment_name" && text.as_deref() == Some(""))
         || ((key == "api_key" || key == "instructions")
-            && text.as_deref().is_some_and(|inner| inner.trim().is_empty()));
+            && text.as_deref().is_some_and(|raw| raw.trim().is_empty()));
     if blank {
         return Err(invalid(&format!("{JEV_FIELD}.{key}")));
     }
