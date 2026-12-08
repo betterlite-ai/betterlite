@@ -47,15 +47,18 @@ fn literal_true_enables() {
 
 #[test]
 fn string_true_does_not_enable() {
-    // `is True`: a string, a number, a null or an explicit false keeps every switch off
+    // `is True`: a string, a null or an explicit false keeps a switch off
     let quoted = loaded(
-        "general_settings:\n  enable_jwt_auth: \"true\"\n  enable_oauth2_auth: null\n  enable_oauth2_proxy_auth: 1\n",
+        "general_settings:\n  enable_jwt_auth: \"true\"\n  enable_oauth2_auth: null\n  enable_oauth2_proxy_auth: false\n",
     );
     assert_eq!(quoted.enable_jwt_auth, AuthSwitch(false));
     assert_eq!(quoted.enable_oauth2_auth, AuthSwitch(false));
     assert_eq!(quoted.enable_oauth2_proxy_auth, AuthSwitch(false));
+    // a number is not the literal true either
+    let numeric = loaded("general_settings:\n  enable_jwt_auth: 1\n");
+    assert_eq!(numeric.enable_jwt_auth, AuthSwitch(false));
     // an environment reference is a string too, so it never turns a switch on even when the variable spells true
-    let env_source = "general_settings:\n  enable_oauth2_auth: os.environ/ENABLE_OAUTH2_AUTH\n";
-    let resolved = settings(env_source, &[("ENABLE_OAUTH2_AUTH", "true")]).unwrap();
-    assert_eq!(resolved.enable_oauth2_auth, AuthSwitch(false));
+    let env_source = "general_settings:\n  enable_jwt_auth: os.environ/ENABLE_JWT_AUTH\n";
+    let resolved = settings(env_source, &[("ENABLE_JWT_AUTH", "true")]).unwrap();
+    assert_eq!(resolved.enable_jwt_auth, AuthSwitch(false));
 }
