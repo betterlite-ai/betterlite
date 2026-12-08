@@ -110,10 +110,7 @@ impl RawDeployment {
                 &format!("{base}.team_public_model_name"),
                 lookup,
             )?,
-            discoverable: match info.discoverable {
-                Some(setting) => bool_of(setting, &format!("{base}.discoverable"), lookup)?,
-                None => None,
-            },
+            discoverable: bool_of(info.discoverable, &format!("{base}.discoverable"), lookup)?,
             base_model: resolve_text(info.base_model, &format!("{base}.base_model"), lookup)?,
         })
     }
