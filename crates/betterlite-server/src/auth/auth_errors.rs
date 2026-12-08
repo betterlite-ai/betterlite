@@ -188,7 +188,7 @@ impl FailureContext {
 pub(crate) fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     match failure {
         StageFailure::ResolvedKey(failed) => Some(as_proxy_exception(&failed.source).exception().clone()),
-        StageFailure::AuthModelGrants(exception)
+        StageFailure::Credential(_, exception) | StageFailure::AuthModelGrants(exception)
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtVerification(exception)
         | StageFailure::JwtTeamSelection(exception)

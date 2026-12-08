@@ -9,6 +9,7 @@ pub(crate) use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
+use self::credential_stages::{CredentialInput, CredentialStage};
 pub(crate) use self::stage_dispatch::{dispatch, prefetch_stage};
 use crate::auth::auth_admission;
 use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
@@ -81,9 +82,8 @@ pub enum AuthBackend {
     JwtVerification,
     JwtTeamSelection,
     JwtDbTeams,
+    Credential(CredentialStage),
     MasterKey,
-    AuthBackendDispatch,
-    AuthCachedSessions,
     AuthHeaders,
     TrustedNetwork,
     AuthRequestPolicy,
@@ -115,12 +115,17 @@ pub enum AuthBackend {
     KeyContext,
 }
 
-// B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM. The backend-dispatch and cached-session slots run in the builder, and B875 and B876 register their stages.
+// B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM. The credential stages between the JWT lookup and the identity lookup each live in their own module.
 pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtKeys,
     AuthBackend::JwtVerification,
     AuthBackend::JwtTeamSelection,
     AuthBackend::JwtDbTeams,
+    AuthBackend::Credential(CredentialStage::BackendDispatch),
+    AuthBackend::Credential(CredentialStage::CachedSessions),
+    AuthBackend::Credential(CredentialStage::JwtKeyResolution),
+    AuthBackend::Credential(CredentialStage::JwtProvisioning),
+    AuthBackend::Credential(CredentialStage::JwtTeamAuthorization),
     AuthBackend::AuthKeyLookup,
     MasterKey,
     AuthBackend::TrustedNetwork,
@@ -159,8 +164,7 @@ pub enum StageInput {
     AuthKeyLookup(Box<KeyLookupStageInput>),
     AuthIdentity(Box<IdentityStageInput>),
     Authenticated(Box<AuthContext>),
-    AuthBackendDispatch(Box<CarriedStageInput>),
-    AuthCachedSessions(Box<CarriedStageInput>),
+    Credential(CredentialInput),
     JwtKeys(Box<JwtKeyStageInput>),
     JwtVerification(Box<JwtVerificationStageInput>),
     JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
@@ -206,8 +210,7 @@ pub(crate) fn stage_input(
 ) -> Result<StageInput, StageFailure> {
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
-        AuthBackend::AuthBackendDispatch => Ok(StageInput::AuthBackendDispatch(Box::new(carried_stage_input(authenticated)?))),
-        AuthBackend::AuthCachedSessions => Ok(StageInput::AuthCachedSessions(Box::new(carried_stage_input(authenticated)?))),
+        AuthBackend::Credential(stage) => credential_stages::stage_input(stage, request, authenticated, body),
         MasterKey => Ok(authenticated.map_or_else(|| StageInput::MasterKey(extract_key(request.headers())), |context| StageInput::Authenticated(Box::new(context.clone())))),
         AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input_for(request.headers(), request.extensions())),
@@ -260,5 +263,6 @@ pub trait BudgetAdmission {
     ) -> Result<AdmissionLease, AuthError>;
 }
 
+pub mod credential_stages;
 mod stage_dispatch;
 mod tests;
