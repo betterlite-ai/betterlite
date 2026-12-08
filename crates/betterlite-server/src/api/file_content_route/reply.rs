@@ -7,7 +7,7 @@ use betterlite_core::api::file_content_route::ErrorEnvelope;
 use betterlite_error::proxy_exception::ProxyException;
 
 use super::ports::BufferedReply;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 
 pub(super) fn buffered_response(reply: BufferedReply) -> Response {
     let mut response = Response::new(Body::from(reply.body));

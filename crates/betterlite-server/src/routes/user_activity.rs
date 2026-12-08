@@ -35,12 +35,12 @@ use serde::Serialize;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
-use crate::error_handlers::request::failure_facts;
 use crate::lens_access::scope::caller_key;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const PATH: &str = "/user/daily/activity";
 const FUNCTION: &str = "get_user_daily_activity";

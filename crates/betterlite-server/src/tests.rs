@@ -1,5 +1,5 @@
 #![cfg(test)]
-use crate::auth::parse_key_header;
+use crate::key_headers::parse_key_header;
 use crate::server::chat_setup::chat_executor;
 use crate::server::test_support::port_in_line;
 use crate::server::{run, run_with_listener};

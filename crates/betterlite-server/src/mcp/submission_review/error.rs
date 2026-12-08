@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 
-use crate::error_handlers::request::failure_facts;
 use crate::mcp::server_admin::error::{Issue, error_object};
 use betterlite_server_base::json_body::BodyError;
 

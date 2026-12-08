@@ -3,7 +3,7 @@
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
-use crate::auth::parse_key_header;
+use super::parse_key_header;
 
 // the scheme each header name strips: authorization takes every prefix, x-litellm-api-key only the schemes, the other key headers stay as sent
 #[rstest]

@@ -1,5 +1,5 @@
 #![no_main]
-use betterlite_server::auth::parse_key_header;
+use betterlite_server::key_headers::parse_key_header;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {

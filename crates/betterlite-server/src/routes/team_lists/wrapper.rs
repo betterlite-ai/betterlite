@@ -7,10 +7,10 @@ use betterlite_server_management::team_list_query::TeamListQueryError;
 use betterlite_server_management::team_lists::TeamListError;
 use serde::Serialize;
 
-use crate::error_handlers::request::failure_facts;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, management_endpoint_wrapper, no_effect_deps,
 };
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 // LiteLLM decorates list_team_v2 and list_team with management_endpoint_wrapper; neither route carries an effect
 pub(super) async fn managed_route<R, Handler>(

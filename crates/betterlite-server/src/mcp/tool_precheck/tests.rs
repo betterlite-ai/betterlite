@@ -12,7 +12,6 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_guardrail_policy::GuardrailPolicySettings;
-use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_mcp::server_record::MCPServer;
@@ -31,15 +30,12 @@ use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
 use crate::mcp::tool_precheck::during::{DuringHookCall, spawn_during_hook_task};
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
-use crate::mcp::tool_precheck::hooks::{
-    AuthGuardrailsInputs, McpGuardrailHooks, ProxyLoggingHooks,
-};
+use crate::mcp::tool_precheck::hooks::{AuthGuardrailsInputs, McpGuardrailHooks};
 use crate::mcp::tool_precheck::kwargs::{
     DuringHookInputs, PreCallHookInputs, during_kwargs, pre_call_kwargs,
 };
 use crate::mcp::tool_precheck::records::{GuardrailLogWriter, RecordError, RequestLogger};
 use crate::mcp::tool_precheck::{PreCallCheck, PreCallHookResult, pre_call_check};
-use crate::proxy_logging::testing;
 
 // JSON for the tests through serde_json's parser, so no banned object path reaches the lint table
 macro_rules! json {

@@ -32,9 +32,7 @@ use super::handlers::{
     http_exception_response, management_problem_response, proxy_exception_response,
     validation_error_response,
 };
-use super::request::{
-    ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue, failure_facts,
-};
+use super::request::{ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue};
 use super::unhandled::{UnhandledFailure, proxy_call, unhandled_error_response};
 use crate::admin_settings_views::denial::ModelAccessError as _;
 use crate::api::proxy_diagnostics::BugReportNotices;
@@ -427,22 +425,6 @@ fn proxy_failure_names_the_class_and_reaches_the_denial() {
         "denied message"
     );
     assert_eq!(ProxyFailure::ModelDenied(&denied).exception().code, "403");
-}
-
-#[test]
-fn failure_facts_keep_the_class_message_and_status() {
-    let facts = failure_facts("HTTPException", "gone".to_owned(), Some(404));
-
-    assert_eq!(facts.class_name, "HTTPException");
-    assert_eq!(facts.message.as_deref(), Some("gone"));
-    assert_eq!(facts.status_code, Some(404));
-    assert_eq!(facts.response_status_code, Some(404));
-    assert!(facts.class.is_none());
-    assert!(facts.code.is_none());
-    assert!(facts.headers.is_none());
-    let empty = failure_facts("RuntimeError", "boom".to_owned(), None);
-    assert!(empty.status_code.is_none());
-    assert!(empty.response_status_code.is_none());
 }
 
 #[tokio::test]

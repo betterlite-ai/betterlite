@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::tests::key;
+use super::super::testing::key;
 use super::{
     explicit_credential_matches_envelope, is_auth_admission_code, is_auth_admission_status,
 };
@@ -21,7 +21,7 @@ fn envelope_matches(
     #[case] subject: &str,
     #[case] expected: bool,
 ) {
-    let auth = key(r#"{"token":"hashed-jwt-stored","user_id":"owner"}"#);
+    let auth = key(r#"{"token":"hashed-jwt-stored","user_id":"owner"}"#).unwrap();
     let identity = EnvelopeIdentity {
         server_id: "server".to_owned(),
         subject_type,
@@ -40,7 +40,7 @@ fn envelope_missing_user() {
         subject: String::new(),
     };
     assert!(!explicit_credential_matches_envelope(
-        &key("{}"),
+        &key("{}").unwrap(),
         "",
         &identity
     ));

@@ -12,11 +12,11 @@ use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_models::model_registration::JsonObject;
 
 use super::auth_identity::{AuthContext, StageFailure, StageInput};
-use super::auth_key_lookup::key_headers::headers_json;
 use super::auth_request_models::RequestModelStageInput;
 use super::identity_store;
 use super::query_json;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::headers_json;
 
 pub mod alias;
 pub mod rewrite;
