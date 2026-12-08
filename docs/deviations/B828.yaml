@@ -1,0 +1,9 @@
+task: B828
+deviations:
+  - what: An add that names an email belonging to one existing user adds that user. LiteLLM calls len() on the single row find_unique returns (a pydantic model with no __len__), so TypeError becomes a 500 Authentication Error for every add-by-email.
+    why: The len() check guards duplicates a unique user_email column cannot hold, and it breaks the documented add-by-email path; betterlite uses the email row it found.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1669-L1678
+kept_bugs:
+  - what: A second add for a user already in the organization answers a 500 auth_error envelope, not a 409 or a no-op success.
+    why: LiteLLM wraps the unique-constraint failure in ValueError and ProxyException; a setup that reads that 500 as its duplicate signal keeps working.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1692-L1706
