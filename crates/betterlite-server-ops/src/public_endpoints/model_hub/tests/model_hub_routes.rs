@@ -105,27 +105,44 @@ async fn v1_list_serves_the_default_page() {
 
 #[tokio::test]
 async fn v1_list_serves_filters_sort_and_search() {
-    let gpt = ModelGroupInfo {
+    let zulu = ModelGroupInfo {
         providers: names(&["openai"]),
         input_cost_per_token: Some(rust_decimal::Decimal::new(2, 5)),
-        ..group("gpt-4o")
+        ..group("gpt-zulu")
     };
-    let mini = ModelGroupInfo {
+    let alpha = ModelGroupInfo {
         providers: names(&["openai"]),
         input_cost_per_token: Some(rust_decimal::Decimal::new(5, 6)),
-        ..group("gpt-4o-mini")
+        ..group("gpt-alpha")
     };
-    let claude = ModelGroupInfo {
+    let unnamed = ModelGroupInfo {
+        providers: names(&["openai"]),
+        ..group("o1-mini")
+    };
+    let foreign = ModelGroupInfo {
         providers: names(&["anthropic"]),
-        ..group("claude-3")
+        ..group("gpt-beta")
+    };
+    let embedded = ModelGroupInfo {
+        providers: names(&["openai"]),
+        mode: Some(String::from("embedding")),
+        ..group("gpt-embed")
     };
     let app = v1_model_hub_routes(state(
         Some(catalog(&[
-            ("gpt-4o", Some(gpt)),
-            ("gpt-4o-mini", Some(mini)),
-            ("claude-3", Some(claude)),
+            ("gpt-zulu", Some(zulu)),
+            ("gpt-alpha", Some(alpha)),
+            ("o1-mini", Some(unnamed)),
+            ("gpt-beta", Some(foreign)),
+            ("gpt-embed", Some(embedded)),
         ])),
-        Some(names(&["gpt-4o", "gpt-4o-mini", "claude-3"])),
+        Some(names(&[
+            "gpt-zulu",
+            "gpt-alpha",
+            "o1-mini",
+            "gpt-beta",
+            "gpt-embed",
+        ])),
         None,
     ));
     let path = "/public/v1/model_hub?q=gpt&filter%5Bproviders%5D%5Bcontains%5D=open\
@@ -138,7 +155,7 @@ async fn v1_list_serves_filters_sort_and_search() {
         .iter()
         .map(|entry| entry.model_group.as_str())
         .collect();
-    assert_eq!(listed_names, ["gpt-4o", "gpt-4o-mini"]);
+    assert_eq!(listed_names, ["gpt-zulu", "gpt-alpha"]);
 }
 
 #[tokio::test]

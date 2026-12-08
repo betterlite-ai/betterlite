@@ -294,6 +294,7 @@ fn cells_carry_every_filterable_field() {
     let info = ModelGroupInfo {
         providers: names(&["openai", "azure"]),
         max_input_tokens: Some(rust_decimal::Decimal::new(128_000, 0)),
+        max_output_tokens: Some(rust_decimal::Decimal::new(4_096, 0)),
         input_cost_per_token: Some(rust_decimal::Decimal::new(5, 6)),
         rpm: Some(100),
         capabilities: BTreeSet::from([Capability::Vision]),
@@ -325,6 +326,10 @@ fn cells_carry_every_filterable_field() {
         record.get("max_input_tokens"),
         Some(&Cell::Money(rust_decimal::Decimal::new(128_000, 0)))
     );
+    assert_eq!(
+        record.get("max_output_tokens"),
+        Some(&Cell::Money(rust_decimal::Decimal::new(4_096, 0)))
+    );
     assert_eq!(record.get("rpm"), Some(&Cell::Int(100)));
     assert_eq!(record.get("tpm"), Some(&Cell::Null));
     assert_eq!(record.get("output_cost_per_token"), Some(&Cell::Null));
@@ -346,6 +351,8 @@ fn features_are_sorted_capability_names() {
         capabilities: BTreeSet::from([
             Capability::FunctionCalling,
             Capability::ParallelFunctionCalling,
+            Capability::Reasoning,
+            Capability::UrlContext,
         ]),
         ..group("flags")
     };
@@ -355,6 +362,8 @@ fn features_are_sorted_capability_names() {
         vec![
             Cell::Text(String::from("function_calling")),
             Cell::Text(String::from("parallel_function_calling")),
+            Cell::Text(String::from("reasoning")),
+            Cell::Text(String::from("url_context")),
         ]
     );
 }
@@ -801,16 +810,24 @@ async fn v1_list_matches_any_selected_feature() {
 async fn v1_list_sorts_by_cost_with_absent_prices_last() {
     let pricey = ModelGroupInfo {
         input_cost_per_token: Some(rust_decimal::Decimal::new(2, 5)),
-        ..group("a")
+        ..group("zeta")
     };
     let cheap = ModelGroupInfo {
         input_cost_per_token: Some(rust_decimal::Decimal::new(5, 6)),
-        ..group("b")
+        ..group("alpha")
     };
-    let free = group("c");
-    let source = catalog(&[("a", Some(pricey)), ("b", Some(cheap)), ("c", Some(free))]);
+    let free = group("mu");
+    let source = catalog(&[
+        ("zeta", Some(pricey)),
+        ("alpha", Some(cheap)),
+        ("mu", Some(free)),
+    ]);
     let response = model_hub_list(
-        State(state(Some(source), Some(names(&["a", "b", "c"])), None)),
+        State(state(
+            Some(source),
+            Some(names(&["alpha", "mu", "zeta"])),
+            None,
+        )),
         RawQuery(Some(String::from("sort=-input_cost_per_token"))),
     )
     .await;
@@ -821,7 +838,7 @@ async fn v1_list_sorts_by_cost_with_absent_prices_last() {
         .iter()
         .map(|entry| entry.model_group.as_str())
         .collect();
-    assert_eq!(listed_names, ["a", "b", "c"]);
+    assert_eq!(listed_names, ["zeta", "alpha", "mu"]);
 }
 
 #[tokio::test]
