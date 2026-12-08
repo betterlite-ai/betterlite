@@ -249,10 +249,10 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
         Duration::ZERO,
     )
     .expect("the fixture starts");
+    let address = serving.address;
     let credentials = service_account_document();
     let config = config(&format!(
-        "model_list:\n  - model_name: claude-3-5-sonnet-v2@20241022\n    litellm_params:\n      model: vertex_ai/claude-3-5-sonnet-v2@20241022\n      api_base: http://{address}\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n",
-        address = serving.address
+        "model_list:\n  - model_name: claude-3-5-sonnet-v2@20241022\n    litellm_params:\n      model: vertex_ai/claude-3-5-sonnet-v2@20241022\n      api_base: http://{address}\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n"
     ));
     let state = state_for(&config);
     let (status, body) = post_counter(&state, "claude-3-5-sonnet-v2@20241022").await;
@@ -270,16 +270,8 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
         "{}",
         served.head
     );
-    assert!(
-        served.body.contains(r#""model":"claude-3-5-sonnet-v2""#),
-        "{}",
-        served.body
-    );
-    assert!(
-        served.body.contains(r#""content":"hello""#),
-        "{}",
-        served.body
-    );
+    assert!(served.body.contains(r#""model":"claude-3-5-sonnet-v2""#));
+    assert!(served.body.contains(r#""content":"hello""#));
     let answer = answer_from(&body);
     assert_eq!(answer.total_tokens, 11);
     assert_eq!(answer.tokenizer_type, "vertex_ai_partner_models");
