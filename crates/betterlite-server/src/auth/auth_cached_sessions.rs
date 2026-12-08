@@ -15,8 +15,8 @@ use crate::auth::auth_identity::credential_stages::{
     CredentialInput, CredentialStage, CredentialStep,
 };
 use crate::auth::auth_identity::{AuthContext, CarriedStageInput, StageFailure, StageInput};
-use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::extract_key;
 use crate::state::ServerState;
 
 pub mod rule;
