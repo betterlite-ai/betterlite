@@ -38,7 +38,7 @@ pub(super) fn compose(
     let reader = Arc::new(key_reader(state, &store, tasks)?);
     install_identity_ports(state, &reader, &cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
-    let key_cache: Arc<dyn KeyCache> = Arc::clone(&cache);
+    let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     Ok(Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
@@ -60,7 +60,7 @@ fn permission_source(
         Arc::new(build::permission_store(store, settings, tasks));
     let routed: Arc<dyn ObjectPermissionStore> =
         Arc::new(build::permission_store(store, settings, tasks));
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(cache);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
         normal,
@@ -101,7 +101,7 @@ fn install_identity_ports(
     permissions: &Arc<dyn KeyPermissionLookup>,
     writer: &Arc<dyn KeyCacheWriter>,
 ) -> Result<(), InstallError> {
-    let key_object: Arc<dyn KeyObjectCache> = Arc::clone(cache);
+    let key_object: Arc<dyn KeyObjectCache> = Arc::<build::GatewayCache>::clone(cache);
     state.identity_store.install(Ports {
         reader: Some(Arc::clone(reader)),
         cache: Some(key_object),
