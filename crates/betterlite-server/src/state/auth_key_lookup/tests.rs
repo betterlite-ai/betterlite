@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
+use betterlite_auth::auth_key_validation::ports::{TeamLookup, TeamSource as _};
 use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
@@ -27,6 +28,7 @@ use tokio_postgres::types::ToSql;
 use tower::ServiceExt as _;
 
 use super::InstalledKeys;
+use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -104,6 +106,7 @@ struct SeedKey<'key> {
     role: &'key str,
     blocked: bool,
     expired: bool,
+    team_id: Option<&'key str>,
 }
 
 const fn member_key() -> SeedKey<'static> {
@@ -113,10 +116,11 @@ const fn member_key() -> SeedKey<'static> {
         role: "internal_user",
         blocked: false,
         expired: false,
+        team_id: None,
     }
 }
 
-async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
+async fn connect(fixture: &PostgresFixture) -> (tokio_postgres::Client, JoinSet<()>) {
     let (client, connection) = tokio_postgres::connect(fixture.options.url.expose_secret(), NoTls)
         .await
         .expect("the fixture database accepts a client");
@@ -126,6 +130,11 @@ async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
             .await
             .expect("the fixture database connection stays up");
     });
+    (client, driver)
+}
+
+async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
+    let (client, _driver) = connect(fixture).await;
     for key in keys {
         let user_params: &[&(dyn ToSql + Sync)] = &[&key.user_id, &key.role];
         client
@@ -138,16 +147,29 @@ async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
         let hashed = hash_token(key.token);
         // expires is timestamp(3) without a time zone, so the moment is a plain timestamp literal
         let statement = if key.expired {
-            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models","expires") VALUES ($1,$2,$3,'{}',TIMESTAMP '2020-01-01 00:00:00')"#
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models","expires","team_id") VALUES ($1,$2,$3,'{}',TIMESTAMP '2020-01-01 00:00:00',$4)"#
         } else {
-            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models") VALUES ($1,$2,$3,'{}')"#
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models","team_id") VALUES ($1,$2,$3,'{}',$4)"#
         };
-        let key_params: &[&(dyn ToSql + Sync)] = &[&hashed, &key.user_id, &key.blocked];
+        let key_params: &[&(dyn ToSql + Sync)] =
+            &[&hashed, &key.user_id, &key.blocked, &key.team_id];
         client
             .execute(statement, key_params)
             .await
             .expect("the seeded key inserts");
     }
+}
+
+// the team row validation reads for a key that names one; its metadata lets the snapshot test tell the row apart
+async fn seed_team(fixture: &PostgresFixture, team_id: &str, metadata: &str) {
+    let (client, _driver) = connect(fixture).await;
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_TeamTable" ("team_id","metadata") VALUES ($1,$2::text::jsonb)"#,
+            &[&team_id, &metadata],
+        )
+        .await
+        .expect("the seeded team inserts");
 }
 
 #[tokio::test]
@@ -161,6 +183,7 @@ async fn admin_key_reaches_an_admin_route() {
             role: "proxy_admin",
             blocked: false,
             expired: false,
+            team_id: None,
         }],
     )
     .await;
@@ -245,6 +268,7 @@ async fn blocked_key_is_refused() {
             role: "internal_user",
             blocked: true,
             expired: false,
+            team_id: None,
         }],
     )
     .await;
@@ -345,4 +369,74 @@ async fn installed_keys_follow_the_database() {
     );
     assert!(state.auth_key_lookup.authenticator().is_some());
     fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn admin_key_with_a_team_reaches_an_admin_route() {
+    let fixture = database().await;
+    seed_team(&fixture, "team-red", "{}").await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-team-admin-token",
+            user_id: "team-admin-owner",
+            role: "proxy_admin",
+            blocked: false,
+            expired: false,
+            team_id: Some("team-red"),
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-team-admin-token").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "[]");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn team_source_reads_a_seeded_team_and_falls_back_when_it_is_absent() {
+    let fixture = database().await;
+    seed_team(&fixture, "team-red", r#"{"guardrails":["g1"]}"#).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let teams = DatabaseTeams {
+        state: Arc::clone(&state),
+        tasks: state.auth_key_lookup.tasks.clone(),
+    };
+    let found = teams
+        .get("team-red")
+        .await
+        .expect("the seeded team read answers");
+    let TeamLookup::Found(snapshot) = found else {
+        panic!("the seeded team is a found snapshot");
+    };
+    let metadata = snapshot
+        .metadata
+        .as_ref()
+        .expect("the team row carries metadata");
+    assert!(metadata.0.contains_key("guardrails"));
+    assert!(snapshot.object_permission.is_none());
+    let absent = teams
+        .get("team-absent")
+        .await
+        .expect("an HTTPException is a team response");
+    let TeamLookup::HttpFailure = absent else {
+        panic!("the missing team falls back to the token fields");
+    };
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn team_source_reports_a_plain_failure_without_a_database() {
+    let state = state_for(&config(None));
+    let teams = DatabaseTeams {
+        state: Arc::clone(&state),
+        tasks: state.auth_key_lookup.tasks.clone(),
+    };
+    let error = teams
+        .get("team-absent")
+        .await
+        .err()
+        .expect("a missing database is a plain exception, not a team response");
+    assert!(error.to_string().contains("No DB Connected"), "{error}");
 }
