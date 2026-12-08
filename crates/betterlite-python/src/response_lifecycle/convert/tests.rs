@@ -89,7 +89,7 @@ fn request_write_nests_the_litellm_params() {
     .unwrap();
     assert_eq!(call.operation, LifecycleOperation::Delete);
     assert_eq!(call.response_id, "resp_1");
-    assert_eq!(call.timeout, Some(3.5));
+    assert_eq!(call.timeout, Some(3.5_f64));
     assert_eq!(
         call.params.api_base.as_deref(),
         Some("http://127.0.0.1:1/v1")
@@ -120,7 +120,7 @@ fn request_compact_moves_the_optional_params_into_the_kwargs() {
     assert_eq!(call.api_base.as_deref(), Some("http://127.0.0.1:1/v1"));
     assert!(call.api_key.is_some());
     assert_eq!(call.ssl_verify, Some(true));
-    assert_eq!(call.timeout, Some(4.0));
+    assert_eq!(call.timeout, Some(4.0_f64));
     assert!(matches!(
         call.kwargs.get("temperature"),
         Some(Json::Number(_))
