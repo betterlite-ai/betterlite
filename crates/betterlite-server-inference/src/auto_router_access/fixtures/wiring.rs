@@ -13,7 +13,7 @@ use betterlite_auth::auth_team_lookup::ports::{
     StoreAnswer as TeamAnswer, TeamCache, TeamCacheError, TeamStore, TeamStoreError,
 };
 use betterlite_auth::membership_load::cache::MembershipCache;
-use betterlite_auth::membership_load::error::{MembershipLoadError, MembershipReadFailure};
+use betterlite_auth::membership_load::error::MembershipReadFailure;
 use betterlite_auth::membership_load::rows::TeamMembershipRows;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::postgres_store::errors::DbError;
