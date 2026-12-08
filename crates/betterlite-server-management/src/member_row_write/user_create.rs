@@ -64,17 +64,25 @@ pub(super) fn user_write(
     data.iter()
         .map(|(name, value)| {
             let target = column(name).ok_or_else(|| invalid(name))?;
-            Ok((target.field, token(target.kind, name, value)?))
+            // a JSON column keeps its value as it came, so it names no typed token
+            let token = target.token.map_or_else(
+                || Ok(TokenValue::Json(value.clone())),
+                |convert| convert(name, value),
+            )?;
+            Ok((target.field, token))
         })
         .collect::<Result<BTreeMap<_, _>, MemberRowWriteError>>()
         .map(UserWrite)
 }
 
-// a create key: the user table column it names and the shape the two write paths bind it in
+// a create key: the user table column it names, the shape the transaction path binds it in and the repository path's token
 struct Column {
     field: UserColumn,
     kind: ColumnKind,
+    token: Option<TokenFn>,
 }
+
+type TokenFn = fn(&str, &JsonData) -> Result<TokenValue, MemberRowWriteError>;
 
 // how a create value reaches its column: text, text[], double precision or jsonb
 #[derive(Clone, Copy)]
@@ -91,42 +99,52 @@ fn column(name: &str) -> Option<Column> {
         "user_id" => Column {
             field: UserColumn::UserId,
             kind: ColumnKind::Text,
+            token: Some(text_token),
         },
         "user_email" => Column {
             field: UserColumn::UserEmail,
             kind: ColumnKind::Text,
+            token: Some(text_token),
         },
         "user_role" => Column {
             field: UserColumn::UserRole,
             kind: ColumnKind::Text,
+            token: Some(text_token),
         },
         "budget_duration" => Column {
             field: UserColumn::BudgetDuration,
             kind: ColumnKind::Text,
+            token: Some(text_token),
         },
         "models" => Column {
             field: UserColumn::Models,
             kind: ColumnKind::Array,
+            token: Some(array_token),
         },
         "teams" => Column {
             field: UserColumn::Teams,
             kind: ColumnKind::Array,
+            token: Some(array_token),
         },
         "max_budget" => Column {
             field: UserColumn::MaxBudget,
             kind: ColumnKind::Money,
+            token: Some(money_token),
         },
         "metadata" => Column {
             field: UserColumn::Metadata,
             kind: ColumnKind::Json,
+            token: None,
         },
         "model_spend" => Column {
             field: UserColumn::ModelSpend,
             kind: ColumnKind::Json,
+            token: None,
         },
         "model_max_budget" => Column {
             field: UserColumn::ModelMaxBudget,
             kind: ColumnKind::Json,
+            token: None,
         },
         _ => return None,
     })
@@ -164,33 +182,25 @@ fn parameter(
     })
 }
 
-// the repository path keeps a JSON column's value as it came, and binds every other shape as typed
-fn token(
-    kind: ColumnKind,
-    name: &str,
-    value: &JsonData,
-) -> Result<TokenValue, MemberRowWriteError> {
-    match kind {
-        ColumnKind::Json => Ok(TokenValue::Json(value.clone())),
-        ColumnKind::Text => {
-            let Some(present) = nullable(value) else {
-                return Ok(TokenValue::Null);
-            };
-            Ok(TokenValue::Text(text_value(name, present)?))
-        }
-        ColumnKind::Array => {
-            let Some(present) = nullable(value) else {
-                return Ok(TokenValue::Null);
-            };
-            Ok(TokenValue::TextArray(array_value(name, present)?))
-        }
-        ColumnKind::Money => {
-            let Some(present) = nullable(value) else {
-                return Ok(TokenValue::Null);
-            };
-            Ok(TokenValue::Number(money_value(name, present)?))
-        }
-    }
+fn text_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(present) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::Text(text_value(name, present)?))
+}
+
+fn array_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(present) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::TextArray(array_value(name, present)?))
+}
+
+fn money_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
+    let Some(present) = nullable(value) else {
+        return Ok(TokenValue::Null);
+    };
+    Ok(TokenValue::Number(money_value(name, present)?))
 }
 
 fn text_value(name: &str, value: &JsonData) -> Result<String, MemberRowWriteError> {
