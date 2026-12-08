@@ -4,12 +4,11 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::error_body::ModelError;
-use crate::error_handlers::request::failure_facts;
 use betterlite_server_base::json_body::BodyError;
 
 use super::PolicySyncError;

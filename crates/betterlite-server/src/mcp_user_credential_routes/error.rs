@@ -7,13 +7,12 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_user_credentials::types::CredentialError;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_mcp::byok_token_exchange::ports::SinkError;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::error_handlers::request::failure_facts;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::management_visibility::{ADMIN_REQUIRED, CredentialTargetError, MISSING_USER_ID};
 use crate::proxy_helpers::checks::ProxyCheckError;

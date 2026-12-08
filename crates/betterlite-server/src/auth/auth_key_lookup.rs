@@ -17,7 +17,6 @@ use crate::state::ServerState;
 
 use super::master_database_auth;
 
-pub(crate) mod key_headers;
 pub(crate) mod tests;
 
 // authenticate copies it from the middleware state, so a route merged after the state layer still compares it

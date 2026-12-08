@@ -17,9 +17,8 @@ use crate::management_envelopes::{MANAGEMENT_V1_PREFIX, ProblemDetail};
 use crate::request_error_span::{close_error_span, exception_facts};
 use crate::tracing_routes::otlp::otlp_error_response;
 
-use super::request::{
-    ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue, failure_facts,
-};
+use super::request::{ErrorRequest, HttpException, LocationPart, ProxyFailure, ValidationIssue};
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const CALL_ID_HEADER: &str = "x-litellm-call-id";
 

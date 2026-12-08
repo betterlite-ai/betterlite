@@ -14,7 +14,7 @@ use thiserror::Error;
 use super::ports::{OauthFlows, RegisterArgs, RequestParts, RouteAuth, SessionLookup};
 use super::wire::{flow_reply_response, populated_request_data, read_oauth_body, request_snapshot};
 use super::{MAX_BODY_BYTES, OauthRouteError, OauthRoutes};
-use crate::auth::auth_key_lookup::key_headers::extract_key;
+use crate::key_headers::extract_key;
 use crate::mcp::management_visibility::user_is_full_admin;
 
 // the body fields the register flow reads, with Python's .get defaults and explicit nulls kept

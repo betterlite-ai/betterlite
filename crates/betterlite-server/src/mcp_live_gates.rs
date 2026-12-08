@@ -1,8 +1,10 @@
-use self::mapping::{GateRejection, map_common_failure, map_proxy_failure};
-use super::{AdmissionGates, AdmissionRequest, GateFailure};
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
 use crate::auth::central_auth_checks::{ChecksFacts, run_checks};
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
+use crate::mcp::live_admission::gate_rejection::{
+    GateRejection, map_common_failure, map_proxy_failure,
+};
+use crate::mcp::live_admission::{AdmissionGates, AdmissionRequest, GateFailure};
 use crate::request_body::read_request_body;
 use crate::state::{
     auth_request_policy::Slot as PolicySlot, central_auth_checks::Slot as CommonSlot,
@@ -23,7 +25,6 @@ use betterlite_core::api::{api_boundaries::ApiLimits, request_body::RequestBodyI
 use betterlite_models::model_registration::JsonObject;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-pub mod mapping;
 mod tests;
 
 pub struct LiveAdmissionGates<'deps> {
