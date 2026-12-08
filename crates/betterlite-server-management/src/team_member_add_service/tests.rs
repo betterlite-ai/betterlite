@@ -136,10 +136,10 @@ impl<'deps> MemberAddEnvironment<'deps> {
         self.deps_with(&self.budget)
     }
 
-    fn deps_with<'deps>(
-        &'deps self,
-        budget: &'deps dyn MemberBudgetSelection,
-    ) -> TeamMemberAddDeps<'deps> {
+    fn deps_with<'borrow>(
+        &'borrow self,
+        budget: &'borrow dyn MemberBudgetSelection,
+    ) -> TeamMemberAddDeps<'borrow> {
         TeamMemberAddDeps {
             client: PrismaClient {
                 writer: self.store,
