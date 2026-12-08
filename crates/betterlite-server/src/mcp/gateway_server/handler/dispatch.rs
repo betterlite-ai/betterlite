@@ -6,6 +6,7 @@ use super::super::{GatewayServer, OperationsPort};
 use super::context::{ensure_not_proxy, operation_context, session_version};
 use super::params::{prompt_params, resource_url};
 use super::progress::host_progress;
+use super::results::gateway_error;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::GatewayOperation;
@@ -38,9 +39,20 @@ impl Listing {
 }
 
 // the two prompt and resource requests whose operations the handler builds after the session checks
-pub(super) enum Request<'a> {
-    Prompt(&'a GetPromptRequestParams),
-    Resource(&'a ReadResourceRequestParams),
+pub(super) enum Request<'request> {
+    Prompt(&'request GetPromptRequestParams),
+    Resource(&'request ReadResourceRequestParams),
+}
+
+impl Request<'_> {
+    fn operation(&self) -> Result<GatewayOperation, ErrorData> {
+        match self {
+            Self::Prompt(params) => Ok(GatewayOperation::GetPrompt(prompt_params(params)?)),
+            Self::Resource(params) => {
+                Ok(GatewayOperation::ReadResource(resource_url(&params.uri)?))
+            }
+        }
+    }
 }
 
 // the session and proxy checks every prompt and resource handler runs before it builds an operation
@@ -56,28 +68,11 @@ where
     Ok(operation_context(&server.auth, &server.context, &version))
 }
 
-// the operation a prompt or resource request runs, built only after the checks pass
-pub(super) fn prepare_operation<Operations>(
+// the port call both dispatchers share, with the progress sink of the request that carried the token
+async fn execute<Operations>(
     server: &GatewayServer<Operations>,
     context: &RequestContext<RoleServer>,
-    request: Request<'_>,
-) -> Result<(OperationContext, GatewayOperation), ErrorData>
-where
-    Operations: OperationsPort,
-{
-    let operation_context = checked_context(server, context)?;
-    let operation = match request {
-        Request::Prompt(params) => GatewayOperation::GetPrompt(prompt_params(params)?),
-        Request::Resource(params) => GatewayOperation::ReadResource(resource_url(&params.uri)?),
-    };
-    Ok((operation_context, operation))
-}
-
-// the execute step a prompt or resource handler shares once it has built its operation
-pub(super) async fn execute<Operations>(
     operation: GatewayOperation,
-    server: &GatewayServer<Operations>,
-    context: &RequestContext<RoleServer>,
     operation_context: &OperationContext,
 ) -> Result<GatewayResult, GatewayError>
 where
@@ -101,11 +96,26 @@ where
     Answer: Default,
 {
     let operation_context = checked_context(server, context)?;
-    match execute(listing.operation(), server, context, &operation_context).await {
+    match execute(server, context, listing.operation(), &operation_context).await {
         Ok(result) => convert(result),
         Err(error) => {
             tracing::error!("Error in {} endpoint: {error}", listing.endpoint());
             Ok(Answer::default())
         }
     }
+}
+
+// a prompt or resource request runs its operation after the checks
+pub(super) async fn request_with<Operations>(
+    server: &GatewayServer<Operations>,
+    context: &RequestContext<RoleServer>,
+    request: &Request<'_>,
+) -> Result<GatewayResult, ErrorData>
+where
+    Operations: OperationsPort,
+{
+    let operation_context = checked_context(server, context)?;
+    execute(server, context, request.operation()?, &operation_context)
+        .await
+        .map_err(|error| gateway_error(&error))
 }

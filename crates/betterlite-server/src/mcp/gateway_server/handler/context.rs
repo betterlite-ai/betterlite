@@ -2,7 +2,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::wire_compat::capabilities::policy::{GatewayVersionPolicy, VersionRequest};
 use betterlite_mcp::wire_compat::tool_outcome::wire_compat_for;
 use rmcp::RoleServer;
-use rmcp::model::{ErrorCode, ErrorData, ProtocolVersion};
+use rmcp::model::{ErrorData, ProtocolVersion};
 use rmcp::service::RequestContext;
 
 use super::results::error_code;
@@ -21,8 +21,7 @@ pub(super) fn session_version(
     let requested = context.protocol_version();
     let protocol_version = requested
         .as_ref()
-        .map(ProtocolVersion::as_str)
-        .unwrap_or(DEFAULT_SESSION_VERSION);
+        .map_or(DEFAULT_SESSION_VERSION, ProtocolVersion::as_str);
     policy
         .negotiate(VersionRequest::Session {
             protocol_version: Some(protocol_version),

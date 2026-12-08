@@ -38,7 +38,7 @@ pub fn information(overrides: &InitOverrides) -> InitializeResult {
             .unwrap_or(LITELLM_MCP_SERVER_NAME),
         LITELLM_MCP_SERVER_VERSION,
     );
-    options.instructions = overrides.instructions.clone();
+    options.instructions.clone_from(&overrides.instructions);
     options
 }
 

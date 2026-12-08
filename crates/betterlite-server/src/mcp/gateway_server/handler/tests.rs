@@ -11,6 +11,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::wire_compat::capabilities::policy::GatewayVersionPolicy;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_prompts::arguments::json::{Json, Object};
 use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 use rmcp::ServerHandler as _;
@@ -269,7 +270,7 @@ async fn calls_tools_dispatches_the_name_and_arguments() {
     assert_eq!(arguments.len(), 1);
     assert_eq!(
         arguments.get("test-key"),
-        Some(&Json::Text(String::from("test-value")))
+        Some(&DecisionJson::Text(String::from("test-value")))
     );
     assert!(!record.has_progress);
     session.close().await;
@@ -450,7 +451,12 @@ async fn lists_tools_returns_no_tools_on_other_failures() {
     let result = response
         .result
         .expect("the failure becomes an empty listing");
-    assert_eq!(result.tools, Some(Vec::new()));
+    assert!(
+        result
+            .tools
+            .expect("the empty listing carries no tools")
+            .is_empty()
+    );
     session.close().await;
 }
 
@@ -472,7 +478,7 @@ async fn calls_tools_passes_mcp_errors_through() {
 async fn narrows_an_mcp_error_code_outside_i32_to_zero() {
     let mut session = start();
     session.set_reply(Reply::Error(GatewayError::Mcp {
-        code: 2_147_483_648_i64,
+        code: 0x8000_0000_i64,
         message: String::from("test overflow"),
     }));
     let response = session.call(TOOLS_CALL).await;
@@ -538,19 +544,34 @@ async fn prompt_and_resource_lists_swallow_errors_as_empty_lists() {
         .await
         .result
         .expect("prompts/list answers");
-    assert_eq!(prompts.prompts, Some(Vec::new()));
+    assert!(
+        prompts
+            .prompts
+            .expect("the empty listing carries no prompts")
+            .is_empty()
+    );
     let resources = session
         .call(RESOURCES_LIST)
         .await
         .result
         .expect("resources/list answers");
-    assert_eq!(resources.resources, Some(Vec::new()));
+    assert!(
+        resources
+            .resources
+            .expect("the empty listing carries no resources")
+            .is_empty()
+    );
     let templates = session
         .call(TEMPLATES_LIST)
         .await
         .result
         .expect("resources/templates/list answers");
-    assert_eq!(templates.resource_templates, Some(Vec::new()));
+    assert!(
+        templates
+            .resource_templates
+            .expect("the empty listing carries no templates")
+            .is_empty()
+    );
     session.close().await;
 }
 
@@ -810,7 +831,7 @@ async fn progress_forwarding_swallows_a_failed_send() {
 // the handler builds this scope from the request's _meta carrier and the MessageTrace B8727 captured
 #[tokio::test]
 async fn message_scope_installs_the_envelope_carrier_and_restores_it() {
-    let mut harness = PeerHarness::start();
+    let harness = PeerHarness::start();
     let mut context = harness.context();
     context.meta.set_traceparent(TRACEPARENT);
     context.meta.set_tracestate(TRACESTATE);

@@ -5,6 +5,8 @@ mod progress;
 mod results;
 mod tests;
 
+use std::future::{Future, ready};
+
 use betterlite_logging::otel::plumbing::context::context_slots::RequestTraceContext;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, DiscoverResult, ErrorCode, ErrorData,
@@ -12,11 +14,11 @@ use rmcp::model::{
     ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
     PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ServerConfig,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler};
 
 use self::context::{operation_context, session_version};
-use self::dispatch::{Listing, Request, execute, list_with, prepare_operation};
+use self::dispatch::{Listing, Request, list_with, request_with};
 use self::progress::host_progress;
 use self::results::{
     discover_result, gateway_error, get_prompt, list_prompts, list_resource_templates,
@@ -36,19 +38,21 @@ where
         information(&self.overrides)
     }
 
-    async fn initialize(
+    fn initialize(
         &self,
         mut request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<InitializeResult, ErrorData> {
+    ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + MaybeSendFuture + '_ {
         // rmcp moves params._meta into the request extensions; the policy validates it as part of params
         request.meta = Some(context.meta.clone());
-        let result = initialize_result(&self.policy, &request, &self.overrides)?;
+        let outcome = initialize_result(&self.policy, &request, &self.overrides);
         // the SDK's session speaks the negotiated revision from here on, whatever the client asked for
-        let mut peer_info = request;
-        peer_info.protocol_version = result.protocol_version.clone();
-        context.peer.set_peer_info(peer_info);
-        Ok(result)
+        if let Ok(result) = &outcome {
+            let mut peer_info = request;
+            peer_info.protocol_version = result.protocol_version.clone();
+            context.peer.set_peer_info(peer_info);
+        }
+        ready(outcome)
     }
 
     // server/discover: never rejected in proxy mode, and the one method without a progress callback
@@ -143,8 +147,7 @@ where
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        let (prepared, operation) = prepare_operation(self, &context, Request::Prompt(&request))?;
-        get_prompt(execute(operation, self, &context, &prepared).await?)
+        get_prompt(request_with(self, &context, &Request::Prompt(&request)).await?)
     }
 
     async fn list_resources(
@@ -168,7 +171,6 @@ where
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let (prepared, operation) = prepare_operation(self, &context, Request::Resource(&request))?;
-        read_resource(execute(operation, self, &context, &prepared).await?)
+        read_resource(request_with(self, &context, &Request::Resource(&request)).await?)
     }
 }

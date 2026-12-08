@@ -91,16 +91,19 @@ fn invalid_result(error: &serde_json::Error) -> ErrorData {
 // handler_exception_to_error_data's two rungs: the policy's own rejection, and a params validation failure
 fn version_error(rejection: VersionRejection) -> ErrorData {
     match rejection {
-        VersionRejection::Unsupported(unsupported) => unsupported_error(unsupported),
+        VersionRejection::Unsupported(unsupported) => unsupported_error(&unsupported),
         VersionRejection::InvalidParams(_detail) => invalid_request_params(),
     }
 }
 
-fn unsupported_error(unsupported: UnsupportedVersion) -> ErrorData {
+fn unsupported_error(unsupported: &UnsupportedVersion) -> ErrorData {
     ErrorData::new(
         ErrorCode(unsupported.code),
         "Unsupported MCP protocol version",
-        Some(serde_json::json!({ "supported": unsupported.supported })),
+        serde_json::to_value(SupportedVersions {
+            supported: unsupported.supported.as_slice(),
+        })
+        .ok(),
     )
 }
 
@@ -110,4 +113,10 @@ fn invalid_request_params() -> ErrorData {
         "Invalid request parameters",
         serde_json::to_value("").ok(),
     )
+}
+
+// ErrorData's -32022 data is {"supported": [...]}; the typed shape keeps serde_json's Value and Map out
+#[derive(Serialize)]
+struct SupportedVersions<'versions> {
+    supported: &'versions [String],
 }
