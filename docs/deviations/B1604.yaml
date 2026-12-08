@@ -1,0 +1,12 @@
+task: B1604
+deviations:
+  - what: A stored model_info holding a falsy JSON value other than null (an empty string, false, 0, an empty array) is read as given, so an empty string answers a 500 and the other values keep their JSON shape; LiteLLM's truthiness test turns every falsy value into the empty object.
+    why: docs/compatibility.md stops parity at the declared Json type, where only an absent or null value takes the default and a stored value of the type is used as given.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L524-L528
+kept_bugs:
+  - what: POST /tag/info answers 500 with detail "404: Tags not found: [...]" for a name that does not exist instead of the 404 the raise asks for, because the raise sits inside info_tag's try block and the except re-raises every exception with status 500.
+    why: A client of the pinned LiteLLM sees this status, and the same catch turns a stored model_info string that json.loads rejects into a 500, so betterlite keeps both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L517
+  - what: GET /tag/list for an unscoped caller appends a dynamic entry named "" when a LiteLLM_DailyTagSpend row carries an empty tag, because used_tag_names drops the falsy tag for the stored lookup while the dynamic entry loop skips only names a stored row already has.
+    why: A working setup cannot depend on a row with an empty tag, but the pinned LiteLLM still answers this way, so betterlite returns the same list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L669-L679
