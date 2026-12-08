@@ -22,7 +22,7 @@ use tokio_util::task::TaskTracker;
 
 use super::read_context::{read_context, session_fault};
 
-// B749's vector store check over one fresh object-permission row read; without a store it skips as LiteLLM's prisma_client None does, and no row read happens until a vector store id and a permission id both exist
+// B749's vector store check over one fresh object-permission row read; without a store it skips as LiteLLM's prisma_client None does, and the session opens only inside the row read
 pub(super) struct ObjectPermissions {
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) deadline_seconds: f64,
@@ -36,39 +36,27 @@ impl ResourceGrantPort for ObjectPermissions {
         token: Option<&UserAPIKeyAuth>,
         team: Option<&LiteLLMTeamTable>,
     ) -> Result<(), VectorStoreCheckError> {
-        let Some(store) = self.store.as_ref() else {
-            return Ok(());
-        };
-        let permissions = DeferredPermissions {
-            store: Arc::clone(store),
-            deadline_seconds: self.deadline_seconds,
-            tasks: self.tasks.clone(),
-        };
-        let projected = database_body(body);
+        let projected = projected_body(body);
         let request = VectorStoreRequest {
-            database: true,
+            database: self.store.is_some(),
             body: &projected,
             key: token,
             team,
         };
-        vector_store_access_check(request, None, &permissions).await
+        vector_store_access_check(request, None, self).await
     }
 }
-
-// LiteLLM's find_unique runs only after the request names a vector store and the object carries a permission id, so the session opens inside the read
-struct DeferredPermissions {
-    store: Arc<PostgresStore>,
-    deadline_seconds: f64,
-    tasks: TaskTracker,
-}
+// LiteLLM's find_unique runs only after the request names a vector store and the object carries a permission id, so a request that runs none reads no row
 #[async_trait]
-impl ObjectPermissionRows for DeferredPermissions {
+impl ObjectPermissionRows for ObjectPermissions {
     async fn by_id(
         &self,
         object_permission_id: &str,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, VectorStoreLookupFailure> {
-        let session = self
-            .store
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        let session = store
             .session()
             .await
             .map_err(|error| VectorStoreLookupFailure {
@@ -85,9 +73,8 @@ impl ObjectPermissionRows for DeferredPermissions {
         rows.by_id(object_permission_id).await
     }
 }
-
 // the row projection's own JSON type, converted once per call so the request keeps its map type
-fn database_body(body: &JsonObject) -> BTreeMap<String, JsonData> {
+fn projected_body(body: &JsonObject) -> BTreeMap<String, JsonData> {
     body.iter()
         .map(|(key, value)| (key.clone(), json_data(value)))
         .collect()
@@ -99,6 +86,6 @@ fn json_data(value: &Json) -> JsonData {
         Json::Number(number) => JsonData::Number(number.clone()),
         Json::Text(text) => JsonData::String(text.clone()),
         Json::List(items) => JsonData::Array(items.iter().map(json_data).collect()),
-        Json::Object(fields) => JsonData::Object(database_body(fields)),
+        Json::Object(fields) => JsonData::Object(projected_body(fields)),
     }
 }
