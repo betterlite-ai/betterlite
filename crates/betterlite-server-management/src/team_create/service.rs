@@ -82,8 +82,7 @@ pub async fn create_team(
     Ok(team)
 }
 
-// every check that runs before the first row: amounts, guards, soft budget, the admin-only fields,
-// the id, the defaults, the organization ceiling, the user ceiling, the creator and the validators
+// every check before the first row: amounts, guards, soft budget, admin-only fields, id, defaults, ceilings, creator, validators
 async fn prepare(
     ports: &TeamCreatePorts<'_>,
     settings: &TeamCreateSettings<'_>,
