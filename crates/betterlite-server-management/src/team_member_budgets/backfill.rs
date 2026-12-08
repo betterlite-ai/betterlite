@@ -42,6 +42,11 @@ fn missing_user_ids(
         .collect()
 }
 
+// the populated message is logged only when rows changed
+pub(crate) fn should_log_populated(healed: u64) -> bool {
+    healed > 0
+}
+
 // ast-grep-ignore: no-long-names
 pub async fn backfill_team_member_budget_entries(
     backfill: &dyn TeamMembershipBackfill,
@@ -62,7 +67,7 @@ pub async fn backfill_team_member_budget_entries(
         tracing::info!("{message}");
     }
     let healed = backfill.heal_nulls(team_id, budget_id).await?;
-    if healed > 0 {
+    if should_log_populated(healed) {
         let message = populated_message(healed, team_id, budget_id);
         tracing::info!("{message}");
     }

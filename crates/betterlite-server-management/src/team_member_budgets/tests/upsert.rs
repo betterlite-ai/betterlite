@@ -269,3 +269,39 @@ async fn input_fields_removed() {
     assert_input_fields_removed(&updated_kv);
     assert_metadata_id(&updated_kv, "created-budget");
 }
+
+#[tokio::test]
+async fn supplied_rates_update() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::String("b2".to_owned()));
+    let mut updated_kv = updated_with(&metadata);
+    let declared = supplied(&[]);
+    upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: None,
+            team_budget_duration: None,
+            metadata: Some(&metadata),
+            limits: limits(None, Some(4), Some(5), Some("1d")),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    let WriteCall::Updated(request) = &calls[0] else {
+        panic!("the existing id updates");
+    };
+    assert_eq!(request.budget_id, "b2");
+    assert_eq!(
+        request.supplied,
+        BTreeSet::from(["budget_duration", "rpm_limit", "tpm_limit"])
+    );
+    assert_eq!(request.rpm_limit, Some(4));
+    assert_eq!(request.tpm_limit, Some(5));
+    assert_eq!(request.budget_duration.as_deref(), Some("1d"));
+}

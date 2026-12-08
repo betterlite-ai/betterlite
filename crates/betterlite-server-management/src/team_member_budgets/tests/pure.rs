@@ -5,6 +5,7 @@ use betterlite_db::team_rows::member::MemberRole;
 
 use super::fixtures::rows::{limits, member};
 use super::{amount, email_member, user_member};
+use crate::team_member_budgets::ports::{BudgetIdGenerator, UuidHex};
 use crate::team_member_budgets::pure::{
     create_duration, generated_budget_id, roster_user_id, should_create_budget,
     strip_system_managed_metadata_keys,
@@ -90,6 +91,13 @@ fn explicit_null_duration() {
         create_duration(Some("30d"), Some("1d"), true),
         Some("1d".to_owned())
     );
+}
+
+#[test]
+fn uuid_hex_is_32_hex_chars() {
+    let hex = UuidHex.hex();
+    assert_eq!(hex.len(), 32);
+    assert!(hex.chars().all(|character| character.is_ascii_hexdigit()));
 }
 
 #[test]

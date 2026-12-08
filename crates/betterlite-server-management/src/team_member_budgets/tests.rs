@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use self::fixtures::rows::member;
 use crate::team_member_budgets::backfill::backfill_team_member_budget_entries;
 use crate::team_member_budgets::input::RosterMember;
-use crate::team_member_budgets::ports::MemberBudgetTeamSource as _;
+use crate::team_member_budgets::ports::{MemberBudgetTeamSource as _, TeamMembershipBackfill as _};
 
 mod backfill;
 mod bulk;
@@ -97,6 +97,23 @@ async fn postgres_pinned_rows() {
     assert_eq!(
         metadata.get("team_member_budget_id"),
         Some(&JsonData::String("default-1".to_owned()))
+    );
+
+    let mut memberships: Vec<(String, Option<String>)> = tables
+        .memberships("team-1")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|membership| (membership.user_id, membership.budget_id))
+        .collect();
+    memberships.sort();
+    assert_eq!(
+        memberships,
+        vec![
+            ("u1".to_owned(), None),
+            ("u3".to_owned(), None),
+            ("u4".to_owned(), Some("old-default".to_owned())),
+        ]
     );
 
     let members = team.fields.base.members_with_roles;

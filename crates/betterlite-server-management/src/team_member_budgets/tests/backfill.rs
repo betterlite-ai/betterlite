@@ -7,6 +7,7 @@ use super::fixtures::rows::{identity, membership};
 use super::{email_member, user_member};
 use crate::team_member_budgets::backfill::{
     backfill_team_member_budget_entries, backfilled_message, populated_message,
+    should_log_populated,
 };
 use crate::team_member_budgets::input::RosterMember;
 
@@ -162,6 +163,12 @@ async fn old_default_preserved() {
         fixture.backfill.budget_of("t1", "u1").as_deref(),
         Some("old-default")
     );
+}
+
+#[test]
+fn healed_rows_logged() {
+    assert!(should_log_populated(1));
+    assert!(!should_log_populated(0));
 }
 
 #[test]

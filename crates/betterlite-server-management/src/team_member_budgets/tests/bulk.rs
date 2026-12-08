@@ -14,6 +14,7 @@ use crate::team_member_budgets::error::TeamMemberBudgetError;
 use crate::team_request_contracts::bulk_members::{
     TeamMemberBudgetPatch, TeamMemberBudgetUpdateResult,
 };
+use crate::team_request_contracts::values::BudgetSource;
 
 fn auth() -> UserAPIKeyAuth {
     proxy_admin().expect("a proxy admin key")
@@ -429,4 +430,68 @@ async fn result_order() {
     assert_eq!(results[1].user_id.as_deref(), Some("ghost"));
     assert_eq!(results[2].user_id.as_deref(), Some("u1"));
     assert_eq!(results[2].max_budget, Some(amount(1)));
+}
+
+#[tokio::test]
+async fn duplicate_unresolved_request() {
+    let fixture = team("t1", &[member(Some("u1"), None, MemberRole::User)]);
+    let members = [
+        Patch::id("ghost").tpm(1).build(),
+        Patch::id("ghost").tpm(2).build(),
+    ];
+    let results = run_bulk(&fixture, "t1", &members, &auth()).await.unwrap();
+
+    assert!(!results[0].success);
+    assert_eq!(results[0].error.as_deref(), Some("User not found in team"));
+    assert!(!results[1].success);
+    assert_eq!(
+        results[1].error.as_deref(),
+        Some("Duplicate member in request")
+    );
+}
+
+#[tokio::test]
+async fn bulk_default_inheritance() {
+    let fixture = fixture();
+    fixture.teams.add(
+        TeamRow::new("t1", &[member(Some("u1"), None, MemberRole::User)])
+            .metadata(metadata(&[("team_member_budget_id", "default-1")]))
+            .build(),
+    );
+    fixture.tables.join("t1", "u1", None);
+    fixture
+        .tables
+        .add_budget(&BudgetRow::new("default-1").max_budget(10));
+
+    let members = [Patch::id("u1").tpm(3).build()];
+    let results = run_bulk(&fixture, "t1", &members, &auth()).await.unwrap();
+
+    assert!(results[0].success);
+    assert_eq!(results[0].max_budget, Some(amount(10)));
+    assert_eq!(
+        results[0].max_budget_source,
+        Some(BudgetSource::TeamDefault)
+    );
+}
+
+#[tokio::test]
+async fn unique_budget_updated_in_place() {
+    let fixture = team("t1", &[member(Some("u1"), None, MemberRole::User)]);
+    let own = BudgetRow::new("own-1").max_budget(100).tpm(1);
+    fixture.tables.join("t1", "u1", Some(&own));
+
+    let members = [Patch::id("u1").max_budget(5).build()];
+    let results = run_bulk(&fixture, "t1", &members, &auth()).await.unwrap();
+
+    assert!(results[0].success);
+    assert_eq!(results[0].budget_id.as_deref(), Some("own-1"));
+    assert_eq!(results[0].max_budget, Some(amount(5)));
+    assert_eq!(
+        fixture.tables.budget_id("t1", "u1").as_deref(),
+        Some("own-1")
+    );
+    assert_eq!(
+        fixture.tables.budget("own-1").unwrap().max_budget,
+        Some(amount(5))
+    );
 }

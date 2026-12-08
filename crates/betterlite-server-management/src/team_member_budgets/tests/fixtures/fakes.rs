@@ -195,6 +195,12 @@ impl MemoryTables {
         row
     }
 
+    pub(crate) fn add_budget(&self, row: &BudgetRow) {
+        let mut state = self.state.lock().expect("state");
+        state.budgets.insert(row.budget_id.clone(), row.clone());
+        drop(state);
+    }
+
     pub(crate) fn membership_count(&self, team_id: &str, user_id: &str) -> usize {
         let state = self.state.lock().expect("state");
         let count = state
@@ -297,7 +303,7 @@ impl MemberBudgetTransaction for MemoryTransaction {
         let existing = state.memberships.iter().position(|membership| {
             membership.team == write.team_id && membership.user == write.user_id
         });
-        let existing_budget_id = existing.and_then(|index| state.memberships[index].budget.clone());
+        let existing_budget_id = write.existing_budget_id.clone();
         let shared = existing_budget_id.as_ref().is_some_and(|budget_id| {
             write.team_default_budget_id.as_ref() == Some(budget_id)
                 || write.shared_budget_ids.contains(budget_id)
