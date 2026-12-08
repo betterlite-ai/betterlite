@@ -8,6 +8,7 @@ use betterlite_router::tier_definitions::checks::ClassifierKind;
 use super::body::text;
 use super::error::MemberRouterError;
 
+mod member_fields;
 mod rules;
 
 const TIERS_FIELD: &str = "tiers";
@@ -285,6 +286,7 @@ fn semantic_flag(raw: &JsonObject) -> Result<bool, MemberRouterError> {
 pub fn validate_member_config(raw: &JsonObject) -> Result<JsonObject, MemberRouterError> {
     check_config_keys(raw)?;
     let (tiers, configs) = (parse_tiers(raw)?, parse_configs(raw)?);
+    member_fields::validate(raw)?;
     for params in effective_entries(tiers.as_deref(), configs.as_ref()) {
         rules::validate_params(&params)?;
     }

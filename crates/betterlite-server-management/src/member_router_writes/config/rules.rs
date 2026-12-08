@@ -25,7 +25,7 @@ fn invalid(location: &str) -> MemberRouterError {
 }
 
 // pydantic's float field, which also takes a JSON number written as an integer
-fn number(value: &Json) -> Option<f64> {
+pub(super) fn number(value: &Json) -> Option<f64> {
     match value {
         Json::Number(number) => number.as_f64(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
