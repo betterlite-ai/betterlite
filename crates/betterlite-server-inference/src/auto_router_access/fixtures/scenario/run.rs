@@ -49,17 +49,17 @@ pub(super) struct Rows {
 // an allowed inference, the HTTPException a refusal becomes, or the internal error a read failure raises
 pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError> {
     let rows = load_rows(scenario)?;
-    let world = world(scenario, &rows);
+    let lookups = world(scenario, &rows);
     let global_aliases = BTreeMap::new();
     let model_view = model_context(&global_aliases);
-    let admission = admission(&model_view);
+    let admission_control = admission(&model_view);
     let group_aliases = AliasMap::default();
     let routing_groups = RoutingGroupIndex::default();
     let provider = |_model: &str| -> Option<String> { None };
     let cipher = keyless_cipher();
     let dependencies = MemberRouterServices {
         objects: None,
-        admission: &admission,
+        admission: &admission_control,
         catalog: MemberCatalog {
             catalog: &rows.catalog,
             model_group_alias: &group_aliases,
@@ -70,9 +70,9 @@ pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError>
         cipher: &cipher,
     };
     let services = AutoRouterServices {
-        teams: &world.teams,
-        memberships: &world.memberships,
-        organizations: &world.organizations,
+        teams: &lookups.teams,
+        memberships: &lookups.memberships,
+        organizations: &lookups.organizations,
         dependencies: &dependencies,
         now: 0.0_f64,
     };
