@@ -66,7 +66,7 @@ impl RouterSource for World {
     }
 }
 
-fn management_scope_error(error: ManagementScopeError) -> ModelInfoV2Error {
+fn management_scope_error(error: &ManagementScopeError) -> ModelInfoV2Error {
     let status = error.status_code();
     match error.detail() {
         ManagementScopeDetail::Error { error: message } => ModelInfoV2Error::error(status, message),
@@ -74,7 +74,7 @@ fn management_scope_error(error: ManagementScopeError) -> ModelInfoV2Error {
     }
 }
 
-fn team_scope_error(error: TeamScopeError) -> ModelInfoV2Error {
+fn team_scope_error(error: &TeamScopeError) -> ModelInfoV2Error {
     let status = error.status_code();
     match error.detail() {
         TeamScopeDetail::Error { error: message } => ModelInfoV2Error::error(status, message),
@@ -100,7 +100,8 @@ impl World {
         let Some(client) = self.client() else {
             return Err(ModelInfoV2Error::database_not_connected());
         };
-        let scope_caller = ScopeCaller::from_auth(caller).map_err(management_scope_error)?;
+        let scope_caller =
+            ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
         Ok((ManagementScopeReads { client }, scope_caller))
     }
 
@@ -129,16 +130,17 @@ impl World {
             ScopePass::UserModels => {
                 let stored = read_user_models(specs, &scope_caller, Some(&reads))
                     .await
-                    .map_err(management_scope_error)?;
-                non_admin_all_models(stored, &queries.lookup).map_err(management_scope_error)?
+                    .map_err(|error| management_scope_error(&error))?;
+                non_admin_all_models(stored, &queries.lookup)
+                    .map_err(|error| management_scope_error(&error))?
             }
             ScopePass::CallerRows => {
                 let rows = read_caller_rows(&scope_caller, &reads)
                     .await
-                    .map_err(management_scope_error)?;
+                    .map_err(|error| management_scope_error(&error))?;
                 scope_caller
                     .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
-                    .map_err(management_scope_error)?
+                    .map_err(|error| management_scope_error(&error))?
             }
         };
         Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
@@ -164,7 +166,7 @@ impl Effects for World {
         let decryption = self.decryption();
         let (models, _count) = find_model_by_id(model_id, search, router, &reads, &decryption)
             .await
-            .map_err(team_scope_error)?;
+            .map_err(|error| team_scope_error(&error))?;
         Ok(models)
     }
 
@@ -252,7 +254,7 @@ impl Effects for World {
             .map(|router| router as &dyn HealthRouter);
         filter_models_by_team_id(&models, team_id, &reads, router, team_caller.as_ref())
             .await
-            .map_err(team_scope_error)
+            .map_err(|error| team_scope_error(&error))
     }
 
     fn sort(
