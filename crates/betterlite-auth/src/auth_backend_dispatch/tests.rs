@@ -388,6 +388,15 @@ fn missing_ports_refuse_startup() {
     parts.ports().require(&mapping_settings(300.0)).unwrap();
 }
 
+// LiteLLM's virtual_key_mapping_cache_ttl default is five minutes
+#[test]
+fn mapping_ttl_defaults_to_five_minutes() {
+    assert_eq!(
+        DispatchSettings::default().mapping_ttl.to_bits(),
+        300.0_f64.to_bits()
+    );
+}
+
 #[tokio::test]
 async fn mapped_key_claims_and_empty_token() {
     let verified = claims("{\"sub\":\"user-1\"}");
