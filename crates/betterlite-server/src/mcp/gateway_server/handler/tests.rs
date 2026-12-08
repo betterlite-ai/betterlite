@@ -20,7 +20,7 @@ use rstest::rstest;
 use self::support::{
     FakeOperations, OperationKind, PeerHarness, Reply, Session, TEST_AUTH_KEY, TEST_CLIENT_IP,
     TEST_RAW_HEADER, TEST_SERVER, TEST_SERVER_SECRET, TEST_TOKEN, WireMessage,
-    authenticated_session, message_meta,
+    authenticated_session, capture_logs, message_meta,
 };
 use super::progress::HostProgress;
 use crate::mcp::gateway_server::GatewayServer;
@@ -551,6 +551,34 @@ async fn prompt_and_resource_lists_swallow_errors_as_empty_lists() {
         .result
         .expect("resources/templates/list answers");
     assert_eq!(templates.resource_templates, Some(Vec::new()));
+    session.close().await;
+}
+
+// LiteLLM logs every swallowed list failure as "Error in <endpoint> endpoint: {err}"
+#[rstest]
+#[case::prompts(PROMPTS_LIST, "list_prompts")]
+#[case::resources(RESOURCES_LIST, "list_resources")]
+#[case::templates(TEMPLATES_LIST, "list_resource_templates")]
+#[tokio::test]
+async fn empty_list_fallbacks_log_the_litellm_endpoint_name(
+    #[case] request: &str,
+    #[case] endpoint: &str,
+) {
+    let (logs, _guard) = capture_logs();
+    let mut session = start();
+    session.set_reply(Reply::Error(GatewayError::Mcp {
+        code: -32601,
+        message: String::from("test failure"),
+    }));
+    let response = session.call(request).await;
+    response
+        .result
+        .expect("the failure becomes an empty listing");
+    let text = logs.contents();
+    assert!(
+        text.contains(&format!("Error in {endpoint} endpoint: test failure")),
+        "the fallback logs LiteLLM's endpoint name: {text}"
+    );
     session.close().await;
 }
 
