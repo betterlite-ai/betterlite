@@ -506,6 +506,17 @@ async fn auto_router_access_behaviors(#[case] scenario: Scenario, #[case] expect
     ),
     refusal(403, REVOKED)
 )]
+#[case::a_member_with_an_empty_user_id_the_team_lists(
+    {
+        let mut scenario = simple_world();
+        scenario.team = team_input(&["gpt-4o-mini", "router-target"], &["", "user-1"]);
+        scenario.request_kwargs = actor_kwargs(
+            r#"{"user_id":"","user_role":"internal_user","team_id":"team-1"}"#,
+        );
+        scenario
+    },
+    refusal(403, REVOKED)
+)]
 #[case::a_revoked_member_of_a_blocked_team(
     {
         let mut scenario = simple_world();
