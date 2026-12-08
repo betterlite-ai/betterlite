@@ -124,7 +124,7 @@ fn message_text(input: &FailureInput) -> Result<String, Box<HelperError>> {
         FailureKind::Http => {
             let detail: JsonData = serde_json::from_value(input.detail.clone())
                 .map_err(|error| failure("ValueError", error))?;
-            Ok(error_message(Failure::Http(&detail)))
+            Ok(error_message(&Failure::Http(&detail)))
         }
         FailureKind::Other => {
             let Value::String(text) = &input.detail else {
@@ -133,7 +133,7 @@ fn message_text(input: &FailureInput) -> Result<String, Box<HelperError>> {
                     "an other failure carries its message as a string",
                 ));
             };
-            Ok(error_message(Failure::Other(text.as_str())))
+            Ok(error_message(&Failure::Other(text.as_str())))
         }
     }
 }

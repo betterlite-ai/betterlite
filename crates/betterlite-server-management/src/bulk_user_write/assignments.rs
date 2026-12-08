@@ -4,6 +4,7 @@ use super::contracts::{PreparedUser, TeamAssignment, TeamWrite};
 use super::error::BulkWriteError;
 
 // _assignments_by_team: teams in first-seen request order, members in user then team request order
+#[must_use]
 pub fn assignments_by_team(created: &[PreparedUser]) -> IndexMap<String, Vec<TeamAssignment>> {
     let mut grouped: IndexMap<String, Vec<TeamAssignment>> = IndexMap::new();
     for user in created {

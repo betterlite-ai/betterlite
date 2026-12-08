@@ -60,25 +60,60 @@ pub async fn team_transaction(
             .ok_or_else(|| BulkWriteError::TeamNotFound {
                 team_id: team_id.clone(),
             })?;
+    let new_members = members_to_add(&roster, members);
+    let budget_ids = resolve_budgets(transaction, team, &new_members, budgets).await?;
+    let rows = membership_rows(&team_id, &new_members, budget_ids);
+    transaction.insert_memberships(&rows).await?;
+    let after = rewrite_merged_roster(transaction, &team_id, &roster, &new_members).await?;
+    Ok(TeamWrite {
+        team_id,
+        after,
+        added: members
+            .iter()
+            .map(|member| member.user_id.clone())
+            .collect(),
+        failed: BTreeMap::new(),
+    })
+}
+
+// the submitted members whose user id is not already in the locked roster, in request order
+fn members_to_add<'members>(
+    roster: &[Member],
+    members: &'members [TeamAssignment],
+) -> Vec<&'members TeamAssignment> {
     let present: BTreeSet<&str> = roster
         .iter()
         .filter_map(|member| member.base.user_id.as_deref())
         .collect();
-    let new_members: Vec<&TeamAssignment> = members
+    members
         .iter()
         .filter(|member| !present.contains(member.user_id.as_str()))
-        .collect();
-    let budget_ids = resolve_budgets(transaction, team, &new_members, budgets).await?;
-    let rows: Vec<MembershipData> = new_members
+        .collect()
+}
+
+fn membership_rows(
+    team_id: &str,
+    new_members: &[&TeamAssignment],
+    budget_ids: Vec<Option<String>>,
+) -> Vec<MembershipData> {
+    new_members
         .iter()
         .zip(budget_ids)
         .map(|(member, budget_id)| MembershipData {
-            team_id: team_id.clone(),
+            team_id: team_id.to_owned(),
             user_id: member.user_id.clone(),
             budget_id,
         })
-        .collect();
-    transaction.insert_memberships(&rows).await?;
+        .collect()
+}
+
+// the locked roster plus the new members, written back before it is returned
+async fn rewrite_merged_roster(
+    transaction: &dyn RosterTransaction,
+    team_id: &str,
+    roster: &[Member],
+    new_members: &[&TeamAssignment],
+) -> Result<Vec<Member>, BulkWriteError> {
     let after: Vec<Member> = roster
         .iter()
         .cloned()
@@ -91,16 +126,8 @@ pub async fn team_transaction(
             }
         })?,
     };
-    transaction.rewrite_roster(&team_id, &rendered).await?;
-    Ok(TeamWrite {
-        team_id,
-        after,
-        added: members
-            .iter()
-            .map(|member| member.user_id.clone())
-            .collect(),
-        failed: BTreeMap::new(),
-    })
+    transaction.rewrite_roster(team_id, &rendered).await?;
+    Ok(after)
 }
 
 // _resolve_member_budget_id calls run one at a time, with the team default models and the metadata budget id

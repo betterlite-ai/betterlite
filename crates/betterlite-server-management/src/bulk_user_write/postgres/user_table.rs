@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::slice::from_ref;
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::backend;
@@ -39,7 +40,7 @@ impl UserTableActions for PostgresUserTable {
     }
 
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
-        let rows = std::slice::from_ref(payload);
+        let rows = from_ref(payload);
         self.create_many(rows).await
     }
 

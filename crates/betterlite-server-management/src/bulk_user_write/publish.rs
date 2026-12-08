@@ -8,12 +8,14 @@ use super::ports::MemberSpendInvalidation;
 use crate::team_membership_effects::metric::emit_team_members_metric;
 
 // _publish_team_writes: the roster metric first, then one B734 eviction per added (user, team); failures never undo a write
-pub async fn publish_team_writes<Gauge: Collector>(
+pub async fn publish_team_writes<Gauge>(
     writes: &[TeamWrite],
     gauge: Option<&GaugeField<Gauge>>,
     labels: LabelSource<'_>,
     invalidation: &dyn MemberSpendInvalidation,
-) {
+) where
+    Gauge: Collector + Send + Sync,
+{
     for write in writes {
         if write.added.is_empty() {
             continue;

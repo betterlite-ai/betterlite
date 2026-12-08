@@ -89,7 +89,7 @@ fn collect_inserted(
     retried: &[&PreparedUser],
     outcomes: &[Result<(), BulkWriteError>],
 ) -> (Vec<PreparedUser>, Vec<RowFailure>) {
-    let mut failures = Vec::with_capacity(taken.len() + retried.len());
+    let mut failures = Vec::with_capacity(taken.len().saturating_add(retried.len()));
     let mut failed_ids = BTreeSet::new();
     for user in taken {
         failed_ids.insert(user.row.user_id.clone());
@@ -97,7 +97,7 @@ fn collect_inserted(
     }
     for (user, outcome) in retried.iter().zip(outcomes.iter()) {
         if let Err(error) = outcome {
-            let message = error_message(Failure::Other(&error.to_string()));
+            let message = error_message(&Failure::Other(&error.to_string()));
             failed_ids.insert(user.row.user_id.clone());
             failures.push(RowFailure {
                 index: user.pending.index,

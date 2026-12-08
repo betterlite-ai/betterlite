@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 
 // the /user/new body after defaults and object permission were applied; extras are ignored
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct UserRow {
     pub user_id: String,
     #[serde(default)]
@@ -79,6 +79,8 @@ pub struct UserRow {
     pub organizations: Option<Vec<String>>,
 }
 
-fn default_spend() -> Option<Amount> {
+// _UserRow declares `spend: float | None = 0.0`: an absent spend defaults to zero and an explicit null stays None
+#[must_use]
+pub const fn default_spend() -> Option<Amount> {
     Some(Amount(Decimal::ZERO))
 }

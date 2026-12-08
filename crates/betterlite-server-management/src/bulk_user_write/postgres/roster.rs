@@ -83,10 +83,12 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         let Some(found) = row else {
             return Ok(None);
         };
-        let budget_id: String = found
+        let stored_budget_id: String = found
             .try_get(0)
             .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
-        Ok(Some(BudgetRow { budget_id }))
+        Ok(Some(BudgetRow {
+            budget_id: stored_budget_id,
+        }))
     }
 
     async fn create_budget(

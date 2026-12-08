@@ -91,6 +91,7 @@ fn model_max_budget_json(value: Option<&Payload>) -> Result<String, BulkWriteErr
 }
 
 // _default_member_budget_id: a falsey metadata blob or a non-string id gives None, an empty string counts
+#[must_use]
 pub fn default_member_budget_id(metadata: Option<&BTreeMap<String, JsonData>>) -> Option<String> {
     let stored = metadata?;
     if stored.is_empty() {

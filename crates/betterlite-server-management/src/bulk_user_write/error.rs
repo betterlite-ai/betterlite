@@ -18,6 +18,7 @@ pub enum BulkWriteError {
 
 impl BulkWriteError {
     // is_database_infrastructure_error: an outage may have landed the whole batch, a data error never did
+    #[must_use]
     pub const fn is_infrastructure(&self) -> bool {
         match self {
             Self::Database { error_type, .. } => is_infrastructure_error(*error_type),
@@ -26,6 +27,7 @@ impl BulkWriteError {
     }
 
     // the class name LiteLLM logs beside a best-effort failure, without its message
+    #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Database { .. } => "Database",

@@ -385,34 +385,34 @@ fn row_teams_requested_order() {
 
 #[test]
 fn exception_message_shapes() {
-    assert_eq!(error_message(Failure::Other("boom")), "boom");
-    assert_eq!(error_message(Failure::Other("")), "");
+    assert_eq!(error_message(&Failure::Other("boom")), "boom");
+    assert_eq!(error_message(&Failure::Other("")), "");
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(
+        error_message(&Failure::Http(&support::json_data(
             json!({"error": "denied", "code": 7})
         ))),
         "denied"
     );
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(json!("plain detail")))),
+        error_message(&Failure::Http(&support::json_data(json!("plain detail")))),
         "plain detail"
     );
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(json!(7)))),
+        error_message(&Failure::Http(&support::json_data(json!(7)))),
         "7"
     );
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(json!({"error": 500})))),
+        error_message(&Failure::Http(&support::json_data(json!({"error": 500})))),
         "500"
     );
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(
+        error_message(&Failure::Http(&support::json_data(
             json!({"code": 7, "error": "denied"})
         ))),
         "denied"
     );
     assert_eq!(
-        error_message(Failure::Http(&support::json_data(json!({"detail": "x"})))),
+        error_message(&Failure::Http(&support::json_data(json!({"detail": "x"})))),
         r#"{"detail":"x"}"#
     );
 }
@@ -426,16 +426,17 @@ async fn bounded_ten_preserves_order_and_exception_values() {
         .map(|index| {
             let row_live = Arc::clone(&live);
             let row_peak = Arc::clone(&peak);
+            let outcome = if index.is_multiple_of(5) {
+                Err(index)
+            } else {
+                Ok(index)
+            };
             async move {
                 let running = row_live.fetch_add(1, Ordering::SeqCst).saturating_add(1);
                 row_peak.fetch_max(running, Ordering::SeqCst);
                 yield_times(25_usize.saturating_sub(index)).await;
                 row_live.fetch_sub(1, Ordering::SeqCst);
-                if index.is_multiple_of(5) {
-                    Err(index)
-                } else {
-                    Ok(index)
-                }
+                outcome
             }
         })
         .collect();
@@ -576,8 +577,8 @@ async fn failed_readback_no_retries() {
     ];
     let outcome = insert_users(&users, &prepared, fixture.clock(), &fold).await;
     assert_eq!(
-        outcome,
-        Err(BulkWriteError::Store {
+        outcome.err(),
+        Some(BulkWriteError::Store {
             message: "readback failed".to_owned()
         })
     );

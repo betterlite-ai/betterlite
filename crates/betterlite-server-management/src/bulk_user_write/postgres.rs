@@ -7,11 +7,8 @@ use betterlite_db::team_repository::repository::TeamQueryError;
 
 use super::error::BulkWriteError;
 
-mod roster;
-mod user_table;
-
-pub use roster::PostgresTeamRoster;
-pub use user_table::PostgresUserTable;
+pub mod roster;
+pub mod user_table;
 
 // B872 reads a transport fault as an outcome that may have landed; a rejected statement never did
 fn fault_type<E>(error: &DbError<E>) -> ErrorType {
@@ -26,7 +23,10 @@ fn fault_type<E>(error: &DbError<E>) -> ErrorType {
     }
 }
 
-fn fault_error<E: Display>(error: &DbError<E>) -> BulkWriteError {
+fn fault_error<E>(error: &DbError<E>) -> BulkWriteError
+where
+    E: Display,
+{
     BulkWriteError::Database {
         message: error.to_string(),
         error_type: fault_type(error),

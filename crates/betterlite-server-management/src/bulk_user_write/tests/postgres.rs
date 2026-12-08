@@ -32,7 +32,8 @@ use crate::bulk_user_write::insert::insert_users;
 use crate::bulk_user_write::ports::{
     MemberBudgetResolver, NewMemberBudget, RosterTransaction, UserTableActions,
 };
-use crate::bulk_user_write::postgres::{PostgresTeamRoster, PostgresUserTable};
+use crate::bulk_user_write::postgres::roster::PostgresTeamRoster;
+use crate::bulk_user_write::postgres::user_table::PostgresUserTable;
 use crate::bulk_user_write::roster::write_team;
 use crate::proxy_request_contracts::user::TeamUserRole;
 
@@ -116,7 +117,7 @@ const USER_VALUES_SQL: &str = r#"SELECT "user_email", "user_alias", "user_role",
 const WRITE_ROSTER_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET "members_with_roles" = to_jsonb($2::TEXT) WHERE "team_id" = $1"#;
 const ADVISORY_LOCK_SQL: &str = "SELECT pg_advisory_lock(hashtext($1))";
 const ADVISORY_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock(hashtext($1))";
-const WAITING_ADVISORY_SQL: &str = r#"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"#;
+const WAITING_ADVISORY_SQL: &str = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
 
 #[derive(Parser)]
 struct Environment {
@@ -650,7 +651,8 @@ async fn pinned_lock_order(pool: &Pool) {
             .await
             .expect("the released team lock");
     };
-    let written = timeout(Duration::from_secs(10), tokio::join!(writer, probe))
+    let joined = async move { tokio::join!(writer, probe) };
+    let written = timeout(Duration::from_secs(10), joined)
         .await
         .expect("the locked roster write finishes")
         .0;
@@ -764,9 +766,10 @@ async fn detach_keeps_stale_teams(pool: &Pool) {
         log: support::EventLog::default(),
         output: "null".to_owned(),
     };
-    let created = insert_users(&users, &prepared, fixture.clock(), &fold)
+    let (created, failures) = insert_users(&users, &prepared, fixture.clock(), &fold)
         .await
         .expect("the detach users land");
+    assert!(failures.is_empty());
     let grouped = assignments_by_team(&created);
     let session = PostgresTeamRoster { store: store(pool) };
     let mut writes = IndexMap::new();
