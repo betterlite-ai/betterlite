@@ -71,7 +71,7 @@ mod moderations;
 mod ocr;
 pub(crate) mod organization_activity;
 mod organization_create;
-mod organization_members;
+pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;

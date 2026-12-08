@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
-use betterlite_server::mcp::search_handlers::ports::RouterEmbedders;
-use betterlite_server::mcp::semantic_filter::tool::SemanticTool;
-use betterlite_server::mcp::semantic_filter::{SemanticFilterSettings, SemanticMCPToolFilter};
+use betterlite_server_mcp::mcp::search_handlers::ports::RouterEmbedders;
+use betterlite_server_mcp::mcp::semantic_filter::tool::SemanticTool;
+use betterlite_server_mcp::mcp::semantic_filter::{SemanticFilterSettings, SemanticMCPToolFilter};
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };

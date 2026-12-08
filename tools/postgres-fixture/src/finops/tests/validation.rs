@@ -331,6 +331,8 @@ fn boundary_key_metadata_seed() -> FixtureSeed {
             user_id: "alice".to_owned(),
             team_id: None,
             role: None,
+            blocked: None,
+            expires: None,
         })
         .collect();
     let finops = FinOpsSeed {

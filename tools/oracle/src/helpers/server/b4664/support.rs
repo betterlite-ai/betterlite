@@ -5,10 +5,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_mcp::sso_assertions::assertion::{SsoIdentityAssertion, assertion_from_sso_login};
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::failure::{
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::failure::{
     RefreshFailure, RefreshFailureKind,
 };
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::transport::RefreshResponseBody;
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::transport::RefreshResponseBody;
 use secrecy::ExposeSecret;
 use serde::Deserialize;
 use serde_json::{Value, json};

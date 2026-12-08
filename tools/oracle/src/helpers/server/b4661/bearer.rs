@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_mcp::credential_contracts::header_carrier::HeaderCarrier;
 use betterlite_mcp::credential_contracts::httpx_auth::{Auth, HeaderMap};
-use betterlite_server::mcp::outbound_credentials::client_credentials::bearer_auth::{
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::bearer_auth::{
     AuthorizedCall, ClientCredentialsBearerAuth, Refetch,
 };
 use secrecy::{ExposeSecret as _, SecretString};

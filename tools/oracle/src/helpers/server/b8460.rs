@@ -11,15 +11,15 @@ use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::upstream_auth::failures::spec_fail_closed;
-use betterlite_server::mcp::upstream_auth::openapi::{
+use betterlite_server_mcp::mcp::upstream_auth::failures::spec_fail_closed;
+use betterlite_server_mcp::mcp::upstream_auth::openapi::{
     ServerAuth, format_byok_openapi_auth, passthrough_token, resolve_openapi_tool_auth,
 };
-use betterlite_server::mcp::upstream_auth::stdio::build_stdio_env;
-use betterlite_server::mcp::upstream_auth::tokens::{
+use betterlite_server_mcp::mcp::upstream_auth::stdio::build_stdio_env;
+use betterlite_server_mcp::mcp::upstream_auth::tokens::{
     extract_bearer_token, extract_subject_token, obo_retry_applies, obo_subject_token,
 };
-use betterlite_server::mcp::upstream_auth::{
+use betterlite_server_mcp::mcp::upstream_auth::{
     Headers, RawHeaders, auth_is_admission_cred, caller_auth_fans_out,
     client_forwarded_auth_headers, consumes_caller_auth, has_explicit_admission_header,
     raw_header_value, should_strip_caller_auth, take_forwarded_authorization,

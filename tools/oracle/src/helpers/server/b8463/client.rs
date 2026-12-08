@@ -4,8 +4,8 @@ use betterlite_core::api::mcp_client_resources::types::{
 use betterlite_mcp::client::sessions::error::SessionError;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server::mcp::upstream_client::ClientRequest;
-use betterlite_server::mcp::upstream_discovery::{
+use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
+use betterlite_server_mcp::mcp::upstream_discovery::{
     DiscoveryError,
     client::{ClientFactory, Connection},
 };

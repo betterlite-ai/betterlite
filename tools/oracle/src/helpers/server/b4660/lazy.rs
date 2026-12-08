@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::outbound_credentials::per_user_oauth_store::chain::{
+use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::chain::{
     BuiltStore, StoreBuilder,
 };
-use betterlite_server::mcp::outbound_credentials::per_user_oauth_store::lazy::{
+use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::lazy::{
     LazyPerUserOAuthTokenStore, RedisAvailability,
 };
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::{
     InvalidatableOAuthTokenStore, OAuthToken, OAuthTokenStore, TokenStoreUnavailable,
 };
 use serde::{Deserialize, Serialize};

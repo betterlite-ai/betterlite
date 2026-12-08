@@ -1,0 +1,6 @@
+general_settings:
+  infer_model_from_keys: true
+model_list:
+  - model_name: first
+    litellm_params:
+      model: openai/gpt-4o

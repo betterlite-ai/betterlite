@@ -23,7 +23,7 @@ use crate::state::shared::Shared;
 
 mod alerts;
 mod budget_rows;
-mod build;
+pub(crate) mod build;
 pub mod collaborators;
 mod default_budget;
 mod end_users;

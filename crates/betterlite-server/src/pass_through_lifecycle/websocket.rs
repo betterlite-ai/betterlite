@@ -28,8 +28,8 @@ use crate::pass_through_lifecycle::request_prep::errors::PassThroughError;
 use crate::pass_through_lifecycle::request_prep::logging::LoggingObjectFactory;
 use crate::pass_through_lifecycle::request_prep::types::{PreCallInput, ProxyHooks};
 use crate::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
-use crate::passthrough::EndpointType;
 use crate::passthrough::websocket::WebSocketState;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 mod call;
 mod call_log;
