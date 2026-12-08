@@ -65,7 +65,7 @@ where
     let dispatched = dispatch(&flow, input).await;
     drop(held);
     drop(finish);
-    Ok(flow.answer(dispatched?))
+    Ok(flow.answer(dispatched?).await)
 }
 
 // the values one dispatch reads, so the call stays under the argument limit

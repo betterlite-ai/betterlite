@@ -8,6 +8,7 @@ use axum::http::{Extensions, Method, Request, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::wire_compat::capabilities::policy::GatewayVersionPolicy;
+use futures_util::stream::{self, StreamExt as _};
 use opentelemetry::Context;
 
 use super::{RequestInfo, Scoped};
@@ -52,7 +53,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         mut self,
         body: Body,
     ) -> Result<Response<Body>, McpHttpError> {
-        let (owner, session_id) = match self.check_session() {
+        let (owner, session_id) = match self.check_session().await {
             Ok(answer) => answer,
             Err(response) => return Ok(*response),
         };
@@ -72,9 +73,8 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
             && session_id.is_none()
             && !self.transport.registry.enforce_owner_cap(&owner)
         {
-            return Ok(self.answer(errors::session_refusal_response(
-                errors::SessionRefusal::OverCap,
-            )));
+            let refusal = errors::session_refusal_response(errors::SessionRefusal::OverCap);
+            return Ok(self.answer(refusal).await);
         }
         dispatch::execute(dispatch::Execution {
             flow: self,
@@ -87,7 +87,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
     }
 
     // step 6: the owner binding, then the stale id that is answered or stripped
-    fn check_session(&mut self) -> Result<(String, Option<String>), Box<Response<Body>>> {
+    async fn check_session(&mut self) -> Result<(String, Option<String>), Box<Response<Body>>> {
         let owner = owner_fingerprint(
             Some(&self.auth),
             Some(&self.admitted.oauth2_headers),
@@ -97,12 +97,12 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         if let Some(id) = session_id.as_deref() {
             let bound = self.transport.registry.owner_of(id);
             if bound.is_some_and(|expected| expected != owner) {
-                return Err(Box::new(self.answer(errors::session_refusal_response(
-                    errors::SessionRefusal::ForeignOwner,
-                ))));
+                let refusal =
+                    errors::session_refusal_response(errors::SessionRefusal::ForeignOwner);
+                return Err(Box::new(self.answer(refusal).await));
             }
             match self.transport.registry.check_stale(id, &self.parts.method) {
-                StaleOutcome::Done(response) => return Err(Box::new(self.answer(response))),
+                StaleOutcome::Done(response) => return Err(Box::new(self.answer(response).await)),
                 StaleOutcome::Continue => {}
                 StaleOutcome::StripHeader => {
                     self.parts.headers.remove(wire::MCP_SESSION_ID_HEADER);
@@ -118,7 +118,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         let (instructions, server_name) = self.init_overrides(false).await?;
         let handler = self.gateway(session_auth, instructions, server_name);
         let response = self.transport.modern.handle(self.request(body), handler);
-        Ok(self.answer(response.await))
+        Ok(self.answer(response.await).await)
     }
 
     async fn init_overrides(
@@ -192,26 +192,28 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         auth_fields(&inputs)
     }
 
-    // MCPDebug.wrap_send_with_debug_headers: appended whatever the status, diagnostics only for POST
-    fn answer(&self, mut response: Response<Body>) -> Response<Body> {
+    // MCPDebug.wrap_send_with_debug_headers: a POST's start waits for the body's first frame, then reads what it recorded
+    async fn answer(&self, mut response: Response<Body>) -> Response<Body> {
         let Some(debug_headers) = self.debug_headers.as_ref() else {
             return response;
         };
-        let headers = if self.parts.method == Method::POST {
-            self.diagnostics.as_ref().map_or_else(
-                || debug_headers.clone(),
-                |shared| {
-                    DebugSendHeaders {
-                        debug_headers: debug_headers.clone(),
-                        diagnostics: Some(&*shared.lock().unwrap_or_else(PoisonError::into_inner)),
-                    }
-                    .headers()
-                },
-            )
-        } else {
-            debug_headers.clone()
-        };
-        apply_headers(&mut response, &headers);
+        if self.parts.method == Method::POST
+            && let Some(shared) = self.diagnostics.as_ref()
+        {
+            let (parts, original) = response.into_parts();
+            let mut frames = original.into_data_stream();
+            let first = frames.next().await;
+            let streamed = Body::from_stream(stream::iter(first).chain(frames));
+            let mut held = Response::from_parts(parts, streamed);
+            let headers = DebugSendHeaders {
+                debug_headers: debug_headers.clone(),
+                diagnostics: Some(&*shared.lock().unwrap_or_else(PoisonError::into_inner)),
+            }
+            .headers();
+            apply_headers(&mut held, &headers);
+            return held;
+        }
+        apply_headers(&mut response, debug_headers);
         response
     }
 }
