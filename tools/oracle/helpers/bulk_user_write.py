@@ -5,10 +5,10 @@ from fastapi import HTTPException
 from litellm.proxy._types import NewUserRequestTeam
 from litellm.proxy.management_helpers import bulk_user_creation
 from litellm.proxy.management_helpers.bulk_user_creation import (
-    _USER_ROW,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L139
     _PendingUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L90-L95
     _PreparedUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L142-L145
     _TeamWrite,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L156-L163
+    _UserRow,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L98-L136
     _assignments_by_team,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L472-L484
     _error_message,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L185-L192
     _row_teams,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L735-L745
@@ -18,6 +18,8 @@ from litellm.types.proxy.management_endpoints.internal_user_endpoints import Bul
 from pydantic import JsonValue, TypeAdapter
 
 JSON: Final = TypeAdapter(JsonValue)
+USER_ROW: Final = TypeAdapter(_UserRow)
+RESET_STEP: Final = "2d"
 RESET_AT: Final = datetime(2026, 5, 3, tzinfo=UTC)
 
 
@@ -52,14 +54,13 @@ class Input(TypedDict):
     failures: list[FailureInput]
 
 
-class FrozenResetTime:
-    reset: datetime = RESET_AT
+def frozen_reset_time(budget_duration: str) -> datetime:
+    if budget_duration != RESET_STEP:
+        raise ValueError(f"the oracle pins the reset time for {RESET_STEP} only")
+    return RESET_AT
 
-    def __call__(self, _budget_duration: str) -> datetime:
-        return self.reset
 
-
-bulk_user_creation.get_budget_reset_time = FrozenResetTime()
+bulk_user_creation.get_budget_reset_time = frozen_reset_time
 
 
 def prepared_user(input_user: UserInput) -> _PreparedUser:
@@ -78,7 +79,7 @@ def prepared_user(input_user: UserInput) -> _PreparedUser:
             user_id=input_user["user_id"],
             teams=teams,
         ),
-        row=_USER_ROW.validate_python(input_user["row"]),
+        row=USER_ROW.validate_python(input_user["row"]),
     )
 
 
