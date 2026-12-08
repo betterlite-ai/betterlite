@@ -21,6 +21,7 @@ use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 use tower::ServiceExt as _;
@@ -277,7 +278,7 @@ async fn master_key_record_is_cached() {
     assert!(state.auth_key_lookup.authenticator().is_some());
     // the master record is written beside the request, so the test closes the tracker and waits for it
     state.auth_key_lookup.tasks.close();
-    tokio::time::timeout(Duration::from_secs(10), state.auth_key_lookup.tasks.wait())
+    timeout(Duration::from_secs(10), state.auth_key_lookup.tasks.wait())
         .await
         .expect("the master cache write finishes");
     let hashed = hash_token(MASTER_KEY);
