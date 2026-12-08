@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
 use betterlite_auth::auth_key_lookup::database::DatabaseKeySource;
@@ -10,6 +11,7 @@ use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::identity_store::ports::{KeyObjectCache, Ports};
 use betterlite_auth::master_database_auth::ports::MasterKeyCacheSink;
+use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::database_failures::gate::LoopBoundSemaphore;
 use betterlite_db::migration_ledger::lock::SystemJitter;
@@ -36,9 +38,9 @@ pub(super) fn compose(
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
     let permissions = permission_source(state, &store, &cache, tasks);
     let reader = Arc::new(key_reader(state, &store, tasks)?);
-    install_identity_ports(state, &reader, &cache, &permissions, &writer)?;
-    install_master_cache(state, &writer, tasks);
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
+    install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
+    install_master_cache(state, &writer, tasks);
     Ok(Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
@@ -95,11 +97,13 @@ fn key_reader(
 fn install_identity_ports(
     state: &Arc<ServerState>,
     reader: &Arc<KeyReader>,
-    cache: &Arc<build::GatewayCache>,
+    cache: &Arc<dyn KeyCache>,
     permissions: &Arc<dyn KeyPermissionLookup>,
     writer: &Arc<dyn KeyCacheWriter>,
 ) -> Result<(), InstallError> {
-    let key_object: Arc<dyn KeyObjectCache> = Arc::<build::GatewayCache>::clone(cache);
+    let key_object: Arc<dyn KeyObjectCache> = Arc::new(KeyObjectReader {
+        cache: Arc::clone(cache),
+    });
     state.identity_store.install(Ports {
         reader: Some(Arc::clone(reader)),
         cache: Some(key_object),
@@ -124,4 +128,20 @@ fn install_master_cache(
         .cache
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(sink);
+}
+
+// The identity store's own port decodes the payload as written, and a record whose optional decimals serialized as null
+// fails serde's flatten; B738's key cache read drops those nulls first, so the master record the sink writes stays readable.
+struct KeyObjectReader {
+    cache: Arc<dyn KeyCache>,
+}
+
+#[async_trait]
+impl KeyObjectCache for KeyObjectReader {
+    async fn read_key_object(
+        &self,
+        hashed_token: &str,
+    ) -> Result<Option<UserAPIKeyAuth>, AuthError> {
+        Ok(self.cache.read_key(hashed_token).await)
+    }
 }
