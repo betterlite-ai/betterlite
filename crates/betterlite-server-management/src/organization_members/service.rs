@@ -80,7 +80,7 @@ pub struct DeleteContext<'context> {
     pub caller: &'context MemberCaller,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct AddedMembers {
     pub organization_id: String,
     pub users: Vec<LiteLLMUserTable>,
@@ -114,9 +114,8 @@ async fn resolve_identity(
             user_email: None,
         });
     };
-    let rows = match store.find_users_by_email(email).await {
-        Ok(rows) => rows,
-        Err(_) => return Err(MemberError::EmailUserMissing(email.clone())),
+    let Ok(rows) = store.find_users_by_email(email).await else {
+        return Err(MemberError::EmailUserMissing(email.clone()));
     };
     let [user] = rows.as_slice() else {
         return Err(MemberError::EmailUserMissing(email.clone()));

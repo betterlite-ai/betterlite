@@ -16,7 +16,7 @@ use rust_decimal::Decimal;
 
 use super::error::MemberError;
 use super::fixtures::memory::MemoryMemberStore;
-use super::fixtures::seed::{MemberFaults, MemberSeed};
+use super::fixtures::seed::{MemberFault, MemberSeed};
 use super::response::{
     add_response, delete_response, internal_error, unprocessable, update_response,
 };
@@ -53,9 +53,9 @@ fn member_defaults() -> MemberDefaults {
     }
 }
 
-fn seeded(seed: &str, faults: MemberFaults) -> MemoryMemberStore {
+fn seeded(seed: &str, fault: MemberFault) -> MemoryMemberStore {
     let member_seed: MemberSeed = serde_json::from_str(seed).unwrap();
-    MemoryMemberStore::seeded(&member_seed, faults).unwrap()
+    MemoryMemberStore::seeded(&member_seed, fault).unwrap()
 }
 
 fn member(user_id: Option<&str>, user_email: Option<&str>, role: UserRole) -> OrgMember {
@@ -114,7 +114,7 @@ async fn id_before_email() {
         r#"{"organizations":["org-1"],"users":[
             {"user_id":"id-user","user_email":"id@example.com","user_role":"internal_user"},
             {"user_id":"email-user","user_email":"shared@example.com","user_role":"internal_user"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let defaults = member_defaults();
     let caller = member_caller("proxy_admin");
@@ -188,12 +188,7 @@ async fn id_before_email() {
 async fn email_lookup_error() {
     let store = seeded(
         r#"{"organizations":["org-1"]}"#,
-        MemberFaults {
-            email_lookup_error: true,
-            membership_lookup_error: false,
-            insert_returns_none: false,
-            final_read_missing: false,
-        },
+        MemberFault::EmailLookupError,
     );
     let defaults = member_defaults();
     let caller = member_caller("proxy_admin");
@@ -224,7 +219,7 @@ async fn email_row_length() {
         r#"{"organizations":["org-1"],"users":[
             {"user_id":"dup-a","user_email":"dup@example.com"},
             {"user_id":"dup-b","user_email":"dup@example.com"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let defaults = member_defaults();
     let caller = member_caller("proxy_admin");
@@ -263,12 +258,7 @@ async fn email_row_length() {
 async fn missing_insert_result() {
     let store = seeded(
         r#"{"organizations":["org-1"]}"#,
-        MemberFaults {
-            email_lookup_error: false,
-            membership_lookup_error: false,
-            insert_returns_none: true,
-            final_read_missing: false,
-        },
+        MemberFault::InsertReturnsNone,
     );
     let defaults = member_defaults();
     let caller = member_caller("proxy_admin");
@@ -295,12 +285,7 @@ async fn missing_final_member() {
     let store = seeded(
         r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
             "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user"}]}"#,
-        MemberFaults {
-            email_lookup_error: false,
-            membership_lookup_error: false,
-            insert_returns_none: false,
-            final_read_missing: true,
-        },
+        MemberFault::FinalReadMissing,
     );
     let caller = member_caller("proxy_admin");
     let context = UpdateContext {
@@ -330,12 +315,7 @@ async fn membership_lookup_error() {
     let store = seeded(
         r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
             "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user"}]}"#,
-        MemberFaults {
-            email_lookup_error: false,
-            membership_lookup_error: true,
-            insert_returns_none: false,
-            final_read_missing: false,
-        },
+        MemberFault::MembershipLookupError,
     );
     let caller = member_caller("proxy_admin");
     let context = UpdateContext {
@@ -373,7 +353,7 @@ async fn access_checks_every_caller() {
     // a caller with no membership in the organization is denied everywhere
     let none = seeded(
         r#"{"organizations":["org-1"],"users":[{"user_id":"caller","user_role":"org_admin"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let add_context = AddContext {
         store: Some(&none),
@@ -415,7 +395,7 @@ async fn access_checks_every_caller() {
             "memberships":[
             {"user_id":"caller","organization_id":"org-1","user_role":"internal_user"},
             {"user_id":"other","organization_id":"org-1","user_role":"org_admin"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let add_context = AddContext {
         store: Some(&plain),
@@ -430,7 +410,7 @@ async fn access_checks_every_caller() {
     let elsewhere = seeded(
         r#"{"organizations":["org-1","org-2"],"users":[{"user_id":"caller","user_role":"org_admin"}],
             "memberships":[{"user_id":"caller","organization_id":"org-2","user_role":"org_admin"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let add_context = AddContext {
         store: Some(&elsewhere),
@@ -445,7 +425,7 @@ async fn access_checks_every_caller() {
     let allowed = seeded(
         r#"{"organizations":["org-1"],"users":[{"user_id":"caller","user_role":"org_admin"}],
             "memberships":[{"user_id":"caller","organization_id":"org-1","user_role":"org_admin"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let add_context = AddContext {
         store: Some(&allowed),
@@ -464,7 +444,7 @@ async fn access_checks_every_caller() {
             "memberships":[
             {"user_id":"caller","organization_id":"org-1","user_role":"org_admin"},
             {"user_id":"plain","organization_id":"org-1","user_role":"internal_user"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let update_context = UpdateContext {
         store: Some(&members),
@@ -488,7 +468,7 @@ async fn access_checks_every_caller() {
             "memberships":[
             {"user_id":"caller","organization_id":"org-1","user_role":"org_admin"},
             {"user_id":"root","organization_id":"org-1","user_role":"org_admin"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let update_context = UpdateContext {
         store: Some(&admins),
@@ -523,7 +503,7 @@ async fn response_bodies_project_the_rows() {
             "budgets":[
             {"budget_id":"budget-1","max_budget":4.5,"allowed_models":[]},
             {"budget_id":"budget-2","max_budget":7.0,"allowed_models":[]}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let caller = member_caller("proxy_admin");
     let context = UpdateContext {
@@ -626,7 +606,7 @@ async fn response_bodies_project_the_rows() {
 async fn delete_missing_membership_answers_internal_error() {
     let store = seeded(
         r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}]}"#,
-        MemberFaults::default(),
+        MemberFault::default(),
     );
     let caller = member_caller("proxy_admin");
     let context = DeleteContext {

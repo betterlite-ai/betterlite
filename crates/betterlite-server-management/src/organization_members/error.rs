@@ -37,20 +37,20 @@ pub enum MemberError {
     #[error("Multiple users with this email found in db. Please use 'user_id' instead.")]
     MultipleEmailUsers,
     #[error(
-        "Potential NON-Existent or Duplicate user email in DB: Error finding a unique instance of user_email={email} in LiteLLM_UserTable.: {source}"
+        "Potential NON-Existent or Duplicate user email in DB: Error finding a unique instance of user_email={email} in LiteLLM_UserTable.: {reason}"
     )]
-    EmailLookup { email: String, source: String },
+    EmailLookup { email: String, reason: String },
     #[error(
         "Unique user not found for user_email={0}. Potential duplicate OR non-existent user_email in LiteLLM_UserTable. Use 'user_id' instead."
     )]
     EmailUserMissing(String),
     #[error(
-        "Error finding organization membership for user_id={user_id} in organization={organization_id}: {source}"
+        "Error finding organization membership for user_id={user_id} in organization={organization_id}: {reason}"
     )]
     MembershipLookup {
         user_id: String,
         organization_id: String,
-        source: String,
+        reason: String,
     },
     #[error("Member not found in organization for user_id={0}")]
     MemberMissing(String),

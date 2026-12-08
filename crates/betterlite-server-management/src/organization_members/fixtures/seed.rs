@@ -37,18 +37,15 @@ pub struct MembershipSeed {
     pub budget_id: Option<String>,
 }
 
-// the writes a case makes raise before touching any row
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemberFaults {
-    #[serde(default)]
-    pub email_lookup_error: bool,
-    #[serde(default)]
-    pub membership_lookup_error: bool,
-    #[serde(default)]
-    pub insert_returns_none: bool,
-    #[serde(default)]
-    pub final_read_missing: bool,
+// the one write a case makes raise before touching any row
+#[derive(Debug, Clone, Copy, Default)]
+pub enum MemberFault {
+    #[default]
+    NoFault,
+    EmailLookupError,
+    MembershipLookupError,
+    InsertReturnsNone,
+    FinalReadMissing,
 }
 
 pub(super) fn fixed_stamp(text: &str) -> Result<Timestamp, MemberStoreError> {

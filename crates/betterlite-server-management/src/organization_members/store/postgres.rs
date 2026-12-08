@@ -42,7 +42,7 @@ impl From<tokio_postgres::Error> for MemberStoreError {
 }
 
 // the statement organization_member_update writes through for each nullable column
-fn update_sql(field: MembershipField) -> &'static str {
+const fn update_sql(field: MembershipField) -> &'static str {
     match field {
         MembershipField::Role => UPDATE_ROLE_SQL,
         MembershipField::Budget => UPDATE_BUDGET_SQL,
@@ -50,7 +50,7 @@ fn update_sql(field: MembershipField) -> &'static str {
 }
 
 // find_unique's include only when the caller asks for the budget relation
-fn membership_sql(with_budget: bool) -> &'static str {
+const fn membership_sql(with_budget: bool) -> &'static str {
     if with_budget {
         MEMBERSHIP_WITH_BUDGET_SQL
     } else {
@@ -85,11 +85,14 @@ impl<'store> PostgresMemberStore<'store> {
         self.store.session().await.map_err(MemberStoreError::Query)
     }
 
-    async fn query_json<T: JsonRow>(
+    async fn query_json<T>(
         &self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<T>, MemberStoreError> {
+    ) -> Result<Option<T>, MemberStoreError>
+    where
+        T: JsonRow,
+    {
         let client = self.session().await?;
         let found = client
             .query_opt(sql, params)

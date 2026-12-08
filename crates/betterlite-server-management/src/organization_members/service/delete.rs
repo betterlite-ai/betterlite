@@ -8,9 +8,7 @@ pub async fn delete_members(
     context: &DeleteContext<'_>,
     request: &OrganizationMemberDeleteRequest, // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
 ) -> Result<DeletedMembership, MemberError> {
-    let Some(store) = context.store else {
-        return Err(MemberError::DatabaseNotConnected);
-    };
+    let store = context.store.ok_or(MemberError::DatabaseNotConnected)?;
     verify_access(context.access, &request.organization_id, context.caller).await?;
     let user_id = resolve_identity(store, request).await?;
     let deleted = store

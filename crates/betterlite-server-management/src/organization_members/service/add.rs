@@ -17,9 +17,7 @@ pub async fn add_members(
     context: &AddContext<'_>,
     request: &OrganizationMemberAddRequest,
 ) -> Result<AddedMembers, MemberError> {
-    let Some(store) = context.store else {
-        return Err(MemberError::DatabaseNotConnected);
-    };
+    let store = context.store.ok_or(MemberError::DatabaseNotConnected)?;
     verify_access(context.access, &request.organization_id, context.caller).await?;
     if !store.organization_exists(&request.organization_id).await? {
         return Err(MemberError::OrganizationNotFound(
@@ -64,7 +62,7 @@ async fn resolve_user(
             Err(error) => {
                 return Err(MemberError::EmailLookup {
                     email: email.clone(),
-                    source: error.to_string(),
+                    reason: error.to_string(),
                 });
             }
         },

@@ -14,7 +14,7 @@ use betterlite_server_management::member_request_contracts::members::{
     OrganizationMemberAddRequest, OrganizationMemberDeleteRequest, OrganizationMemberUpdateRequest,
 };
 use betterlite_server_management::organization_members::fixtures::memory::MemoryMemberStore;
-use betterlite_server_management::organization_members::fixtures::seed::MemberFaults;
+use betterlite_server_management::organization_members::fixtures::seed::MemberFault;
 use betterlite_server_management::organization_members::response::{
     add_response, delete_response, update_response,
 };
@@ -40,9 +40,8 @@ pub(crate) fn answer(input: &Input) -> HelperResult {
 }
 
 async fn run(input: &Input) -> Result<Value, Box<HelperError>> {
-    let store = MemoryMemberStore::seeded(&input.seed, MemberFaults::default()).or_value_error()?;
-    let tables: Option<&dyn OrganizationMemberStore> =
-        if input.database { Some(&store) } else { None };
+    let store = MemoryMemberStore::seeded(&input.seed, MemberFault::default()).or_value_error()?;
+    let tables: Option<&dyn OrganizationMemberStore> = input.database.then_some(&store);
     let caller = caller_of(input);
     let request: Json = serde_json::from_value(input.request.clone())?;
     let response = endpoint_response(input.endpoint, tables, &store, &caller, &request).await?;

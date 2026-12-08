@@ -7,7 +7,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use crate::organization_members::error::MemberStoreError;
 
-use super::seed::{MemberFaults, MemberSeed, fixed_stamp};
+use super::seed::{MemberFault, MemberSeed, fixed_stamp};
 
 pub(super) struct Tables {
     pub(super) organizations: Vec<String>,
@@ -18,7 +18,7 @@ pub(super) struct Tables {
 
 pub struct MemoryMemberStore {
     pub(super) tables: Mutex<Tables>,
-    pub(super) faults: MemberFaults,
+    pub(super) fault: MemberFault,
     pub(super) created_at: Timestamp,
     pub(super) updated_at: Timestamp,
 }
@@ -31,7 +31,7 @@ pub(super) fn lock(tables: &Mutex<Tables>) -> MutexGuard<'_, Tables> {
 }
 
 impl MemoryMemberStore {
-    pub fn seeded(seed: &MemberSeed, faults: MemberFaults) -> Result<Self, MemberStoreError> {
+    pub fn seeded(seed: &MemberSeed, fault: MemberFault) -> Result<Self, MemberStoreError> {
         let created_at = fixed_stamp(super::seed::CREATED_AT)?;
         let updated_at = fixed_stamp(super::seed::UPDATED_AT)?;
         let memberships = seed
@@ -46,12 +46,13 @@ impl MemoryMemberStore {
                 memberships,
                 budgets: seed.budgets.clone(),
             }),
-            faults,
+            fault,
             created_at,
             updated_at,
         })
     }
 
+    #[must_use]
     pub fn snapshot(&self) -> MemberSnapshot {
         let tables = lock(&self.tables);
         MemberSnapshot {

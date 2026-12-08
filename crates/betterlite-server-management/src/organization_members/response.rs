@@ -114,6 +114,7 @@ impl From<&OrganizationMembership> for MembershipResponse {
     }
 }
 
+#[must_use]
 pub fn internal_error() -> Response {
     let body = InternalBody {
         error: InternalMessage {
@@ -166,6 +167,7 @@ fn add_failure(error: MemberError) -> Response {
     )
 }
 
+#[must_use]
 pub fn add_response(result: Result<AddedMembers, MemberError>) -> Response {
     match result {
         Ok(added) => Json(AddResponse {
@@ -219,6 +221,7 @@ fn member_failure(error: MemberError) -> Response {
     }
 }
 
+#[must_use]
 pub fn update_response(result: Result<OrganizationMembership, MemberError>) -> Response {
     match result {
         Ok(row) => Json(MembershipResponse::from(&row)).into_response(),
@@ -226,6 +229,7 @@ pub fn update_response(result: Result<OrganizationMembership, MemberError>) -> R
     }
 }
 
+#[must_use]
 pub fn delete_response(result: Result<DeletedMembership, MemberError>) -> Response {
     match result {
         Ok(row) => Json(row).into_response(),
@@ -233,6 +237,7 @@ pub fn delete_response(result: Result<DeletedMembership, MemberError>) -> Respon
     }
 }
 
+#[must_use]
 // ast-grep-ignore: no-one-line-functions - the decode failure answers in one call
 pub fn unprocessable(error: &MemberContractError) -> Response {
     detail_object(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())

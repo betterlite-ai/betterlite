@@ -15,9 +15,7 @@ pub async fn update_members(
     context: &UpdateContext<'_>,
     request: &OrganizationMemberUpdateRequest, // ast-grep-ignore: no-long-names - the LiteLLM update request type carries the identity fields
 ) -> Result<OrganizationMembership, MemberError> {
-    let Some(store) = context.store else {
-        return Err(MemberError::DatabaseNotConnected);
-    };
+    let store = context.store.ok_or(MemberError::DatabaseNotConnected)?;
     let organization_id = &request.base.organization_id;
     verify_access(context.access, organization_id, context.caller).await?;
     if !store.organization_exists(organization_id).await? {
@@ -65,7 +63,7 @@ async fn lookup_membership(
         .map_err(|error| MemberError::MembershipLookup {
             user_id: user_id.to_owned(),
             organization_id: organization_id.to_owned(),
-            source: error.to_string(),
+            reason: error.to_string(),
         })?;
     found.ok_or_else(|| MemberError::MemberMissing(user_id.to_owned()))
 }

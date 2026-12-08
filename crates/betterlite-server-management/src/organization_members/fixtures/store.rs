@@ -12,6 +12,7 @@ use crate::organization_members::store::{
 };
 
 use super::memory::{MemoryMemberStore, Tables, lock};
+use super::seed::MemberFault;
 
 // the one membership row a port call names, if the fixture has it
 fn membership_index(tables: &Tables, user_id: &str, organization_id: &str) -> Option<usize> {
@@ -60,7 +61,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
         &self,
         email: &str,
     ) -> Result<Vec<LiteLLMUserTable>, MemberStoreError> {
-        if self.faults.email_lookup_error {
+        if matches!(self.fault, MemberFault::EmailLookupError) {
             return Err(MemberStoreError::Unavailable);
         }
         let tables = lock(&self.tables);
@@ -77,7 +78,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
         &self,
         fields: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberStoreError> {
-        if self.faults.insert_returns_none {
+        if matches!(self.fault, MemberFault::InsertReturnsNone) {
             return Ok(None);
         }
         let document = serde_json::to_value(JsonData::Object(fields.clone()))
@@ -129,10 +130,10 @@ impl OrganizationMemberStore for MemoryMemberStore {
         organization_id: &str,
         with_budget: bool,
     ) -> Result<Option<OrganizationMembership>, MemberStoreError> {
-        if self.faults.membership_lookup_error {
+        if matches!(self.fault, MemberFault::MembershipLookupError) {
             return Err(MemberStoreError::Unavailable);
         }
-        if self.faults.final_read_missing && with_budget {
+        if matches!(self.fault, MemberFault::FinalReadMissing) && with_budget {
             return Ok(None);
         }
         let tables = lock(&self.tables);
