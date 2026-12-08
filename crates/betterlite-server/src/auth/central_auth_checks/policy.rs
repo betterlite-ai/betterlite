@@ -175,8 +175,9 @@ impl ProductionPolicy {
 
     fn grant_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<GrantRule> {
         let collaborators = &self.ports.collaborators;
+        let token = request.token.clone();
         Arc::new(GrantRule {
-            key: Some(request.token.clone()),
+            key: Some(token),
             team: request.team_cached.cloned(),
             project: request.project.cloned(),
             // B885's standalone stage loads the membership and owns the sink; common_checks stamps the token it returns
