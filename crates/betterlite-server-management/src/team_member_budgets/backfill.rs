@@ -43,7 +43,7 @@ fn missing_user_ids(
 }
 
 // the populated message is logged only when rows changed
-pub(crate) fn should_log_populated(healed: u64) -> bool {
+pub(crate) const fn should_log_populated(healed: u64) -> bool {
     healed > 0
 }
 
