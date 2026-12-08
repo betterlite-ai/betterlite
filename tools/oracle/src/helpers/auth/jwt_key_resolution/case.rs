@@ -64,10 +64,14 @@ pub(super) struct Mapping {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct KeyRow {
-    pub(super) user_id: Option<String>,
-    pub(super) team_id: Option<String>,
-    pub(super) org_id: Option<String>,
-    pub(super) end_user_id: Option<String>,
+    #[serde(rename = "user_id")]
+    pub(super) user: Option<String>,
+    #[serde(rename = "team_id")]
+    pub(super) team: Option<String>,
+    #[serde(rename = "org_id")]
+    pub(super) org: Option<String>,
+    #[serde(rename = "end_user_id")]
+    pub(super) end_user: Option<String>,
 }
 
 pub(super) fn settings(fields: &Fields) -> Settings {
@@ -90,10 +94,10 @@ pub(super) fn key(hash: &str, row: &KeyRow) -> Result<UserAPIKeyAuth, AuthError>
     let mut fields = BTreeMap::new();
     fields.insert("token".to_owned(), JsonData::String(hash.to_owned()));
     for (name, value) in [
-        ("user_id", row.user_id.as_ref()),
-        ("team_id", row.team_id.as_ref()),
-        ("org_id", row.org_id.as_ref()),
-        ("end_user_id", row.end_user_id.as_ref()),
+        ("user_id", row.user.as_ref()),
+        ("team_id", row.team.as_ref()),
+        ("org_id", row.org.as_ref()),
+        ("end_user_id", row.end_user.as_ref()),
     ] {
         if let Some(text) = value {
             fields.insert(name.to_owned(), JsonData::String(text.clone()));
