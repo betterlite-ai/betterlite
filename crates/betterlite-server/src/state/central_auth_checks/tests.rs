@@ -690,7 +690,7 @@ fn install_budget_cell(state: &Arc<ServerState>) {
 
 async fn assert_router_reads(collaborators: &CheckCollaborators) {
     assert_router_model_reads(collaborators).await;
-    assert_router_pricing_reads(collaborators).await;
+    assert_router_pricing_reads(collaborators);
 }
 
 async fn assert_router_model_reads(collaborators: &CheckCollaborators) {
@@ -725,7 +725,7 @@ async fn assert_router_model_reads(collaborators: &CheckCollaborators) {
     );
 }
 
-async fn assert_router_pricing_reads(collaborators: &CheckCollaborators) {
+fn assert_router_pricing_reads(collaborators: &CheckCollaborators) {
     let group = collaborators
         .pricing
         .model_group_info("chat")
