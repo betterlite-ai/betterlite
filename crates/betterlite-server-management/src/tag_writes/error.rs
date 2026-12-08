@@ -22,10 +22,9 @@ impl TagWriteError {
     pub fn detail(&self) -> String {
         match self {
             Self::Detail { detail } => detail.clone(),
-            Self::Database(source) => source.to_string(),
-            Self::Table(source) => source.to_string(),
-            Self::Encode(source) => source.to_string(),
-            Self::Decode(source) => source.to_string(),
+            Self::Database(_) | Self::Table(_) | Self::Encode(_) | Self::Decode(_) => {
+                self.to_string()
+            }
         }
     }
 }
