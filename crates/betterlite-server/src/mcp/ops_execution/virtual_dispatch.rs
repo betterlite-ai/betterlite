@@ -222,7 +222,7 @@ fn is_virtual_tool(name: &str) -> bool {
 }
 
 // LiteLLM reads mcp_tool_search_enabled off the key's object permission; an absent value disables it
-fn tool_search_enabled(auth: Option<&UserAPIKeyAuth>) -> bool {
+pub(crate) fn tool_search_enabled(auth: Option<&UserAPIKeyAuth>) -> bool {
     let Some(key_auth) = auth else {
         return false;
     };
