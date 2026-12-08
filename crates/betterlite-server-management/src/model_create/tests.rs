@@ -228,8 +228,20 @@ async fn reload_failure() {
 #[tokio::test]
 async fn gated_model_is_not_expected_live() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
         environment: Some(String::from("production")),
-        ..Harness::default()
     };
     let mut reload = FakeReload::live(&[]);
     let body = r#"{"model_name":"my-alias","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"m-1","supported_environments":["staging"]}}"#;
@@ -242,8 +254,20 @@ async fn gated_model_is_not_expected_live() {
 #[tokio::test]
 async fn database_gate() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
         connected: false,
-        ..Harness::default()
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness
@@ -260,8 +284,20 @@ async fn database_gate() {
 #[tokio::test]
 async fn a_non_admin_naming_no_team_is_refused() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
         caller: plain_user(),
-        ..Harness::default()
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness
@@ -278,8 +314,20 @@ async fn a_non_admin_naming_no_team_is_refused() {
 #[tokio::test]
 async fn view_only_callers_are_refused_first() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
         caller: caller("viewer", Some(UserRole::InternalUserViewer)),
-        ..Harness::default()
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness
@@ -295,8 +343,20 @@ async fn view_only_callers_are_refused_first() {
 #[tokio::test]
 async fn a_member_write_needs_a_registered_policy() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
         caller: plain_user(),
-        ..Harness::default()
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let body = r#"{"model_name":"public-name","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"m-1","team_id":"team-1"}}"#;
@@ -312,6 +372,7 @@ async fn a_member_write_needs_a_registered_policy() {
 #[tokio::test]
 async fn a_checks_proxy_exception_is_replayed_verbatim() {
     let harness = Harness {
+        table: FakeModelTable::default(),
         checks: FakeChecks::refusing(
             Refusal {
                 status: 400,
@@ -320,7 +381,18 @@ async fn a_checks_proxy_exception_is_replayed_verbatim() {
             },
             "complexity_router_config is not allowed on this model",
         ),
-        ..Harness::default()
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness
@@ -357,8 +429,20 @@ async fn a_ptu_http_exception_becomes_an_auth_error() {
 #[tokio::test]
 async fn the_store_gate_runs_after_auth_and_checks() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
         store_model_in_db: false,
-        ..Harness::default()
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::idle();
     let failure = harness
@@ -377,7 +461,19 @@ async fn the_store_gate_runs_after_auth_and_checks() {
 async fn a_failed_write_answers_the_db_error() {
     let harness = Harness {
         table: FakeModelTable::failing(),
-        ..Harness::default()
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = harness
@@ -451,8 +547,20 @@ async fn a_team_model_gets_an_internal_name_and_a_public_grant() {
 #[tokio::test]
 async fn a_team_deleted_before_its_grant_answers_not_found() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
         store: FakeStore::absent("team-1"),
-        ..Harness::default()
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: Vec::new(),
+        environment: None,
     };
     let mut reload = FakeReload::live(&["m-team"]);
     let body = r#"{"model_name":"public-name","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"m-team","team_id":"team-1"}}"#;
@@ -476,9 +584,20 @@ async fn a_team_deleted_before_its_grant_answers_not_found() {
 #[tokio::test]
 async fn a_slack_alert_failure_does_not_block_the_create() {
     let harness = Harness {
-        alerting: vec![String::from("slack")],
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
         alerts: FakeAlerts::failing(),
-        ..Harness::default()
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
+        alerting: vec![String::from("slack")],
+        environment: None,
     };
     let mut reload = FakeReload::live(&["m-1"]);
     harness
@@ -494,8 +613,20 @@ async fn a_slack_alert_failure_does_not_block_the_create() {
 #[tokio::test]
 async fn slack_is_not_alerted_unless_configured() {
     let harness = Harness {
+        table: FakeModelTable::default(),
+        checks: FakeChecks::default(),
+        attribution: Flag { enabled: true },
+        alerts: FakeAlerts::default(),
+        cache: FakeCache::default(),
+        store: FakeStore::present("team-1", Some(Vec::new())),
+        team_rows: FakeTeamRows::with_team("team-1"),
+        team_access: access(),
+        cipher: cipher(),
+        caller: proxy_admin(),
+        connected: true,
+        store_model_in_db: true,
         alerting: vec![String::from("email")],
-        ..Harness::default()
+        environment: None,
     };
     let mut reload = FakeReload::live(&["m-1"]);
     harness
