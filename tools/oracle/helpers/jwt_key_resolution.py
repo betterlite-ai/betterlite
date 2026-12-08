@@ -12,12 +12,11 @@ from litellm.proxy.auth.auth_exception_handler import (
 from litellm.proxy.auth.handle_jwt import JWTHandler
 from litellm.proxy.auth.resolvers.store import IdentityStore
 from litellm.proxy.auth.user_api_key_auth import (
-    _PendingAutoRegister,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L923-L939
     _auto_register_jwt_mapping,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L942-L1081
+    _PendingAutoRegister,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L923-L939
     _resolve_jwt_to_virtual_key,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1121-L1307
 )
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
-from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.management_endpoints import key_management_endpoints
 from litellm.proxy.utils import PrismaClient, ProxyLogging
 from opentelemetry.trace import Span
@@ -135,13 +134,21 @@ class ScriptedIdentity(IdentityStore):
         row = self.memory.keys.get(hashed_token)
         if row is None:
             raise ScriptedError("Invalid proxy server token passed")
-        fields = MAPPING.validate_python(dict(row))
+        fields = MAPPING.validate_python(row)
         fields["token"] = hashed_token
         return KEY.validate_python(fields)
 
 
+def row_matches(row: MappingRow, where: Mapping[str, JsonValue]) -> bool:
+    return (row.get("is_active") is not False) == (where["is_active"] is True) and (
+        row["jwt_issuer"] == where["jwt_issuer"]
+        and row["jwt_claim_name"] == where["jwt_claim_name"]
+        and row["jwt_claim_value"] == where["jwt_claim_value"]
+    )
+
+
 # the Prisma client and its mapping/token tables, with the winner appearing on a conflict
-class Client(PrismaClient, PrismaWrapper):
+class Client(PrismaClient):
     def __init__(self, scenario: Scenario, events: list[JsonValue]) -> None:
         mappings = scenario.get("mappings")
         self.mappings = [] if mappings is None else mappings
@@ -164,12 +171,7 @@ class Client(PrismaClient, PrismaWrapper):
             f"issuer={where['jwt_issuer']} active={str(where['is_active']).lower()}"
         )
         for row in self.mappings:
-            if (
-                (row.get("is_active") is not False) == (where["is_active"] is True)
-                and row["jwt_issuer"] == where["jwt_issuer"]
-                and row["jwt_claim_name"] == where["jwt_claim_name"]
-                and row["jwt_claim_value"] == where["jwt_claim_value"]
-            ):
+            if row_matches(row, where):
                 return FoundRow(row["token"])
         return None
 
@@ -210,10 +212,8 @@ class KeyGenerator:
 
 
 def success(key: UserAPIKeyAuth | None, events: list[JsonValue]) -> JsonRow:
-    rendered = None if key is None else MAPPING.validate_json(key.model_dump_json())
-    fields: JsonValue = (
-        None if rendered is None else {name: rendered.get(name) for name in KEY_NAMES}
-    )
+    key_row = None if key is None else MAPPING.validate_json(key.model_dump_json())
+    fields: JsonValue = None if key_row is None else {name: key_row.get(name) for name in KEY_NAMES}
     return {"events": events, "key": fields}
 
 
@@ -248,7 +248,7 @@ async def answered(scenario: Scenario) -> JsonRow:
     handler.update_environment(
         prisma_client=client,
         user_api_key_cache=cache,
-        litellm_jwtauth=LiteLLM_JWTAuth.model_validate({} if configured is None else configured),
+        litellm_jwtauth=LiteLLM_JWTAuth.model_validate(JsonRow() if configured is None else configured),  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5331
     )
     logging = ProxyLogging(user_api_key_cache=cache)
     object.__setattr__(user_api_key_auth, "IdentityStore", ScriptedIdentity)
@@ -256,17 +256,17 @@ async def answered(scenario: Scenario) -> JsonRow:
     claims = scenario.get("claims")
     try:
         resolved = await _resolve_jwt_to_virtual_key(
-            jwt_claims={} if claims is None else claims,
+            jwt_claims=JsonRow() if claims is None else claims,
             jwt_handler=handler,
             prisma_client=client,
             user_api_key_cache=cache,
             parent_otel_span=None,
             proxy_logging_obj=logging,
         )
+        if resolved is None:
+            return success(None, events)
         match resolved:
-            case None:
-                return success(None, events)
-            case UserAPIKeyAuth():
+            case UserAPIKeyAuth():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
                 return success(resolved, events)
             case _PendingAutoRegister():
                 if client is None:
