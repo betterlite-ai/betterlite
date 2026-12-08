@@ -7,13 +7,13 @@ use axum::http::{Request, StatusCode};
 use secrecy::SecretString;
 
 use super::{CredentialInput, CredentialStage, stage_input as credential_stage_input};
-use crate::auth::auth_errors::FailureContext;
+use crate::auth::auth_errors::{FailureContext, raised_exception};
 use crate::auth::auth_identity::{
     AuthBackend, INSTALLED_STAGES, StageFailure, StageInput, dispatch, prefetch_stage,
 };
 use crate::auth::failures::stage_failure_response;
 use crate::auth::jwt_key_resolution::rule::JwtKeyResolutionRule;
-use crate::auth::jwt_provisioning::rule::JwtProvisioningRule;
+use crate::auth::jwt_provisioning::rule::{JwtProvisioningRule, JwtProvisioningStageInput};
 use crate::auth::jwt_team_authorization::rule::{
     JwtTeamAuthorizationRule, JwtTeamAuthorizationStageInput,
 };
@@ -177,6 +177,27 @@ fn default_run_answers_not_built() {
     assert_eq!(
         exception.message,
         "betterlite does not run the jwt_team_authorization auth stage yet"
+    );
+}
+
+#[test]
+fn raised_exception_keeps_the_not_built_answer() {
+    let input = CredentialInput::JwtProvisioning(Box::new(JwtProvisioningStageInput {
+        context: master_caller(),
+    }));
+    let master = SecretString::from(MASTER_TEXT.to_owned());
+    let failure = dispatch(
+        AuthBackend::Credential(CredentialStage::JwtProvisioning),
+        &StageInput::Credential(input),
+        &master,
+    )
+    .unwrap_err();
+    let exception = raised_exception(&failure).unwrap();
+    assert_eq!(exception.error_type, "internal_server_error");
+    assert_eq!(exception.code, "500");
+    assert_eq!(
+        exception.message,
+        "betterlite does not run the jwt_provisioning auth stage yet"
     );
 }
 
