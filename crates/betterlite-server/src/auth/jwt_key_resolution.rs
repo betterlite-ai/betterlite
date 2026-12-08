@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
@@ -10,11 +10,11 @@ use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_identity::records::CredentialRef;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_auth::jwt_key_resolution::lookup::{managed_agent_denial, resolve_jwt_to_virtual_key};
+use betterlite_auth::jwt_key_resolution::lookup::managed_agent_denial;
 use betterlite_auth::jwt_key_resolution::ports::{
     AutoRegisterDependencies, LookupDependencies, Resolution,
 };
-use betterlite_auth::jwt_key_resolution::register::auto_register_jwt_mapping;
+use betterlite_auth::jwt_key_resolution::register::resolve_or_register;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 use crate::auth::auth_identity::credential_stages::{
@@ -55,7 +55,13 @@ impl CredentialStep for JwtKeyResolutionStep {
         let Some(state) = request.extensions().get::<Arc<ServerState>>() else {
             return Err(not_built());
         };
-        let Some(services) = state.jwt_key_resolution.services() else {
+        let Some(services) = state
+            .jwt_key_resolution
+            .services
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
             return Err(not_built());
         };
         Ok(StageInput::Credential(CredentialInput::JwtKeyResolution(
@@ -72,9 +78,12 @@ impl CredentialStep for JwtKeyResolutionStep {
     }
 
     fn prefetched(
-        input: Box<Self::Input>,
+        mut input: Box<Self::Input>,
     ) -> Pin<Box<dyn Future<Output = Result<Box<Self::Input>, StageFailure>> + Send>> {
-        Box::pin(prefetched_stage(input))
+        Box::pin(async move {
+            prefetch(&mut input).await?;
+            Ok(input)
+        })
     }
 
     // A mapped key authorizes the request as itself, while an unmapped claim keeps the JWT principal for team auth.
@@ -106,14 +115,6 @@ impl CredentialStep for JwtKeyResolutionStep {
         }
     }
 }
-
-async fn prefetched_stage(
-    mut input: Box<JwtKeyResolutionStageInput>,
-) -> Result<Box<JwtKeyResolutionStageInput>, StageFailure> {
-    prefetch(&mut input).await?;
-    Ok(input)
-}
-
 // _resolve_jwt_to_virtual_key, then _auto_register_jwt_mapping once the validated identity is in hand.
 async fn prefetch(input: &mut JwtKeyResolutionStageInput) -> Result<(), StageFailure> {
     if input.managed_agent {
@@ -126,36 +127,26 @@ async fn prefetch(input: &mut JwtKeyResolutionStageInput) -> Result<(), StageFai
         cache: &services.cache,
         identity: &services.identity,
     };
-    let resolved = resolve_jwt_to_virtual_key(&input.claims, &lookup)
+    let register = AutoRegisterDependencies {
+        settings: &input.settings,
+        source: services.source.as_deref(),
+        cache: &services.cache,
+        identity: &services.identity,
+        keys: &services.keys,
+        mappings: &services.mappings,
+    };
+    let resolved = resolve_or_register(&input.claims, &lookup, &register, &input.identity)
         .await
         .map_err(credential_failure)?;
-    match resolved {
-        Resolution::Pending(pending) => {
-            let register = AutoRegisterDependencies {
-                settings: &input.settings,
-                source: services.source.as_deref(),
-                cache: &services.cache,
-                identity: &services.identity,
-                keys: &services.keys,
-                mappings: &services.mappings,
-            };
-            let registered = auto_register_jwt_mapping(&pending, &input.identity, &register)
-                .await
-                .map_err(credential_failure)?;
-            input.resolution = Some(Resolution::Key(registered));
-        }
-        other => input.resolution = Some(other),
-    }
+    input.resolution = Some(resolved.map_or(Resolution::Fallback, Resolution::Key));
     Ok(())
 }
-
 fn credential_failure(failure: AuthFailure) -> StageFailure {
     StageFailure::Credential(
         CredentialStage::JwtKeyResolution,
         Box::new(as_proxy_exception(&failure).exception().clone()),
     )
 }
-
 // the shared stage-input default answers this until the stage is filled; a rule without its handover keeps that answer
 fn not_built() -> StageFailure {
     let exception = ProxyException::new(ProxyExceptionInit {

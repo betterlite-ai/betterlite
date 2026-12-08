@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -174,7 +174,10 @@ fn mapped_row() -> JwtMappingRow {
 
 fn mapped_key() -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
-    fields.insert("token".to_owned(), JsonData::String("hash-mapped".to_owned()));
+    fields.insert(
+        "token".to_owned(),
+        JsonData::String("hash-mapped".to_owned()),
+    );
     fields.insert("user_id".to_owned(), JsonData::String("user-42".to_owned()));
     fields.insert("team_id".to_owned(), JsonData::String("team-9".to_owned()));
     fields.insert("org_id".to_owned(), JsonData::String("org-9".to_owned()));
@@ -219,9 +222,7 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 
 #[tokio::test]
 async fn stage_is_registered() {
-    assert!(INSTALLED_STAGES.contains(&AuthBackend::Credential(
-        CredentialStage::JwtKeyResolution
-    )));
+    assert!(INSTALLED_STAGES.contains(&AuthBackend::Credential(CredentialStage::JwtKeyResolution)));
     let db_teams = INSTALLED_STAGES
         .iter()
         .position(|stage| *stage == AuthBackend::JwtDbTeams)
@@ -238,14 +239,18 @@ async fn stage_is_registered() {
     assert!(resolution < lookup);
     let config = config("fallback_team_mapping");
     let state = state_for(&config);
-    state.jwt_key_resolution.install(Arc::new(services()));
+    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services()));
     let mut request = Request::builder()
         .method("POST")
         .uri(CHAT_ROUTE)
         .body(Body::empty())
         .unwrap();
-    request.extensions_mut().insert(Arc::new(JwtKeyResolutionRule));
-    request.extensions_mut().insert(claims(r#"{"role":"admin"}"#));
+    request
+        .extensions_mut()
+        .insert(Arc::new(JwtKeyResolutionRule));
+    request
+        .extensions_mut()
+        .insert(claims(r#"{"role":"admin"}"#));
     request.extensions_mut().insert(Arc::clone(&state));
     let caller = master_caller();
     let staged = stage_input(
@@ -271,7 +276,7 @@ async fn stage_is_registered() {
 async fn mapped_key_authorizes_the_request() {
     let config = config("fallback_team_mapping");
     let state = state_for(&config);
-    state.jwt_key_resolution.install(Arc::new(services_with(
+    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services_with(
         Arc::new(MappedSource(mapped_row())),
         Arc::new(MappedIdentity(mapped_key())),
     )));
@@ -280,8 +285,12 @@ async fn mapped_key_authorizes_the_request() {
         .uri(CHAT_ROUTE)
         .body(Body::empty())
         .unwrap();
-    request.extensions_mut().insert(Arc::new(JwtKeyResolutionRule));
-    request.extensions_mut().insert(claims(r#"{"role":"admin"}"#));
+    request
+        .extensions_mut()
+        .insert(Arc::new(JwtKeyResolutionRule));
+    request
+        .extensions_mut()
+        .insert(claims(r#"{"role":"admin"}"#));
     request.extensions_mut().insert(Arc::clone(&state));
     let caller = master_caller();
     let staged = stage_input(
@@ -327,7 +336,7 @@ async fn mapped_key_authorizes_the_request() {
 async fn failure_stops_downstream() {
     let config = config("reject");
     let state = state_for(&config);
-    state.jwt_key_resolution.install(Arc::new(services()));
+    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services()));
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = Request::builder()
         .method("POST")

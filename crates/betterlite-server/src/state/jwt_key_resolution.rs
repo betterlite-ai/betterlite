@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 use betterlite_auth::jwt_key_resolution::ports::{KeyCreator, MappingCache, MappingWrite, NewKey};
@@ -12,7 +12,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, RequestType, TableName};
 use crate::state::shared::Shared;
 
-#[cfg(test)]
 mod tests;
 
 // The cache, identity store and key writers the stage reads; the composition root supplies them once it owns the connections.
@@ -26,17 +25,14 @@ pub struct Services {
 
 impl fmt::Debug for Services {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Services")
-            .field("has_database", &self.source.is_some())
-            .finish_non_exhaustive()
+        formatter.write_str("Services")
     }
 }
 
-// The typed litellm_jwtauth values plus the installed ports; until install runs the stage answers not built.
+// The typed litellm_jwtauth values plus the installed ports; until the composition root fills them, the stage answers not built.
 pub struct Slot {
     pub settings: Settings,
-    services: Mutex<Option<Arc<Services>>>,
+    pub services: Mutex<Option<Arc<Services>>>,
 }
 
 impl Slot {
@@ -46,18 +42,6 @@ impl Slot {
             settings: config.sections.jwt_settings.clone(),
             services: Mutex::new(None),
         }
-    }
-
-    pub fn install(&self, services: Arc<Services>) {
-        *self.services.lock().unwrap_or_else(PoisonError::into_inner) = Some(services);
-    }
-
-    #[must_use]
-    pub fn services(&self) -> Option<Arc<Services>> {
-        self.services
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 }
 
@@ -83,6 +67,7 @@ pub fn generate_input(key: &NewKey<'_>) -> GenerateKeyInput {
         team_id: key.team_id.map(str::to_owned),
         organization_id: key.organization_id.map(str::to_owned),
         agent_id: key.agent_id.map(str::to_owned),
+        // ast-grep-ignore: no-default-struct-update - the key table's other fields keep the insert defaults
         ..GenerateKeyInput::default()
     }
 }
