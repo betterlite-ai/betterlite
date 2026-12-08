@@ -3,16 +3,19 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use betterlite_auth::auth_identity::roles::Role;
+use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_auth::auth_route_policy::admission::{RoutePolicyInput, is_api_route_allowed};
+use betterlite_auth::auth_route_policy::mask::mask_user_id;
 use betterlite_auth::auxiliary_routes::INFO_ROUTES;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
@@ -22,6 +25,11 @@ use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
 mod tests;
+
+// the shared policy words the admin-only refusal its own way; LiteLLM answers with this sentence after its authentication wrapper adds the prefix (route_checks.py L246-L256, auth_exception_handler.py L75-L80)
+const ADMIN_ONLY_DENIAL: &str = "Only a proxy admin can call ";
+const LITELLM_ADMIN_ONLY: &str = "Authentication Error, Only proxy admin can be used to generate, delete, update info for new keys/users/teams";
+const UNKNOWN_IDENTITY: &str = "unknown";
 
 // the key the auth service authenticated and its owner's live row; without one the master key leaves the stage without a policy
 #[derive(Clone, Debug, Default)]
@@ -110,8 +118,36 @@ pub(crate) fn run_stage(stage: &RoutePolicyStageInput) -> Result<AuthContext, St
         admin_only_routes: &stage.admin_only_routes,
         team_allowed_routes: &stage.team_allowed_routes,
     };
-    is_api_route_allowed(&input).map_err(StageFailure::AuthRoutePolicy)?;
+    is_api_route_allowed(&input).map_err(|exception| {
+        StageFailure::AuthRoutePolicy(admin_only_message(exception, caller, &stage.route))
+    })?;
     Ok(stage.context.clone())
+}
+
+// the key's own role and user_id, masked the way LiteLLM masks them, complete its admin-only sentence; every other denial keeps the policy's own message
+fn admin_only_message(
+    exception: Box<ProxyException>,
+    caller: &UserAPIKeyAuth,
+    route: &str,
+) -> Box<ProxyException> {
+    if !exception.message.starts_with(ADMIN_ONLY_DENIAL) {
+        return exception;
+    }
+    let identity = key_identity(caller);
+    let role = match identity.user_role {
+        Some(known_role) => known_role.to_string(),
+        None => UNKNOWN_IDENTITY.to_owned(),
+    };
+    let user_id = match identity.user_id {
+        Some(known_id) => known_id,
+        None => UNKNOWN_IDENTITY.to_owned(),
+    };
+    let mut rewritten = exception;
+    rewritten.message = format!(
+        "{LITELLM_ADMIN_ONLY}. Route={route}. Your role={role}. Your user_id={}",
+        mask_user_id(&user_id)
+    );
+    rewritten
 }
 
 // the registrations and JWT team routes the virtual-key route stage reads, and the configured admin-only list

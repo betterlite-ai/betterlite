@@ -36,6 +36,7 @@ use crate::state::ServerState;
 const MASTER_KEY: &str = "secret-master-key";
 const MEMBER_ROUTE: &str = "/v1/models";
 const ADMIN_ROUTE: &str = "/auto_router/shadow_eval";
+const UI_TEAM_ROUTE: &str = "/team/filter/ui";
 
 #[derive(Parser)]
 struct Environment {
@@ -214,6 +215,52 @@ async fn member_key_is_refused_an_admin_route() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"code\":\"401\""), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+// LiteLLM refuses this route with its own sentence and the member key's role and masked user_id (route_checks.py L246-L256).
+#[tokio::test]
+async fn member_key_is_refused_the_ui_route_with_litellms_message() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-ui-member-token",
+            user_id: "u1",
+            role: "internal_user",
+            blocked: false,
+            expired: false,
+            team_id: None,
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), UI_TEAM_ROUTE, "sk-ui-member-token").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(
+        body.contains(
+            "Authentication Error, Only proxy admin can be used to generate, delete, update info for new keys/users/teams. Route=/team/filter/ui. Your role=internal_user. Your user_id=***"
+        ),
+        "{body}"
+    );
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+// only the shared policy's admin-only sentence is rewritten; a configured admin-only route keeps its own message
+#[tokio::test]
+async fn configured_admin_only_route_keeps_its_message() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let mut configuration = config(Some(&fixture.options.url));
+    configuration.sections.auth_route_policy.admin_only_routes =
+        Some(vec![MEMBER_ROUTE.to_owned()]);
+    let state = state_for(&configuration);
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body.contains("/v1/models is one of general_settings.admin_only_routes"),
+        "{body}"
+    );
     fixture.close_async().await.expect("the fixture closes");
 }
 
