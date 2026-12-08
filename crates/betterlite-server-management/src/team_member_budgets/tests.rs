@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::{Member, MemberRole};
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::Decimal;
 
@@ -11,6 +12,7 @@ use self::fixtures::rows::member;
 use crate::team_member_budgets::backfill::backfill_team_member_budget_entries;
 use crate::team_member_budgets::input::RosterMember;
 use crate::team_member_budgets::ports::{MemberBudgetTeamSource as _, TeamMembershipBackfill as _};
+use crate::team_member_budgets::postgres::PostgresMemberBudgetTables;
 
 mod backfill;
 mod bulk;
@@ -72,15 +74,17 @@ async fn assert_pinned_rows(harness: &postgres_support::Harness) {
             budget_id
         );
     }
-    assert_eq!(harness.spend("team-1", "u1").await, 0.0_f64);
-    assert_eq!(harness.spend("team-1", "u2").await, 0.0_f64);
+    assert_eq!(
+        harness.spend("team-1", "u1").await.to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        harness.spend("team-1", "u2").await.to_bits(),
+        0.0_f64.to_bits()
+    );
 }
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
-    let harness = postgres_support::Harness::open().await;
-    seed_pinned_rows(&harness).await;
-    let tables = harness.tables();
+async fn assert_seeded_rows(tables: &PostgresMemberBudgetTables) -> LiteLLMTeamTable {
     let team = tables
         .find_team("team-1")
         .await
@@ -110,6 +114,15 @@ async fn postgres_pinned_rows() {
             ("u4".to_owned(), Some("old-default".to_owned())),
         ]
     );
+    team
+}
+
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    let harness = postgres_support::Harness::open().await;
+    seed_pinned_rows(&harness).await;
+    let tables = harness.tables();
+    let team = assert_seeded_rows(&tables).await;
 
     let members = team.fields.base.members_with_roles;
     let roster: Vec<RosterMember<'_>> = members.iter().map(RosterMember::Typed).collect();

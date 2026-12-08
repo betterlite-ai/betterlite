@@ -16,14 +16,14 @@ use crate::team_member_budgets::projection::BudgetLimits;
 
 pub(crate) fn limits(
     team_member_budget: Option<Amount>,
-    team_member_rpm_limit: Option<i64>,
-    team_member_tpm_limit: Option<i64>,
+    requests_per_minute: Option<i64>,
+    tokens_per_minute: Option<i64>,
     team_member_budget_duration: Option<&str>,
 ) -> MemberBudgetLimits {
     MemberBudgetLimits {
         team_member_budget,
-        team_member_rpm_limit,
-        team_member_tpm_limit,
+        team_member_rpm_limit: requests_per_minute,
+        team_member_tpm_limit: tokens_per_minute,
         team_member_budget_duration: team_member_budget_duration.map(str::to_owned),
     }
 }

@@ -124,7 +124,10 @@ fn assert_budgeted_member(entry: &JsonData) {
     let Some(JsonData::Number(max_budget)) = member.get("max_budget") else {
         panic!("the budget row keeps its cap");
     };
-    assert_eq!(max_budget.as_f64(), Some(5.0_f64));
+    assert_eq!(
+        max_budget.as_f64().map(f64::to_bits),
+        Some(5.0_f64.to_bits())
+    );
     assert_eq!(
         member.get("allowed_models"),
         Some(&JsonData::Array(Vec::new()))

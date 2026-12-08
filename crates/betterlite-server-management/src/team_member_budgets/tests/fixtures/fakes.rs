@@ -196,10 +196,6 @@ impl MemoryTables {
         drop(state);
     }
 
-    pub(crate) fn membership_count(&self, team_id: &str, user_id: &str) -> usize {
-        self.memberships_of(team_id, user_id).len()
-    }
-
     fn memberships_of(&self, team_id: &str, user_id: &str) -> Vec<StoredMembership> {
         let state = self.state.lock().expect("state");
         let found: Vec<StoredMembership> = state
@@ -355,9 +351,9 @@ fn create_budget(
     state: &mut MemoryState,
     existing: Option<usize>,
     values: &BTreeMap<String, JsonData>,
-) -> Result<(), TeamMemberBudgetError> {
+) {
     let Some(index) = existing else {
-        return Ok(());
+        return;
     };
     let source = state.memberships[index]
         .budget

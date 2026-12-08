@@ -4,7 +4,7 @@ use betterlite_db::team_rows::member::Member;
 use super::fixtures::events::EventLogAccess as _;
 use super::fixtures::harness::fixture;
 use super::fixtures::rows::{identity, membership};
-use super::{email_member, user_member};
+use super::{admin_member, email_member, user_member};
 use crate::team_member_budgets::backfill::{
     backfill_team_member_budget_entries, backfilled_message, populated_message,
 };
@@ -23,9 +23,10 @@ async fn backfill_roster() {
     fixture
         .backfill
         .seed(membership("t1", "nonroster", None, None));
+    // role does not matter: every roster member with a user_id gets a default budget
     let members = [
         user_member("u1"),
-        user_member("u2"),
+        admin_member("u2"),
         email_member("x@example.com"),
     ];
     backfill_team_member_budget_entries(&fixture.backfill, "t1", &roster_of(&members), "b1")
