@@ -109,7 +109,7 @@ def compact_values(
     return {**values, **forwarded}
 
 
-# the deletion record a delete call answers with, parsed where the adapter's call type stays concrete
+# the deletion record a delete call answers with, parsed where the call type stays concrete
 def read_deleted(value: JsonValue) -> DeleteResponseResult:
     record = DELETED.validate_python(value)
     return record
