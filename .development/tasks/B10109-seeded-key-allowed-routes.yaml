@@ -22,6 +22,7 @@ description: >-
   B4171 registers GET /debug/report. It answers a proxy admin and gives every other authenticated caller a 403, and its HTTP case for the non-admin answer needs a seeded key, so B4171 proves the 403 with a route test and the case moves here. Add tools/oracle/cases/debug/report/non-admin-403.yaml with name debug-report-non-admin-403, config `general_settings: {master_key: oracle-master}`, env {}, upstream [] and a database seed of users [{user_id: viewer}] and keys [{token: sk-viewer-token, user_id: viewer, role: proxy_admin_viewer}]. The request is GET /debug/report with header `Authorization: Bearer sk-viewer-token` and body null, and compare has empty headers, headers_present, upstream_headers and ignore lists. Both peers authenticate the viewer key and answer B4171's 403.
 scope:
   paths:
+  - "tools/postgres-fixture/src/pinned_schema/tests.rs"
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
   - tools/postgres-fixture/src/tests.rs
