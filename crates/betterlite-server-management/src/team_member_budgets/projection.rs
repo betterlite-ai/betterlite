@@ -144,7 +144,12 @@ pub fn audited_member_budget(membership: &LiteLLMTeamMembership) -> AuditedMembe
         return AuditedMemberBudget {
             user_id: membership.user_id.clone(),
             budget_id: membership.budget_id.clone(),
-            ..AuditedMemberBudget::default()
+            max_budget: None,
+            tpm_limit: None,
+            rpm_limit: None,
+            budget_duration: None,
+            budget_reset_at: None,
+            allowed_models: None,
         };
     };
     let (table, reset_at) = match budget {

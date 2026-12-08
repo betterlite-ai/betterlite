@@ -58,18 +58,16 @@ fn supplied_update(
 // clear_team_member_budget_fields: only a named field is nulled, and only a string id is written
 fn cleared_update(budget_id: String, supplied: &BTreeSet<String>) -> UpdateBudgetRequest {
     let mut request = empty_update(budget_id);
-    if supplied.contains("team_member_budget") {
-        request.supplied.insert("max_budget");
-    }
-    if supplied.contains("team_member_budget_duration") {
-        request.supplied.insert("budget_duration");
-        request.supplied.insert("budget_reset_at");
-    }
-    if supplied.contains("team_member_rpm_limit") {
-        request.supplied.insert("rpm_limit");
-    }
-    if supplied.contains("team_member_tpm_limit") {
-        request.supplied.insert("tpm_limit");
+    for (patch_field, column) in [
+        ("team_member_budget", "max_budget"),
+        ("team_member_budget_duration", "budget_duration"),
+        ("team_member_budget_duration", "budget_reset_at"),
+        ("team_member_rpm_limit", "rpm_limit"),
+        ("team_member_tpm_limit", "tpm_limit"),
+    ] {
+        if supplied.contains(patch_field) {
+            request.supplied.insert(column);
+        }
     }
     request
 }
@@ -111,10 +109,19 @@ pub async fn clear_team_member_budget_fields(
     updated_kv: &mut BTreeMap<String, JsonData>,
     request: ClearTeamMemberBudget<'_>,
 ) -> Result<(), TeamMemberBudgetError> {
-    if let Some(budget_id) = defaults.default_budget_id(request.metadata) {
-        writes
-            .update_budget(cleared_update(budget_id, request.supplied))
-            .await?;
+    let update = defaults
+        .default_budget_id(request.metadata)
+        .map(|budget_id| cleared_update(budget_id, request.supplied));
+    apply_update(writes, updated_kv, update).await
+}
+
+async fn apply_update(
+    writes: &dyn MemberBudgetWrites,
+    updated_kv: &mut BTreeMap<String, JsonData>,
+    update: Option<UpdateBudgetRequest>,
+) -> Result<(), TeamMemberBudgetError> {
+    if let Some(update) = update {
+        writes.update_budget(update).await?;
     }
     clean_team_member_fields(updated_kv);
     Ok(())

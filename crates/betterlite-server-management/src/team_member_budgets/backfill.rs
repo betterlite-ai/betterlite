@@ -17,13 +17,17 @@ pub fn backfilled_message(created: usize, team_id: &str, budget_id: &str) -> Str
     )
 }
 
+// the populated line is written only when rows changed
 #[must_use]
-pub fn populated_message(healed: u64, team_id: &str, budget_id: &str) -> String {
-    format!(
-        "Populated budget_id on {healed} existing team_memberships for team {} with budget {}",
-        sanitize_for_log(LogValue::Display(team_id)),
-        sanitize_for_log(LogValue::Display(budget_id))
-    )
+pub(crate) fn populated_message(healed: u64, team_id: &str, budget_id: &str) -> Option<String> {
+    if healed > 0 {
+        return Some(format!(
+            "Populated budget_id on {healed} existing team_memberships for team {} with budget {}",
+            sanitize_for_log(LogValue::Display(team_id)),
+            sanitize_for_log(LogValue::Display(budget_id))
+        ));
+    }
+    None
 }
 
 fn missing_user_ids(
@@ -40,11 +44,6 @@ fn missing_user_ids(
         .filter(|user_id| !existing_ids.contains(*user_id))
         .map(str::to_owned)
         .collect()
-}
-
-// the populated message is logged only when rows changed
-pub(crate) const fn should_log_populated(healed: u64) -> bool {
-    healed > 0
 }
 
 // ast-grep-ignore: no-long-names
@@ -67,8 +66,7 @@ pub async fn backfill_team_member_budget_entries(
         tracing::info!("{message}");
     }
     let healed = backfill.heal_nulls(team_id, budget_id).await?;
-    if should_log_populated(healed) {
-        let message = populated_message(healed, team_id, budget_id);
+    if let Some(message) = populated_message(healed, team_id, budget_id) {
         tracing::info!("{message}");
     }
     Ok(())

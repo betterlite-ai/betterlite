@@ -22,15 +22,10 @@ const HEAL_SQL: &str = r#"UPDATE "LiteLLM_TeamMembership" SET "budget_id" = $2 W
 
 // the production team and membership tables B714's writer-pinned read and the backfill writes use
 pub struct PostgresMemberBudgetTables {
-    store: Arc<PostgresStore>,
+    pub(crate) store: Arc<PostgresStore>,
 }
 
 impl PostgresMemberBudgetTables {
-    #[must_use]
-    pub const fn new(store: Arc<PostgresStore>) -> Self {
-        Self { store }
-    }
-
     async fn execute(
         &self,
         sql: &str,
