@@ -1,0 +1,6 @@
+litellm_settings:
+  max_internal_user_budget: os.environ/USER_BUDGET
+  internal_user_budget_duration: os.environ/USER_WINDOW
+  default_internal_user_params:
+    models: [gpt-4o]
+    user_email: corpus@example.com

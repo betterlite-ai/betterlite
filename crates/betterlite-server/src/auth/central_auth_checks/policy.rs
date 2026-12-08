@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -110,8 +110,7 @@ impl CentralPolicyChecks for ProductionPolicy {
             route: request.route,
             headers: &headers,
             query: &query,
-            // no production PricingCatalog exists yet; B10250 fills the pricing collaborator
-            catalog: None,
+            catalog: Some(self.ports.collaborators.pricing.as_ref()),
             release: self.release.as_ref(),
         };
         let targets = ReserveTargets {
@@ -128,7 +127,8 @@ impl CentralPolicyChecks for ProductionPolicy {
 }
 
 impl ProductionPolicy {
-    fn common_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<CommonChecksRule> {
+    pub(crate) fn common_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<CommonChecksRule> {
+        let collaborators = &self.ports.collaborators;
         Arc::new(CommonChecksRule {
             auth: Some(request.token.clone()),
             team: request.team.cloned(),
@@ -138,36 +138,55 @@ impl ProductionPolicy {
             end_user: request.end_user.cloned(),
             global_spend: request.global_spend,
             skip_budget_checks: request.skip_budget_checks,
-            catalog: None,
-            view: None,
-            provider: None,
-            global_model_aliases: BTreeMap::new(),
+            catalog: Some(Arc::clone(&collaborators.pricing)),
+            view: Some(Arc::clone(&collaborators.view)),
+            provider: Some(Arc::clone(&collaborators.provider)),
+            global_model_aliases: collaborators.global_model_aliases.clone(),
             team_lookup: Some(Arc::clone(&self.ports.team_lookup)),
             teams: Arc::clone(&self.ports.member_checks),
             tenant: self.tenant_rule(),
-            grant: Arc::new(GrantRule::default()),
-            agent_access: None,
-            user_alerts: None,
-            end_user_budget: None,
-            team_org: None,
-            resources: None,
+            grant: self.grant_rule(request),
+            // B8646 fills the slot after the ports are built, so the rule reads it per call
+            agent_access: self.state.auth_model_grants.source.clone(),
+            user_alerts: Some(Arc::clone(&collaborators.user_alerts)),
+            end_user_budget: Some(Arc::clone(&collaborators.end_user_budget)),
+            team_org: Some(Arc::clone(&collaborators.team_org)),
+            resources: Some(Arc::clone(&collaborators.resources)),
             registry: Arc::new(AgentRegistry::default()),
         })
     }
 
     fn tenant_rule(&self) -> Arc<TenantBudgetRule> {
+        let collaborators = &self.ports.collaborators;
         Arc::new(TenantBudgetRule {
             auth: None,
             team: None,
             project: None,
             matched_model_access_groups: Vec::new(),
             organizations: Some(Arc::clone(&self.ports.org)),
-            cache: None,
-            tags: None,
-            groups: None,
-            reader: None,
-            alerts: None,
+            cache: Some(Arc::clone(&collaborators.cache)),
+            tags: Some(Arc::clone(&collaborators.tags)),
+            groups: Some(Arc::clone(&collaborators.groups)),
+            reader: Some(Arc::clone(&collaborators.spend)),
+            alerts: Some(Arc::clone(&collaborators.tenant_alerts)),
             applied: Mutex::new(None),
+        })
+    }
+
+    fn grant_rule(&self, request: &CommonChecksRequest<'_>) -> Arc<GrantRule> {
+        let collaborators = &self.ports.collaborators;
+        let token = request.token.clone();
+        Arc::new(GrantRule {
+            key: Some(token),
+            team: request.team_cached.cloned(),
+            project: request.project.cloned(),
+            // B885's standalone stage loads the membership and owns the sink; common_checks stamps the token it returns
+            membership: None,
+            membership_loaded: false,
+            models: None,
+            sources: Some(Arc::clone(&collaborators.grants)),
+            groups: Some(Arc::clone(&collaborators.serving)),
+            sink: None,
         })
     }
 }
@@ -181,7 +200,7 @@ impl SkipBudgetChecks for ProductionPolicy {
             route: request.route,
             headers: &self.stage.headers,
             query: &self.stage.query,
-            catalog: None,
+            catalog: Some(self.ports.collaborators.pricing.as_ref()),
             release: self.release.as_ref(),
         };
         skip_checks(&facts, request.token).map_err(CentralChecksError::Proxy)
