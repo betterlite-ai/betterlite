@@ -36,6 +36,30 @@ deviations:
       The proxy never writes such values itself, so only hand-edited or foreign rows reach this
       branch, and Python's exception text for corrupt data is not part of any working setup.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L370-L382
+  - what: >-
+      get_deployments_by_model resolves a tag's models through the configured model_list only.
+      LiteLLM reads the live llm_router, which proxy startup and the model management API fill from
+      LiteLLM_ProxyModelTable rows, so /tag/new and /tag/update tag a deployment that exists only in
+      the database in LiteLLM and skip it here after writing the tag row.
+    why: >-
+      The live router slot is not reachable from ServerState in this build; routes.rs and state.rs,
+      which own it, are outside this task's edit set (B844 owns the lookup). The tag row and the 200
+      answer are unchanged, only the deployment's litellm_params keep no tag, and
+      a_database_only_deployment_is_not_resolved pins the skipped attach.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L221-L244
+  - what: >-
+      A body that does not fit TagNewRequest, TagUpdateRequest or TagDeleteRequest answers 422 with a
+      single detail item whose type is value_error (json_invalid when the bytes are not JSON) and
+      whose loc is ["body"], where FastAPI answers pydantic's per-field type, such as missing or
+      string_type, under loc ["body", "<field>"] (or the byte offset for json_invalid).
+    why: >-
+      The shared request decoder keeps the message and reports it under the body location instead of
+      rebuilding pydantic's error catalogue. Status 422 and the issue-list shape match FastAPI, the
+      message still names the missing or invalid field, and
+      a_wrong_typed_name_answers_the_validation_error and
+      a_body_that_is_not_json_answers_the_validation_error pin the type, location and message
+      betterlite returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L246-L252
 kept_bugs:
   - what: >-
       A duplicate tag on /tag/new answers 500 with detail "400: Tag <name> already exists", and a
