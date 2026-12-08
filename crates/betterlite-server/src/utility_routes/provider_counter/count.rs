@@ -22,6 +22,7 @@ use super::anthropic::anthropic_count;
 use super::bedrock::bedrock_count;
 use super::gemini::gemini_count;
 use super::openai::openai_count;
+use super::vertex::{VertexCounter, vertex_count};
 use crate::state::ServerState;
 
 type ProviderAnswer = Result<Option<TokenCountResponse>, UtilityRouteError>;
@@ -32,6 +33,7 @@ pub(crate) enum ProviderCounter {
     Anthropic(AnthropicTokenCounter<ProxiedClient>),
     Bedrock(BedrockTokenCounter<BedrockCountTokensHandler<ProxiedClient, AwsCredentialChain>>),
     Gemini(StudioTokenCounter),
+    Vertex(VertexCounter),
 }
 
 impl ProviderCounter {
@@ -42,6 +44,7 @@ impl ProviderCounter {
             Self::Anthropic(counter) => counter.should_use_token_counting_api(provider),
             Self::Bedrock(counter) => counter.should_use_token_counting_api(provider),
             Self::Gemini(counter) => counter.should_use_token_counting_api(provider),
+            Self::Vertex(counter) => counter.counter.should_use_token_counting_api(provider),
         }
     }
 
@@ -66,6 +69,9 @@ impl ProviderCounter {
             }
             Self::Gemini(counter) => {
                 gemini_count(state, counter, deployment, model_to_use, request).await
+            }
+            Self::Vertex(counter) => {
+                vertex_count(state, counter, deployment, model_to_use, request).await
             }
         }
     }

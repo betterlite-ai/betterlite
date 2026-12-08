@@ -1,0 +1,62 @@
+kind: helper
+name: model-hub-v1-list-sort-by-cost
+call:
+  b3193:
+    function: model_hub_list
+    groups:
+      "cheap":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: 0.25
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "pricey":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: 0.5
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "unpriced":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["cheap", "pricey", "unpriced"]
+    database: false
+    health_mode: ok
+    health: []
+    query: "sort=-input_cost_per_token"
+    facet: "providers"
+env: {}
+compare: {ignore: []}
