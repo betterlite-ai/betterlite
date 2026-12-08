@@ -25,7 +25,8 @@ use super::{Fake, default_fake, manager, now, rotation_settings};
 use crate::key_create_caller::CreateCaller;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
-use crate::key_regenerate::tests::doubles::{DbEffects, FixedRandom, TestDatabase, TestPolicy};
+use crate::key_regenerate::tests::db_effects::DbEffects;
+use crate::key_regenerate::tests::doubles::{FixedRandom, TestDatabase, TestPolicy};
 use crate::key_rotation_write::service::{
     Regeneration, Rotation, RotationSettings, RotationTime, execute_regeneration,
 };

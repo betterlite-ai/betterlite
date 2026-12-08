@@ -1,15 +1,10 @@
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
-use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_org_lookup::ports::{GatewayOrgCache, OrgCache};
-use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
-use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::key_policy_fields::AliasRule;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
@@ -22,8 +17,8 @@ use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
@@ -39,9 +34,7 @@ use betterlite_server_management::key_regenerate::ports::{DatabaseDeps, EarlyDep
 use betterlite_server_management::key_regenerate::postgres::PostgresKeyRows;
 use betterlite_server_management::key_rotation_write::effects::SupervisedRotationEvents;
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
-use betterlite_server_management::key_rotation_write::service::{RotationSettings, RotationTime};
 use betterlite_server_management::key_rotation_write::token::SystemRandom;
-use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
@@ -49,7 +42,9 @@ use tokio_util::task::TaskTracker;
 use super::errors::plain_exception;
 use super::events::RotatedSink;
 use super::master::RotatingMaster;
-use super::wiring::{Collaborators, KeyCache};
+use super::wiring::{
+    Collaborators, KeyCache, limit_reads, rotation_settings, rotation_time, stored_cipher,
+};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
@@ -291,95 +286,4 @@ fn row_effects<'deps>(
         group_cache: parts.invalidation,
         events: &runtime.events,
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn rotation_settings<'run>(
-    state: &'run ServerState,
-    randomness: &'run SystemRandom,
-) -> RotationSettings<'run> {
-    let sections = &state.config.sections;
-    RotationSettings {
-        config: &sections.key_rotation_write,
-        upperbounds: sections
-            .key_limit_policy
-            .upperbound_key_generate_params
-            .as_ref(),
-        policy: &sections.key_access,
-        randomness,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn rotation_time<'run>(
-    state: &'run ServerState,
-    database: &'run TimeZoneDatabase,
-) -> RotationTime<'run> {
-    RotationTime {
-        now: Utc::now(),
-        reset: &state.config.sections.budget_reset,
-        timezone: None,
-        database,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn stored_cipher(state: &ServerState) -> StoredCipher<OsNonces, TracingDiagnostics> {
-    StoredCipher {
-        settings: state.config.general_settings.cipher.clone(),
-        nonces: OsNonces,
-        diagnostics: TracingDiagnostics,
-    }
-}
-
-// get_org_object and the caller's user and budget limits, over the shared gateway cache.
-#[cfg_attr(test, mutants::skip)]
-fn limit_reads(
-    state: &ServerState,
-    store: &PostgresStore,
-    tasks: &TaskTracker,
-    cache: &Arc<KeyCache>,
-) -> PostgresKeyLimitReads {
-    let deadline = state.config.sections.database_failures.deadline_seconds;
-    let availability = Arc::new(Availability::default());
-    let tracker = Arc::new(DbLookupStallTracker {
-        clock: DatabaseClock,
-        last_hit: Mutex::new(None),
-    });
-    let org_cache: Arc<dyn OrgCache> = Arc::new(GatewayOrgCache {
-        cache: Arc::clone(cache),
-    });
-    let projects = OrgLookup {
-        store: Some(Arc::new(DatabaseOrgStore {
-            reader: store.clone(),
-            writer: store.clone(),
-            availability: Arc::clone(&availability),
-            default_deadline_seconds: deadline,
-            tracker: Arc::clone(&tracker),
-            tasks: tasks.clone(),
-        })),
-        cache: org_cache,
-        in_memory_ttl: 0.0,
-    };
-    let users = Arc::new(DatabaseUserStore {
-        reader: store.clone(),
-        writer: store.clone(),
-        availability,
-        default_deadline_seconds: deadline,
-        tracker,
-        tasks: tasks.clone(),
-    });
-    PostgresKeyLimitReads {
-        store: store.clone(),
-        projects,
-        users,
-        now: timestamp(),
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn timestamp() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
 }

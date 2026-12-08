@@ -20,16 +20,12 @@ use tokio_postgres::NoTls;
 
 use super::fixtures::{DELETED_TABLE_SQL, DEPRECATED_TABLE_SQL, TOKEN_ALTERS_SQL};
 use crate::access_group_sync::key::KeyAccessGroupUpdate;
-use crate::key_archive::clock::ArchiveClock;
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
 use crate::key_patch_fields::Row;
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::RotationError;
 use crate::key_rotation_write::service::RotationTime;
 use crate::key_rotation_write::token::{CustomKeyPolicy, RandomSource, TokenError};
-use crate::key_rotation_write::writes::{
-    archive_old_key, update_token as write_token, upsert_deprecated_key,
-};
 
 const OLD_KEY: &str = "sk-old-key-0123456789abcdef";
 
@@ -92,6 +88,11 @@ impl Recorder {
             .push(name);
     }
 
+    pub(crate) fn record(&self, name: &'static str) -> Result<(), RotationError> {
+        self.note(name);
+        Ok(())
+    }
+
     #[must_use]
     pub(crate) fn names(&self) -> Vec<&'static str> {
         self.names
@@ -123,8 +124,7 @@ fn echo(data: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
 #[async_trait]
 impl RotationEffects for Recorder {
     async fn organization(&self, _organization_id: &str) -> Result<(), RotationError> {
-        self.note("organization");
-        Ok(())
+        self.record("organization")
     }
 
     async fn output_token_estimates(
@@ -132,8 +132,7 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.note("output_token_estimates");
-        Ok(())
+        self.record("output_token_estimates")
     }
 
     async fn batch_limits(
@@ -141,8 +140,7 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.note("batch_limits");
-        Ok(())
+        self.record("batch_limits")
     }
 
     async fn end_user_budget(
@@ -150,13 +148,11 @@ impl RotationEffects for Recorder {
         _requested: Option<&str>,
         _existing: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.note("end_user_budget");
-        Ok(())
+        self.record("end_user_budget")
     }
 
     async fn update_hook(&self, _request: &UpdateKeyRequest) -> Result<(), RotationError> {
-        self.note("update_hook");
-        Ok(())
+        self.record("update_hook")
     }
 
     async fn prepare(
@@ -165,13 +161,12 @@ impl RotationEffects for Recorder {
         _existing: &LiteLLMVerificationToken,
         _time: &RotationTime<'_>,
     ) -> Result<Row, RotationError> {
-        self.note("prepare");
+        self.record("prepare")?;
         Ok(Row::new())
     }
 
     fn validate_alias(&self, _alias: Option<&str>) -> Result<(), RotationError> {
-        self.note("validate_alias");
-        Ok(())
+        self.record("validate_alias")
     }
 
     async fn unified_policy(
@@ -180,8 +175,7 @@ impl RotationEffects for Recorder {
         _patch: &Row,
         _body: PolicyRequestBody,
     ) -> Result<(), RotationError> {
-        self.note("unified_policy");
-        Ok(())
+        self.record("unified_policy")
     }
 
     async fn object_permission(
@@ -189,12 +183,12 @@ impl RotationEffects for Recorder {
         _patch: &mut Row,
         _existing_id: Option<&str>,
     ) -> Result<Option<String>, RotationError> {
-        self.note("object_permission");
+        self.record("object_permission")?;
         Ok(Some(String::from("perm-new")))
     }
 
     async fn jwt_mapping_keys(&self, _old_hash: &str) -> Result<Vec<String>, RotationError> {
-        self.note("jwt_mapping_keys");
+        self.record("jwt_mapping_keys")?;
         Ok(vec![String::from("jwt-key")])
     }
 
@@ -204,8 +198,7 @@ impl RotationEffects for Recorder {
         _caller: &CallerIdentity,
         _changed_by: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.note("archive");
-        Ok(())
+        self.record("archive")
     }
 
     async fn deprecated(
@@ -214,8 +207,7 @@ impl RotationEffects for Recorder {
         _new_hash: &str,
         _revoke_at: DateTime<Utc>,
     ) -> Result<(), RotationError> {
-        self.note("deprecated");
-        Ok(())
+        self.record("deprecated")
     }
 
     async fn update_token(
@@ -223,7 +215,7 @@ impl RotationEffects for Recorder {
         _old_hash: &str,
         data: &BTreeMap<String, JsonData>,
     ) -> Result<Option<BTreeMap<String, JsonData>>, RotationError> {
-        self.note("update_token");
+        self.record("update_token")?;
         Ok(Some(echo(data)))
     }
 
@@ -246,8 +238,7 @@ impl RotationEffects for Recorder {
         _update: Option<KeyAccessGroupUpdate<'_>>,
         _existing: Option<&[String]>,
     ) -> Result<(), RotationError> {
-        self.note("sync_groups");
-        Ok(())
+        self.record("sync_groups")
     }
 
     fn queue_rotated(
@@ -261,170 +252,6 @@ impl RotationEffects for Recorder {
             .queued_changed_by
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = changed_by.map(str::to_owned);
-    }
-}
-
-pub(crate) struct FixedArchiveClock {
-    pub(crate) instant: DateTime<Utc>,
-}
-
-impl ArchiveClock for FixedArchiveClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.instant
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Failure {
-    UpdateColumn,
-}
-
-// the write half of the operation against Postgres; the pre-write effects answer like their defaults
-pub(crate) struct DbEffects {
-    store: PostgresStore,
-    clock: FixedArchiveClock,
-    pub(crate) failure: Option<Failure>,
-}
-
-impl DbEffects {
-    pub(crate) fn new(store: PostgresStore, now: DateTime<Utc>) -> Self {
-        Self {
-            store,
-            clock: FixedArchiveClock { instant: now },
-            failure: None,
-        }
-    }
-}
-
-#[async_trait]
-impl RotationEffects for DbEffects {
-    async fn organization(&self, _organization_id: &str) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn output_token_estimates(
-        &self,
-        _data: &RegenerateKeyRequest,
-        _existing_metadata: &BTreeMap<String, JsonData>,
-    ) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn batch_limits(
-        &self,
-        _data: &RegenerateKeyRequest,
-        _existing_metadata: &BTreeMap<String, JsonData>,
-    ) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn end_user_budget(
-        &self,
-        _requested: Option<&str>,
-        _existing: Option<&str>,
-    ) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn update_hook(&self, _request: &UpdateKeyRequest) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn prepare(
-        &self,
-        _request: &UpdateKeyRequest,
-        _existing: &LiteLLMVerificationToken,
-        _time: &RotationTime<'_>,
-    ) -> Result<Row, RotationError> {
-        Ok(Row::new())
-    }
-
-    fn validate_alias(&self, _alias: Option<&str>) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn unified_policy(
-        &self,
-        _existing: &LiteLLMVerificationToken,
-        _patch: &Row,
-        _body: PolicyRequestBody,
-    ) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    async fn object_permission(
-        &self,
-        _patch: &mut Row,
-        _existing_id: Option<&str>,
-    ) -> Result<Option<String>, RotationError> {
-        Ok(Some(String::from("perm-new")))
-    }
-
-    async fn jwt_mapping_keys(&self, _old_hash: &str) -> Result<Vec<String>, RotationError> {
-        Ok(vec![String::from("jwt-key")])
-    }
-
-    async fn archive(
-        &self,
-        old: &LiteLLMVerificationToken,
-        caller: &CallerIdentity,
-        changed_by: Option<&str>,
-    ) -> Result<(), RotationError> {
-        archive_old_key(&self.store, old, caller, changed_by, &self.clock)
-            .await
-            .map_err(RotationError::from)
-    }
-
-    async fn deprecated(
-        &self,
-        old_hash: &str,
-        new_hash: &str,
-        revoke_at: DateTime<Utc>,
-    ) -> Result<(), RotationError> {
-        upsert_deprecated_key(&self.store, old_hash, new_hash, revoke_at)
-            .await
-            .map_err(RotationError::from)
-    }
-
-    async fn update_token(
-        &self,
-        old_hash: &str,
-        data: &BTreeMap<String, JsonData>,
-    ) -> Result<Option<BTreeMap<String, JsonData>>, RotationError> {
-        let mut written = data.clone();
-        if self.failure == Some(Failure::UpdateColumn) {
-            written.insert(
-                String::from("not_a_column"),
-                JsonData::String(String::from("boom")),
-            );
-        }
-        write_token(&self.store, old_hash, &written)
-            .await
-            .map_err(RotationError::from)
-    }
-
-    async fn invalidate_permissions(&self, _ids: [Option<String>; 2]) {}
-
-    async fn delete_key_cache(&self, _hashed_key: &str) {}
-
-    async fn evict_mappings(&self, _keys: &[String]) {}
-
-    async fn sync_groups(
-        &self,
-        _previous: &str,
-        _new: &str,
-        _update: Option<KeyAccessGroupUpdate<'_>>,
-        _existing: Option<&[String]>,
-    ) -> Result<(), RotationError> {
-        Ok(())
-    }
-
-    fn queue_rotated(
-        &self,
-        _event: RotatedEvent,
-        _caller: KeyEventCaller,
-        _changed_by: Option<&str>,
-    ) {
     }
 }
 

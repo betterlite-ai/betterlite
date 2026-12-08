@@ -1,4 +1,3 @@
-// a row the due select can pick up: auto_rotate on, an interval, and a schedule instant that may be null
 pub(crate) const INSERT_ROTATING_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken"
     ("token", "key_name", "key_alias", "user_id", "team_id", "spend", "total_spend", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at", "last_rotation_at")
     VALUES ($1, $2, $3, $4, $5, 0, 0, $6, $7, $8, $9, $10)"#;

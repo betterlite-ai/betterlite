@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+pub(crate) mod db_effects;
 pub(crate) mod doubles;
 mod fixtures;
 
@@ -31,8 +32,9 @@ use super::ports::{
 use crate::key_create_caller::CreateCaller;
 use crate::key_info::access_support::{empty_team_lookup, team_lookup};
 use crate::key_management::error::{CaughtFailure, DetailValue};
+use crate::key_regenerate::tests::db_effects::{DbEffects, Failure};
 use crate::key_regenerate::tests::doubles::{
-    DbEffects, Failure, FixedRandom, Recorder, TestDatabase, TestPolicy, existing_row, old_hash,
+    FixedRandom, Recorder, TestDatabase, TestPolicy, existing_row, old_hash,
 };
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::service::{RotationSettings, RotationTime};
