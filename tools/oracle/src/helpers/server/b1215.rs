@@ -90,7 +90,7 @@ impl WriteReload for FakeReload {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let desired = created.iter().map(|row| row.model_id.clone()).collect();
+        let desired: BTreeSet<String> = created.iter().map(|row| row.model_id.clone()).collect();
         let live_after = if self.written_live {
             desired.clone()
         } else {
