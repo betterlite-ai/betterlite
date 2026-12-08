@@ -63,7 +63,12 @@ impl Helper for Op {
                 user_id,
                 user_email,
                 roster,
-            } => roster_identity(user_id.as_deref(), user_email.as_deref(), roster),
+            } => serde_json::to_value(roster_user_id(
+                user_id.as_deref(),
+                user_email.as_deref(),
+                roster,
+            ))
+            .or_config_error(),
             Input::Result(input_value) => outcome(input_value),
             Input::LimitsAuditValue { memberships } => {
                 let serialized = limits_audit_value(memberships).or_config_error()?;
@@ -81,14 +86,6 @@ fn strip(metadata: Option<&BTreeMap<String, JsonData>>) -> HelperResult {
     // ast-grep-ignore: no-long-names
     strip_system_managed_metadata_keys(&mut value);
     serde_json::to_value(value).or_config_error()
-}
-
-fn roster_identity(
-    user_id: Option<&str>,
-    user_email: Option<&str>,
-    roster: &[Member],
-) -> HelperResult {
-    serde_json::to_value(roster_user_id(user_id, user_email, roster)).or_config_error()
 }
 
 fn outcome(input_value: &MemberResultInput) -> HelperResult {
