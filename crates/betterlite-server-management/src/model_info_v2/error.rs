@@ -113,5 +113,5 @@ fn database_unavailable() -> Response {
             code: WireField::Text(unavailable.code.to_owned()),
         },
     };
-    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+    (StatusCode::SERVICE_UNAVAILABLE, AxumJson(body)).into_response()
 }
