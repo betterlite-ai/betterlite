@@ -158,8 +158,8 @@ async fn revoke_equality_retained(
     assert!(kept, "the remaining deprecated rows are {tokens:?}");
 }
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
+// the #[tokio::test] wrapper lives in tests.rs so its nextest name is key_rotation::tests::postgres_pinned_rows
+pub(super) async fn postgres_pinned_rows() {
     let database = TestDatabase::start().await;
     seed_rotating(&database, "hash-due", Some("30d"), 4, None, true).await;
     seed_rotating(
@@ -192,8 +192,8 @@ async fn postgres_pinned_rows() {
     assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
 }
 
-#[tokio::test]
-async fn postgres_failure_effects() {
+// the #[tokio::test] wrapper lives in tests.rs so its nextest name is key_rotation::tests::postgres_failure_effects
+pub(super) async fn postgres_failure_effects() {
     let database = TestDatabase::start().await;
     seed_rotating(&database, "hash-due", Some("30d"), 2, None, true).await;
     let key = {

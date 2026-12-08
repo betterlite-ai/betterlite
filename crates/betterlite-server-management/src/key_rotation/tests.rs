@@ -795,3 +795,14 @@ async fn rotation_log_redaction() {
     assert!(!text.contains("secret-hash-aliased"));
     assert!(!text.contains("secret-hash-unnamed"));
 }
+
+// The bodies live in tests/postgres.rs; these wrappers keep the names the task's postgres filter matches.
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    postgres::postgres_pinned_rows().await;
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    postgres::postgres_failure_effects().await;
+}
