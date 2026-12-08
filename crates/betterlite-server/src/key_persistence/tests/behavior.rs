@@ -43,13 +43,6 @@ fn random_token() -> String {
     format!("sk-{}", URL_SAFE_NO_PAD.encode([7_u8; 16]))
 }
 
-fn string_field<'row>(row: &'row Row, name: &str) -> &'row str {
-    match row.get(name) {
-        Some(JsonData::String(value)) => value.as_str(),
-        other => panic!("{name} is a string, found {other:?}"),
-    }
-}
-
 fn key_names(row: &Row) -> Vec<&str> {
     row.keys().map(String::as_str).collect()
 }
@@ -295,7 +288,7 @@ fn generation_defaults_all_fields() {
         prepared.user_data.get("models"),
         Some(&JsonData::Array(Vec::new()))
     );
-    assert_eq!(prepared.user_data.get("metadata"), Some(&text("{}")));
+    assert_eq!(prepared.user_data.get("metadata"), Some(&json("{}")));
     assert_eq!(
         prepared.user_data.get("allowed_cache_controls"),
         Some(&JsonData::Array(Vec::new()))
@@ -344,13 +337,13 @@ fn generation_defaults_all_fields() {
     );
     assert_eq!(prepared.key_data.get("spend"), Some(&json("0")));
     assert_eq!(prepared.key_data.get("max_budget"), Some(&JsonData::Null));
-    assert_eq!(prepared.key_data.get("aliases"), Some(&text("{}")));
-    assert_eq!(prepared.key_data.get("config"), Some(&text("{}")));
-    assert_eq!(prepared.key_data.get("permissions"), Some(&text("{}")));
-    assert_eq!(prepared.key_data.get("model_max_budget"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("aliases"), Some(&json("{}")));
+    assert_eq!(prepared.key_data.get("config"), Some(&json("{}")));
+    assert_eq!(prepared.key_data.get("permissions"), Some(&json("{}")));
+    assert_eq!(prepared.key_data.get("model_max_budget"), Some(&json("{}")));
     assert_eq!(prepared.key_data.get("budget_fallbacks"), Some(&json("{}")));
-    assert_eq!(prepared.key_data.get("router_settings"), Some(&text("{}")));
-    assert_eq!(prepared.key_data.get("metadata"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("router_settings"), Some(&json("{}")));
+    assert_eq!(prepared.key_data.get("metadata"), Some(&json("{}")));
     assert_eq!(
         prepared.key_data.get("allowed_routes"),
         Some(&JsonData::Array(Vec::new()))
@@ -446,7 +439,7 @@ fn window_reset_overwrites_copy() {
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the budget windows");
-    let JsonData::Array(items) = json(string_field(&prepared.key_data, "budget_limits")) else {
+    let Some(JsonData::Array(items)) = prepared.key_data.get("budget_limits") else {
         panic!("budget_limits decodes to a list");
     };
     assert_eq!(items.len(), 2);

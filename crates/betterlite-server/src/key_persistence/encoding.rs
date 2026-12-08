@@ -7,16 +7,15 @@ use serde_json::Number;
 
 use super::Row;
 
-// LiteLLM stores these blobs as json.dumps text in a JSON column; absent is the text it writes for None.
+// LiteLLM hands prisma the json.dumps text, and prisma sends a Json field as that raw JSON text, so the column holds what the text encodes.
 pub(super) fn encoded(
     value: Option<&BTreeMap<String, JsonData>>,
     absent: &str,
 ) -> Result<JsonData, serde_json::Error> {
-    let text = match value {
-        Some(present) => serde_json::to_string(&JsonData::Object(present.clone()))?,
-        None => absent.to_owned(),
-    };
-    Ok(JsonData::String(text))
+    match value {
+        Some(present) => Ok(JsonData::Object(present.clone())),
+        None => serde_json::from_str(absent),
+    }
 }
 
 // a float column keeps Python's number, so the stored decimal is written without trailing zeros
