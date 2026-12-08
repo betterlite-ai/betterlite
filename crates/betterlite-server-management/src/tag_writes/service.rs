@@ -15,11 +15,11 @@ use crate::tag_writes::records::{
 // update_tag and delete_tag answer a missing client with their own text, not new_tag's diagnostic.
 pub const DATABASE_NOT_CONNECTED: &str = "Database not connected";
 
-pub struct TagWriteService<'a> {
-    pub store: Option<&'a dyn TagStore>,
-    pub cache: &'a dyn TagCacheEviction,
-    pub deployments: &'a dyn DeploymentLookup,
-    pub budget: &'a dyn BudgetHandoff,
+pub struct TagWriteService<'ports> {
+    pub store: Option<&'ports dyn TagStore>,
+    pub cache: &'ports dyn TagCacheEviction,
+    pub deployments: &'ports dyn DeploymentLookup,
+    pub budget: &'ports dyn BudgetHandoff,
     pub router_configured: bool,
 }
 
@@ -130,14 +130,15 @@ impl TagWriteService<'_> {
         models: &[String],
         tag: &str,
     ) -> Result<(), TagWriteError> {
-        for model in models {
-            for deployment in self.deployments.deployments_by_model(model) {
-                if let Err(inner) = attach_tag(store, &deployment.model_id, tag).await {
-                    return Err(TagWriteError {
-                        detail: format!("500: {inner}"),
-                    });
-                }
-            }
+        let deployments = models
+            .iter()
+            .flat_map(|model| self.deployments.deployments_by_model(model));
+        for deployment in deployments {
+            attach_tag(store, &deployment.model_id, tag)
+                .await
+                .map_err(|inner| TagWriteError {
+                    detail: format!("500: {inner}"),
+                })?;
         }
         Ok(())
     }
@@ -232,13 +233,12 @@ async fn attach_tag(store: &dyn TagStore, model_id: &str, tag: &str) -> Result<(
 
 // Prisma hands the column back parsed or as text; anything but an object is betterlite's own 500.
 fn params_object(stored: JsonData) -> Result<BTreeMap<String, JsonData>, TagWriteError> {
-    let parsed = match stored {
-        JsonData::String(text) => {
-            serde_json::from_str::<JsonData>(&text).map_err(|error| TagWriteError {
-                detail: error.to_string(),
-            })?
-        }
-        other => other,
+    let parsed = if let JsonData::String(text) = stored {
+        serde_json::from_str::<JsonData>(&text).map_err(|error| TagWriteError {
+            detail: error.to_string(),
+        })?
+    } else {
+        stored
     };
     let JsonData::Object(params) = parsed else {
         return Err(TagWriteError {

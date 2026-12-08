@@ -84,31 +84,32 @@ impl PostgresTagStore {
             binding,
         )
         .table(ResourceActions::<B>::new)
-        .map_err(database_error)
+        .map_err(|source| database_error(&source))
     }
 }
 
-fn database_error(source: DbError) -> TagWriteError {
+fn database_error(source: &DbError) -> TagWriteError {
     TagWriteError {
         detail: source.to_string(),
     }
 }
 
-fn table_failure(source: TableError) -> TagWriteError {
+fn table_failure(source: &TableError) -> TagWriteError {
     TagWriteError {
         detail: source.to_string(),
     }
 }
 
-fn encode_failure(source: serde_json::Error) -> TagWriteError {
+fn encode_failure(source: &serde_json::Error) -> TagWriteError {
     TagWriteError {
         detail: source.to_string(),
     }
 }
 
-fn row_record(row: JsonData) -> Result<TagRecord, TagWriteError> {
-    let text = serde_json::to_string(&row).map_err(encode_failure)?;
-    let record: TagRecord = serde_json::from_str(&text).map_err(encode_failure)?;
+fn row_record(row: &JsonData) -> Result<TagRecord, TagWriteError> {
+    let text = serde_json::to_string(row).map_err(|source| encode_failure(&source))?;
+    let record: TagRecord =
+        serde_json::from_str(&text).map_err(|source| encode_failure(&source))?;
     Ok(record)
 }
 
@@ -119,7 +120,7 @@ impl TagStore for PostgresTagStore {
             .actions
             .find::<TagRecord>(KeyFilter::Equal(name))
             .await
-            .map_err(table_failure)
+            .map_err(|source| table_failure(&source))
             .map(|mut rows| rows.pop())
     }
 
@@ -128,10 +129,11 @@ impl TagStore for PostgresTagStore {
         data: BTreeMap<String, JsonData>,
     ) -> Result<TagRecord, TagWriteError> {
         row_record(
-            self.table(TagBinding)?
+            &self
+                .table(TagBinding)?
                 .create(RowWrite(data))
                 .await
-                .map_err(table_failure)?,
+                .map_err(|source| table_failure(&source))?,
         )
     }
 
@@ -141,16 +143,22 @@ impl TagStore for PostgresTagStore {
         data: BTreeMap<String, JsonData>,
     ) -> Result<Option<TagRecord>, TagWriteError> {
         let table = self.table(TagBinding)?;
-        let row = table
+        let Some(row) = table
             .update(RowWrite(data), name.to_owned())
             .await
-            .map_err(table_failure)?;
-        row.map(row_record).transpose()
+            .map_err(|source| table_failure(&source))?
+        else {
+            return Ok(None);
+        };
+        row_record(&row).map(Some)
     }
 
     async fn delete_tag(&self, name: &str) -> Result<bool, TagWriteError> {
         let table = self.table(TagBinding)?;
-        let deleted = table.delete(name.to_owned()).await.map_err(table_failure)?;
+        let deleted = table
+            .delete(name.to_owned())
+            .await
+            .map_err(|source| table_failure(&source))?;
         Ok(deleted.is_some())
     }
 
@@ -168,7 +176,7 @@ impl TagStore for PostgresTagStore {
                 .actions
                 .find_by::<ModelNameRow>("model_id", model_id)
                 .await
-                .map_err(table_failure)?;
+                .map_err(|source| table_failure(&source))?;
             for row in rows {
                 names.insert(row.model_id, row.model_name);
             }
@@ -182,10 +190,10 @@ impl TagStore for PostgresTagStore {
             .actions
             .find::<ModelParamsRow>(KeyFilter::Equal(model_id))
             .await
-            .map_err(table_failure)?
+            .map_err(|source| table_failure(&source))?
             .into_iter()
             .next();
-        Ok(row.map(|row| row.litellm_params))
+        Ok(row.map(|found| found.litellm_params))
     }
 
     async fn store_model_params(
@@ -199,7 +207,7 @@ impl TagStore for PostgresTagStore {
         let updated = table
             .update(RowWrite(data), model_id.to_owned())
             .await
-            .map_err(table_failure)?;
+            .map_err(|source| table_failure(&source))?;
         if updated.is_none() {
             return Err(TagWriteError {
                 detail: format!("Model {model_id} not found in database"),

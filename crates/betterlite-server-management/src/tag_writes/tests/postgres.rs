@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use super::support::{Fake, json, request};
-use crate::tag_writes::ports::{BudgetHandoff, DeploymentLookup, TagCacheEviction, TagStore};
+use crate::tag_writes::ports::TagStore;
 use crate::tag_writes::postgres::PostgresTagStore;
 use crate::tag_writes::service::TagWriteService;
 
@@ -81,10 +81,10 @@ fn writer<'shared>(
     fake: &'shared Fake,
 ) -> TagWriteService<'shared> {
     TagWriteService {
-        store: Some(store as &dyn TagStore),
-        cache: fake as &dyn TagCacheEviction,
-        deployments: fake as &dyn DeploymentLookup,
-        budget: fake as &dyn BudgetHandoff,
+        store: Some(store),
+        cache: fake,
+        deployments: fake,
+        budget: fake,
         router_configured: true,
     }
 }

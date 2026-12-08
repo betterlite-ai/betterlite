@@ -9,7 +9,6 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use crate::tag_writes::decode::{
     TagDecodeError, decode_tag_request, tag_delete_from_value, tag_info_from_value,
 };
-use crate::tag_writes::ports::{BudgetHandoff, DeploymentLookup, TagCacheEviction, TagStore};
 use crate::tag_writes::records::TagWriteResponse;
 use crate::tag_writes::service::{DATABASE_NOT_CONNECTED, TagWriteService};
 
@@ -21,10 +20,10 @@ use support::{Event, Fake, created, json, record, request, stored, updated};
 
 fn service(fake: &Fake, router_configured: bool) -> TagWriteService<'_> {
     TagWriteService {
-        store: Some(fake as &dyn TagStore),
-        cache: fake as &dyn TagCacheEviction,
-        deployments: fake as &dyn DeploymentLookup,
-        budget: fake as &dyn BudgetHandoff,
+        store: Some(fake),
+        cache: fake,
+        deployments: fake,
+        budget: fake,
         router_configured,
     }
 }
@@ -180,9 +179,9 @@ async fn create_requires_a_database() {
     let fake = Fake::new();
     let writer = TagWriteService {
         store: None,
-        cache: &fake as &dyn TagCacheEviction,
-        deployments: &fake as &dyn DeploymentLookup,
-        budget: &fake as &dyn BudgetHandoff,
+        cache: &fake,
+        deployments: &fake,
+        budget: &fake,
         router_configured: true,
     };
     let error = writer
@@ -310,7 +309,7 @@ async fn create_keeps_an_already_present_tag() {
     let JsonData::String(text) = stored(&fake.events()) else {
         panic!("the stored params are JSON text");
     };
-    let JsonData::Object(params) = json(text) else {
+    let JsonData::Object(params) = json(&text) else {
         panic!("the stored params are an object");
     };
     assert_eq!(params.get("tags"), Some(&json(r#"["alpha"]"#)));
@@ -452,9 +451,9 @@ async fn update_requires_a_database() {
     let fake = Fake::new();
     let writer = TagWriteService {
         store: None,
-        cache: &fake as &dyn TagCacheEviction,
-        deployments: &fake as &dyn DeploymentLookup,
-        budget: &fake as &dyn BudgetHandoff,
+        cache: &fake,
+        deployments: &fake,
+        budget: &fake,
         router_configured: true,
     };
     let error = writer
@@ -513,9 +512,9 @@ async fn delete_requires_a_database() {
     let fake = Fake::new();
     let writer = TagWriteService {
         store: None,
-        cache: &fake as &dyn TagCacheEviction,
-        deployments: &fake as &dyn DeploymentLookup,
-        budget: &fake as &dyn BudgetHandoff,
+        cache: &fake,
+        deployments: &fake,
+        budget: &fake,
         router_configured: true,
     };
     let error = writer.delete("alpha").await.unwrap_err();

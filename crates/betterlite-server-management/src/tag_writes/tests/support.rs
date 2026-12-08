@@ -307,10 +307,15 @@ fn apply_update(record: &mut TagRecord, data: &BTreeMap<String, JsonData>) {
                 .collect(),
         );
     }
-    if let Some(JsonData::String(budget_id)) = data.get("budget_id") {
-        record.budget_id = Some(budget_id.clone());
-    } else if data.contains_key("budget_id") {
-        record.budget_id = None;
+    if let Some(value) = data.get("budget_id") {
+        record.budget_id = match value {
+            JsonData::String(budget_id) => Some(budget_id.clone()),
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_) => None,
+        };
     }
     if let Some(JsonData::String(created_by)) = data.get("created_by") {
         record.created_by = Some(created_by.clone());

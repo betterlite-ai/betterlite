@@ -18,12 +18,12 @@ fn replays_the_tag_request_corpus() {
             let expected_ok = !name.starts_with("invalid-");
             assert_eq!(outcome.is_ok(), expected_ok, "{name}");
             if name.starts_with("null-budget-duration") {
-                let request = outcome.unwrap();
+                let request = outcome.as_ref().unwrap();
                 assert_eq!(request.budget_duration, None);
                 assert!(request.supplied.contains("budget_duration"), "{name}");
             }
             if name.starts_with("omitted-budget-duration") {
-                let request = outcome.unwrap();
+                let request = outcome.as_ref().unwrap();
                 assert_eq!(request.budget_duration, None);
                 assert!(!request.supplied.contains("budget_duration"), "{name}");
             }
