@@ -3,6 +3,9 @@ deviations:
   - what: A decrypted UI blob that fails to validate answers 401 with "Authentication Error, Invalid hash key. Error: <typed error>". LiteLLM's message also carries the presented hash and the decrypted token, so a rejected login would put a session token into the response body and the logs.
     why: The envelope (type auth_error, param "None", code 401) is unchanged, and no working setup reads that text; a message that leaks a secret is fixed rather than copied.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3737-L3740
+  - what: The cached-session credential stage rejects an expired PROXY_ADMIN key without deleting its cached entry; LiteLLM deletes the hashed key from the cache before raising the 401.
+    why: The stage runs before B052's builder reaches the library's admit(), which is where the evict_key port is called, and B734 installs no AuthInvalidation in ServerState yet (B814 records the same gap), so the entry leaves by its TTL. The 401 expired_key envelope, its param and its message are unchanged, and a later request is rejected the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2022-L2026
 kept_bugs:
   - what: The cached team refresh names each target field team_ plus the row's key, so team_id and team_alias aim at team_team_id and team_team_alias, which a token does not declare, and the token keeps its own stale team_id and team_alias. Every other team_ field the token declares, nulls included, is copied.
     why: A working setup that updates a team alias still authenticates its cached keys with the old alias, and tokens that carry a team id must not have it rewritten by a differently keyed row; the task copies the loop as it stands.
