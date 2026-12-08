@@ -87,7 +87,7 @@ impl ObjectPermissionCache for NoPermissions {
     }
 
     fn management_ttl(&self) -> f64 {
-        0.0_f64
+        60.0_f64
     }
 }
 
@@ -138,7 +138,7 @@ pub struct NoMembershipCache;
 #[async_trait]
 impl MembershipCache for NoMembershipCache {
     fn management_ttl(&self) -> f64 {
-        0.0_f64
+        60.0_f64
     }
 
     async fn read(&self, _key: &str, _local_only: bool) -> Result<Option<Json>, AuthCacheError> {
@@ -243,6 +243,6 @@ impl OrgCache for NoOrgCache {
     }
 
     fn management_ttl(&self) -> f64 {
-        0.0_f64
+        60.0_f64
     }
 }
