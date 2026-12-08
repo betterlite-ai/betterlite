@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -111,7 +112,7 @@ pub(crate) fn access() -> TeamAccess {
 
 #[derive(Default)]
 pub(crate) struct FakeTeamRows {
-    pub(crate) teams: std::collections::BTreeMap<String, LiteLLMTeamTable>,
+    pub(crate) teams: BTreeMap<String, LiteLLMTeamTable>,
 }
 
 impl FakeTeamRows {
@@ -125,7 +126,7 @@ impl FakeTeamRows {
                 ..serde_json::from_str("{}").expect("the empty team fields decode")
             },
         };
-        let mut teams = std::collections::BTreeMap::new();
+        let mut teams = BTreeMap::new();
         teams.insert(team_id.to_owned(), table);
         Self { teams }
     }
@@ -377,13 +378,12 @@ impl FakeChecks {
 
 impl ModelWriteChecks for FakeChecks {
     fn check(&self, _params: &JsonObject) -> Result<(), CheckRefusal> {
-        match &self.refusal {
-            Some(refusal) => Err(CheckRefusal {
+        self.refusal.as_ref().map_or(Ok(()), |refusal| {
+            Err(CheckRefusal {
                 message: self.message.clone(),
                 refusal: refusal.clone(),
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 }
 

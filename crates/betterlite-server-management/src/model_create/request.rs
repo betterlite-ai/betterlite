@@ -11,6 +11,8 @@ use serde::de::Error as _;
 
 use crate::model_write_fields::fields::ModelPatch;
 
+const STRING_MESSAGE: &str = "Input should be a valid string";
+
 // add_new_model's Deployment body; the shared decoder turns serde's issues into FastAPI's 422 shape and a missing model_info becomes an empty ModelInfo.
 #[derive(Deserialize)]
 struct ModelRequestPayload {
@@ -48,10 +50,8 @@ where
     let params = JsonObject::deserialize(deserializer)?;
     match params.get("model") {
         Some(Json::Text(_)) => Ok(params),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(D::Error::custom("Input should be a valid string"))
-        }
         None => Err(D::Error::missing_field("model")),
+        Some(_) => Err(D::Error::custom(STRING_MESSAGE)),
     }
 }
 
@@ -65,9 +65,9 @@ fn build(
                 &["body", "litellm_params"],
                 format!("Value error, invalid literal for int() with base 10: '{value}'"),
             ),
-            GenericParamsError::Affinity(error) => BodyError::value_error(
+            GenericParamsError::Affinity(reason) => BodyError::value_error(
                 &["body", "litellm_params", "provider_affinity_header"],
-                format!("Value error, {error}"),
+                format!("Value error, {reason}"),
             ),
         })?;
     let deployment = DeploymentSpec::new(
@@ -77,12 +77,12 @@ fn build(
         JsonObject::new(),
         || uuid::Uuid::new_v4().to_string(),
     )
-    .map_err(|error| match error {
-        InvalidDeployment::ModelInfoId => BodyError::value_error(
-            &["body", "model_info", "id"],
-            "Input should be a valid string".to_owned(),
-        ),
-        other => BodyError::value_error(&["body"], format!("Value error, {other}")),
+    .map_err(|error| {
+        if matches!(error, InvalidDeployment::ModelInfoId) {
+            BodyError::value_error(&["body", "model_info", "id"], STRING_MESSAGE.to_owned())
+        } else {
+            BodyError::value_error(&["body"], format!("Value error, {error}"))
+        }
     })?;
     Ok(CreateModelRequest { deployment, fields })
 }

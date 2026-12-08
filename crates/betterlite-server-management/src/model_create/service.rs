@@ -58,6 +58,7 @@ pub async fn create_stored_model<H, S>(
 ) -> Result<StoredDeployment, CreateFailure>
 where
     H: MemberRouterWrite<Stored = DeploymentSpec, Patch = ModelPatch>,
+    H::Grant: Sync,
     S: TeamModelStore + ?Sized,
 {
     let Some(writer) = &dependencies.writer else {
@@ -140,7 +141,7 @@ fn check_fields(
 }
 
 // The server-derived pricing strip, the member marker, the PTU refusals and _ptu_priced_deployment.
-async fn priced_deployment<G>(
+async fn priced_deployment<G: Sync>(
     request: &CreateModelRequest,
     grant: &ModelWriteGrant<G>,
     attribution: &dyn PtuAttribution,
@@ -187,7 +188,7 @@ where
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => add_model_to_db(&record, writer).await,
     };
-    let mut row = written.map_err(write_failure)?;
+    let mut row = written.map_err(|error| write_failure(&error))?;
     for field in MIRRORED_PRICING_FIELDS {
         if !priced.model_info.contains_key(field) {
             row.model_info.shift_remove(field);
@@ -217,8 +218,8 @@ async fn notify(
 }
 
 // add_new_model's inner catch: the team grant's HTTPExceptions reach the outer catch, every other write failure is logged and answered by the None response's 500.
-fn write_failure(error: ModelTeamAssignmentError) -> CreateFailure {
-    if let ModelTeamAssignmentError::TeamModels(team_error) = &error
+fn write_failure(error: &ModelTeamAssignmentError) -> CreateFailure {
+    if let ModelTeamAssignmentError::TeamModels(team_error) = error
         && let Some(detail) = team_error.detail()
     {
         return CreateFailure::http(i64::from(team_error.status_code().as_u16()), detail);
