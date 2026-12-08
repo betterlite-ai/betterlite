@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_server_management::tag_writes::ports::{DeploymentLookup, TagDeployment, TagStore};
 use betterlite_server_management::tag_writes::postgres::PostgresTagStore;
@@ -23,6 +24,7 @@ mod tests;
 // get_deployments_by_model over the configured model_list: the id index first, then every name match.
 struct ConfiguredDeployments {
     deployments: Option<DeploymentSet>,
+    server: Option<Arc<ServerState>>,
 }
 
 impl DeploymentLookup for ConfiguredDeployments {
@@ -30,7 +32,13 @@ impl DeploymentLookup for ConfiguredDeployments {
         let Some(deployments) = &self.deployments else {
             return Vec::new();
         };
-        let inferred = |_model: &str| -> Option<String> { None };
+        let server = self.server.as_deref();
+        // get_llm_provider's inference, from the same lookup the route's cost service prices with.
+        let inferred = |name: &str| -> Option<String> {
+            let service = server?.cost_service.service.as_ref().ok()?;
+            let resolution = service.lookup.resolution();
+            inferred_provider(name, &resolution).map(|identity| identity.slug().to_owned())
+        };
         let lookup = CatalogLookup {
             catalog: &deployments.catalog,
             model_group_alias: &deployments.aliases,
@@ -81,7 +89,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     http::mount(Arc::new(TagWriteState {
         store: tag_store,
         cache: Arc::new(NoopTagCache),
-        deployments: Arc::new(ConfiguredDeployments { deployments }),
+        deployments: Arc::new(ConfiguredDeployments {
+            deployments,
+            server: Some(Arc::clone(state)),
+        }),
         budgets,
         budget_table,
         reset: state.config.sections.budget_reset.clone(),
