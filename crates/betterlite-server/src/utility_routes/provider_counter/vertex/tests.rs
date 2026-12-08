@@ -275,6 +275,10 @@ async fn a_failed_vertex_count_answers_the_generic_500() {
     );
     assert_eq!(served.0, count_url("us-central1"));
     assert_eq!(answered.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        String::from_utf8(answered.1).expect("the error body is UTF-8"),
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
 }
 
 // the empty first spellings leave the second aliases, the way LiteLLM's `or` chain reads them
