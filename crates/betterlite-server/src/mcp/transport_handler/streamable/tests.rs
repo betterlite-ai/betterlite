@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -10,7 +9,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use futures_util::stream;
 use secrecy::ExposeSecret as _;
@@ -26,8 +24,8 @@ use crate::mcp::transport_checks::peek::PEEK_LIMIT;
 use crate::mcp::transport_handler::shared::RequestFacts;
 use crate::mcp::transport_handler::tests::support;
 use crate::mcp::transport_handler::tests::support::{
-    DEFAULT_API_KEY, INITIALIZE_BODY, JSONRPC_RESPONSE_BODY, MODERN_INITIALIZE_BODY, TEST_IP,
-    TOOLS_LIST_BODY,
+    DEFAULT_API_KEY, INITIALIZE_BODY, JSONRPC_RESPONSE_BODY, MODERN_TOOLS_LIST_BODY, TEST_IP,
+    TOOLS_CALL_BODY, TOOLS_LIST_BODY,
 };
 
 fn info(rewritten_path: &str) -> RequestInfo {
@@ -366,38 +364,27 @@ async fn the_debug_headers_reach_the_response() {
 }
 
 #[tokio::test]
-async fn a_recorded_resolution_reaches_the_response_header() {
-    let ports = support::TestPorts::new();
+async fn a_resolved_per_server_auth_reaches_the_debug_header() {
+    let mut ports = support::TestPorts::new();
+    ports.servers = vec![support::server("team-one")];
     let transport = support::transport(ports);
-    let mut request = support::post("/mcp/", INITIALIZE_BODY);
+    let router = support::router(&transport);
+    let mut request = support::post("/mcp/", TOOLS_CALL_BODY);
     request
         .headers_mut()
         .insert("x-litellm-mcp-debug", HeaderValue::from_static("true"));
-    let (request_parts, body) = request.into_parts();
-    let mut admitted = support::admitted(DEFAULT_API_KEY);
-    admitted.raw_headers = vec![("x-litellm-mcp-debug".to_owned(), "true".to_owned())];
-    let prepared = transport
-        .prepare(
-            request_parts,
-            body,
-            admitted,
-            info("/mcp/"),
-            SpecVersion::ALL.to_vec(),
-        )
-        .await
-        .expect("the request is prepared");
-    let Prepared::Flow(flow, replayed) = prepared else {
-        panic!("the request reaches the transport");
-    };
-    let diagnostics = Arc::clone(flow.diagnostics.as_ref().expect("the debug diagnostics"));
-    diagnostics
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .record("team-one", AuthResolution::StaticToken);
-    let response = flow.serve(replayed).await.expect("the request is served");
+    request
+        .headers_mut()
+        .insert("x-mcp-servers", HeaderValue::from_static("team-one"));
+    request.headers_mut().insert(
+        "x-test-server-auth",
+        HeaderValue::from_static("Bearer server"),
+    );
+    let response = support::send(&router, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         support::header(&response, "x-mcp-debug-auth-resolution").as_deref(),
-        Some("static-token")
+        Some("per-request-header")
     );
     let _body = support::body_text(response).await;
 }
@@ -407,20 +394,25 @@ async fn a_modern_protocol_version_takes_the_modern_path() {
     let ports = support::TestPorts::new();
     let transport = support::transport(ports);
     let router = support::router(&transport);
-    let mut request = support::post("/mcp/", MODERN_INITIALIZE_BODY);
+    let mut request = support::post("/mcp/", MODERN_TOOLS_LIST_BODY);
     request.headers_mut().insert(
         "mcp-protocol-version",
         HeaderValue::from_static("2026-07-28"),
     );
+    request
+        .headers_mut()
+        .insert("mcp-method", HeaderValue::from_static("tools/list"));
     let response = support::send(&router, request).await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        support::header(&response, "content-type").as_deref(),
+        Some("application/json")
+    );
     assert!(support::header(&response, "mcp-session-id").is_none());
     let body: JsonValue = serde_json::from_str(&support::body_text(response).await)
-        .expect("the modern initialize answer");
-    assert_eq!(
-        body["result"]["serverInfo"]["name"],
-        JsonValue::String("litellm-mcp-server".to_owned())
-    );
+        .expect("the modern tools/list answer");
+    assert_eq!(body["id"], 7_i64);
+    assert!(body["result"]["tools"].is_array(), "{body}");
 }
 
 #[tokio::test]

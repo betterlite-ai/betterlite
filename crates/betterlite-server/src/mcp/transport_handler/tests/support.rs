@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_context::allowlist::McpClientAllowlist;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::toolset_scope::ToolsetScopeError;
@@ -24,7 +25,10 @@ use crate::mcp::auth_challenge::ChallengePorts;
 use crate::mcp::auth_challenge::RequestScope;
 use crate::mcp::auth_challenge::probe::ProbeAnswer;
 use crate::mcp::auth_user::McpAuthFields;
+use crate::mcp::debug::auth_diagnostics::request_context;
 use crate::mcp::gateway_server::OperationsPort;
+use crate::mcp::ops_auth::prepare_headers;
+use crate::mcp::ops_gateway::backend::context_headers;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{GatewayOperation, ProgressSink};
@@ -49,12 +53,17 @@ pub(crate) const INITIALIZE_BODY: &str = concat!(
     r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","#,
     r#""capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}}"#
 );
-pub(crate) const MODERN_INITIALIZE_BODY: &str = concat!(
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","#,
-    r#""capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}}"#
+pub(crate) const MODERN_TOOLS_LIST_BODY: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{"#,
+    r#""io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+    r#""io.modelcontextprotocol/clientCapabilities":{}}}}"#
 );
 pub(crate) const TOOLS_LIST_BODY: &str =
     r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+pub(crate) const TOOLS_CALL_BODY: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","#,
+    r#""params":{"name":"team-one/echo","arguments":{}}}"#
+);
 pub(crate) const JSONRPC_RESPONSE_BODY: &str = r#"{"jsonrpc":"2.0","id":9,"result":{"tools":[]}}"#;
 
 #[derive(Clone, Debug, Default)]
@@ -101,7 +110,7 @@ impl OperationsPort for FakeOperations {
     async fn execute(
         &self,
         operation: GatewayOperation,
-        _context: &OperationContext,
+        context: &OperationContext,
         _host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
         self.calls
@@ -110,9 +119,35 @@ impl OperationsPort for FakeOperations {
             .push("execute".to_owned());
         match operation {
             GatewayOperation::ListTools => Ok(GatewayResult::ListTools(list_tools())),
+            GatewayOperation::CallTool(_params) => {
+                let name = context
+                    .mcp_servers
+                    .as_deref()
+                    .and_then(<[String]>::first)
+                    .ok_or_else(|| GatewayError::Other {
+                        error_type: "test-no-server".to_owned(),
+                        message: "the test expected a scoped server".to_owned(),
+                    })?;
+                prepare_headers(
+                    &server(name),
+                    &context_headers(context),
+                    &mut request_context(context.diagnostics.as_ref()),
+                )
+                .map_err(|error| GatewayError::Other {
+                    error_type: "AuthError".to_owned(),
+                    message: error.to_string(),
+                })?;
+                Ok(GatewayResult::ToolCall(ToolCallResult::Complete(
+                    CallToolResult {
+                        content: Vec::new(),
+                        is_error: false,
+                        structured_content: None,
+                        meta: None,
+                    },
+                )))
+            }
             GatewayOperation::Discover
             | GatewayOperation::Authorized(_)
-            | GatewayOperation::CallTool(_)
             | GatewayOperation::ListPrompts
             | GatewayOperation::GetPrompt(_)
             | GatewayOperation::ListResources

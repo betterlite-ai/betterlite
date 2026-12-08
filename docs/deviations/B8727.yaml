@@ -24,15 +24,4 @@ deviations:
       installs it into a request's extensions today; None is the documented "leave them alone"
       value and matches LiteLLM when the request published no destinations.
     link: ""
-  - what: >-
-      x-mcp-debug-auth-resolution stays "unresolved" even when a server's auth was resolved during
-      the request: the transport shares one diagnostics handle between the GatewayServer's request
-      scope and the response, but no resolution recorded during the request reaches that handle yet.
-    why: >-
-      B8194's record_auth_resolution reads an owned MCPAuthDiagnostics out of McpContext.request_scope,
-      and the operations seam never passes the transport's McpContext down: B8199's OperationContext
-      carries no request scope and the operations build McpContext::default() where they record, while
-      B8720's operation_context maps only the auth and the proxy mode. Sharing the handle through those
-      files belongs to their tasks, outside this task's scope.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_debug.py#L139-L148
 kept_bugs: []
