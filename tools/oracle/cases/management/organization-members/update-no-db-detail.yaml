@@ -1,0 +1,21 @@
+kind: helper
+name: organization-members-update-no-db-detail
+call:
+  b828:
+    endpoint: update
+    database: false
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations: []
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      user_id: u1
+      role: org_admin
+env: {}
+compare:
+  ignore: []
