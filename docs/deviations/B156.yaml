@@ -1,0 +1,43 @@
+task: B156
+deviations:
+  - what: >-
+      The extension identifies itself to the gateway as vendor betterlite and sends the user agent
+      betterlite-vscode/0.1.0. LiteLLM's own extension registers vendor litellm and sends
+      litellm-vscode/<version>.
+    why: >-
+      B7770 rebrands the package, and the gateway treats the user agent as opaque. The oracle cases
+      pin the betterlite value so the wire request in each case matches what the extension sends.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/vscode-extension/src/gateway.ts#L31-L31
+  - what: >-
+      A wrong virtual key on a database-backed proxy answers 401 with the message "betterlite
+      Virtual Key expected. Received=wron****-key, expected to start with 'sk-'." LiteLLM answers
+      "LiteLLM Virtual Key expected. ..." in the same envelope, with type auth_error, param "None"
+      and code "401".
+    why: >-
+      The same rebrand applies to the gateway's key hint. The extension shows the message from
+      error.message, so the text is user visible; the rest of the envelope matches LiteLLM, and
+      both bad-key oracle cases ignore only /error/message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2143-L2152
+  - what: >-
+      The final streamed usage event carries no cost. LiteLLM's proxy computes the request cost and
+      adds it to the usage object of the last chat.completion.chunk for a priced model.
+    why: >-
+      betterlite's streamed usage has no cost field, and a client reads the token counts; the
+      extension ignores the usage event. chat-stream-effort ignores /3/usage/cost for this reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4241-L4272
+kept_bugs:
+  - what: >-
+      The error envelope's code is a string, so a wrong key answers "code": "401" instead of the
+      number 401.
+    why: >-
+      LiteLLM's ProxyException stringifies the status on the way out, and the bad-key cases compare
+      LiteLLM's whole envelope, so betterlite keeps the string a working LiteLLM client reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4343-L4346
+  - what: >-
+      An authentication error with no param writes the literal string "None" in param rather than
+      null.
+    why: >-
+      LiteLLM's auth exception conversion defaults param to the string "None", and the bad-key
+      cases compare the envelope apart from the message, so the extension sees the same body as it
+      does from LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L64-L70
