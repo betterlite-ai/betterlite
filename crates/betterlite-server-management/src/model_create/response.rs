@@ -1,6 +1,5 @@
-use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::decisions::Json;
@@ -55,5 +54,5 @@ pub fn failure(failure: &CreateFailure) -> Response {
             code: WireField::Text(exception.code.clone()),
         },
     };
-    (status, Json(body)).into_response()
+    (status, axum::Json(body)).into_response()
 }

@@ -33,8 +33,8 @@ fn loads_settings(
     #[case] expected: &[&str],
 ) {
     let settings = load(source, variables).unwrap();
-    let expected: Vec<String> = expected.iter().map(|target| (*target).to_owned()).collect();
-    assert_eq!(settings.alerting, expected);
+    let wanted: Vec<String> = expected.iter().map(|target| (*target).to_owned()).collect();
+    assert_eq!(settings.alerting, wanted);
 }
 
 #[rstest]

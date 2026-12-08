@@ -18,7 +18,7 @@ use super::checks::NoMemberRouter;
 use super::error::{CreateFailure, DB_NOT_CONNECTED};
 use super::request::decode;
 use super::response::{created_row, failure};
-use super::service::{Dependencies, create_stored_model};
+use super::service::{Dependencies, create_stored_model as create_model};
 use crate::model_block::reload::WriteReload;
 use crate::model_effective_fields::error::Refusal;
 use crate::model_team_assignment::types::{ModelWriter, StoredDeployment, TeamAssignment};
@@ -106,7 +106,7 @@ impl Harness {
             alerting: &self.alerting,
             alerts: &self.alerts,
         };
-        create_stored_model(&request, &self.caller, &dependencies, reload).await
+        create_model(&request, &self.caller, &dependencies, reload).await
     }
 }
 
