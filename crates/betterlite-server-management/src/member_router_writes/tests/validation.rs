@@ -523,11 +523,16 @@ fn a_classifier_llm_config_keeps_the_base_field_constraints() {
         r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 1.5}}}"#,
         "classifier_llm_config.vision.max_images",
     );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "vision": {"enabled": "yes", "max_images": 0}}}"#,
+        "classifier_llm_config.vision.enabled",
+    );
     accepted(
         r#"{"classifier_llm_config": {"model": "m", "vision": {"enabled": true, "max_images": 1}}}"#,
     );
     accepted(r#"{"classifier_llm_config": {"model": "m", "vision": null}}"#);
     accepted(r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 3}}}"#);
+    accepted(r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": null}}}"#);
 }
 
 #[test]

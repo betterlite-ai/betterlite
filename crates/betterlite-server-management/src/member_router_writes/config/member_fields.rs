@@ -11,11 +11,6 @@ const MAX_TIER_DESCRIPTION: usize = 500;
 const EFFORT_VALUES: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const RUBRIC_VALUES: [&str; 4] = ["legacy", "agentic", "chat", "business"];
 
-fn whole_at_least(value: &Json, minimum: f64) -> bool {
-    number(value)
-        .is_some_and(|parsed| parsed.is_finite() && parsed.fract() == 0.0_f64 && parsed >= minimum)
-}
-
 // the base model's own field constraints for the five nested settings, in its field order
 pub(super) fn validate(raw: &JsonObject) -> Result<(), MemberRouterError> {
     if let Some(value) = raw.get("tier_definitions") {
@@ -74,7 +69,6 @@ fn nested_field_ok(config: Nested, key: &str, value: &Json) -> bool {
         return true;
     }
     match (config, key) {
-        (Nested::Classifier, "vision") => vision_config_ok(value),
         (Nested::Classifier, "reasoning_effort") => {
             matches!(value, Json::Text(text) if EFFORT_VALUES.contains(&text.as_str()))
         }
@@ -96,7 +90,7 @@ fn nested_field_ok(config: Nested, key: &str, value: &Json) -> bool {
         (Nested::Compaction, "model") => matches!(value, Json::Text(text) if !text.is_empty()),
         (Nested::Compaction, "trigger_ratio") => number(value)
             .is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64 && parsed < 1.0_f64),
-        (Nested::Compaction, "max_tokens") => whole_at_least(value, 512.0),
+        (Nested::Compaction, "max_tokens") => within(value, &Bound::Whole(512.0, f64::INFINITY)),
         (Nested::Compaction, _) => false,
     }
 }
@@ -111,6 +105,20 @@ fn check_llm_config(value: &Json) -> Result<(), MemberRouterError> {
     if !matches!(fields.get("model"), Some(Json::Text(_))) {
         return Err(invalid("classifier_llm_config.model"));
     }
+    let declared = fields.get("vision");
+    if declared.is_some_and(|inner| !matches!(inner, Json::Null)) {
+        let Some(Json::Object(vision)) = declared else {
+            return Err(invalid("classifier_llm_config.vision"));
+        };
+        let enabled = vision.get("enabled");
+        if !matches!(enabled, None | Some(Json::Bool(_) | Json::Null)) {
+            return Err(invalid("classifier_llm_config.vision.enabled"));
+        }
+        let images = vision.get("max_images");
+        if images.is_some_and(|image| !within(image, &Bound::Whole(1.0, f64::INFINITY))) {
+            return Err(invalid("classifier_llm_config.vision.max_images"));
+        }
+    }
     check_fields(fields, "classifier_llm_config", Nested::Classifier)?;
     if matches!(fields.get("system_prompt"), Some(Json::Text(_)))
         && matches!(fields.get("classification_rubric"), Some(Json::Text(_)))
@@ -118,16 +126,6 @@ fn check_llm_config(value: &Json) -> Result<(), MemberRouterError> {
         return Err(invalid("classifier_llm_config"));
     }
     Ok(())
-}
-fn vision_config_ok(value: &Json) -> bool {
-    let Json::Object(vision) = value else {
-        return false;
-    };
-    let images_ok = vision
-        .get("max_images")
-        .is_none_or(|image| matches!(image, Json::Null) || whole_at_least(image, 1.0));
-    let enabled = vision.get("enabled");
-    matches!(enabled, None | Some(Json::Bool(_) | Json::Null)) && images_ok
 }
 
 fn check_keyword_rule(value: &Json, index: usize) -> Result<(), MemberRouterError> {
