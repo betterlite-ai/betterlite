@@ -21,9 +21,9 @@ use url::Url;
 use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailure};
 use super::prepare::PassThroughDeps;
 use super::types::{IncomingRequest, PassThroughArgs};
-use crate::api::request_body::decode_request_body;
 use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::passthrough::request_context::{PassThroughContextError, PassThroughKey};
+use crate::request_body::decode_request_body;
 
 const PARENT_OTEL_SPAN_KEY: &str = "parent_otel_span";
 const GUARDRAILS_KEY: &str = "guardrails";

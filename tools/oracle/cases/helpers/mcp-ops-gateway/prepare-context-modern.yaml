@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-ops-gateway-prepare-context-modern
+call:
+  b8199:
+    operation: prepare_context
+    context:
+      mcp_servers: [srv]
+      client_ip: null
+      mcp_proxy_mode: true
+      wire_compat: modern
+      protocol_version: "2025-06-18"
+      trace_id: null
+    servers:
+      - server: {server_id: srv, name: srv, transport: http, allow_all_keys: true}
+        names: [echo]
+        fail: false
+    owners: {srv-echo: srv}
+    prompt: srv-prompt
+    resource: file:///item
+    call: {name: srv-echo, arguments: {text: hello}, outcome: text}
+env: {}
+compare: {ignore: []}

@@ -14,9 +14,7 @@ use super::ports::{
 use super::route_auth::route_auth;
 use super::wire::{flow_reply_response, request_snapshot};
 use super::{MAX_BODY_BYTES, OauthRouteError, OauthRoutes};
-use crate::api::request_form::{
-    URLENCODED_FORM_CONTENT_TYPES, last_value, read_form, validation_body,
-};
+use crate::request_form::{URLENCODED_FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 
 // the token form after FastAPI's required-field check, so the argument mapping cannot lose grant_type
 struct TokenForm<'form> {

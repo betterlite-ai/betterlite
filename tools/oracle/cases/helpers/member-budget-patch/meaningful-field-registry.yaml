@@ -1,0 +1,11 @@
+kind: helper
+name: member-budget-patch-meaningful-field-registry
+call:
+  member_budget_patch:
+    function: has_meaningful_budget_limit
+    values:
+      budget_id: {kind: scalar, value: budget-row}
+      tpd_limit: {kind: scalar, value: 5}
+      temp_budget_expiry: {kind: scalar, value: "2026-03-01T12:00:00Z"}
+env: {}
+compare: {ignore: []}

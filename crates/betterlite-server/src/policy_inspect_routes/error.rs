@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::error_body::ModelError;
 use crate::error_handlers::request::failure_facts;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use super::PolicySyncError;
 

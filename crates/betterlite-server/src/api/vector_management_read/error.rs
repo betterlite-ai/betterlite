@@ -13,7 +13,7 @@ use super::query::QueryError;
 use crate::api::vector_management_boundaries::error::VectorManagementError;
 use crate::api::vector_management_boundaries::json::ManagementJsonError;
 use crate::management_rbac::FeatureAccessError;
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagementReadError {

@@ -7,9 +7,11 @@ use rstest::rstest;
 use super::EXCHANGE_TIMEOUT;
 use super::capture::captured_body;
 use super::success::{encode_reply, invoke};
-use super::{input, object, production_handlers, seed_credentials};
+use super::{client, input, object, production_handlers, seed_credentials};
+use crate::vertex_partner_dispatch::VertexPartnerInput;
 use crate::vertex_partner_dispatch::compatible::llama_reply;
-use crate::vertex_partner_dispatch::{VertexPartnerInput, completion};
+use crate::vertex_partner_dispatch::completion;
+use crate::vertex_partner_dispatch::error::VertexPartnerCompletionError;
 use tokio::time::timeout;
 
 async fn captured(mut request: VertexPartnerInput, response: &str) -> (String, String) {
@@ -100,10 +102,13 @@ async fn claude_honors_drop_params(#[case] drop: bool) {
     } else {
         let handlers = production_handlers();
         seed_credentials(&handlers);
-        let error = completion(request, &ModelCatalog::default(), &handlers)
+        let error = completion(request, &ModelCatalog::default(), &handlers, &client())
             .await
             .err()
             .unwrap();
-        assert!(error.message.contains("speed"));
+        let VertexPartnerCompletionError::Execute(source) = error else {
+            panic!("the provider's handler rejects the speed key");
+        };
+        assert!(source.message.contains("speed"));
     }
 }

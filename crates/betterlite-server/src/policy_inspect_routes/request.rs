@@ -4,7 +4,7 @@ use betterlite_policy::records::resolution::PolicyResolveRequest;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 use super::error::InspectRequestError;
 

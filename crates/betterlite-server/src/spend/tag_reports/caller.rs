@@ -1,7 +1,7 @@
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::effective_user_role;
 
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::team_access::caller::TeamCaller;
 
 // user_api_key_dict: the id and role the auth dependency publishes, with an unknown role falling back like get_user_role
