@@ -273,21 +273,21 @@ def call_compact_with_short_tokens(url: str) -> ResultOrCoroutine:
     )
 
 
-def call_litellm_compact_with_short_tokens(url: str) -> ResultOrCoroutine:
+def call_litellm_short_tokens(url: str) -> ResultOrCoroutine:
     return LITELLM.compact_responses(
         INPUT, GOOD_MODEL, max_output_tokens=SHORT_OUTPUT_TOKENS, api_base=url,
         api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
     )
 
 
-def call_compact_with_plain_reasoning(url: str) -> ResultOrCoroutine:
+def call_plain_reasoning(url: str) -> ResultOrCoroutine:
     return compact_responses(
         INPUT, GOOD_MODEL, reasoning={"effort": "high"}, drop_params=True, api_base=url,
         api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
     )
 
 
-def call_litellm_compact_with_plain_reasoning(url: str) -> ResultOrCoroutine:
+def call_litellm_plain_reasoning(url: str) -> ResultOrCoroutine:
     return LITELLM.compact_responses(
         INPUT, GOOD_MODEL, reasoning={"effort": "high"}, drop_params=True, api_base=url,
         api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
@@ -302,7 +302,7 @@ def call_compact_with_gates(url: str) -> ResultOrCoroutine:
     )
 
 
-def call_litellm_compact_with_gates(url: str) -> ResultOrCoroutine:
+def call_litellm_gates(url: str) -> ResultOrCoroutine:
     return LITELLM.compact_responses(
         INPUT, GATED_MODEL, reasoning={"effort": "high"}, temperature=GATED_TEMPERATURE,
         top_p=GATED_TOP_P, drop_params=True, api_base=url, api_key=GOOD_KEY,
@@ -429,28 +429,29 @@ def test_compact_matches_litellm() -> None:
     assert ours_call["body"].get("input") == INPUT
 
 
-def test_compact_clamps_output_tokens() -> None:
+def test_compact_min_tokens() -> None:
     with LifecycleServer() as server:
         ours, ours_call = recorded(server, call_compact_with_short_tokens)
-        reference, reference_call = recorded(server, call_litellm_compact_with_short_tokens)
+        reference, reference_call = recorded(server, call_litellm_short_tokens)
     assert ours["model"] == reference["model"] == GOOD_MODEL
     assert ours_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
     assert reference_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
 
 
-def test_compact_does_not_drop_reasoning_for_a_plain_model() -> None:
+def test_compact_keeps_reasoning() -> None:
     with LifecycleServer() as server:
-        ours, ours_call = recorded(server, call_compact_with_plain_reasoning)
-        reference, reference_call = recorded(server, call_litellm_compact_with_plain_reasoning)
+        ours, ours_call = recorded(server, call_plain_reasoning)
+        reference, reference_call = recorded(server, call_litellm_plain_reasoning)
+    assert ours["model"] == reference["model"] == GOOD_MODEL
     assert reference_call["body"].get("reasoning") is None
     assert ours_call["body"].get("reasoning") == {"effort": "high"}
 
 
 # The map_openai_params gates are not applied here; see docs/deviations/B7842.yaml
-def test_compact_does_not_apply_the_param_gates() -> None:
+def test_compact_skips_gates() -> None:
     with LifecycleServer() as server:
         ours, ours_call = recorded(server, call_compact_with_gates)
-        reference, reference_call = recorded(server, call_litellm_compact_with_gates)
+        reference, reference_call = recorded(server, call_litellm_gates)
     assert ours["model"] == reference["model"] == GOOD_MODEL
     assert reference_call["body"].get("temperature") is None
     assert reference_call["body"].get("top_p") is None
@@ -468,7 +469,7 @@ def test_compact_logging_dropped() -> None:
     assert plain_dump(answer)["model"] == GOOD_MODEL
 
 
-def test_compact_lax_body_keeps_the_provider_id() -> None:
+def test_compact_lax_body() -> None:
     with LifecycleServer() as server:
         server.answer_body = dict(LAX_RESPONSE)
         answer = compact_responses(
@@ -511,50 +512,59 @@ def test_async_matches_litellm() -> None:
     assert ours[1] == reference
 
 
-async def flagged_get_ids(server_url: str) -> tuple[JsonValue, JsonValue]:
-    ours = await settled(
-        get_responses(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, aget_responses=True,
-        )
+def call_flagged_get(url: str) -> ResultOrCoroutine:
+    return get_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        aget_responses=True,
     )
-    reference = await settled(
-        LITELLM.get_responses(
-            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, aget_responses=True,
-        )
-    )
-    return ours["id"], reference["id"]
 
 
-# LiteLLM's flagged sync call skips the id rewrite, which betterlite's awaited result carries
-def test_flagged_get_rewrites_the_id() -> None:
+def call_litellm_flagged_get(url: str) -> ResultOrCoroutine:
+    return LITELLM.get_responses(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        aget_responses=True,
+    )
+
+
+def call_flagged_compact(url: str) -> ResultOrCoroutine:
+    return compact_responses(
+        INPUT, GOOD_MODEL, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        acompact_responses=True,
+    )
+
+
+def call_litellm_flagged_compact(url: str) -> ResultOrCoroutine:
+    return LITELLM.compact_responses(
+        INPUT, GOOD_MODEL, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+        acompact_responses=True,
+    )
+
+
+# our flagged call answers the async twin, whose id is rewritten; LiteLLM keeps the provider's id
+async def flagged_ids(
+    ours: Callable[[str], ResultOrCoroutine],
+    theirs: Callable[[str], ResultOrCoroutine],
+    server_url: str,
+) -> tuple[JsonValue, JsonValue]:
+    ours_answer = await settled(ours(server_url))
+    theirs_answer = await settled(theirs(server_url))
+    return ours_answer["id"], theirs_answer["id"]
+
+
+def test_flagged_get_id() -> None:
     with ResponsesServer() as server:
-        ours, reference = asyncio.run(flagged_get_ids(server.url))
+        ours, reference = asyncio.run(
+            flagged_ids(call_flagged_get, call_litellm_flagged_get, server.url)
+        )
     assert reference == RESPONSE_ID
     assert ours != reference
 
 
-async def flagged_compact_ids(server_url: str) -> tuple[JsonValue, JsonValue]:
-    ours = await settled(
-        compact_responses(
-            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, acompact_responses=True,
-        )
-    )
-    reference = await settled(
-        LITELLM.compact_responses(
-            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
-            custom_llm_provider=PROVIDER, acompact_responses=True,
-        )
-    )
-    return ours["id"], reference["id"]
-
-
-# LiteLLM's flagged sync compact skips the id rewrite, which betterlite's awaited result carries
-def test_flagged_compact_rewrites_the_id() -> None:
+def test_flagged_compact_id() -> None:
     with LifecycleServer() as server:
-        ours, reference = asyncio.run(flagged_compact_ids(server.url))
+        ours, reference = asyncio.run(
+            flagged_ids(call_flagged_compact, call_litellm_flagged_compact, server.url)
+        )
     assert reference == RESPONSE_ID
     assert ours != reference
 
