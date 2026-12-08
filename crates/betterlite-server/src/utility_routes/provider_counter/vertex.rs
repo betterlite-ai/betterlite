@@ -75,13 +75,15 @@ impl VertexPin {
                 chat.vertex_project_secondary
                     .as_ref()
                     .map(|(_alias, text)| text.as_str()),
-            ),
+            )
+            .map(str::to_owned),
             location: first_text(
                 chat.vertex_location.as_deref(),
                 chat.vertex_location_secondary
                     .as_ref()
                     .map(|(_alias, text)| text.as_str()),
-            ),
+            )
+            .map(str::to_owned),
             credentials: first_credential(
                 chat.vertex_credentials.as_ref(),
                 chat.vertex_credentials_secondary
