@@ -475,6 +475,13 @@ async fn auto_router_access_behaviors(#[case] scenario: Scenario, #[case] expect
     },
     refusal(403, FOREIGN),
 )]
+#[case::a_proxy_admin_who_is_not_a_team_member(
+    with_actor(
+        simple_world(),
+        r#"{"user_id":"outsider","user_role":"proxy_admin","team_id":"team-1"}"#,
+    ),
+    Expect::Ok
+)]
 #[case::an_absent_team(
     {
         let mut scenario = simple_world();
