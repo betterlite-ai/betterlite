@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 use crate::budget_services::BudgetServices;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 
-// B2321's current spend behind the tenant and team readers; the cell is read per call, and an empty cell proves no spend
+// B2321's current spend behind the tenant and team readers; the cell is read per call, and an empty cell refuses the read as Unverifiable, the 503, never a zero
 pub(super) struct CentralSpend {
     pub(super) budget: Arc<Mutex<Option<Arc<BudgetServices>>>>,
 }
@@ -31,7 +31,7 @@ impl SpendReader for CentralSpend {
     }
 }
 
-// B739's end-user budget check over the one spend counter pair; the cell is read per call, and an empty cell proves no spend
+// B739's end-user budget check over the one spend counter pair; the cell is read per call, and an empty cell refuses the read as Unverifiable, never a zero
 pub(super) struct EndUserBudgets {
     pub(super) budget: Arc<Mutex<Option<Arc<BudgetServices>>>>,
 }
