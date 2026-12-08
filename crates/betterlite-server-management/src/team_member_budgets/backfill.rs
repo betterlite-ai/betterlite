@@ -12,8 +12,8 @@ use crate::team_fields::rows::{LogValue, sanitize_for_log};
 pub fn backfilled_message(created: usize, team_id: &str, budget_id: &str) -> String {
     format!(
         "Backfilled {created} team_memberships for team {} with budget {}",
-        sanitize_for_log(LogValue::Display(team_id)),
-        sanitize_for_log(LogValue::Display(budget_id))
+        sanitize_for_log(LogValue::Display(&team_id)),
+        sanitize_for_log(LogValue::Display(&budget_id))
     )
 }
 
@@ -23,8 +23,8 @@ pub(crate) fn populated_message(healed: u64, team_id: &str, budget_id: &str) -> 
     if healed > 0 {
         return Some(format!(
             "Populated budget_id on {healed} existing team_memberships for team {} with budget {}",
-            sanitize_for_log(LogValue::Display(team_id)),
-            sanitize_for_log(LogValue::Display(budget_id))
+            sanitize_for_log(LogValue::Display(&team_id)),
+            sanitize_for_log(LogValue::Display(&budget_id))
         ));
     }
     None

@@ -94,10 +94,11 @@ impl BulkTeamMemberBudgets<'_> {
         let default_max_budget =
             team_default_max_budget(&*transaction, batch.default_budget_id.as_deref()).await?;
         transaction.commit().await?;
+        let budgets = budgets_of(&after);
         Ok(Written {
             before,
             after,
-            budgets: budgets_of(&after),
+            budgets,
             default_max_budget,
         })
     }
