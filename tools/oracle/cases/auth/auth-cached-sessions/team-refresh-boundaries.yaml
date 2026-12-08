@@ -1,0 +1,103 @@
+kind: helper
+name: auth-cached-sessions-team-refresh-boundaries
+call:
+  b876:
+    scenarios:
+      # an accepted administrator returns before the team refresh, so the newer team is not read
+      - presented: sk-admin-team-key-1234
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-admin-team-key-1234
+          token: sk-admin-team-key-1234
+          team_id: t1
+          user_role: proxy_admin
+          team_alias: old
+          team_models: [gpt-4o]
+          team_spend: 1.0
+          team_max_budget: 10.0
+          last_refreshed_at: 100.0
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team:
+          team_id: t1
+          team_alias: new
+          models: [gpt-4o, m2]
+          blocked: false
+          spend: 3.0
+          max_budget: 50.0
+          last_refreshed_at: 200.0
+        user: null
+        membership: null
+        refreshed_token: null
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+      # the dashboard team is never refreshed
+      - presented: sk-dashboard-key-1234
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-dashboard-key-1234
+          token: sk-dashboard-key-1234
+          team_id: litellm-dashboard
+          user_role: internal_user
+          team_alias: old
+          team_models: [gpt-4o]
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team:
+          team_id: litellm-dashboard
+          team_alias: new
+          models: [gpt-4o, m2]
+          blocked: false
+          spend: 3.0
+          max_budget: 50.0
+          last_refreshed_at: 200.0
+        user: null
+        membership: null
+        refreshed_token: null
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+      # a token with no team id never consults the cached team
+      - presented: sk-no-team-key-1234
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-no-team-key-1234
+          token: sk-no-team-key-1234
+          user_role: internal_user
+          team_alias: own-alias
+          team_models: [gpt-4o]
+          team_spend: 2.0
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team:
+          team_id: t1
+          team_alias: new
+          models: [gpt-4o, m2]
+          blocked: false
+          spend: 3.0
+          max_budget: 50.0
+          last_refreshed_at: 200.0
+        user: null
+        membership: null
+        refreshed_token: null
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+env: {}
+compare: {ignore: []}
