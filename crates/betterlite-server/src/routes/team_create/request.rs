@@ -1,7 +1,7 @@
 use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_models::decisions::Json;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
 use serde::Serialize;
 
@@ -12,7 +12,7 @@ struct ValidationBody {
 }
 
 pub(super) fn decode(body: &[u8]) -> Result<NewTeamRequest, Box<Response>> {
-    let value: Json = serde_json::from_slice(body).map_err(|error| {
+    let value: JsonData = serde_json::from_slice(body).map_err(|error| {
         let body = ValidationBody {
             detail: error.to_string(),
         };

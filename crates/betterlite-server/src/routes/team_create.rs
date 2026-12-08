@@ -2,6 +2,7 @@ mod budget;
 mod engine;
 mod request;
 mod respond;
+mod tests;
 
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::budget_reset::ResetClocks;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
@@ -28,6 +29,7 @@ use betterlite_server_management::team_create::postgres::PostgresTeamCreate;
 use betterlite_server_management::team_create::service::{
     TeamCreateCall, TeamCreatePorts, TeamCreateSettings, create_team,
 };
+use betterlite_server_management::team_logging_controls::caller::LoggingCaller;
 use betterlite_server_management::team_member_budgets::ports::UuidHex;
 use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
@@ -143,8 +145,12 @@ async fn call_service(
     Box::pin(management_endpoint_wrapper(call, deps, future)).await
 }
 
+// created_by/updated_by: the caller's user_id, else the proxy admin name, as _add_team_member reads it
 fn actor_name(caller: &UserAPIKeyAuth, proxy_admin_name: &str) -> String {
-    match caller.user_id.as_deref() {
+    let Ok(facts) = LoggingCaller::from_auth(caller) else {
+        return proxy_admin_name.to_owned();
+    };
+    match facts.user_id.as_deref() {
         Some(user_id) if !user_id.is_empty() => user_id.to_owned(),
         Some(_) | None => proxy_admin_name.to_owned(),
     }
@@ -191,7 +197,7 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
     };
     let models = ModelRepository::new(
         Some(client),
-        redis_config_change_publisher(None),
+        redis_config_change_publisher::<TableError>(None),
         None,
         engine::fresh_cipher(&run.engine.cipher_settings),
     );
