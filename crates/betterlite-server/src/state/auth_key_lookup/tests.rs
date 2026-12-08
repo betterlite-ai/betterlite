@@ -20,6 +20,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::JoinSet;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 use tower::ServiceExt as _;
@@ -104,7 +105,7 @@ struct SeedKey<'key> {
     expired: bool,
 }
 
-fn member_key() -> SeedKey<'static> {
+const fn member_key() -> SeedKey<'static> {
     SeedKey {
         token: "sk-member-token",
         user_id: "member-owner",
@@ -118,7 +119,12 @@ async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
     let (client, connection) = tokio_postgres::connect(fixture.options.url.expose_secret(), NoTls)
         .await
         .expect("the fixture database accepts a client");
-    drop(tokio::spawn(connection));
+    let mut driver = JoinSet::new();
+    driver.spawn(async move {
+        connection
+            .await
+            .expect("the fixture database connection stays up");
+    });
     for key in keys {
         let user_params: &[&(dyn ToSql + Sync)] = &[&key.user_id, &key.role];
         client
@@ -331,9 +337,10 @@ async fn installed_keys_follow_the_database() {
         Some("member-owner")
     );
     let refused = keys.authenticate("sk-not-seeded-token").await;
+    let refusal = refused.as_ref().err();
     assert!(
         matches!(&refused, Err(KeyLookupError::MissingKey { .. })),
-        "{refused:?}"
+        "{refusal:?}"
     );
     assert!(state.auth_key_lookup.authenticator().is_some());
     fixture.close_async().await.expect("the fixture closes");

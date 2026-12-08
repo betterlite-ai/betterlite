@@ -12,12 +12,12 @@ pub(crate) struct AlertsKeyFailureHook {
 
 impl KeyFailureHook for AlertsKeyFailureHook {
     fn schedule(&self, hook: FailureHook) -> HookFuture {
-        let alerts = self
+        let pending = self
             .alerts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(alerts) = alerts else {
+        let Some(alerts) = pending else {
             return Box::pin(async {});
         };
         let error = ProxyHookError::Other(hook.failure.to_string());

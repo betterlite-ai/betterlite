@@ -39,14 +39,11 @@ struct ConsentState {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let authenticator: Option<Arc<dyn KeyAuthenticator>> = if state.auth_resource_grants.database {
-        let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
-            state: Arc::clone(state),
-        });
-        Some(installed)
-    } else {
-        None
-    };
+    let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
+        state: Arc::clone(state),
+    });
+    let authenticator: Option<Arc<dyn KeyAuthenticator>> =
+        state.auth_resource_grants.database.then_some(installed);
     router_with(Arc::new(ConsentState {
         codes: AuthCodeStore::new(),
         master_key: state.config.general_settings.master_key.clone(),
