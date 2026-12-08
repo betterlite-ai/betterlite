@@ -130,7 +130,7 @@ impl TeamRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BudgetRow {
     pub(crate) budget_id: String,
     pub(crate) max_budget: Option<Amount>,
@@ -142,14 +142,9 @@ pub(crate) struct BudgetRow {
 
 impl BudgetRow {
     pub(crate) fn new(budget_id: &str) -> Self {
-        Self {
-            budget_id: budget_id.to_owned(),
-            max_budget: None,
-            tpm_limit: None,
-            rpm_limit: None,
-            budget_duration: None,
-            allowed_models: Vec::new(),
-        }
+        let mut row = Self::default();
+        row.budget_id.push_str(budget_id);
+        row
     }
 
     pub(crate) fn max_budget(mut self, cap: i64) -> Self {
