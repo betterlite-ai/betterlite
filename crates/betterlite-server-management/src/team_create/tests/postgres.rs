@@ -4,10 +4,9 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::audit_events::Settings as AuditConfig;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -42,15 +41,14 @@ use deadpool_postgres::{Manager, Pool};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::yield_now;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
 
 use crate::member_row_write::fixtures::budgets::FakeBudget;
-use crate::member_row_write::ports::MemberBudgetSelection;
 use crate::team_callbacks::cipher::CallbackVarsCipher;
 use crate::team_fields::validation::TeamMetadataValidatorRegistry;
 use crate::team_member_add_service::MEMBER_ADD_TX_TIMEOUT;
-use crate::team_member_budgets::ports::MemberBudgetWrites;
 use crate::team_parent_limits::request::TeamLimitRequest;
 use crate::team_request_contracts::create::NewTeamRequest;
 
@@ -222,6 +220,8 @@ impl Database {
 
     async fn close(self) {
         self.pool.close();
+        // the closed pool's driver needs a turn to close its socket before DROP DATABASE
+        yield_now().await;
         self.fixture
             .close_async()
             .await
@@ -370,7 +370,7 @@ impl Fixture {
             TeamCreateCall {
                 request: case.request,
                 caller: case.caller,
-                principal: &proxy_admin_principal(),
+                principal: &principal(true),
                 litellm_changed_by: None,
             },
         )
@@ -380,11 +380,6 @@ impl Fixture {
     pub(super) async fn close(self) {
         self.database.close().await;
     }
-}
-
-fn proxy_admin_principal() -> Principal {
-    static PRINCIPAL: OnceLock<Principal> = OnceLock::new();
-    PRINCIPAL.get_or_init(|| principal(true)).clone()
 }
 
 pub(super) struct FailingCacheBackend<'a>(pub(super) PostgresTeamCreate<'a>);
@@ -547,7 +542,7 @@ async fn member_budget() {
     );
     let requests = fakes.writes.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10))));
+    assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10_i32))));
     fixture.close().await;
 }
 
@@ -866,6 +861,7 @@ fn audit_config() -> AuditConfig {
 #[derive(Default)]
 struct UnavailableRepository;
 
+#[async_trait]
 impl AuditLogRepository for UnavailableRepository {
     fn available(&self) -> bool {
         false

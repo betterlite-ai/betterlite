@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the default precedence reads as one sequence of assertions"
+)]
 
 use std::collections::BTreeMap;
 

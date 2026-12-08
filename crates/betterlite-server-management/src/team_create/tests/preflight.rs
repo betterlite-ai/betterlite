@@ -158,7 +158,7 @@ async fn soft_budget_equal_or_above(#[case] soft: &str, #[case] maximum: &str) {
 async fn soft_budget_without_explicit_max() {
     let mut environment = standard();
     environment.team_limits.default_team_params =
-        Some(duration_default(None, Some(Decimal::from(5))));
+        Some(duration_default(None, Some(Decimal::from(5_i32))));
     let team = request(r#"{"soft_budget":10}"#);
     environment
         .run(&team, &admin(), &principal(true), &super::support::cipher())
@@ -167,7 +167,7 @@ async fn soft_budget_without_explicit_max() {
     let inserted = environment.backend.inserted_team();
     assert_eq!(
         inserted.get("max_budget"),
-        Some(&JsonData::Number(serde_json::Number::from(5)))
+        Some(&JsonData::Number(serde_json::Number::from(5_i32)))
     );
 }
 
@@ -380,7 +380,7 @@ async fn org_ceiling() {
 async fn standalone_user_ceiling() {
     let mut environment = standard();
     environment.cache = Arc::new(super::support::RecordingCache::with_user(Some(user_row(
-        Some(Decimal::from(10)),
+        Some(Decimal::from(10_i32)),
     ))));
     let team = request(r#"{"max_budget":20}"#);
     let error = environment
@@ -404,7 +404,7 @@ async fn org_skips_user_ceiling() {
     let mut environment = standard();
     environment.backend.organization = Some(organization_json());
     environment.cache = Arc::new(super::support::RecordingCache::with_user(Some(user_row(
-        Some(Decimal::from(10)),
+        Some(Decimal::from(10_i32)),
     ))));
     let team = request(r#"{"organization_id":"org-1","max_budget":20}"#);
     environment
