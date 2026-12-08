@@ -12,6 +12,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::key_fields::values::Amount;
 use clap::Parser;
@@ -487,6 +488,16 @@ async fn assert_pinned_defaults(pool: &Pool) {
     assert!(defaults.models.is_empty());
 }
 
+async fn roster_write(
+    session: &PostgresTeamRoster,
+    team: &LiteLLMTeamTable,
+    members: &[TeamAssignment],
+) -> TeamWrite {
+    let written = write_team(session, team, members, &DatabaseBudgets::new()).await;
+    assert!(written.failed.is_empty());
+    written
+}
+
 async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
     let session = PostgresTeamRoster { store: store(pool) };
     let grouped = assignments_by_team(created);
@@ -499,25 +510,15 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
     ));
     let mut second_members = grouped["t2"].clone();
     second_members.push(grouped["t2"][1].clone());
-    let first = pinned_first_write(pool, &session, &first_members).await;
-    pinned_repeat_write(pool, &session, &first_members, &first.after).await;
-    pinned_second_write(pool, &session, &second_members).await;
+    pinned_t1_write(pool, &session, &first_members).await;
+    pinned_t2_write(pool, &session, &second_members).await;
     pinned_capped_write(pool, &session).await;
 }
 
-async fn pinned_first_write(
-    pool: &Pool,
-    session: &PostgresTeamRoster,
-    members: &[TeamAssignment],
-) -> TeamWrite {
-    let first = write_team(
-        session,
-        &support::team("t1", &[("u0", MemberRole::Admin)]),
-        members,
-        &DatabaseBudgets::new(),
-    )
-    .await;
-    assert!(first.failed.is_empty());
+// t1 first takes two new members after the seeded u0, then rewrites with every member already present
+async fn pinned_t1_write(pool: &Pool, session: &PostgresTeamRoster, members: &[TeamAssignment]) {
+    let seeded = support::team("t1", &[("u0", MemberRole::Admin)]);
+    let first = roster_write(session, &seeded, members).await;
     let existing = Member {
         base: MemberBase {
             user_id: Some("u0".to_owned()),
@@ -533,49 +534,23 @@ async fn pinned_first_write(
             support::member("u2", MemberRole::User),
         ]
     );
-    assert!(first.added.contains("u0"));
-    assert!(first.added.contains("u1"));
-    assert!(first.added.contains("u2"));
+    let submitted = BTreeSet::from(["u0".to_owned(), "u1".to_owned(), "u2".to_owned()]);
+    assert_eq!(first.added, submitted);
     assert_eq!(roster(pool, "t1").await, first.after);
     assert_eq!(
         membership_budgets(pool, "t1").await,
         vec![("u1".to_owned(), None), ("u2".to_owned(), None)]
     );
-    first
-}
-
-async fn pinned_repeat_write(
-    pool: &Pool,
-    session: &PostgresTeamRoster,
-    members: &[TeamAssignment],
-    after: &[Member],
-) {
-    let repeat = write_team(
-        session,
-        &support::team("t1", &[("u0", MemberRole::Admin)]),
-        members,
-        &DatabaseBudgets::new(),
-    )
-    .await;
-    assert!(repeat.failed.is_empty());
-    assert_eq!(repeat.after, after);
-    assert_eq!(roster(pool, "t1").await, after);
+    let repeat = roster_write(session, &seeded, members).await;
+    assert_eq!(repeat.after, first.after);
+    assert_eq!(repeat.added, submitted);
+    assert_eq!(roster(pool, "t1").await, first.after);
     assert_eq!(membership_count(pool, "t1").await, 2);
 }
 
-async fn pinned_second_write(
-    pool: &Pool,
-    session: &PostgresTeamRoster,
-    members: &[TeamAssignment],
-) {
-    let second = write_team(
-        session,
-        &support::team("t2", &[]),
-        members,
-        &DatabaseBudgets::new(),
-    )
-    .await;
-    assert!(second.failed.is_empty());
+// the same new assignment submitted twice is appended twice, while the membership insert keeps one row
+async fn pinned_t2_write(pool: &Pool, session: &PostgresTeamRoster, members: &[TeamAssignment]) {
+    let second = roster_write(session, &support::team("t2", &[]), members).await;
     assert_eq!(
         second.after,
         vec![
@@ -593,13 +568,14 @@ async fn pinned_second_write(
 
 async fn pinned_capped_write(pool: &Pool, session: &PostgresTeamRoster) {
     let capped = DatabaseBudgets::new();
+    let team = support::team_with(
+        "t3",
+        json!({"team_member_budget_id": "b-existing"}),
+        Some(vec!["gpt-4".to_owned()]),
+    );
     let third = write_team(
         session,
-        &support::team_with(
-            "t3",
-            json!({"team_member_budget_id": "b-existing"}),
-            Some(vec!["gpt-4".to_owned()]),
-        ),
+        &team,
         &[
             assignment(
                 "u4",
@@ -629,14 +605,22 @@ async fn pinned_capped_write(pool: &Pool, session: &PostgresTeamRoster) {
             expected,
         ]
     );
-    let budget_client = pool.get().await.expect("a fixture connection");
-    let budget_row = budget_client
+    let created_budget = created_budget_id(pool).await;
+    assert_capped_persisted(pool, &created_budget, &third.after).await;
+}
+
+async fn created_budget_id(pool: &Pool) -> String {
+    let client = pool.get().await.expect("a fixture connection");
+    let row = client
         .query_one(CREATED_BUDGET_SQL, &[&5.0_f64])
         .await
         .expect("the created budget");
-    let created_budget: String = budget_row.get(0);
+    row.get(0)
+}
+
+async fn assert_capped_persisted(pool: &Pool, created_budget: &str, after: &[Member]) {
     assert_eq!(
-        budget_fields(pool, &created_budget).await,
+        budget_fields(pool, created_budget).await,
         (
             5.0_f64,
             vec!["gpt-4".to_owned()],
@@ -647,17 +631,11 @@ async fn pinned_capped_write(pool: &Pool, session: &PostgresTeamRoster) {
     assert_eq!(
         membership_budgets(pool, "t3").await,
         vec![
-            ("u4".to_owned(), Some(created_budget)),
+            ("u4".to_owned(), Some(created_budget.to_owned())),
             ("u5".to_owned(), Some("b-existing".to_owned())),
         ]
     );
-    assert_eq!(
-        roster(pool, "t3").await,
-        vec![
-            support::member("u4", MemberRole::User),
-            support::member("u5", MemberRole::User),
-        ]
-    );
+    assert_eq!(roster(pool, "t3").await, after);
 }
 
 async fn wait_for_waiting_advisory(pool: &Pool) {
