@@ -15,12 +15,12 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     // LiteLLM reads each switch with `is True`, so any other shape, a string included, keeps it off
-    #[serde(default)]
-    enable_jwt_auth: JsonValue,
-    #[serde(default)]
-    enable_oauth2_auth: JsonValue,
-    #[serde(default)]
-    enable_oauth2_proxy_auth: JsonValue,
+    #[serde(default, rename = "enable_jwt_auth")]
+    jwt: JsonValue,
+    #[serde(default, rename = "enable_oauth2_auth")]
+    oauth2: JsonValue,
+    #[serde(default, rename = "enable_oauth2_proxy_auth")]
+    oauth2_proxy: JsonValue,
 }
 
 // A switch LiteLLM reads with `is True`; the wrapper keeps this section inside clippy's two-bool struct limit.
@@ -43,13 +43,10 @@ impl Section for Raw {
     {
         let general = self.general_settings;
         Ok(Settings {
-            enable_jwt_auth: AuthSwitch(matches!(general.enable_jwt_auth, JsonValue::Bool(true))),
-            enable_oauth2_auth: AuthSwitch(matches!(
-                general.enable_oauth2_auth,
-                JsonValue::Bool(true)
-            )),
+            enable_jwt_auth: AuthSwitch(matches!(general.jwt, JsonValue::Bool(true))),
+            enable_oauth2_auth: AuthSwitch(matches!(general.oauth2, JsonValue::Bool(true))),
             enable_oauth2_proxy_auth: AuthSwitch(matches!(
-                general.enable_oauth2_proxy_auth,
+                general.oauth2_proxy,
                 JsonValue::Bool(true)
             )),
         })
