@@ -27,7 +27,9 @@ use tokio_postgres::{Config as PgConfig, NoTls};
 use super::error::{MemberError, MemberStoreError};
 use super::fixtures::memory::MemoryMemberStore;
 use super::fixtures::seed::{MemberFaults, MemberSeed};
-use super::response::{add_response, delete_response, unprocessable, update_response};
+use super::response::{
+    add_response, delete_response, internal_error, unprocessable, update_response,
+};
 use super::service::add::add_members;
 use super::service::delete::delete_members;
 use super::service::update::update_members;
@@ -49,6 +51,14 @@ fn member_caller(user_role: &str) -> MemberCaller {
         user_id: Some(String::from("caller")),
         user_role: Some(user_role.to_owned()),
         admin_view: true,
+    }
+}
+
+fn org_caller(user_role: &str) -> MemberCaller {
+    MemberCaller {
+        user_id: Some(String::from("caller")),
+        user_role: Some(user_role.to_owned()),
+        admin_view: false,
     }
 }
 
@@ -158,6 +168,36 @@ async fn id_before_email() {
     let after_email = store.snapshot();
     assert_eq!(after_email.users.len(), 2);
     assert_eq!(after_email.memberships.len(), 2);
+
+    // a fresh id and email create the user row together with its membership
+    let fresh = member(
+        Some("fresh"),
+        Some("fresh@example.com"),
+        UserRole::InternalUser,
+    );
+    let fresh_added = add_members(&context, &add_request("org-1", fresh))
+        .await
+        .unwrap();
+    assert_eq!(fresh_added.users[0].user_id, "fresh");
+    assert_eq!(fresh_added.memberships[0].user_id, "fresh");
+    assert_eq!(store.snapshot().users.len(), 3);
+
+    // a second add of a user already in the organization hits the unique membership
+    let duplicate = member(Some("id-user"), None, UserRole::InternalUser);
+    let duplicate_error = add_members(&context, &add_request("org-1", duplicate))
+        .await
+        .unwrap_err();
+    assert!(matches!(duplicate_error, MemberError::Storage(_)));
+
+    // an organization that is not seeded is missing before any member resolution
+    let unknown_org = member(Some("stray"), None, UserRole::InternalUser);
+    let unknown_error = add_members(&context, &add_request("org-2", unknown_org))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unknown_error,
+        MemberError::OrganizationNotFound(_)
+    ));
 }
 
 #[tokio::test]
@@ -328,6 +368,154 @@ async fn membership_lookup_error() {
         snapshot.memberships[0].user_role.as_deref(),
         Some("internal_user")
     );
+}
+
+#[tokio::test]
+async fn access_checks_every_caller() {
+    let defaults = member_defaults();
+    let caller = org_caller("org_admin");
+    let invited = add_request(
+        "org-1",
+        member(Some("invited"), None, UserRole::InternalUser),
+    );
+
+    // a caller with no membership in the organization is denied everywhere
+    let none = seeded(
+        r#"{"organizations":["org-1"],"users":[{"user_id":"caller","user_role":"org_admin"}]}"#,
+        MemberFaults::default(),
+    );
+    let add_context = AddContext {
+        store: Some(&none),
+        access: &none,
+        caller: &caller,
+        defaults: &defaults,
+    };
+    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let update_context = UpdateContext {
+        store: Some(&none),
+        access: &none,
+        caller: &caller,
+        budget: &none,
+    };
+    let patch = update_request(base(Some("target"), None, "org-1"), None, None);
+    let (status, _body) = answered(update_response(
+        update_members(&update_context, &patch).await,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let delete_context = DeleteContext {
+        store: Some(&none),
+        access: &none,
+        caller: &caller,
+    };
+    let gone = base(Some("target"), None, "org-1");
+    let (status, _body) = answered(delete_response(
+        delete_members(&delete_context, &gone).await,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // an internal_user membership is not enough, and neither is another user's org_admin row
+    let plain = seeded(
+        r#"{"organizations":["org-1"],"users":[
+            {"user_id":"caller","user_role":"internal_user"},
+            {"user_id":"other","user_role":"org_admin"}],
+            "memberships":[
+            {"user_id":"caller","organization_id":"org-1","user_role":"internal_user"},
+            {"user_id":"other","organization_id":"org-1","user_role":"org_admin"}]}"#,
+        MemberFaults::default(),
+    );
+    let add_context = AddContext {
+        store: Some(&plain),
+        access: &plain,
+        caller: &caller,
+        defaults: &defaults,
+    };
+    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // org_admin of another organization does not reach this one
+    let elsewhere = seeded(
+        r#"{"organizations":["org-1","org-2"],"users":[{"user_id":"caller","user_role":"org_admin"}],
+            "memberships":[{"user_id":"caller","organization_id":"org-2","user_role":"org_admin"}]}"#,
+        MemberFaults::default(),
+    );
+    let add_context = AddContext {
+        store: Some(&elsewhere),
+        access: &elsewhere,
+        caller: &caller,
+        defaults: &defaults,
+    };
+    let (status, _body) = answered(add_response(add_members(&add_context, &invited).await)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // the organization's own org_admin passes
+    let allowed = seeded(
+        r#"{"organizations":["org-1"],"users":[{"user_id":"caller","user_role":"org_admin"}],
+            "memberships":[{"user_id":"caller","organization_id":"org-1","user_role":"org_admin"}]}"#,
+        MemberFaults::default(),
+    );
+    let add_context = AddContext {
+        store: Some(&allowed),
+        access: &allowed,
+        caller: &caller,
+        defaults: &defaults,
+    };
+    let added = add_members(&add_context, &invited).await.unwrap();
+    assert_eq!(added.users[0].user_id, "invited");
+
+    // a role patch on a plain member passes the same caller
+    let members = seeded(
+        r#"{"organizations":["org-1"],"users":[
+            {"user_id":"caller","user_role":"org_admin"},
+            {"user_id":"plain","user_role":"internal_user"}],
+            "memberships":[
+            {"user_id":"caller","organization_id":"org-1","user_role":"org_admin"},
+            {"user_id":"plain","organization_id":"org-1","user_role":"internal_user"}]}"#,
+        MemberFaults::default(),
+    );
+    let update_context = UpdateContext {
+        store: Some(&members),
+        access: &members,
+        caller: &caller,
+        budget: &members,
+    };
+    let promote = update_request(
+        base(Some("plain"), None, "org-1"),
+        Some(UserRole::OrgAdmin),
+        None,
+    );
+    let promoted = update_members(&update_context, &promote).await.unwrap();
+    assert_eq!(promoted.user_role.as_deref(), Some("org_admin"));
+
+    // a global proxy_admin target is out of reach even for the organization's org_admin
+    let admins = seeded(
+        r#"{"organizations":["org-1"],"users":[
+            {"user_id":"caller","user_role":"org_admin"},
+            {"user_id":"root","user_role":"proxy_admin"}],
+            "memberships":[
+            {"user_id":"caller","organization_id":"org-1","user_role":"org_admin"},
+            {"user_id":"root","organization_id":"org-1","user_role":"org_admin"}]}"#,
+        MemberFaults::default(),
+    );
+    let update_context = UpdateContext {
+        store: Some(&admins),
+        access: &admins,
+        caller: &caller,
+        budget: &admins,
+    };
+    let demote = update_request(
+        base(Some("root"), None, "org-1"),
+        Some(UserRole::InternalUser),
+        None,
+    );
+    let (status, body) = answered(update_response(
+        update_members(&update_context, &demote).await,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("Only PROXY_ADMIN may modify"));
 }
 
 #[derive(Parser)]
@@ -912,9 +1100,17 @@ async fn postgres_failure_effects() {
 #[tokio::test]
 async fn response_bodies_project_the_rows() {
     let store = seeded(
-        r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
-            "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user","budget_id":"budget-1"}],
-            "budgets":[{"budget_id":"budget-1","max_budget":4.5,"allowed_models":[]}]}"#,
+        r#"{"organizations":["org-1"],"users":[
+            {"user_id":"other","user_role":"internal_user"},
+            {"user_id":"member","user_role":"internal_user"},
+            {"user_id":"member-2","user_role":"internal_user"}],
+            "memberships":[
+            {"user_id":"other","organization_id":"org-1","user_role":"internal_user"},
+            {"user_id":"member","organization_id":"org-1","user_role":"internal_user","budget_id":"budget-1"},
+            {"user_id":"member-2","organization_id":"org-1","user_role":"internal_user"}],
+            "budgets":[
+            {"budget_id":"budget-1","max_budget":4.5,"allowed_models":[]},
+            {"budget_id":"budget-2","max_budget":7.0,"allowed_models":[]}]}"#,
         MemberFaults::default(),
     );
     let caller = member_caller("proxy_admin");
@@ -924,18 +1120,72 @@ async fn response_bodies_project_the_rows() {
         caller: &caller,
         budget: &store,
     };
-    let request = update_request(
+    let role_request = update_request(
         base(Some("member"), None, "org-1"),
         Some(UserRole::OrgAdmin),
         None,
     );
-    let updated = update_members(&context, &request).await.unwrap();
+    let updated = update_members(&context, &role_request).await.unwrap();
     let (status, body) = answered(update_response(Ok(updated))).await;
     assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""user_id":"member""#));
     assert!(body.contains(r#""user_role":"org_admin""#));
+    assert!(body.contains(r#""created_at":"2026-01-01T00:00:00""#));
     assert!(body.contains(r#""litellm_budget_table":{"budget_id":"budget-1""#));
     assert!(body.contains(r#""max_budget":4.5"#));
     assert!(body.contains(r#""allowed_models":[]"#));
+
+    // the linked budget row is overwritten, and its own id is echoed back
+    let budget_request = update_request(
+        base(Some("member"), None, "org-1"),
+        None,
+        Some(Decimal::new(9, 0)),
+    );
+    let budget_updated = update_members(&context, &budget_request).await.unwrap();
+    assert_eq!(budget_updated.budget_id.as_deref(), Some("budget-1"));
+    assert_eq!(
+        budget_updated
+            .litellm_budget_table
+            .as_ref()
+            .expect("the budget row")
+            .max_budget,
+        Some(Decimal::new(9, 0))
+    );
+    let (status, body) = answered(update_response(Ok(budget_updated))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""max_budget":9.0"#));
+
+    // a rejected budget leaves the linked row alone
+    let negative_request = update_request(
+        base(Some("member"), None, "org-1"),
+        None,
+        Some(Decimal::new(-1, 0)),
+    );
+    let negative = update_members(&context, &negative_request)
+        .await
+        .unwrap_err();
+    assert!(matches!(negative, MemberError::Budget(_)));
+
+    // a member with no budget gets a new row and the link to it
+    let create_request = update_request(
+        base(Some("member-2"), None, "org-1"),
+        None,
+        Some(Decimal::new(3, 0)),
+    );
+    let created = update_members(&context, &create_request).await.unwrap();
+    let created_budget = created
+        .litellm_budget_table
+        .as_ref()
+        .expect("the created budget");
+    assert_eq!(
+        created.budget_id.as_deref(),
+        created_budget.budget_id.as_deref()
+    );
+    assert_eq!(created_budget.max_budget, Some(Decimal::new(3, 0)));
+    assert_eq!(created_budget.allowed_models, Some(Vec::new()));
+    let (status, body) = answered(update_response(Ok(created))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains(r#""budget_id":null"#));
 
     let delete_context = DeleteContext {
         store: Some(&store),
@@ -949,6 +1199,10 @@ async fn response_bodies_project_the_rows() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(r#""user_id":"member""#));
     assert!(body.contains(r#""organization_id":"org-1""#));
+
+    let (status, body) = answered(internal_error()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains(r#""type":"internal_server_error""#));
 
     let parse_error = serde_json::from_str::<Json>("not json").unwrap_err();
     let (status, body) = answered(unprocessable(&MemberContractError::from(parse_error))).await;
