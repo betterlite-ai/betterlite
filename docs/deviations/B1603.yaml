@@ -1,0 +1,56 @@
+task: B1603
+deviations:
+  - what: >-
+      Creating and deleting a tag pass tag:{name} and tag_registry to the cache eviction port, and
+      updating passes tag:{name}, but the server injects a no-op implementation, so no auth cache
+      entry is evicted until B734 wires the live user_api_key_cache and its broadcast.
+    why: >-
+      B734 owns the auth cache and the pub/sub invalidation, and this task owns only which keys each
+      route evicts and when. Until it lands, a cached tag name or tag budget stays visible after a
+      write until its TTL expires, where LiteLLM evicts both keys immediately.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L140-L151
+  - what: >-
+      When one request's models expand to several deployments, betterlite updates them one at a
+      time and stops at the first failure. LiteLLM schedules every deployment update concurrently
+      with asyncio.gather, so an update that fails does not keep the others from running.
+    why: >-
+      A working setup has a database row for every configured deployment, so attach succeeds for all
+      of them and the difference is unobservable. Only a broken deployment row shows it: LiteLLM may
+      still have tagged deployments its response never mentioned. The response text is the first
+      caught failure either way, and which concurrent task raises first is not deterministic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L331
+  - what: >-
+      A tag row that disappears between the existence read and the write answers betterlite's own
+      text: /tag/update says 404: Tag <name> not found and /tag/delete says the tag row <name> was not
+      deleted. LiteLLM lets Prisma's record-not-found error escape and rethrows it as a 500 with
+      Prisma's message.
+    why: >-
+      Only a concurrent delete can reach this race, no working setup can rely on Prisma's exception
+      text, and betterlite's text names the row and the cause.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L459-L462
+  - what: >-
+      A stored litellm_params that is not a JSON object, or whose tags key is not a list, yields
+      betterlite's own 500 text after the tag row is written; LiteLLM reports the Python type or
+      attribute error it hits while copying and appending.
+    why: >-
+      The proxy never writes such values itself, so only hand-edited or foreign rows reach this
+      branch, and Python's exception text for corrupt data is not part of any working setup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L370-L382
+kept_bugs:
+  - what: >-
+      A duplicate tag on /tag/new answers 500 with detail "400: Tag <name> already exists", and a
+      missing tag on /tag/update or /tag/delete answers 500 with detail "404: Tag <name> not found",
+      because each route's catch-all rethrows its own HTTPException with status 500.
+    why: >-
+      A working setup may match the 500 status or the status-prefixed detail, and the task keeps the
+      source exception boundaries, so betterlite reproduces the double wrap instead of answering 400
+      or 404.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L348-L350
+  - what: >-
+      /tag/update replaces the tag's models without touching the tags already attached to deployment
+      litellm_params, so a cleared model list leaves the old tags on those deployments.
+    why: >-
+      LiteLLM only adds deployment tags in new_tag and never removes them on update or delete; a
+      working setup may route or budget on those deployment tags, so betterlite copies the stale
+      attachment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tag_management_endpoints.py#L448-L452
