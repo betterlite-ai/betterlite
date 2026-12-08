@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
@@ -288,6 +288,34 @@ fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
         assert!(!result.data.contains_key("api_key"));
         assert!(!result.data.contains_key("api_base"));
     }
+}
+
+const ENFORCED_CREDENTIAL_EXTRA: &str = "general_settings:\n  enforced_params: [api_key]\nlitellm_settings:\n  enable_model_config_credential_overrides: true\ncredential_list:\n  - credential_name: cred-openai\n    credential_info: {provider: openai}\n    credential_values: {api_key: sk-cred}\n";
+const ENFORCED_ONLY_EXTRA: &str = "general_settings:\n  enforced_params: [api_key]\n";
+
+// the enforced-param check runs after the credential copy, so the copied api_key satisfies it
+#[test]
+fn enforced_param_after_credential_override() {
+    let server = state(ENFORCED_CREDENTIAL_EXTRA);
+    let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
+    let (_, result) = prepared(&call, CHAT);
+    assert_eq!(text(&result.data, "api_key"), Some("sk-cred"));
+}
+
+// a missing enforced param is a 400 that names the param
+#[test]
+fn enforced_param_missing_is_a_400() {
+    let server = state(ENFORCED_ONLY_EXTRA);
+    let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
+    let request = ChatRequest::parse(CHAT.as_bytes()).expect("the chat request");
+    let target = call.server.as_deref().expect("the caller's server");
+    let failure = match prepare(target, &call, &request, CHAT.as_bytes()) {
+        Ok(_) => panic!("the enforced param must fail"),
+        Err(failure) => failure,
+    };
+    assert_eq!(failure.status, StatusCode::BAD_REQUEST);
+    assert_eq!(failure.error_type, "invalid_request_error");
+    assert_eq!(failure.param.as_deref(), Some("api_key"));
 }
 
 #[derive(Debug)]
