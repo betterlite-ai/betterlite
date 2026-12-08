@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+pub(crate) mod doubles;
+
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -27,11 +29,12 @@ use super::ports::{
 };
 use crate::key_create_caller::CreateCaller;
 use crate::key_info::access_support::{empty_team_lookup, team_lookup};
-use crate::key_management::error::CaughtFailure;
+use crate::key_management::error::{CaughtFailure, DetailValue};
+use crate::key_regenerate::tests::doubles::{
+    DbEffects, Failure, FixedRandom, Recorder, TestDatabase, TestPolicy, existing_row, old_hash,
+};
+use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::service::{RotationSettings, RotationTime};
-use crate::key_rotation_write::tests::fixtures::database::TestDatabase;
-use crate::key_rotation_write::tests::fixtures::recorder::{Call, Recorder};
-use crate::key_rotation_write::tests::fixtures::support::{FixedRandom, Run, TestPolicy, old_hash};
 
 fn instant() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-05-06T07:08:09Z")
@@ -84,7 +87,7 @@ fn key(key: &str) -> (&'static str, JsonData) {
 }
 
 fn row(user_id: Option<&str>, team_id: Option<&str>) -> LiteLLMVerificationToken {
-    let mut stored = Run::new().existing;
+    let mut stored = existing_row();
     stored.user_id = user_id.map(str::to_owned);
     stored.team_id = team_id.map(str::to_owned);
     stored.access_group_ids = None;
@@ -138,7 +141,7 @@ impl World {
             tz: TimeZoneDatabase::from_env(),
             now: instant(),
             principal: principal(false),
-            policy: TestPolicy { allow: true },
+            policy: TestPolicy,
             randomness: FixedRandom { byte: 7 },
             state: Mutex::new(RecorderState::default()),
         }
@@ -270,13 +273,6 @@ fn http(failure: &CaughtFailure) -> (u16, String) {
     }
 }
 
-fn queue_changed_by(recorder: &Recorder) -> Option<String> {
-    recorder.calls().into_iter().find_map(|call| match call {
-        Call::Queue(queue) => Some(queue.changed_by),
-        _ => None,
-    })
-}
-
 #[tokio::test]
 async fn native_virtual_regeneration_without_license() {
     let world = World::new(Some(row(Some("user-1"), None)));
@@ -301,7 +297,8 @@ async fn body_target_precedence() {
     let error = world
         .run(&caller("user-1", None), Some(&mut data), Some("path-hash"))
         .await
-        .expect_err("no row answers");
+        .err()
+        .expect("no row answers");
     assert_eq!(http(&error).0, 404);
     assert_eq!(world.state().lookups, ["body-hash"]);
 }
@@ -312,7 +309,8 @@ async fn empty_target_400() {
     let error = world
         .run(&caller("user-1", None), None, Some(""))
         .await
-        .expect_err("an empty target is refused");
+        .err()
+        .expect("an empty target is refused");
     assert_eq!(http(&error), (400, String::from("No key passed in.")));
 }
 
@@ -323,7 +321,8 @@ async fn missing_db_500() {
     let error = world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
-        .expect_err("a proxy without a database refuses");
+        .err()
+        .expect("a proxy without a database refuses");
     assert_eq!(
         http(&error),
         (500, String::from("DB not connected. prisma_client is None"))
@@ -344,7 +343,8 @@ async fn missing_db_before_master_branch() {
             None,
         )
         .await
-        .expect_err("a proxy without a database refuses before rotating the master key");
+        .err()
+        .expect("a proxy without a database refuses before rotating the master key");
     assert_eq!(
         http(&error),
         (500, String::from("DB not connected. prisma_client is None"))
@@ -364,7 +364,8 @@ async fn missing_master_replacement_400() {
             None,
         )
         .await
-        .expect_err("the master branch needs the replacement");
+        .err()
+        .expect("the master branch needs the replacement");
     assert_eq!(
         http(&error),
         (400, String::from("New master key is required."))
@@ -383,7 +384,8 @@ async fn master_without_body_virtual_lookup() {
             Some("sk-master"),
         )
         .await
-        .expect_err("a bodyless master target takes the lookup path");
+        .err()
+        .expect("a bodyless master target takes the lookup path");
     assert_eq!(http(&error).0, 404);
     assert_eq!(world.state().lookups, [hash_token("sk-master")]);
     assert_eq!(world.state().master_calls, 0);
@@ -395,7 +397,8 @@ async fn substring_sk_hashing() {
     let error = world
         .run(&caller("user-1", None), None, Some("abc-sk-xyz"))
         .await
-        .expect_err("no row answers");
+        .err()
+        .expect("no row answers");
     assert_eq!(http(&error).0, 404);
     assert_eq!(world.state().lookups, [hash_token("abc-sk-xyz")]);
 }
@@ -406,7 +409,8 @@ async fn missing_target_redacts_secret() {
     let error = world
         .run(&caller("user-1", None), None, Some("sk-super-secret"))
         .await
-        .expect_err("no row answers");
+        .err()
+        .expect("no row answers");
     let (status, message) = http(&error);
     assert_eq!(status, 404);
     assert!(message.contains("[REDACTED]"));
@@ -423,7 +427,8 @@ async fn guardrail_opt_out_denied() {
     let error = world
         .run(&caller("user-1", None), Some(&mut data), None)
         .await
-        .expect_err("a non-admin cannot opt out");
+        .err()
+        .expect("a non-admin cannot opt out");
     assert_eq!(http(&error).0, 403);
 }
 
@@ -433,7 +438,8 @@ async fn non_owner_not_team_admin_403() {
     let error = world
         .run(&caller("other-user", None), None, Some("hash"))
         .await
-        .expect_err("a different user cannot regenerate");
+        .err()
+        .expect("a different user cannot regenerate");
     assert_eq!(
         http(&error),
         (
@@ -468,6 +474,7 @@ async fn allowed_owner_or_team_admin() {
         .run(&caller("team-admin", None), None, Some("hash"))
         .await
         .expect("a team admin regenerates a team key");
+    database.close().await;
 }
 
 // get_litellm_internal_jobs_user_api_key_auth is not the owner and not an admin, yet can_modify lets it through
@@ -520,8 +527,10 @@ async fn team_member_missing_permission() {
     let error = world
         .run(&caller("member", None), None, Some("hash"))
         .await
-        .expect_err("a member without the route permission is refused");
+        .err()
+        .expect("a member without the route permission is refused");
     assert_eq!(http(&error).0, 403);
+    database.close().await;
 }
 
 #[tokio::test]
@@ -581,6 +590,7 @@ async fn existing_team_resource_check_order() {
         .await
         .expect("the team and grants resolve");
     assert_eq!(world.state().grants, ["mcp", "search", "vector"]);
+    database.close().await;
 }
 
 #[tokio::test]
@@ -623,7 +633,7 @@ async fn changed_by_to_write() {
         .await
         .expect("the header reaches the write");
     assert_eq!(
-        queue_changed_by(&world.recorder),
+        world.recorder.queued_changed_by(),
         Some(String::from("admin@example.com"))
     );
 }
@@ -634,7 +644,7 @@ async fn route_exception_shapes() {
     world.master_key = Some(String::from("sk-master"));
     world.master_error = Some(CaughtFailure::Http {
         status: 418,
-        detail: crate::key_management::error::DetailValue::Text(String::from("teapot")),
+        detail: DetailValue::Text(String::from("teapot")),
     });
     let mut data = body(&[
         (key("sk-master")),
@@ -647,15 +657,17 @@ async fn route_exception_shapes() {
             None,
         )
         .await
-        .expect_err("the master rotation failure surfaces");
+        .err()
+        .expect("the master rotation failure surfaces");
     assert_eq!(http(&error), (418, String::from("teapot")));
-    let mut world = World::new(None);
-    world.lookup_error = true;
-    let error = world
+    let mut lookup_world = World::new(None);
+    lookup_world.lookup_error = true;
+    let lookup_error = lookup_world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
-        .expect_err("a row read failure surfaces");
-    let CaughtFailure::Failure { message, .. } = error else {
+        .err()
+        .expect("a row read failure surfaces");
+    let CaughtFailure::Failure { message, .. } = lookup_error else {
         panic!("a plain exception is a Failure");
     };
     assert!(message.contains("row read failed"));
@@ -673,7 +685,8 @@ async fn raw_routes_permission_before_license() {
     let error = world
         .run(&caller("user-1", None), Some(&mut data), None)
         .await
-        .expect_err("a non-admin cannot set allowed_routes");
+        .err()
+        .expect("a non-admin cannot set allowed_routes");
     assert_eq!(http(&error).0, 403);
 }
 
@@ -691,7 +704,8 @@ async fn passthrough_permission_before_license() {
     let error = world
         .run(&caller("user-1", None), Some(&mut data), None)
         .await
-        .expect_err("a non-admin cannot set passthrough routes");
+        .err()
+        .expect("a non-admin cannot set passthrough routes");
     assert_eq!(http(&error).0, 403);
 }
 
@@ -706,7 +720,8 @@ async fn permissions_before_license() {
     let error = world
         .run(&caller("user-1", None), Some(&mut data), None)
         .await
-        .expect_err("a non-admin cannot set permissions");
+        .err()
+        .expect("a non-admin cannot set permissions");
     assert_eq!(http(&error).0, 403);
 }
 
@@ -730,15 +745,18 @@ async fn master_rotation_response() {
         .as_ref()
         .and_then(Option::as_ref)
         .expect("the response carries the replacement key");
-    assert_eq!(response_key.expose_secret().as_str(), "sk-new-master");
+    assert_eq!(response_key.expose_secret(), "sk-new-master");
     let token = response
         .response
         .token
         .as_ref()
         .and_then(Option::as_ref)
         .expect("the response carries the replacement token");
-    assert_eq!(token.expose_secret().as_str(), "sk-new-master");
-    assert_eq!(response.response.key_name.as_deref(), Some("sk-new-master"));
+    assert_eq!(token.expose_secret(), "sk-new-master");
+    assert_eq!(
+        response.response.key_name,
+        Some(Some(String::from("sk-new-master")))
+    );
     assert!(response.response.expires.is_none());
 }
 
@@ -764,39 +782,11 @@ async fn postgres_pinned_rows() {
             .expect("the miss reads")
             .is_none()
     );
-    let response = super::flow::regenerate_key(
-        &EarlyDeps {
-            caller: &caller("user-1", None),
-            principal: &principal(false),
-            master: &world,
-            master_key: None,
-            has_database: true,
-        },
-        Some(&DatabaseDeps {
-            rows: &rows,
-            teams: &world.teams,
-            grants: &world,
-            effects: &world.recorder,
-            settings: &RotationSettings {
-                config: &world.config,
-                upperbounds: None,
-                policy: &world.policy,
-                randomness: &world.randomness,
-            },
-            time: &RotationTime {
-                now: world.now,
-                reset: &world.reset,
-                timezone: None,
-                database: &world.tz,
-            },
-            changed_by: None,
-        }),
-        Some("hash-due"),
-        None,
-    )
-    .await
-    .expect("the pinned row regenerates");
+    let response = regenerate_row(&world, &rows, &world.recorder, Some("hash-due"), None)
+        .await
+        .expect("the pinned row regenerates");
     assert!(response.response.token_id.is_some());
+    database.close().await;
 }
 
 async fn seed_stored(database: &TestDatabase, token: &str, user_id: &str) {
@@ -818,46 +808,13 @@ async fn postgres_failure_effects() {
     seed_stored(&database, "hash-due", "user-1").await;
     let store = database.store();
     let world = World::new(Some(row(Some("user-1"), None)));
-    let effects = crate::key_rotation_write::tests::fixtures::database::effects::DbEffects::new(
-        store,
-        instant(),
-    );
-    let mut effects = effects;
-    effects.failure =
-        Some(crate::key_rotation_write::tests::fixtures::database::effects::Failure::UpdateColumn);
+    let mut effects = DbEffects::new(store, instant());
+    effects.failure = Some(Failure::UpdateColumn);
     let mut data = body(&[]);
-    let error = regenerate_key(
-        &EarlyDeps {
-            caller: &caller("user-1", None),
-            principal: &principal(false),
-            master: &world,
-            master_key: None,
-            has_database: true,
-        },
-        Some(&DatabaseDeps {
-            rows: &world,
-            teams: &world.teams,
-            grants: &world,
-            effects: &effects,
-            settings: &RotationSettings {
-                config: &world.config,
-                upperbounds: None,
-                policy: &world.policy,
-                randomness: &world.randomness,
-            },
-            time: &RotationTime {
-                now: world.now,
-                reset: &world.reset,
-                timezone: None,
-                database: &world.tz,
-            },
-            changed_by: None,
-        }),
-        Some("hash-due"),
-        data.as_mut(),
-    )
-    .await
-    .expect_err("the injected write failure surfaces");
+    let error = regenerate_row(&world, &world, &effects, Some("hash-due"), Some(&mut data))
+        .await
+        .err()
+        .expect("the injected write failure surfaces");
     assert!(matches!(error, CaughtFailure::Failure { .. }));
     let row = database
         .client()
@@ -871,4 +828,58 @@ async fn postgres_failure_effects() {
         .expect("the stored row is untouched");
     let token: String = row.get(0);
     assert_eq!(token, "hash-due");
+    database.close().await;
+}
+
+// One regeneration through the production flow: the world's settings and clock, the given rows and effects.
+async fn regenerate_row(
+    world: &World,
+    rows: &dyn KeyRows,
+    effects: &dyn RotationEffects,
+    path_key: Option<&str>,
+    data: Option<&mut RegenerateKeyRequest>,
+) -> Result<GenerateKeyResponse, CaughtFailure> {
+    let regeneration_caller = caller("user-1", None);
+    let regeneration_principal = principal(false);
+    let settings = world_settings(world);
+    let time = world_time(world);
+    regenerate_key(
+        &EarlyDeps {
+            caller: &regeneration_caller,
+            principal: &regeneration_principal,
+            master: world,
+            master_key: None,
+            has_database: true,
+        },
+        Some(&DatabaseDeps {
+            rows,
+            teams: &world.teams,
+            grants: world,
+            effects,
+            settings: &settings,
+            time: &time,
+            changed_by: None,
+        }),
+        path_key,
+        data,
+    )
+    .await
+}
+
+fn world_settings(world: &World) -> RotationSettings<'_> {
+    RotationSettings {
+        config: &world.config,
+        upperbounds: None,
+        policy: &world.policy,
+        randomness: &world.randomness,
+    }
+}
+
+fn world_time(world: &World) -> RotationTime<'_> {
+    RotationTime {
+        now: world.now,
+        reset: &world.reset,
+        timezone: None,
+        database: &world.tz,
+    }
 }

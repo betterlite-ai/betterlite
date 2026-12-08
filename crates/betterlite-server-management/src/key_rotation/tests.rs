@@ -12,9 +12,7 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_rotation::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::identity_rows::{
-    AutoRotateFlag, DefaultFilledList, PydanticBool, ZeroRotationCount,
-};
+use betterlite_db::identity_rows::{AutoRotateFlag, PydanticBool, ZeroRotationCount};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
@@ -50,57 +48,12 @@ fn now() -> DateTime<Utc> {
 }
 
 fn row(token: &str) -> LiteLLMVerificationToken {
-    LiteLLMVerificationToken {
-        token: Some(SecretString::from(token)),
-        key_name: None,
-        key_alias: None,
-        spend: rust_decimal::Decimal::ZERO,
-        total_spend: rust_decimal::Decimal::ZERO,
-        max_budget: None,
-        expires: None,
-        models: Vec::new(),
-        aliases: Default::default(),
-        config: Default::default(),
-        user_id: None,
-        team_id: None,
-        agent_id: None,
-        project_id: None,
-        max_parallel_requests: None,
-        metadata: Default::default(),
-        tpm_limit: None,
-        rpm_limit: None,
-        tpd_limit: None,
-        budget_duration: None,
-        budget_reset_at: None,
-        allowed_cache_controls: DefaultFilledList::default(),
-        allowed_routes: DefaultFilledList::default(),
-        key_type: None,
-        permissions: Default::default(),
-        model_spend: Default::default(),
-        model_max_budget: Default::default(),
-        budget_fallbacks: BTreeMap::new(),
-        soft_budget_cooldown: PydanticBool(false),
-        blocked: None,
-        litellm_budget_table: None,
-        budget_id: None,
-        org_id: None,
-        created_at: None,
-        created_by: None,
-        updated_at: None,
-        updated_by: None,
-        settings_updated_at: None,
-        last_active: None,
-        object_permission_id: None,
-        object_permission: None,
-        access_group_ids: None,
-        rotation_count: ZeroRotationCount(Some(0)),
-        auto_rotate: AutoRotateFlag(Some(PydanticBool(true))),
-        rotation_interval: None,
-        last_rotation_at: None,
-        key_rotation_at: None,
-        router_settings: None,
-        budget_limits: None,
-    }
+    // every column carries its serde default, so an empty object is the row with nothing set
+    let mut key: LiteLLMVerificationToken =
+        serde_json::from_str("{}").expect("the empty stored row deserializes");
+    key.token = Some(SecretString::from(token));
+    key.auto_rotate = AutoRotateFlag(Some(PydanticBool(true)));
+    key
 }
 
 fn rotating(token: &str, interval: Option<&str>, count: i64) -> LiteLLMVerificationToken {
@@ -632,12 +585,12 @@ async fn grace_empty_to_none() {
         due: vec![rotating("hash-plain", Some("30d"), 0)],
         ..default_fake()
     };
-    let (on, reset, database) = (
+    let (on, reset_on, database_on) = (
         rotation_settings(Some("1h")),
         BudgetResetSettings::default(),
         TimeZoneDatabase::from_env(),
     );
-    manager(&set, &on, &reset, &database)
+    manager(&set, &on, &reset_on, &database_on)
         .process_rotations()
         .await;
     let grace = &set.recorded().requests[0].0.regenerate.grace_period;
@@ -743,9 +696,9 @@ async fn shutdown_drains_rotation() {
     let shutdown = CancellationToken::new();
     let handle = spawn_rotation(
         move || {
-            let counter = Arc::clone(&counter);
+            let task_counter = Arc::clone(&counter);
             async move {
-                *counter.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                *task_counter.lock().unwrap_or_else(PoisonError::into_inner) += 1;
             }
         },
         60,
