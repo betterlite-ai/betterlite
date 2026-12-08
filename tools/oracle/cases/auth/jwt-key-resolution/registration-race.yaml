@@ -1,0 +1,15 @@
+kind: helper
+name: auth-jwt-key-resolution-registration-race
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: auto_register
+    claims: {role: admin}
+    winner: {jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: admin, token: hash-winner}
+    mapping_write: unique
+    identity:
+      hash-winner: {user_id: user-1, team_id: team-1}
+env: {}
+compare: {ignore: []}
