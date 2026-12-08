@@ -45,12 +45,15 @@ struct SseSession {
 }
 
 // handle_sse_mcp: the shared gates, the allowlist, the challenges, then POST or GET
-pub(super) async fn serve_sse<Ports: TransportPorts>(
+pub(super) async fn serve_sse<Ports>(
     transport: &McpTransport<Ports>,
     parts: &mut Parts,
     body: Body,
     original: &str,
-) -> Result<Response<Body>, McpHttpError> {
+) -> Result<Response<Body>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let facts = transport.ports.request_facts(parts);
     let gated = match transport
         .gate(parts, &facts, &facts.route_path, Some(original))
@@ -85,13 +88,16 @@ pub(super) async fn serve_sse<Ports: TransportPorts>(
 }
 
 // _raise_preemptive_401_for_unauthenticated_servers then _check_passthrough_upstream_auth
-async fn challenge_sse<Ports: TransportPorts>(
+async fn challenge_sse<Ports>(
     transport: &McpTransport<Ports>,
     parts: &Parts,
     facts: &RequestFacts,
     admitted: &Admitted,
     scope: &SseScope,
-) -> Result<(), McpHttpError> {
+) -> Result<(), McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let oauth2 = secret_headers(&admitted.oauth2_headers);
     let server_auth = secret_server_headers(&admitted.mcp_server_auth_headers);
     let raw = header_map(&admitted.raw_headers);
@@ -113,12 +119,15 @@ async fn challenge_sse<Ports: TransportPorts>(
 }
 
 // GET: the gateway initialize scope wraps a fresh SSE stream for this caller
-async fn connect_sse<Ports: TransportPorts>(
+async fn connect_sse<Ports>(
     transport: &McpTransport<Ports>,
     facts: &RequestFacts,
     session: SseSession,
     configured: Vec<SpecVersion>,
-) -> Result<Response<Body>, McpHttpError> {
+) -> Result<Response<Body>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let request_scope = RequestScope {
         auth: Some(&session.scope.auth),
         mcp_servers: session.scope.servers.as_deref(),

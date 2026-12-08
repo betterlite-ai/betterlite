@@ -423,11 +423,8 @@ impl TransportPorts for TestPorts {
 }
 
 fn header_text<'route>(request: &AdmitRequest<'route>, name: &str) -> Option<&'route str> {
-    request
-        .parts
-        .headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
+    let value = request.parts.headers.get(name)?;
+    value.to_str().ok()
 }
 
 fn server_names(value: &str) -> Vec<String> {

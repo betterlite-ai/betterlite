@@ -54,7 +54,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
     ) -> Result<Response<Body>, McpHttpError> {
         let (owner, session_id) = match self.check_session() {
             Ok(answer) => answer,
-            Err(response) => return Ok(response),
+            Err(response) => return Ok(*response),
         };
         // _read_request_body_for_routing: only a POST is peeked, and the replayed body reaches the manager
         let replayed = if self.parts.method == Method::POST {
@@ -87,7 +87,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
     }
 
     // step 6: the owner binding, then the stale id that is answered or stripped
-    fn check_session(&mut self) -> Result<(String, Option<String>), Response<Body>> {
+    fn check_session(&mut self) -> Result<(String, Option<String>), Box<Response<Body>>> {
         let owner = owner_fingerprint(
             Some(&self.auth),
             Some(&self.admitted.oauth2_headers),
@@ -97,12 +97,12 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         if let Some(id) = session_id.as_deref() {
             let bound = self.transport.registry.owner_of(id);
             if bound.is_some_and(|expected| expected != owner) {
-                return Err(self.answer(errors::session_refusal_response(
+                return Err(Box::new(self.answer(errors::session_refusal_response(
                     errors::SessionRefusal::ForeignOwner,
-                )));
+                ))));
             }
             match self.transport.registry.check_stale(id, &self.parts.method) {
-                StaleOutcome::Done(response) => return Err(self.answer(response)),
+                StaleOutcome::Done(response) => return Err(Box::new(self.answer(response))),
                 StaleOutcome::Continue => {}
                 StaleOutcome::StripHeader => {
                     self.parts.headers.remove(wire::MCP_SESSION_ID_HEADER);

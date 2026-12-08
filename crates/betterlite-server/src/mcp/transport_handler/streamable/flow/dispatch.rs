@@ -23,9 +23,12 @@ pub(super) struct Execution<'flow, Ports: TransportPorts> {
 }
 
 // the try block: the lock, the guard, the dispatch and the finally that releases the guard
-pub(super) async fn execute<Ports: TransportPorts>(
+pub(super) async fn execute<Ports>(
     execution: Execution<'_, Ports>,
-) -> Result<Response<Body>, McpHttpError> {
+) -> Result<Response<Body>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let Execution {
         flow,
         session_id,
@@ -75,10 +78,13 @@ struct Dispatched<'flow> {
 }
 
 // _dispatch: session auth, initialize scope, the gateway handler and the post-dispatch bookkeeping
-async fn dispatch<Ports: TransportPorts>(
+async fn dispatch<Ports>(
     flow: &Flow<'_, Ports>,
     input: Dispatched<'_>,
-) -> Result<Response<Body>, McpHttpError> {
+) -> Result<Response<Body>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let stateful = input.session_id.is_some() || input.is_initialize;
     let existing = if stateful {
         input
@@ -120,13 +126,15 @@ async fn dispatch<Ports: TransportPorts>(
 }
 
 // the initialize's session record, bound to the owner it came from
-fn register_initialize<Ports: TransportPorts>(
+fn register_initialize<Ports>(
     flow: &Flow<'_, Ports>,
     new_id: &str,
     session_auth: SessionAuth,
     owner: &str,
     guard: &mut RequestGuard,
-) {
+) where
+    Ports: TransportPorts,
+{
     let registration = Registration {
         auth: session_auth,
         owner: owner.to_owned(),

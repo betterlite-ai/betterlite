@@ -63,10 +63,13 @@ pub(super) enum Prepared<'transport, Ports: TransportPorts> {
 }
 
 // B8724's unsupported_protocol_version against B8190's configured versions, a refusal as the error
-pub(super) fn checked_versions<Ports: TransportPorts>(
+pub(super) fn checked_versions<Ports>(
     transport: &McpTransport<Ports>,
     headers: &HeaderMap,
-) -> Result<Vec<SpecVersion>, Box<Response<Body>>> {
+) -> Result<Vec<SpecVersion>, Box<Response<Body>>>
+where
+    Ports: TransportPorts,
+{
     let configured = transport.ports.configured_versions();
     let supported: Vec<String> = configured
         .iter()
@@ -82,13 +85,16 @@ pub(super) fn checked_versions<Ports: TransportPorts>(
 }
 
 // steps 2 to 4 before the challenges: path servers, the allowlist, the stripped toolset header, the scope
-pub(super) async fn prepare<Ports: TransportPorts>(
+pub(super) async fn prepare<Ports>(
     transport: &McpTransport<Ports>,
     mut parts: Parts,
     body: Body,
     admitted: Admitted,
     info: RequestInfo,
-) -> Result<Prepared<'_, Ports>, McpHttpError> {
+) -> Result<Prepared<'_, Ports>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let path_servers = servers_in_path(&info.rewritten_path);
     let single_server_endpoint = path_servers.as_ref().is_some_and(|names| names.len() == 1);
     let server_list = path_servers.or_else(|| admitted.mcp_servers.clone());
@@ -123,12 +129,15 @@ pub(super) async fn prepare<Ports: TransportPorts>(
 }
 
 // steps 4 and 5 plus the Flow: the challenges, the debug headers and the diagnostics handle
-pub(super) async fn finish<Ports: TransportPorts>(
+async fn finish<Ports>(
     transport: &McpTransport<Ports>,
     exchange: Exchange,
     auth: UserAPIKeyAuth,
     scoped: Scoped,
-) -> Result<Prepared<'_, Ports>, McpHttpError> {
+) -> Result<Prepared<'_, Ports>, McpHttpError>
+where
+    Ports: TransportPorts,
+{
     let Exchange {
         parts,
         body,
@@ -169,11 +178,14 @@ pub(super) async fn finish<Ports: TransportPorts>(
 }
 
 // step 3's toolset scope: the auth B6593 resolves and the ids it allows, both only with a toolset id
-async fn toolset<Ports: TransportPorts>(
+async fn toolset<Ports>(
     transport: &McpTransport<Ports>,
     auth: UserAPIKeyAuth,
     toolset_id: Option<&str>,
-) -> Result<(UserAPIKeyAuth, Option<BTreeSet<String>>), Failure> {
+) -> Result<(UserAPIKeyAuth, Option<BTreeSet<String>>), Failure>
+where
+    Ports: TransportPorts,
+{
     let Some(id) = toolset_id else {
         return Ok((auth, None));
     };
@@ -191,13 +203,16 @@ async fn toolset<Ports: TransportPorts>(
 }
 
 // step 5's B8194 debug headers: the first scoped server the registry knows, then the raw headers
-async fn debug_for<Ports: TransportPorts>(
+async fn debug_for<Ports>(
     transport: &McpTransport<Ports>,
     admitted: &Admitted,
     servers: Option<&[String]>,
     oauth2: Option<&BTreeMap<String, SecretString>>,
     client_ip: Option<&str>,
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<(String, String)>>
+where
+    Ports: TransportPorts,
+{
     let pairs: Vec<(&[u8], &[u8])> = admitted
         .raw_headers
         .iter()
