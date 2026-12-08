@@ -58,7 +58,7 @@ impl MarketplaceKeyAuth for ConfiguredKeyAuth {
             end_user_params: EndUserParams::default(),
             end_user_object: None,
         };
-        let resolver = master_database_auth::resolver_for(&self.state);
+        let resolver = master_database_auth::resolver_for(&self.state).await;
         let outcome = master_database_auth::resolve(&self.state, resolver, request, master)
             .await
             .map_err(|failure| ClaudePluginAccessError::KeyRejected(Box::new(failure)))?;

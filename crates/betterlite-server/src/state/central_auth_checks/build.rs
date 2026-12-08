@@ -55,7 +55,7 @@ const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const GLOBAL_SPEND_COORDINATOR: &str = "[GLOBAL SPEND]";
 const GLOBAL_SPEND_WAIT_SECONDS: u64 = 5;
 
-type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
+pub(crate) type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 
 struct BuildParts<'build> {
     state: &'build Arc<ServerState>,
@@ -170,20 +170,7 @@ fn team_lookup(
     settings: &ResolverSettings,
     tasks: &TaskTracker,
 ) -> Option<Arc<TeamLookup>> {
-    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
-    let spend: Arc<dyn SpendCounterCache> =
-        Arc::new(DualCache::new(Arc::new(memory), None, dual_settings()));
-    let invalidation = Arc::new(AuthInvalidation {
-        auth: Arc::<GatewayCache>::clone(cache),
-        usage: None,
-        spend,
-        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
-            tasks: PublishTasks::default(),
-            endpoint: None,
-        }),
-        clock: Arc::new(InvalidationClock),
-        access_group_ttl: state.config.sections.auth_invalidation.access_group_ttl,
-    });
+    let invalidation = invalidation_writer(state, cache)?;
     let team_cache: Arc<dyn TeamCache> = Arc::new(GatewayTeamCache {
         cache: Arc::clone(cache),
         invalidation,
@@ -207,6 +194,27 @@ fn team_lookup(
         provisioner: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         in_memory_ttl: DEFAULT_IN_MEMORY_TTL,
+    }))
+}
+
+// B734's cache_key_object writer over the gateway cache, shared by the team cache and the key lookup.
+pub(crate) fn invalidation_writer(
+    state: &Arc<ServerState>,
+    cache: &Arc<GatewayCache>,
+) -> Option<Arc<AuthInvalidation>> {
+    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
+    let spend: Arc<dyn SpendCounterCache> =
+        Arc::new(DualCache::new(Arc::new(memory), None, dual_settings()));
+    Some(Arc::new(AuthInvalidation {
+        auth: Arc::<GatewayCache>::clone(cache),
+        usage: None,
+        spend,
+        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
+            tasks: PublishTasks::default(),
+            endpoint: None,
+        }),
+        clock: Arc::new(InvalidationClock),
+        access_group_ttl: state.config.sections.auth_invalidation.access_group_ttl,
     }))
 }
 
@@ -244,7 +252,7 @@ fn global_spend(
     })
 }
 
-fn permission_store(
+pub(crate) fn permission_store(
     store: &Arc<PostgresStore>,
     settings: &ResolverSettings,
     tasks: &TaskTracker,
@@ -290,7 +298,7 @@ fn org_lookup(
     })
 }
 
-pub(super) const fn tracker() -> DbLookupStallTracker<SystemClock> {
+pub(crate) const fn tracker() -> DbLookupStallTracker<SystemClock> {
     DbLookupStallTracker {
         clock: SystemClock,
         last_hit: Mutex::new(None),

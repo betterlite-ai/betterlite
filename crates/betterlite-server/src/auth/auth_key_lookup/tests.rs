@@ -136,7 +136,7 @@ async fn run_request(authenticator: Arc<dyn KeyAuthenticator>) -> (StatusCode, S
 fn stage_is_registered() {
     assert!(INSTALLED_STAGES.contains(&AuthBackend::AuthKeyLookup));
     let state = state_for(&config());
-    assert!(state.auth_key_lookup.authenticator.is_none());
+    assert!(state.auth_key_lookup.authenticator().is_none());
 }
 
 #[tokio::test]

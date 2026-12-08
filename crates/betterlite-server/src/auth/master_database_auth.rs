@@ -28,6 +28,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::auth_identity::{AuthContext, StageFailure};
 use super::auth_key_validation::{self, adapters::Ports};
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot as AuthKeyLookupSlot;
 
 mod tests;
 
@@ -38,7 +39,7 @@ pub(crate) async fn prefetch(
     master_key: &SecretString,
     route: &str,
 ) -> Result<Option<AuthContext>, StageFailure> {
-    let resolver = resolver_for(state);
+    let resolver = resolver_for(state).await;
     if resolver.is_none() && state.master_database_auth.cache().is_none() {
         return Ok(None);
     }
@@ -172,7 +173,8 @@ pub(crate) fn master_context(token: &UserAPIKeyAuth) -> Option<AuthContext> {
 }
 
 // B870's store resolves the key and hands back its own record; its failure translation is B757's.
-pub(crate) fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
+pub(crate) async fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
+    let _installed = AuthKeyLookupSlot::install(state).await;
     if let Some(resolver) = state.master_database_auth.resolver() {
         return Some(resolver);
     }
@@ -209,7 +211,7 @@ impl MasterKeyResolver for MissingResolver {
     }
 }
 
-// B734 installs the cache sink; until then the scheduled copy is dropped.
+// The key lookup installs the cache sink with a database; only a proxy without one keeps this no-op.
 struct MissingCache;
 
 impl MasterKeyCacheSink for MissingCache {
