@@ -46,7 +46,7 @@ impl MemberBudgetWrite for MemoryMemberStore {
                     tpd_limit: None,
                     model_max_budget: None,
                     budget_duration: None,
-                    allowed_models: None,
+                    allowed_models: Some(Vec::new()),
                     temp_budget_increase: None,
                     temp_budget_expiry: None,
                 });

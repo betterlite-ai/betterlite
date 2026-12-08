@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership};
+use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use rust_decimal::Decimal;
 
@@ -57,8 +58,12 @@ impl OrganizationMemberStore for MemoryMemberStore {
         }
         let document = serde_json::to_value(JsonData::Object(fields.clone()))
             .map_err(MemberStoreError::Row)?;
-        let user: LiteLLMUserTable =
+        let mut user: LiteLLMUserTable =
             serde_json::from_value(document).map_err(MemberStoreError::Row)?;
+        // the columns the database fills when insert_data leaves them out
+        user.metadata.get_or_insert_with(Payload::default);
+        user.created_at = Some(self.created_at);
+        user.updated_at = Some(self.updated_at);
         let mut tables = lock(&self.tables);
         // insert_data upserts: an existing row is returned unchanged
         if let Some(existing) = tables.users.iter().find(|row| row.user_id == user.user_id) {
