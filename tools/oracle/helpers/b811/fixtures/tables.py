@@ -26,11 +26,7 @@ from .world import AuditRow, World
 
 
 class RawTeamRow(BaseModel):
-    """The re-read row Prisma hands get_data.
-
-    Json columns stay plain JSON, so exclude_none only drops top-level nulls.
-    """
-
+    # Json columns stay plain JSON, so exclude_none only drops top-level nulls.
     model_config = ConfigDict(extra="allow")
 
 
