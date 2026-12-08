@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use super::support::{Fake, json, request};
-use crate::tag_writes::ports::TagStore;
+use crate::tag_writes::ports::TagStore as _;
 use crate::tag_writes::postgres::PostgresTagStore;
 use crate::tag_writes::service::TagWriteService;
 

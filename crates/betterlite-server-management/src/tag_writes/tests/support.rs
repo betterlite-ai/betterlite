@@ -27,6 +27,14 @@ pub(crate) enum Event {
     StoreParams(String, JsonData),
 }
 
+// What the fake's update and delete answer when the row is gone from under them.
+#[derive(Default, PartialEq, Eq)]
+enum RowOutcome {
+    #[default]
+    Applied,
+    Missing,
+}
+
 #[derive(Default)]
 struct State {
     events: Vec<Event>,
@@ -36,9 +44,9 @@ struct State {
     deployments: BTreeMap<String, Vec<String>>,
     budget: Option<String>,
     budget_error: Option<String>,
-    model_names_error: bool,
-    update_missing: bool,
-    delete_result: bool,
+    model_names_error: Option<String>,
+    update: RowOutcome,
+    delete: RowOutcome,
 }
 
 // One fake behind all four ports: the tag store, the cache, the deployment lookup and the budget handoff.
@@ -79,7 +87,7 @@ impl Fake {
     }
 
     pub(crate) fn with_model_names_error(&self) {
-        self.lock().model_names_error = true;
+        self.lock().model_names_error = Some(String::from("the model names could not be read"));
     }
 
     pub(crate) fn with_params(&self, model_id: &str, params: JsonData) {
@@ -95,11 +103,11 @@ impl Fake {
     }
 
     pub(crate) fn with_update_missing(&self) {
-        self.lock().update_missing = true;
+        self.lock().update = RowOutcome::Missing;
     }
 
-    pub(crate) fn with_delete_result(&self, deleted: bool) {
-        self.lock().delete_result = deleted;
+    pub(crate) fn with_delete_missing(&self) {
+        self.lock().delete = RowOutcome::Missing;
     }
 
     pub(crate) fn events(&self) -> Vec<Event> {
@@ -130,6 +138,7 @@ impl TagStore for Fake {
         };
         let record = row_from_create(name, &data);
         state.tags.insert(name.clone(), record.clone());
+        drop(state);
         Ok(record)
     }
 
@@ -142,23 +151,26 @@ impl TagStore for Fake {
         state
             .events
             .push(Event::Update(name.to_owned(), data.clone()));
-        if state.update_missing {
+        if state.update == RowOutcome::Missing {
             return Ok(None);
         }
         let Some(record) = state.tags.get_mut(name) else {
             return Ok(None);
         };
         apply_update(record, &data);
-        Ok(Some(record.clone()))
+        let updated = record.clone();
+        drop(state);
+        Ok(Some(updated))
     }
 
     async fn delete_tag(&self, name: &str) -> Result<bool, TagWriteError> {
         let mut state = self.lock();
         state.events.push(Event::Delete(name.to_owned()));
-        if !state.delete_result {
+        if state.delete == RowOutcome::Missing {
             return Ok(false);
         }
         state.tags.remove(name);
+        drop(state);
         Ok(true)
     }
 
@@ -168,9 +180,9 @@ impl TagStore for Fake {
     ) -> Result<BTreeMap<String, String>, TagWriteError> {
         let mut state = self.lock();
         state.events.push(Event::ModelNames(model_ids.to_vec()));
-        if state.model_names_error {
+        if let Some(detail) = &state.model_names_error {
             return Err(TagWriteError {
-                detail: String::from("the model names could not be read"),
+                detail: detail.clone(),
             });
         }
         let mut found = BTreeMap::new();
@@ -198,6 +210,7 @@ impl TagStore for Fake {
             .events
             .push(Event::StoreParams(model_id.to_owned(), params.clone()));
         state.params.insert(model_id.to_owned(), params);
+        drop(state);
         Ok(())
     }
 }

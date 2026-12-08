@@ -101,11 +101,11 @@ impl BudgetTable for TagBudgetTable {
 }
 
 // handle_budget_for_entity over B862's helper, the caller's actor and the configured reset settings.
-pub(crate) struct SpendBudgetHandoff<'a> {
-    pub(crate) budgets: Option<&'a dyn BudgetStore>,
-    pub(crate) table: &'a TagBudgetTable,
-    pub(crate) caller: &'a Caller,
-    pub(crate) clock: BudgetResetClock<'a>,
+pub(crate) struct SpendBudgetHandoff<'shared> {
+    pub(crate) budgets: Option<&'shared dyn BudgetStore>,
+    pub(crate) table: &'shared TagBudgetTable,
+    pub(crate) caller: &'shared Caller,
+    pub(crate) clock: BudgetResetClock<'shared>,
 }
 
 #[async_trait]
@@ -144,7 +144,17 @@ fn budget_error(source: MemberBudgetError) -> TagWriteError {
             status.as_u16(),
             CommonProxyErrors::DbNotConnectedError.as_str()
         ),
-        other => other.to_string(),
+        other @ MemberBudgetError::Access(_)
+        | other @ MemberBudgetError::Table(_)
+        | other @ MemberBudgetError::Query(_)
+        | other @ MemberBudgetError::Decode(_)
+        | other @ MemberBudgetError::Encode(_)
+        | other @ MemberBudgetError::MissingRow
+        | other @ MemberBudgetError::Reset(_)
+        | other @ MemberBudgetError::InvalidBudget(_)
+        | other @ MemberBudgetError::Field { .. }
+        | other @ MemberBudgetError::Budget(_)
+        | other @ MemberBudgetError::Contract(_) => other.to_string(),
     };
     TagWriteError { detail }
 }

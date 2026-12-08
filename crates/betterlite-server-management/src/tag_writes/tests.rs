@@ -122,10 +122,15 @@ fn assert_create_row(events: &[Event]) {
 }
 
 fn assert_create_params(events: &[Event]) {
-    assert_eq!(events[7], Event::ModelParams(String::from("deployment-1")));
-    let Event::StoreParams(stored_id, params) = &events[8] else {
-        panic!("the create stored no params: {events:?}");
+    let [
+        ..,
+        Event::ModelParams(model_id),
+        Event::StoreParams(stored_id, params),
+    ] = events
+    else {
+        panic!("the create stored unexpected events: {events:?}");
     };
+    assert_eq!(model_id, "deployment-1");
     assert_eq!(stored_id, "deployment-1");
     let JsonData::String(text) = params else {
         panic!("the stored params are JSON text");
@@ -160,6 +165,24 @@ async fn create_without_a_user_leaves_created_by_null() {
     assert_eq!(data.get("budget_id"), Some(&JsonData::Null));
     assert_eq!(data.get("description"), Some(&JsonData::Null));
     assert_eq!(data.get("models"), Some(&json("[]")));
+}
+
+#[tokio::test]
+async fn create_stops_at_a_budget_failure() {
+    let fake = Fake::new();
+    fake.with_budget_error("the tag budget could not be written");
+    let error = service(&fake, true)
+        .create(&request(r#"{"name":"alpha","max_budget":5.0}"#), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.detail, "the tag budget could not be written");
+    assert_eq!(
+        fake.events(),
+        vec![
+            Event::Find(String::from("alpha")),
+            Event::Budget(None, false),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -483,7 +506,6 @@ async fn update_reports_a_row_that_vanished() {
 async fn delete_invalidates_both_keys() {
     let fake = Fake::new();
     fake.with_tag(record("alpha"));
-    fake.with_delete_result(true);
     let response = service(&fake, true).delete("alpha").await.unwrap();
     assert_eq!(response.message, "Tag alpha deleted successfully");
     assert_eq!(
@@ -526,7 +548,7 @@ async fn delete_requires_a_database() {
 async fn delete_reports_a_row_that_vanished() {
     let fake = Fake::new();
     fake.with_tag(record("alpha"));
-    fake.with_delete_result(false);
+    fake.with_delete_missing();
     let error = service(&fake, true).delete("alpha").await.unwrap_err();
     assert_eq!(error.detail, "the tag row alpha was not deleted");
     assert_eq!(
