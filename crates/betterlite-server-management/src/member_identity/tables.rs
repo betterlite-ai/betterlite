@@ -3,13 +3,13 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::repository::Repository;
 use betterlite_db::postgres_store::rows::KeyColumn;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::user_repository::UserRepository;
 use betterlite_db::user_repository::tables::USER_TABLE;
 use deadpool_postgres::Client;
 
 use crate::member_identity::error::MemberIdentityError;
 use crate::member_row_write::ports::MemberTableWrites as _;
 use crate::member_row_write::store::PostgresMemberTables;
+use crate::team_fields::tables::user_table;
 
 // LiteLLM's four user-table reads: get_data find_all, find_first insensitive, find_unique and find_many in.
 #[async_trait]
@@ -47,14 +47,6 @@ enum UserRead<'query> {
     InsensitiveEmail(&'query str),
 }
 
-const fn user_repository(client: &Client) -> UserRepository<'_, Client> {
-    UserRepository {
-        db: Some(client),
-        writer_db: None,
-        use_writer: false,
-    }
-}
-
 impl PostgresMemberIdentity<'_> {
     async fn read_users(
         &self,
@@ -63,7 +55,7 @@ impl PostgresMemberIdentity<'_> {
         match read {
             UserRead::Id(user_id) => {
                 let client = self.session().await?;
-                let found = user_repository(&client)
+                let found = user_table(Some(&client))
                     .find_by_id(user_id)
                     .await
                     .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))?;
@@ -85,7 +77,7 @@ impl PostgresMemberIdentity<'_> {
                 .map_err(|source| MemberIdentityError::UserRead(Box::new(source))),
             UserRead::InsensitiveEmail(email) => {
                 let client = self.session().await?;
-                user_repository(&client)
+                user_table(Some(&client))
                     .find_by_emails(&[email.to_owned()])
                     .await
                     .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))

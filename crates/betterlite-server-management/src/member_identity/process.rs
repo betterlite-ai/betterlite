@@ -9,8 +9,8 @@ use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_base::team_access::caller::TeamCaller;
 
-use crate::member_identity::caller::{CallerFields, caller_fields};
 use crate::member_identity::error::MemberIdentityError;
 use crate::member_identity::identity::{member_already_in_team, requested_members};
 use crate::member_request_contracts::members::TeamMemberAddRequest;
@@ -48,7 +48,7 @@ pub async fn process_team_members(
     proxy_admin_name: &str,
     writes: &MemberWriteContext<'_>,
 ) -> Result<ProcessedMembers, MemberIdentityError> {
-    let caller_view = caller_fields(caller)?;
+    let caller_view = TeamCaller::try_from(caller)?;
     let defaults = member_defaults(request, team);
     let mut processed = ProcessedMembers::default();
     for member in requested_members(request) {
@@ -100,7 +100,7 @@ fn add_failure(member: &Member, team_id: &str, source: MemberRowWriteError) -> M
 fn member_write_request<'borrow>(
     request: &'borrow TeamMemberAddRequest,
     member: &'borrow Member,
-    caller: &'borrow CallerFields,
+    caller: &'borrow TeamCaller,
     proxy_admin_name: &'borrow str,
     defaults: &MemberDefaults<'borrow>,
 ) -> MemberRowWriteRequest<'borrow> {

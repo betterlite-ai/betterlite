@@ -1,4 +1,3 @@
-mod caller;
 pub mod error;
 pub mod identity;
 pub mod populate;

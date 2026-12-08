@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_rows::member::Member;
+use betterlite_server_base::team_access::caller::TeamCaller;
 
-use crate::member_identity::caller::caller_fields;
 use crate::member_identity::error::MemberIdentityError;
 use crate::member_identity::tables::MemberIdentityTables;
 
@@ -58,7 +58,7 @@ pub fn check_member_provisioning(
     existing_user_ids: &BTreeSet<String>,
     caller: &UserAPIKeyAuth,
 ) -> Result<(), MemberIdentityError> {
-    let caller_view = caller_fields(caller)?;
+    let caller_view = TeamCaller::try_from(caller)?;
     if caller_view.user_role == Some(UserRole::ProxyAdmin) {
         return Ok(());
     }

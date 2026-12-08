@@ -1,5 +1,6 @@
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::RowDecodeError;
+use betterlite_server_base::team_access::error::TeamAccessError;
 use thiserror::Error;
 
 use crate::member_row_write::error::MemberRowWriteError;
@@ -23,7 +24,7 @@ pub enum MemberIdentityError {
         source: Box<MemberRowWriteError>,
     },
     #[error("the caller could not be read")]
-    Caller(#[source] serde_json::Error),
+    Caller(#[from] TeamAccessError),
     #[error("the database connection could not be opened")]
     Store(#[source] Box<DbError>),
     #[error("the user row could not be read")]
