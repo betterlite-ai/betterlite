@@ -1,7 +1,7 @@
 use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, Request, header};
+use axum::http::{HeaderMap, Request};
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::{
@@ -14,9 +14,7 @@ use betterlite_models::model_registration::JsonObject;
 
 use self::rule::{CentralAuthChecksRule, CentralAuthChecksStageInput};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
-use crate::auth::query_json;
-use crate::auth::request_body_safety::request_object;
-use crate::auth::route_match::decoded_route_path;
+use crate::auth::stage_request::StageRequest;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
@@ -44,24 +42,16 @@ pub(crate) fn stage_input(
         server.central_auth_checks.settings.as_ref().clone()
     });
     let database = state.is_some_and(|server| server.auth_tenant_budgets.database);
-    let path = request.uri().path();
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let parsed = body
-        .and_then(|bytes| request_object(bytes, content_type))
-        .unwrap_or_default();
+    let facts = StageRequest::read(request, body);
     Ok(StageInput::CentralAuthChecks(Box::new(
         CentralAuthChecksStageInput {
             context,
             rule,
-            route: decoded_route_path(path).unwrap_or_else(|| path.to_owned()),
-            method: Some(request.method().as_str().to_uppercase()),
-            headers: request.headers().clone(),
-            query: query_json(request.uri().query()),
-            body: parsed,
+            route: facts.route,
+            method: facts.method,
+            headers: facts.headers,
+            query: facts.query,
+            body: facts.body,
             settings,
             database,
         },
