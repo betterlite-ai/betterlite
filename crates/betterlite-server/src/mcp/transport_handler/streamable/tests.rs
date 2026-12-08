@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::http::{HeaderValue, StatusCode};
+use axum::body::Body;
+use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
+use futures_util::stream;
 use secrecy::ExposeSecret as _;
 use tokio::time::timeout;
 
@@ -19,7 +20,8 @@ use crate::mcp::session_registry::SessionRegistry;
 use crate::mcp::session_registry::report::Reporting as _;
 use crate::mcp::session_registry::tracking::RequestGuard;
 use crate::mcp::session_registry::tracking::Tracking as _;
-use crate::mcp::transport_handler::RequestFacts;
+use crate::mcp::transport_checks::peek::PEEK_LIMIT;
+use crate::mcp::transport_handler::shared::RequestFacts;
 use crate::mcp::transport_handler::tests::support;
 use crate::mcp::transport_handler::tests::support::{
     DEFAULT_API_KEY, INITIALIZE_BODY, JSONRPC_RESPONSE_BODY, MODERN_INITIALIZE_BODY, TEST_IP,
@@ -224,18 +226,18 @@ async fn the_client_cannot_scope_the_request_with_a_toolset_header() {
     request
         .headers_mut()
         .insert("x-mcp-servers", HeaderValue::from_static("team-one"));
-    let (parts, _body) = request.into_parts();
+    let (request_parts, body) = request.into_parts();
     let prepared = transport
         .prepare(
-            parts,
-            Bytes::from_static(b"{}"),
+            request_parts,
+            body,
             support::admitted(DEFAULT_API_KEY),
             info("/mcp/"),
             SpecVersion::ALL.to_vec(),
         )
         .await
         .expect("the request is prepared");
-    let Prepared::Flow(flow) = prepared else {
+    let Prepared::Flow(flow, _replayed) = prepared else {
         panic!("the request reaches the transport");
     };
     assert!(flow.parts.headers.get("x-mcp-toolset-id").is_none());
@@ -245,6 +247,49 @@ async fn the_client_cannot_scope_the_request_with_a_toolset_header() {
             .iter()
             .any(|event| event.starts_with("apply_toolset_scope"))
     );
+}
+
+#[tokio::test]
+async fn the_owner_check_runs_before_the_body_is_read() {
+    let ports = support::TestPorts::new();
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let id = support::initialize(&router, "sk-owner").await;
+    let (request_parts, _body) =
+        support::post_with("/mcp/", TOOLS_LIST_BODY, Some(&id), "sk-other").into_parts();
+    // a body that never yields proves the 403 comes before the peek reads anything
+    let unreadable = stream::pending::<Result<Vec<u8>, std::io::Error>>();
+    let refused = timeout(
+        Duration::from_secs(1),
+        support::send(
+            &router,
+            Request::from_parts(request_parts, Body::from_stream(unreadable)),
+        ),
+    )
+    .await
+    .expect("the owner check answers without reading the body");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        support::body_text(refused).await,
+        r#"{"error":"Forbidden","details":"mcp-session-id is bound to a different caller."}"#
+    );
+}
+
+#[tokio::test]
+async fn a_large_response_body_is_replayed_to_the_transport() {
+    let ports = support::TestPorts::new();
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let id = support::initialize(&router, DEFAULT_API_KEY).await;
+    let padding = "x".repeat(PEEK_LIMIT);
+    let body = format!(r#"{{"jsonrpc":"2.0","id":9,"result":{{"tools":[],"pad":"{padding}"}}}}"#);
+    let response = support::send(
+        &router,
+        support::post_with("/mcp/", &body, Some(&id), DEFAULT_API_KEY),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let _response_body = support::body_text(response).await;
 }
 
 #[tokio::test]
@@ -368,7 +413,7 @@ async fn the_session_auth_carries_the_admitted_caller() {
     assert_eq!(
         oauth2
             .get("authorization")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("Bearer oauth")
     );
     let server = stored
@@ -378,7 +423,7 @@ async fn the_session_auth_carries_the_admitted_caller() {
     assert_eq!(
         server
             .get("authorization")
-            .map(|value| value.expose_secret().as_str()),
+            .map(|value| value.expose_secret()),
         Some("Bearer server")
     );
 }
@@ -508,10 +553,10 @@ async fn the_session_lock_serializes_post_and_delete() {
         "the DELETE waits for the session lock"
     );
     drop(held);
-    let response = post.await.expect("the POST completes");
+    let response = post.await;
     assert_eq!(response.status(), StatusCode::OK);
     let _post_body = support::body_text(response).await;
-    let response = deletion.await.expect("the DELETE completes");
+    let response = deletion.await;
     assert_eq!(response.status(), StatusCode::OK);
     let _delete_body = support::body_text(response).await;
 }
@@ -542,7 +587,7 @@ async fn in_flight_requests_and_last_seen_settle_on_success() {
 
 #[tokio::test]
 async fn in_flight_requests_and_last_seen_settle_on_error() {
-    let mut ports = support::TestPorts::new();
+    let ports = support::TestPorts::new();
     let fail_allowed = Arc::clone(&ports.fail_allowed);
     let transport = support::transport(ports);
     let router = support::router(&transport);

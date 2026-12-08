@@ -27,6 +27,7 @@ use crate::mcp::session_registry::tracking::Tracking as _;
 use crate::mcp::stream_transport::wire;
 use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::peek::is_initialize_request;
+use crate::mcp::transport_checks::peek::peek_routing_body;
 use crate::mcp::transport_checks::routing::owner_fingerprint;
 use crate::mcp::transport_checks::routing::session_id_header;
 use crate::mcp::transport_handler::McpTransport;
@@ -39,7 +40,6 @@ use crate::mcp::transport_handler::shared::auth_fields;
 pub(super) struct Flow<'transport, Ports: TransportPorts> {
     pub(super) transport: &'transport McpTransport<Ports>,
     pub(super) parts: Parts,
-    pub(super) bytes: Bytes,
     pub(super) peek: Bytes,
     pub(super) info: RequestInfo,
     pub(super) auth: UserAPIKeyAuth,
@@ -52,7 +52,7 @@ pub(super) struct Flow<'transport, Ports: TransportPorts> {
 
 // handle_streamable_http_mcp after the checks: owner binding, the stale id, then the chosen manager
 impl<Ports: TransportPorts> Flow<'_, Ports> {
-    pub(super) async fn serve(mut self) -> Result<Response<Body>, McpHttpError> {
+    pub(super) async fn serve(mut self, body: Body) -> Result<Response<Body>, McpHttpError> {
         let owner = self.owner();
         let mut session_id = session_id_header(&self.parts.headers);
         if let Some(id) = session_id.as_deref() {
@@ -73,9 +73,17 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
                 }
             }
         }
+        // _read_request_body_for_routing: only a POST is peeked, and the replayed body reaches the manager
+        let body = if self.parts.method == Method::POST {
+            let (replayed, peek) = peek_routing_body(body).await;
+            self.peek = peek;
+            replayed
+        } else {
+            body
+        };
         let is_initialize = self.parts.method == Method::POST && is_initialize_request(&self.peek);
         if takes_modern_path(&self.parts.headers) {
-            return self.serve_modern().await;
+            return self.serve_modern(body).await;
         }
         if is_initialize
             && session_id.is_none()
@@ -85,14 +93,18 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
                 errors::SessionRefusal::OverCap,
             )));
         }
-        self.execute(session_id, &owner, is_initialize).await
+        self.execute(session_id, &owner, is_initialize, body).await
     }
 
-    async fn serve_modern(&self) -> Result<Response<Body>, McpHttpError> {
+    async fn serve_modern(&self, body: Body) -> Result<Response<Body>, McpHttpError> {
         let session_auth = SessionAuth::new(self.fields());
         let (instructions, server_name) = self.init_overrides(false).await?;
         let handler = self.gateway(session_auth, instructions, server_name);
-        let response = self.transport.modern.handle(self.request(), handler).await;
+        let response = self
+            .transport
+            .modern
+            .handle(self.request(body), handler)
+            .await;
         Ok(self.answer(response))
     }
 
@@ -145,10 +157,9 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         })
     }
 
-    fn request(&self) -> Request<Body> {
+    fn request(&self, body: Body) -> Request<Body> {
         let route = Some(self.info.facts.route_path.as_str());
         let trace = MessageTrace::capture(Some(&Context::current()), route, None);
-        let body = Body::from(self.bytes.clone());
         let mut request = Request::from_parts(self.parts.clone(), body);
         request.extensions_mut().insert(trace);
         request

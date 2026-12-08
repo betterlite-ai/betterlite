@@ -1,14 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::body::{Body, Bytes};
-use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Response};
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use secrecy::SecretString;
 
-use crate::auth::body_buffering::{BufferError, read_body};
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::mcp::auth_challenge::preemptive::{PreemptiveInput, preemptive_challenge};
 use crate::mcp::auth_challenge::probe::check_passthrough_auth;
 use crate::mcp::auth_challenge::{ChallengePorts, RequestScope, RequestView};
@@ -148,20 +145,5 @@ pub(super) fn apply_headers(response: &mut Response<Body>, headers: &[(String, S
             continue;
         };
         response.headers_mut().append(name, value);
-    }
-}
-
-pub(super) async fn read_mcp_body(
-    parts: &Parts,
-    body: Body,
-    limit: usize,
-) -> Result<Bytes, Response<Body>> {
-    if parts.method != Method::POST && parts.method != Method::DELETE {
-        return Ok(Bytes::new());
-    }
-    match read_body(body, limit).await {
-        Ok(bytes) => Ok(bytes),
-        Err(BufferError::TooLarge { observed }) => Err(body_too_large_response(observed, limit)),
-        Err(BufferError::Unreadable(_error)) => Err(unreadable_body_response()),
     }
 }

@@ -21,12 +21,10 @@ use super::errors::version_refusal_response;
 use super::shared::ChallengeInputs;
 use super::shared::TOOLSET_ID_HEADER;
 use super::shared::header_map;
-use super::shared::read_mcp_body;
 use super::shared::run_challenges;
 use super::shared::secret_headers;
 use super::shared::secret_server_headers;
 use super::shared::view_scope;
-use crate::auth::body_buffering::max_body_bytes;
 use crate::mcp::debug::auth_diagnostics::MCPAuthDiagnostics;
 use crate::mcp::debug::headers::DebugServer;
 use crate::mcp::debug::maybe_build_debug_headers;
@@ -37,7 +35,6 @@ use crate::mcp::transport_checks::gates::reject_disallowed_client;
 use crate::mcp::transport_checks::gates::reject_disallowed_origin;
 use crate::mcp::transport_checks::gates::unsupported_protocol_version;
 use crate::mcp::transport_checks::gates::version_refusal;
-use crate::mcp::transport_checks::peek::PEEK_LIMIT;
 use crate::mcp::transport_checks::routing::servers_in_path;
 
 pub(super) struct RequestInfo {
@@ -46,7 +43,7 @@ pub(super) struct RequestInfo {
     pub(super) proxy_mode: bool,
     pub(super) toolset_id: Option<String>,
     pub(super) client_ip: Option<String>,
-    pub(super) facts: super::RequestFacts,
+    pub(super) facts: super::shared::RequestFacts,
 }
 
 pub(super) struct Scoped {
@@ -57,13 +54,13 @@ pub(super) struct Scoped {
 
 struct Exchange {
     parts: Parts,
-    bytes: Bytes,
+    body: Body,
     admitted: Admitted,
     info: RequestInfo,
 }
 
 pub(super) enum Prepared<'transport, Ports: TransportPorts> {
-    Flow(Flow<'transport, Ports>),
+    Flow(Flow<'transport, Ports>, Body),
     Answer(Response<Body>),
 }
 
@@ -76,7 +73,6 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         proxy_mode: bool,
         toolset_id: Option<String>,
     ) -> Result<Response<Body>, McpHttpError> {
-        let limit = max_body_bytes(&request);
         let (parts, body) = request.into_parts();
         reject_disallowed_origin(&self.ports.cors_origins(), &parts.headers)?;
         let configured = match self.checked_versions(&parts.headers) {
@@ -99,10 +95,6 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
                 return failure_result(failure, base_url, original_path, rewritten_path);
             }
         };
-        let bytes = match read_mcp_body(&parts, body, limit).await {
-            Ok(bytes) => bytes,
-            Err(response) => return Ok(response),
-        };
         let info = RequestInfo {
             rewritten_path: rewritten_path.to_owned(),
             original_path: original_path.map(str::to_owned),
@@ -112,10 +104,10 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
             facts,
         };
         match self
-            .prepare(parts, bytes, admitted, info, configured)
+            .prepare(parts, body, admitted, info, configured)
             .await?
         {
-            Prepared::Flow(flow) => flow.serve().await,
+            Prepared::Flow(flow, body) => flow.serve(body).await,
             Prepared::Answer(response) => Ok(response),
         }
     }
@@ -141,7 +133,7 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
     async fn prepare(
         &self,
         mut parts: Parts,
-        bytes: Bytes,
+        body: Body,
         admitted: Admitted,
         info: RequestInfo,
         configured: Vec<SpecVersion>,
@@ -164,7 +156,7 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         };
         let exchange = Exchange {
             parts,
-            bytes,
+            body,
             admitted,
             info,
         };
@@ -180,7 +172,7 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
     ) -> Result<Prepared<'_, Ports>, McpHttpError> {
         let Exchange {
             parts,
-            bytes,
+            body,
             admitted,
             info,
         } = exchange;
@@ -205,12 +197,10 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         let diagnostics = debug_headers
             .as_ref()
             .map(|_headers| MCPAuthDiagnostics::default());
-        let peek = bytes.slice(..bytes.len().min(PEEK_LIMIT));
-        Ok(Prepared::Flow(Flow {
+        let flow = Flow {
             transport: self,
             parts,
-            bytes,
-            peek,
+            peek: Bytes::new(),
             info,
             auth,
             admitted,
@@ -218,7 +208,8 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
             debug_headers,
             diagnostics,
             configured,
-        }))
+        };
+        Ok(Prepared::Flow(flow, body))
     }
 
     fn answer_failure(

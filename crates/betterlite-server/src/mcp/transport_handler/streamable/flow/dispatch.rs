@@ -1,8 +1,8 @@
 use std::mem;
 use std::sync::Arc;
 
-use axum::body::{Body, Response};
-use axum::http::Method;
+use axum::body::Body;
+use axum::http::{Method, Response};
 
 use super::Flow;
 use crate::mcp::session_auth::SessionAuth;
@@ -23,6 +23,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         session_id: Option<String>,
         owner: &str,
         is_initialize: bool,
+        body: Body,
     ) -> Result<Response<Body>, McpHttpError> {
         let stateful = session_id.is_some() || is_initialize;
         let registry = Arc::clone(&self.transport.registry);
@@ -50,6 +51,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
                 owner,
                 is_initialize,
                 &mut finish.guard,
+                body,
             )
             .await;
         drop(held);
@@ -64,6 +66,7 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         owner: &str,
         is_initialize: bool,
         guard: &mut RequestGuard,
+        body: Body,
     ) -> Result<Response<Body>, McpHttpError> {
         let stateful = session_id.is_some() || is_initialize;
         let existing = if stateful {
@@ -79,16 +82,11 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         }
         let (instructions, server_name) = self.init_overrides(is_initialize).await?;
         let handler = self.gateway(session_auth.clone(), instructions, server_name);
+        let request = self.request(body);
         let response = if stateful {
-            self.transport
-                .stateful
-                .handle(self.request(), handler)
-                .await
+            self.transport.stateful.handle(request, handler).await
         } else {
-            self.transport
-                .stateless
-                .handle(self.request(), handler)
-                .await
+            self.transport.stateless.handle(request, handler).await
         };
         if stateful
             && is_initialize
