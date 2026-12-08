@@ -80,17 +80,14 @@ fn reset_at(
     }
 }
 
-// json.dumps(row.model_max_budget) for a truthy mapping, "{}" for an empty or absent one
+// json.dumps(row.model_max_budget) for a truthy mapping, "{}" for an absent one; an empty mapping also serializes to "{}"
 fn model_max_budget_json(value: Option<&Payload>) -> Result<String, BulkWriteError> {
-    match value {
-        Some(payload) if !payload.0.is_empty() => match serde_json::to_string(payload) {
-            Ok(text) => Ok(text),
-            Err(error) => Err(BulkWriteError::Payload {
-                message: error.to_string(),
-            }),
-        },
-        Some(_) | None => Ok("{}".to_owned()),
-    }
+    let Some(payload) = value else {
+        return Ok("{}".to_owned());
+    };
+    serde_json::to_string(payload).map_err(|error| BulkWriteError::Payload {
+        message: error.to_string(),
+    })
 }
 
 // _default_member_budget_id: a falsey metadata blob or a non-string id gives None, an empty string counts
