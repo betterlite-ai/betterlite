@@ -1,0 +1,12 @@
+name: capture-billing-success
+config: |
+  general_settings: {}
+capture_billing_fixture: success
+env: {}
+request:
+  method: GET
+  path: "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18"
+  headers: {}
+  body: null
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

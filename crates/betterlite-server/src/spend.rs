@@ -16,6 +16,7 @@ pub mod reports;
 pub mod runtime;
 pub mod sessions;
 pub mod settlement;
+pub mod spend_routes;
 pub mod startup;
 pub mod tag_reports;
 pub mod totals;
