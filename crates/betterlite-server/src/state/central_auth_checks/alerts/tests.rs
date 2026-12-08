@@ -103,8 +103,8 @@ fn proxy_alerts(slack: Arc<RecordingSlack>) -> ProxyAlerts {
     }
 }
 
-// a key budget alert as B751 hands it over, in the TeamMember group and with the alert emails it carries
-fn key_alert(kind: KeyAlertKind) -> BudgetAlert {
+// a key budget alert as B751 hands it over, with the alert emails it carries
+fn key_alert(kind: KeyAlertKind, event_group: KeyEventGroup) -> BudgetAlert {
     BudgetAlert {
         kind,
         spend: Decimal::new(25, 1),
@@ -117,7 +117,7 @@ fn key_alert(kind: KeyAlertKind) -> BudgetAlert {
         organization_id: None,
         user_email: Some("user@example.com".to_owned()),
         key_alias: Some("key-alias".to_owned()),
-        event_group: KeyEventGroup::TeamMember,
+        event_group,
         max_budget_alert_emails: Some(BTreeMap::from([(
             "ops@example.com".to_owned(),
             vec!["admin@example.com".to_owned()],
@@ -179,9 +179,18 @@ async fn common_alerts_forward_each_budget_kind() {
         user_email: Some("user@example.com".to_owned()),
         event_group: "user",
     });
-    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::TokenBudget));
-    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::SoftBudget));
-    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::MaxBudgetAlert));
+    KeyBudgetAlertSink::schedule(
+        &sink,
+        key_alert(KeyAlertKind::TokenBudget, KeyEventGroup::TeamMember),
+    );
+    KeyBudgetAlertSink::schedule(
+        &sink,
+        key_alert(KeyAlertKind::SoftBudget, KeyEventGroup::TeamMember),
+    );
+    KeyBudgetAlertSink::schedule(
+        &sink,
+        key_alert(KeyAlertKind::MaxBudgetAlert, KeyEventGroup::Key),
+    );
     TeamAlertSink::schedule(
         &sink,
         TeamAlert {
@@ -249,6 +258,14 @@ async fn common_alerts_forward_each_budget_kind() {
             vec!["admin@example.com".to_owned()],
         )]))
     );
+    let key_group = calls
+        .iter()
+        .find(|(kind, info)| {
+            *kind == BudgetAlertKind::MaxBudgetAlert && info.event_group == EntityType::Key
+        })
+        .map(|(_, info)| info)
+        .expect("the Key group alert is forwarded");
+    assert_eq!(key_group.event_group, EntityType::Key);
     let tenant = calls
         .iter()
         .find(|(kind, _)| *kind == BudgetAlertKind::ProjectBudget)
