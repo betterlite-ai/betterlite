@@ -219,7 +219,6 @@ impl BudgetRow {
             tpm_limit: self.tpm_limit,
             rpm_limit: self.rpm_limit,
             budget_duration: self.budget_duration.clone(),
-            budget_reset_at: None,
             allowed_models: Some(self.allowed_models.clone()),
         }
     }
