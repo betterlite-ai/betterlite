@@ -7,6 +7,7 @@ use super::fixtures::fakes::WriteCall;
 use super::fixtures::harness::fixture;
 use super::fixtures::rows::limits;
 use super::{amount, supplied};
+use crate::team_member_budgets::error::TeamMemberBudgetError;
 use crate::team_member_budgets::input::{
     ClearTeamMemberBudget, UpdateBudgetRequest, UpsertTeamMemberBudget,
 };
@@ -304,4 +305,32 @@ async fn supplied_rates_update() {
     assert_eq!(request.rpm_limit, Some(4));
     assert_eq!(request.tpm_limit, Some(5));
     assert_eq!(request.budget_duration.as_deref(), Some("1d"));
+}
+
+#[tokio::test]
+async fn non_object_metadata_errors() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::String("b1".to_owned()));
+    let mut updated_kv = BTreeMap::from([(
+        "metadata".to_owned(),
+        JsonData::String("not an object".to_owned()),
+    )]);
+    let declared = supplied(&[]);
+    let error = upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: None,
+            team_budget_duration: None,
+            metadata: Some(&metadata),
+            limits: limits(None, None, None, None),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, TeamMemberBudgetError::MetadataNotObject));
 }
