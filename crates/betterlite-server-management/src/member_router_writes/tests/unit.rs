@@ -7,6 +7,9 @@ use betterlite_auth::auth_key_budgets::spend::SpendReader as _;
 use betterlite_auth::budget_primitives::window_start::DurationParser as _;
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::membership_load::error::MembershipLoadError;
+use betterlite_auth::team_budget_admission::sources::{
+    DefaultBudgetSource as _, MembershipSource as _,
+};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use chrono::DateTime;
@@ -17,7 +20,9 @@ use crate::member_router_writes::body::{StoredRow, config_of, info_set, object, 
 use crate::member_router_writes::caller::MemberRouterCaller;
 use crate::member_router_writes::error::MemberRouterError;
 use crate::member_router_writes::fixtures::scenario::input::{FailureInput, Scenario};
-use crate::member_router_writes::fixtures::wiring::{NoDurations, NoSpend};
+use crate::member_router_writes::fixtures::wiring::{
+    NoDefaults, NoDurations, NoMemberships, NoSpend,
+};
 use crate::member_router_writes::fixtures::{TeamSpec, caller, team};
 use crate::model_write_fields::error::Detail;
 
@@ -181,6 +186,25 @@ async fn the_spend_reader_returns_its_configured_spend() {
 #[test]
 fn the_duration_parser_never_parses_a_duration() {
     assert_eq!(NoDurations.seconds("1h", DateTime::UNIX_EPOCH), None);
+}
+
+#[tokio::test]
+async fn the_default_budget_source_keeps_no_default() {
+    assert_eq!(
+        NoDefaults.team_member_default("budget-1").await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_membership_source_loads_no_membership() {
+    assert_eq!(
+        NoMemberships
+            .team_membership("user-1", "team-1")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
