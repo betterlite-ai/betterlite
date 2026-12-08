@@ -28,7 +28,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::handler::{MCP_HEADER_TIMEOUT, McpStreamHandler, relay_mcp_response};
+use super::handler::{MCP_HEADER_TIMEOUT, McpStreamHandler};
 use super::lookups::{
     DEFAULT_MCP_ACCESS_GROUP_NEGATIVE_CACHE_TTL, DEFAULT_MCP_NAMESPACE_CSV_MAX_TOKENS,
     McpPathLookups, is_access_group_cached, resolve_csv_tokens,
@@ -166,7 +166,7 @@ impl McpStreamHandler for FakeHandler {
         };
         self.calls.lock().unwrap().push(call);
         match &self.answer {
-            HandlerAnswer::Answer { status, body } => Ok(plain_response(*status, *body)),
+            HandlerAnswer::Answer { status, body } => Ok(plain_response(*status, body)),
             HandlerAnswer::Failing => Err(refusal()),
             HandlerAnswer::Pending => pending().await,
             HandlerAnswer::Streaming { chunks } => Ok(stream_response(chunks)),
@@ -175,9 +175,11 @@ impl McpStreamHandler for FakeHandler {
     }
 }
 
+type ServerLookup = (String, Option<String>);
+
 #[derive(Clone, Default)]
 struct LookupLog {
-    servers: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    servers: Arc<Mutex<Vec<ServerLookup>>>,
     toolsets: Arc<Mutex<Vec<String>>>,
     groups: Arc<Mutex<Vec<Vec<String>>>>,
     cache_reads: Arc<Mutex<Vec<String>>>,
@@ -462,7 +464,10 @@ fn the_csv_cap_is_litellms_sixteen_tokens() {
 
 #[test]
 fn the_negative_access_group_ttl_is_litellms_ten_seconds() {
-    assert_eq!(DEFAULT_MCP_ACCESS_GROUP_NEGATIVE_CACHE_TTL, 10.0);
+    assert_eq!(
+        DEFAULT_MCP_ACCESS_GROUP_NEGATIVE_CACHE_TTL.to_bits(),
+        10.0_f64.to_bits()
+    );
 }
 
 #[test]

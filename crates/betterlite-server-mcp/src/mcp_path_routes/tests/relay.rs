@@ -104,17 +104,16 @@ async fn dropping_the_response_stops_the_handler() {
     let handler = FakeHandler::answering(HandlerAnswer::Guarded {
         signal: Arc::clone(&signal),
     });
-    {
-        let response = relay_mcp_response(
-            &handler,
-            request("POST", "/mcp", "{}"),
-            "/mcp",
-            None,
-            McpForwardScope::None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(!signal.load(Ordering::SeqCst));
-    }
+    let response = relay_mcp_response(
+        &handler,
+        request("POST", "/mcp", "{}"),
+        "/mcp",
+        None,
+        McpForwardScope::None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!signal.load(Ordering::SeqCst));
+    drop(response);
     assert!(signal.load(Ordering::SeqCst));
 }
