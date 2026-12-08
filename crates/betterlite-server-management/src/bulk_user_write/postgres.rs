@@ -26,15 +26,15 @@ fn fault_type(error: &DbError<Infallible>) -> ErrorType {
 impl From<DbError<Infallible>> for BulkWriteError {
     fn from(source: DbError<Infallible>) -> Self {
         let error_type = fault_type(&source);
-        BulkWriteError::Database { source, error_type }
+        Self::Database { source, error_type }
     }
 }
 
 impl From<TeamQueryError> for BulkWriteError {
     fn from(error: TeamQueryError) -> Self {
         match error {
-            TeamQueryError::Database { source } => BulkWriteError::from(source),
-            TeamQueryError::Record { source } => BulkWriteError::Store { source },
+            TeamQueryError::Database { source } => Self::from(source),
+            TeamQueryError::Record { source } => Self::Store { source },
         }
     }
 }
