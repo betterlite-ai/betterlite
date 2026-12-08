@@ -290,6 +290,18 @@ fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
     }
 }
 
+const GUARDRAIL_KEY: &str = r#"{"api_key":"sk-guard"}"#;
+const GUARDRAIL_BODY: &str = r#"{"model":"g","messages":[],"guardrails":["req-g"]}"#;
+
+// the intake pass moved the body guardrails into metadata, so the tail restores and appends them once
+#[test]
+fn restores_request_guardrails() {
+    let server = state("");
+    let call = caller(&server, &auth_for(key(GUARDRAIL_KEY)), &[], None);
+    let (_, result) = prepared(&call, GUARDRAIL_BODY);
+    assert_eq!(texts(slot(&result), "guardrails"), ["req-g"]);
+}
+
 const ENFORCED_CREDENTIAL_EXTRA: &str = "general_settings:\n  enforced_params: [api_key]\nlitellm_settings:\n  enable_model_config_credential_overrides: true\ncredential_list:\n  - credential_name: cred-openai\n    credential_info: {provider: openai}\n    credential_values: {api_key: sk-cred}\n";
 const ENFORCED_ONLY_EXTRA: &str = "general_settings:\n  enforced_params: [api_key]\n";
 

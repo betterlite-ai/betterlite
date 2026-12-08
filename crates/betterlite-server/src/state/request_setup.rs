@@ -65,13 +65,6 @@ impl Slot {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = policies;
     }
-
-    pub fn set_attachments(&self, attachments: AttachmentRegistry) {
-        *self
-            .attachments
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = attachments;
-    }
 }
 
 // the request tail reads credentials through the auth check's snapshot type, so the config rows become one
