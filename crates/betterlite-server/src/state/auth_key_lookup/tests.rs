@@ -1,0 +1,340 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use betterlite_auth::auth_key_lookup::error::KeyLookupError;
+use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
+use betterlite_auth::identity_store::IdentityStore;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_postgres_fixture::pinned_schema;
+use clap::Parser;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
+use tokio_postgres::types::ToSql;
+use tower::ServiceExt as _;
+
+use super::InstalledKeys;
+use crate::routes;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+const MASTER_KEY: &str = "secret-master-key";
+const MEMBER_ROUTE: &str = "/v1/models";
+const ADMIN_ROUTE: &str = "/auto_router/shadow_eval";
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn database() -> PostgresFixture {
+    let url = Environment::parse_from(["auth-key-lookup-tests"])
+        .url
+        .map(SecretString::from);
+    let statements = pinned_schema::statements()
+        .await
+        .expect("the pinned schema provides statements");
+    PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("a Postgres database fixture")
+}
+
+fn config(database: Option<&SecretString>) -> Config {
+    let database_line = database.map_or_else(String::new, |url| {
+        format!("  database_url: {}\n", url.expose_secret())
+    });
+    let text = format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: seeded-model\n    litellm_params: {{model: openai/seeded-model-upstream}}\n"
+    );
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&text)
+    .expect("the test config loads")
+}
+
+fn application(state: &Arc<ServerState>) -> Router {
+    routes::router(
+        Arc::clone(state),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+}
+
+async fn get(application: &Router, path: &str, token: &str) -> (StatusCode, String) {
+    let request = Request::get(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("the request builds");
+    let response = application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the request reaches the router");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the response body is readable");
+    (
+        status,
+        String::from_utf8(body.to_vec()).expect("the response body is UTF-8"),
+    )
+}
+
+// the rows the login reads: the user row holds the role, its key row the hash of the token
+struct SeedKey<'key> {
+    token: &'key str,
+    user_id: &'key str,
+    role: &'key str,
+    blocked: bool,
+    expired: bool,
+}
+
+fn member_key() -> SeedKey<'static> {
+    SeedKey {
+        token: "sk-member-token",
+        user_id: "member-owner",
+        role: "internal_user",
+        blocked: false,
+        expired: false,
+    }
+}
+
+async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
+    let (client, connection) = tokio_postgres::connect(fixture.options.url.expose_secret(), NoTls)
+        .await
+        .expect("the fixture database accepts a client");
+    drop(tokio::spawn(connection));
+    for key in keys {
+        let user_params: &[&(dyn ToSql + Sync)] = &[&key.user_id, &key.role];
+        client
+            .execute(
+                r#"INSERT INTO "LiteLLM_UserTable" ("user_id","user_role") VALUES ($1,$2)"#,
+                user_params,
+            )
+            .await
+            .expect("the seeded user inserts");
+        let hashed = hash_token(key.token);
+        // expires is timestamp(3) without a time zone, so the moment is a plain timestamp literal
+        let statement = if key.expired {
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","expires") VALUES ($1,$2,$3,TIMESTAMP '2020-01-01 00:00:00')"#
+        } else {
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked") VALUES ($1,$2,$3)"#
+        };
+        let key_params: &[&(dyn ToSql + Sync)] = &[&hashed, &key.user_id, &key.blocked];
+        client
+            .execute(statement, key_params)
+            .await
+            .expect("the seeded key inserts");
+    }
+}
+
+#[tokio::test]
+async fn admin_key_reaches_an_admin_route() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-admin-token",
+            user_id: "admin-owner",
+            role: "proxy_admin",
+            blocked: false,
+            expired: false,
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-admin-token").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "[]");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn member_key_lists_models() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("seeded-model"), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn member_key_is_refused_an_admin_route() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), ADMIN_ROUTE, "sk-member-token").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("\"type\":\"auth_error\""), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn unknown_key_is_not_found() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-not-seeded-token").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("Invalid proxy server token passed"), "{body}");
+    assert!(
+        body.contains("\"type\":\"token_not_found_in_db\""),
+        "{body}"
+    );
+    assert!(body.contains("\"param\":\"key\""), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
+    assert!(!body.contains("No connected db."), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn expired_key_is_refused() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-expired-token",
+            user_id: "expired-owner",
+            role: "internal_user",
+            blocked: false,
+            expired: true,
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-expired-token").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("\"type\":\"expired_key\""), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn blocked_key_is_refused() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-blocked-token",
+            user_id: "blocked-owner",
+            role: "internal_user",
+            blocked: true,
+            expired: false,
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-blocked-token").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.contains("Key is blocked"), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn no_database_installs_nothing() {
+    let state = state_for(&config(None));
+    assert!(state.auth_key_lookup.authenticator().is_none());
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, "sk-member-token").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#
+    );
+    assert!(state.auth_key_lookup.authenticator().is_none());
+}
+
+#[tokio::test]
+async fn master_key_record_is_cached() {
+    let fixture = database().await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = get(&application(&state), MEMBER_ROUTE, MASTER_KEY).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("seeded-model"), "{body}");
+    assert!(state.auth_key_lookup.authenticator().is_some());
+    // the master record is written beside the request, so the test closes the tracker and waits for it
+    state.auth_key_lookup.tasks.close();
+    tokio::time::timeout(Duration::from_secs(10), state.auth_key_lookup.tasks.wait())
+        .await
+        .expect("the master cache write finishes");
+    let hashed = hash_token(MASTER_KEY);
+    let store = state
+        .identity_store
+        .store()
+        .expect("the database installs the identity store");
+    let principal = store
+        .resolve(&hashed)
+        .await
+        .expect("the master record answers from the cache");
+    let token =
+        IdentityStore::key_from_principal(&principal).expect("the principal carries its key");
+    let identity = key_identity(&token);
+    assert_eq!(identity.user_id.as_deref(), Some(LITELLM_PROXY_ADMIN_NAME));
+    assert_eq!(identity.user_role, Some(UserRole::ProxyAdmin));
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn installs_once() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let application = application(&state);
+    let (first_status, first_body) = get(&application, MEMBER_ROUTE, "sk-member-token").await;
+    assert_eq!(first_status, StatusCode::OK, "{first_body}");
+    let installed = state
+        .auth_key_lookup
+        .authenticator()
+        .expect("the database installs the authenticator");
+    let (second_status, second_body) = get(&application, MEMBER_ROUTE, "sk-member-token").await;
+    assert_eq!(second_status, StatusCode::OK, "{second_body}");
+    let reinstalled = state
+        .auth_key_lookup
+        .authenticator()
+        .expect("the installed authenticator stays");
+    assert!(Arc::ptr_eq(&installed, &reinstalled));
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+#[tokio::test]
+async fn installed_keys_follow_the_database() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let keys = InstalledKeys {
+        state: Arc::clone(&state),
+    };
+    let outcome = keys
+        .authenticate("sk-member-token")
+        .await
+        .expect("the seeded key authenticates");
+    assert_eq!(outcome.hashed_token, hash_token("sk-member-token"));
+    assert_eq!(
+        key_identity(&outcome.auth).user_id.as_deref(),
+        Some("member-owner")
+    );
+    let refused = keys.authenticate("sk-not-seeded-token").await;
+    assert!(
+        matches!(&refused, Err(KeyLookupError::MissingKey { .. })),
+        "{refused:?}"
+    );
+    assert!(state.auth_key_lookup.authenticator().is_some());
+    fixture.close_async().await.expect("the fixture closes");
+}
