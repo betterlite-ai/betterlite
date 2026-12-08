@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -32,6 +33,7 @@ use super::rule::{JwtKeyResolutionClaims, JwtKeyResolutionRule};
 use crate::auth::auth_identity::credential_stages::CredentialStage;
 use crate::auth::auth_identity::{AuthBackend, INSTALLED_STAGES, dispatch};
 use crate::auth::{prefetch_stage, resolver_for, stage_input};
+use crate::auth_context::AuthContext;
 use crate::auth_context::testing::{MASTER_TEXT, master_caller};
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -226,26 +228,11 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
     "reached"
 }
 
-#[tokio::test]
-async fn stage_is_registered() {
-    assert!(INSTALLED_STAGES.contains(&AuthBackend::Credential(CredentialStage::JwtKeyResolution)));
-    let db_teams = INSTALLED_STAGES
-        .iter()
-        .position(|stage| *stage == AuthBackend::JwtDbTeams)
-        .unwrap();
-    let resolution = INSTALLED_STAGES
-        .iter()
-        .position(|stage| *stage == AuthBackend::Credential(CredentialStage::JwtKeyResolution))
-        .unwrap();
-    let lookup = INSTALLED_STAGES
-        .iter()
-        .position(|stage| *stage == AuthBackend::AuthKeyLookup)
-        .unwrap();
-    assert!(db_teams < resolution);
-    assert!(resolution < lookup);
-    let config = config("fallback_team_mapping");
+// the production pipeline a verified JWT claim walks: the installed stage resolves it and hands the principal on
+async fn run_stage(behavior: &str, services: Services, claims_text: &str) -> AuthContext {
+    let config = config(behavior);
     let state = state_for(&config);
-    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services()));
+    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services));
     let mut request = Request::builder()
         .method("POST")
         .uri(CHAT_ROUTE)
@@ -254,9 +241,7 @@ async fn stage_is_registered() {
     request
         .extensions_mut()
         .insert(Arc::new(JwtKeyResolutionRule));
-    request
-        .extensions_mut()
-        .insert(claims(r#"{"role":"admin"}"#));
+    request.extensions_mut().insert(claims(claims_text));
     request.extensions_mut().insert(Arc::clone(&state));
     let caller = master_caller();
     let staged = stage_input(
@@ -269,52 +254,44 @@ async fn stage_is_registered() {
     .unwrap();
     let ready = prefetch_stage(staged).await.unwrap();
     let master = SecretString::from(MASTER_TEXT.to_owned());
-    let context = dispatch(
+    dispatch(
         AuthBackend::Credential(CredentialStage::JwtKeyResolution),
         &ready,
         &master,
     )
-    .unwrap();
-    assert_eq!(context.principal.subject, caller.principal.subject);
+    .unwrap()
+}
+
+fn stage_position(stage: AuthBackend) -> usize {
+    INSTALLED_STAGES
+        .iter()
+        .position(|installed| *installed == stage)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stage_is_registered() {
+    assert!(INSTALLED_STAGES.contains(&AuthBackend::Credential(CredentialStage::JwtKeyResolution)));
+    let db_teams = stage_position(AuthBackend::JwtDbTeams);
+    let resolution = stage_position(AuthBackend::Credential(CredentialStage::JwtKeyResolution));
+    let lookup = stage_position(AuthBackend::AuthKeyLookup);
+    assert!(db_teams < resolution);
+    assert!(resolution < lookup);
+    let context = run_stage("fallback_team_mapping", services(), r#"{"role":"admin"}"#).await;
+    assert_eq!(context.principal.subject, master_caller().principal.subject);
 }
 
 #[tokio::test]
 async fn mapped_key_authorizes_the_request() {
-    let config = config("fallback_team_mapping");
-    let state = state_for(&config);
-    *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services_with(
-        Arc::new(MappedSource(mapped_row())),
-        Arc::new(MappedIdentity(mapped_key())),
-    )));
-    let mut request = Request::builder()
-        .method("POST")
-        .uri(CHAT_ROUTE)
-        .body(Body::empty())
-        .unwrap();
-    request
-        .extensions_mut()
-        .insert(Arc::new(JwtKeyResolutionRule));
-    request
-        .extensions_mut()
-        .insert(claims(r#"{"role":"admin"}"#));
-    request.extensions_mut().insert(Arc::clone(&state));
-    let caller = master_caller();
-    let staged = stage_input(
-        AuthBackend::Credential(CredentialStage::JwtKeyResolution),
-        &request,
-        Some(&caller),
-        &resolver_for(&request),
-        None,
+    let context = run_stage(
+        "fallback_team_mapping",
+        services_with(
+            Arc::new(MappedSource(mapped_row())),
+            Arc::new(MappedIdentity(mapped_key())),
+        ),
+        r#"{"role":"admin"}"#,
     )
-    .unwrap();
-    let ready = prefetch_stage(staged).await.unwrap();
-    let master = SecretString::from(MASTER_TEXT.to_owned());
-    let context = dispatch(
-        AuthBackend::Credential(CredentialStage::JwtKeyResolution),
-        &ready,
-        &master,
-    )
-    .unwrap();
+    .await;
     let principal = &context.principal;
     assert_eq!(principal.subject, "user-42");
     assert_eq!(principal.auth_method, AuthMethod::BearerJwt);
@@ -344,13 +321,7 @@ async fn failure_stops_downstream() {
     let state = state_for(&config);
     *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services()));
     let reached = Arc::new(AtomicBool::new(false));
-    let mut request = Request::builder()
-        .method("POST")
-        .uri(CHAT_ROUTE)
-        .header(header::AUTHORIZATION, format!("Bearer {MASTER_TEXT}"))
-        .body(Body::empty())
-        .unwrap();
-    request.extensions_mut().insert(Arc::clone(&reached));
+    let request = failing_request(&reached);
     let application = routes::router(
         Arc::clone(&state),
         Arc::new(AtomicBool::new(false)),
@@ -363,11 +334,35 @@ async fn failure_stops_downstream() {
         .oneshot(request)
         .await
         .expect("the request reaches the router");
+    let (status, text) = rendered(response).await;
+    assert_denial(status, &text);
+    assert!(
+        !reached.load(Ordering::Acquire),
+        "the downstream handler is not called"
+    );
+}
+
+fn failing_request(reached: &Arc<AtomicBool>) -> Request<Body> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(CHAT_ROUTE)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_TEXT}"))
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(Arc::clone(reached));
+    request
+}
+
+async fn rendered(response: Response) -> (StatusCode, String) {
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body is readable");
     let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
+    (status, text)
+}
+
+fn assert_denial(status: StatusCode, text: &str) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
     assert!(
         text.contains(
@@ -377,8 +372,4 @@ async fn failure_stops_downstream() {
     );
     assert!(text.contains("\"type\":\"auth_error\""), "{text}");
     assert!(text.contains("\"code\":\"403\""), "{text}");
-    assert!(
-        !reached.load(Ordering::Acquire),
-        "the downstream handler is not called"
-    );
 }
