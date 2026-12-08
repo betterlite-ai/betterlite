@@ -112,5 +112,5 @@ call:
 env: {}
 compare:
   ignore:
-    - {pointer: /value/scenarios/0/error/message, why: the text comes from the downstream key lookup, whose wording B052 owns; this case pins the type, param and code of the refusal}
-    - {pointer: /value/scenarios/3/error/message, why: the text comes from the downstream key lookup, whose wording B052 owns; this case pins the type, param and code of the refusal}
+    - {pointer: /value/scenarios/0/error/message, why: "the text comes from the downstream key lookup, whose wording B052 owns; this case pins the type, param and code of the refusal"}
+    - {pointer: /value/scenarios/3/error/message, why: "the text comes from the downstream key lookup, whose wording B052 owns; this case pins the type, param and code of the refusal"}

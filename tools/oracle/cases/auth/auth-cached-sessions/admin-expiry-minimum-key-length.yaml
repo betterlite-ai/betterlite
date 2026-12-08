@@ -30,4 +30,4 @@ env:
   MINIMUM_CUSTOM_KEY_LENGTH: "20"
 compare:
   ignore:
-    - {pointer: /value/scenarios/0/error/message, why: the expiry text embeds the wall-clock current time, which no case input controls; expired_admin_401 pins the exact text}
+    - {pointer: /value/scenarios/0/error/message, why: "the expiry text embeds the wall-clock current time, which no case input controls; expired_admin_401 pins the exact text"}

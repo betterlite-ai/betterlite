@@ -35,4 +35,4 @@ call:
 env: {}
 compare:
   ignore:
-    - {pointer: /value/scenarios/0/error/message, why: the budget text is rendered by the common budget checks, which B855 owns; this case pins the type, param and code of the rejection}
+    - {pointer: /value/scenarios/0/error/message, why: "the budget text is rendered by the common budget checks, which B855 owns; this case pins the type, param and code of the rejection"}

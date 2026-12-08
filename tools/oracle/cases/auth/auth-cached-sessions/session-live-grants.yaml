@@ -88,4 +88,4 @@ call:
 env: {}
 compare:
   ignore:
-    - {pointer: /value/scenarios/1/error/message, why: the expiry text embeds the wall-clock current time, which no case input controls; refreshed_role_before_admin pins the ordering}
+    - {pointer: /value/scenarios/1/error/message, why: "the expiry text embeds the wall-clock current time, which no case input controls; refreshed_role_before_admin pins the ordering"}

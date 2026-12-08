@@ -116,4 +116,4 @@ call:
 env: {}
 compare:
   ignore:
-    - {pointer: /value/scenarios/4/error/message, why: the expiry text embeds the wall-clock current time, which no case input controls; admin_naive_utc pins the naive-to-UTC conversion}
+    - {pointer: /value/scenarios/4/error/message, why: "the expiry text embeds the wall-clock current time, which no case input controls; admin_naive_utc pins the naive-to-UTC conversion"}
