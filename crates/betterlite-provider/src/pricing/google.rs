@@ -39,11 +39,17 @@ pub(super) fn token_cost(
 pub(super) fn character_cost(
     request: &CharacterPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
-    let vertex = ["vertex_ai", "vertex_ai_beta"];
-    if !vertex.contains(&request.provider) {
-        return Err(PolicyError::UnavailableAdapter(request.provider.to_owned()));
-    }
+    require_vertex(request.provider)?;
     vertex_cost(VertexPrice::Character(request))
+}
+
+// only Vertex bills per character; every other provider has no character rate
+fn require_vertex(provider: &str) -> Result<(), PolicyError> {
+    let vertex = ["vertex_ai", "vertex_ai_beta"];
+    if vertex.contains(&provider) {
+        return Ok(());
+    }
+    Err(PolicyError::UnavailableAdapter(provider.to_owned()))
 }
 
 pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
