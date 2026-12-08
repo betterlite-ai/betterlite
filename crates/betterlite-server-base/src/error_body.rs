@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::proxy_exception::ProxyException;
 use serde::Serialize;
 mod tests;
 pub enum AuthenticationFailure {
@@ -49,6 +50,29 @@ pub fn authentication_error(failure: &AuthenticationFailure) -> Response {
         ),
     }
 }
+// ProxyException's response fields, with the code deciding the HTTP status as LiteLLM's handler does
+#[must_use]
+pub fn denial_response(exception: &ProxyException) -> Response {
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: exception.message.clone(),
+            error_type: WireField::Text(exception.error_type.clone()),
+            param: exception
+                .param
+                .clone()
+                .map_or(WireField::Null, WireField::Text),
+            code: WireField::Text(exception.code.clone()),
+        },
+    };
+    let status = exception
+        .code
+        .parse::<u16>()
+        .ok()
+        .and_then(|value| StatusCode::from_u16(value).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(body)).into_response()
+}
+
 pub enum ModelError {
     InvalidFlags(Vec<&'static str>),
     Detail(StatusCode, String),

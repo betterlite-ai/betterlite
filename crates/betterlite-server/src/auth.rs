@@ -43,7 +43,6 @@ pub mod jwt_team_authorization;
 pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_context;
-pub mod key_prefix;
 pub mod master_database_auth;
 pub mod model_grant_intersection;
 pub mod oauth_tokens;
@@ -67,7 +66,6 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use crate::auth::auth_context_sources::{model_stage_input, rewrite};
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;
-use crate::auth::auth_key_lookup::key_headers::{extract_key, headers_json};
 use crate::auth::auth_model_budgets::SharedViews;
 use crate::auth::auth_model_patterns::{
     ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
@@ -76,9 +74,10 @@ use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::failures::request_model_failure;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::{extract_key, headers_json};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Request, header};
+use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -229,21 +228,6 @@ fn master_key_stage(
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
         Some(_) | None => AuthenticationFailure::Missing,
     })
-}
-
-pub fn parse_key_header(name: &str, header_bytes: &[u8]) -> Option<SecretString> {
-    if header_bytes.is_empty() {
-        return None;
-    }
-    let header_value: String = header_bytes.iter().map(|byte| char::from(*byte)).collect();
-    let token = if name == header::AUTHORIZATION.as_str() {
-        key_prefix::strip_prefix(&header_value).unwrap_or_default()
-    } else if name == "x-litellm-api-key" {
-        key_prefix::strip_prefix(&header_value).unwrap_or(header_value)
-    } else {
-        header_value
-    };
-    Some(SecretString::from(token))
 }
 
 const MODEL_QUERY_KEYS: [&str; 2] = ["model", "target_model_names"];

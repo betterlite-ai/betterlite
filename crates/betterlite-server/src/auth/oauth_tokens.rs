@@ -21,9 +21,9 @@ use betterlite_auth::trusted_network::request::NetworkRequest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::extract_key;
 use crate::state::ServerState;
 
 mod tests;

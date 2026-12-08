@@ -5,6 +5,7 @@ use betterlite_openapi::schema_transforms::tree::{JsonObject, JsonTree};
 use rstest::rstest;
 
 use super::document_inputs;
+use crate::mcp::oauth_routes::{AUTHORIZE_PATH, REGISTER_PATH, TOKEN_PATH};
 
 #[rstest]
 #[case(
@@ -264,4 +265,15 @@ fn openapi_document_keeps_the_error_component_off_the_other_routes() {
         schemas.get("ErrorResponse"),
         Some(JsonTree::Object(_))
     ));
+}
+
+#[rstest]
+#[case(AUTHORIZE_PATH)]
+#[case(TOKEN_PATH)]
+#[case(REGISTER_PATH)]
+fn a_browser_route_stays_out_of_the_openapi_document(#[case] path: &str) {
+    let inputs = document_inputs("", "0.0.0-test");
+    let document = build_document(&inputs);
+    let rendered = serde_json::to_string(&document).expect("the OpenAPI document serializes");
+    assert!(!rendered.contains(path), "{path}");
 }

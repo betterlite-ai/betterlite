@@ -2,13 +2,11 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_policy::competitor_enrich::error::EnrichmentError;
 use betterlite_policy::template_catalog::TemplateCatalogError;
 use serde::Serialize;
 use thiserror::Error;
-
-use crate::error_handlers::request::failure_facts;
 
 use super::request::EnrichRequestError;
 

@@ -12,8 +12,8 @@ use secrecy::ExposeSecret as _;
 
 use super::reply::token_reply_response;
 use super::{required_form, signing_setup};
-use crate::auth::auth_key_lookup::key_headers::extract_key;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
+use crate::key_headers::extract_key;
 use crate::mcp::oauth_root::{JwtSigner, RootState, trusted_snapshot};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 use crate::mcp::oauth_routes::wire::header_text;

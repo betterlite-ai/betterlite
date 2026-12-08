@@ -17,7 +17,7 @@ use super::{
 use crate::mcp::admission_fallback::challenge::gateway_dcr_challenge;
 use crate::mcp::admission_fallback::targets::TargetQuery;
 use crate::mcp::live_admission::envelope_match::is_auth_admission_status;
-use crate::mcp::live_admission::live_gates::mapping::GateRejection;
+use crate::mcp::live_admission::gate_rejection::GateRejection;
 use crate::mcp::live_admission::live_policy::map_gate_failure;
 use crate::mcp::live_admission::{AdmissionGates, AdmissionRejection, AdmittedKeyStore};
 

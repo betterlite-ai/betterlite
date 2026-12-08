@@ -32,13 +32,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "key_header"
-path = "fuzz_targets/key_header.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ocr_json_body"
 path = "fuzz_targets/ocr_json_body.rs"
 test = false

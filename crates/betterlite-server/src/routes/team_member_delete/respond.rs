@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::team_member_delete::error::{
     FailureStatus, MemberDeleteError, MemberDeleteRejection,
@@ -9,7 +9,6 @@ use betterlite_server_management::team_member_delete::error::{
 use serde::Serialize;
 
 use crate::error_body::json_error;
-use crate::error_handlers::request::failure_facts;
 
 mod tests;
 
