@@ -4,10 +4,10 @@ use async_trait::async_trait;
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::error::TeamAccessError;
 
-use super::super::bulk::BulkTeamMemberBudgets;
 use super::events::EventLog;
 use super::fakes::{FakeTeams, FixedHex, MemoryTables, MetadataDefaults, RecordingWrites};
 use super::recorders::{FakeAudit, FakeBackfill, FakeInvalidation};
+use crate::team_member_budgets::bulk::BulkTeamMemberBudgets;
 
 // the tests never take the organization path, so the lookup answers false
 #[derive(Default)]

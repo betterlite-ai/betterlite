@@ -1,0 +1,275 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use betterlite_db::budget_permission_rows::JsonData;
+use serde_json::Number;
+
+use super::fixtures::fakes::WriteCall;
+use super::fixtures::harness::fixture;
+use super::fixtures::rows::limits;
+use super::{amount, supplied};
+use crate::team_member_budgets::input::{
+    BudgetField, ClearTeamMemberBudget, UpdateBudgetRequest, UpsertTeamMemberBudget,
+};
+use crate::team_member_budgets::upsert::{
+    clear_team_member_budget_fields, upsert_team_member_budget_table,
+};
+
+fn metadata_with(id: JsonData) -> BTreeMap<String, JsonData> {
+    BTreeMap::from([("team_member_budget_id".to_owned(), id)])
+}
+
+fn input_fields() -> BTreeMap<String, JsonData> {
+    BTreeMap::from([
+        (
+            "team_member_budget".to_owned(),
+            JsonData::String("9".to_owned()),
+        ),
+        (
+            "team_member_budget_duration".to_owned(),
+            JsonData::String("2d".to_owned()),
+        ),
+        (
+            "team_member_rpm_limit".to_owned(),
+            JsonData::String("2".to_owned()),
+        ),
+        (
+            "team_member_tpm_limit".to_owned(),
+            JsonData::String("3".to_owned()),
+        ),
+    ])
+}
+
+fn updated_with(metadata: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
+    BTreeMap::from([("metadata".to_owned(), JsonData::Object(metadata.clone()))])
+}
+
+fn input_fields_with(metadata: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
+    let mut data = input_fields();
+    data.insert("metadata".to_owned(), JsonData::Object(metadata.clone()));
+    data
+}
+
+fn assert_metadata_id(data: &BTreeMap<String, JsonData>, expected: &str) {
+    let Some(JsonData::Object(entries)) = data.get("metadata") else {
+        panic!("metadata stays an object");
+    };
+    assert_eq!(
+        entries.get("team_member_budget_id"),
+        Some(&JsonData::String(expected.to_owned()))
+    );
+}
+
+fn assert_input_fields_removed(data: &BTreeMap<String, JsonData>) {
+    let inputs = [
+        "team_member_budget",
+        "team_member_budget_duration",
+        "team_member_rpm_limit",
+        "team_member_tpm_limit",
+    ];
+    assert!(
+        inputs.iter().all(|field| !data.contains_key(*field)),
+        "every input field is removed from the team row"
+    );
+}
+
+fn assert_cap_cleared(request: &UpdateBudgetRequest, data: &BTreeMap<String, JsonData>) {
+    assert_eq!(request.budget_id, "b1");
+    assert_eq!(
+        request.supplied,
+        BTreeSet::from([
+            BudgetField::MaxBudget,
+            BudgetField::BudgetDuration,
+            BudgetField::BudgetResetAt,
+            BudgetField::RpmLimit,
+        ])
+    );
+    assert_eq!(request.max_budget, None);
+    assert_eq!(request.budget_duration, None);
+    assert_eq!(request.budget_reset_at, None);
+    assert_eq!(request.rpm_limit, None);
+    assert_metadata_id(data, "b1");
+    assert_input_fields_removed(data);
+}
+
+#[tokio::test]
+async fn bad_default_id_creates() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::Number(Number::from(5_i64)));
+    let mut updated_kv = updated_with(&metadata);
+    let declared = supplied(&[]);
+    upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: Some("T"),
+            team_budget_duration: None,
+            metadata: Some(&metadata),
+            limits: limits(Some(amount(7)), None, None, None),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    let WriteCall::Created(request) = &calls[0] else {
+        panic!("a non-string id takes the create path");
+    };
+    assert_eq!(request.budget_id, "team-T-budget-abc123");
+    assert_eq!(request.max_budget, Some(amount(7)));
+    assert_metadata_id(&updated_kv, "created-budget");
+}
+
+#[tokio::test]
+async fn empty_id_updates() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::String(String::new()));
+    let mut updated_kv = updated_with(&metadata);
+    let declared = supplied(&["team_member_budget", "team_member_budget_duration"]);
+    upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: Some("T"),
+            team_budget_duration: Some("30d"),
+            metadata: Some(&metadata),
+            limits: limits(None, None, None, None),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    let WriteCall::Updated(request) = &calls[0] else {
+        panic!("an empty string id still updates");
+    };
+    assert_eq!(request.budget_id, "");
+    assert_eq!(
+        request.supplied,
+        BTreeSet::from([
+            BudgetField::MaxBudget,
+            BudgetField::BudgetDuration,
+            BudgetField::BudgetResetAt,
+        ])
+    );
+    assert_eq!(request.max_budget, None);
+    assert_eq!(request.budget_duration, None);
+    assert_eq!(request.budget_reset_at, None);
+    assert_metadata_id(&updated_kv, "");
+}
+
+#[tokio::test]
+async fn explicit_limit_null() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::String("b1".to_owned()));
+    let mut updated_kv = updated_with(&metadata);
+    let declared = supplied(&["team_member_budget"]);
+    upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: None,
+            team_budget_duration: None,
+            metadata: Some(&metadata),
+            limits: limits(None, None, None, None),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    let WriteCall::Updated(request) = &calls[0] else {
+        panic!("the existing id updates");
+    };
+    assert_eq!(request.budget_id, "b1");
+    assert_eq!(request.supplied, BTreeSet::from([BudgetField::MaxBudget]));
+    assert_eq!(request.max_budget, None);
+    assert_eq!(request.tpm_limit, None);
+    assert_eq!(request.rpm_limit, None);
+}
+
+#[tokio::test]
+async fn clear_member_cap() {
+    let fixture = fixture();
+    let metadata = metadata_with(JsonData::String("b1".to_owned()));
+    let mut updated_kv = input_fields_with(&metadata);
+    let declared = supplied(&[
+        "team_member_budget",
+        "team_member_budget_duration",
+        "team_member_rpm_limit",
+    ]);
+    clear_team_member_budget_fields(
+        &fixture.writes,
+        &fixture.defaults,
+        &mut updated_kv,
+        ClearTeamMemberBudget {
+            metadata: Some(&metadata),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    let WriteCall::Updated(request) = &calls[0] else {
+        panic!("clearing writes the budget row");
+    };
+    assert_cap_cleared(request, &updated_kv);
+}
+
+#[tokio::test]
+async fn clear_without_default() {
+    let fixture = fixture();
+    let mut updated_kv = input_fields();
+    let declared = supplied(&["team_member_budget"]);
+    clear_team_member_budget_fields(
+        &fixture.writes,
+        &fixture.defaults,
+        &mut updated_kv,
+        ClearTeamMemberBudget {
+            metadata: None,
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(fixture.writes.calls().is_empty());
+    assert_input_fields_removed(&updated_kv);
+}
+
+#[tokio::test]
+async fn input_fields_removed() {
+    let fixture = fixture();
+    let mut updated_kv = input_fields();
+    updated_kv.insert("metadata".to_owned(), JsonData::Null);
+    let declared = supplied(&[]);
+    upsert_team_member_budget_table(
+        &fixture.writes,
+        &fixture.defaults,
+        &fixture.hex,
+        &mut updated_kv,
+        UpsertTeamMemberBudget {
+            team_alias: None,
+            team_budget_duration: None,
+            metadata: None,
+            limits: limits(Some(amount(4)), Some(1), None, None),
+            supplied: &declared,
+        },
+    )
+    .await
+    .unwrap();
+
+    let calls = fixture.writes.calls();
+    assert!(matches!(calls[0], WriteCall::Created(_)));
+    assert_input_fields_removed(&updated_kv);
+    assert_metadata_id(&updated_kv, "created-budget");
+}

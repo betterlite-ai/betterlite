@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 
 use crate::team_request_contracts::bulk_members::{TeamMemberBudgetPatch, TeamMemberRef};
 
-use super::super::input::MemberBudgetLimits;
-use super::super::projection::BudgetLimits;
+use crate::team_member_budgets::input::MemberBudgetLimits;
+use crate::team_member_budgets::projection::BudgetLimits;
 
 pub(crate) fn limits(
     team_member_budget: Option<Amount>,
