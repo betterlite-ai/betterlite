@@ -105,6 +105,11 @@ impl Settings {
 impl InternalUserDefaults {
     // the dict get_new_internal_user_defaults returns, with every None field dropped and the fixed role added
     pub fn to_json(&self) -> Result<JsonData, ConfigError> {
+        Ok(JsonData::Object(self.fields()?))
+    }
+
+    // the same dict as create data: user table column names mapped to their JSON values
+    pub fn fields(&self) -> Result<BTreeMap<String, JsonData>, ConfigError> {
         let mut fields = BTreeMap::new();
         fields.insert("user_id".to_owned(), JsonData::String(self.user_id.clone()));
         fields.insert(
@@ -131,7 +136,7 @@ impl InternalUserDefaults {
             "user_role".to_owned(),
             JsonData::String(INTERNAL_USER_ROLE.to_owned()),
         );
-        Ok(JsonData::Object(fields))
+        Ok(fields)
     }
 }
 
