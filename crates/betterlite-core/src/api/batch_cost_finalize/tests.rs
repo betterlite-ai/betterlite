@@ -444,6 +444,27 @@ async fn native_vertex_rows_are_detected(
 }
 
 #[tokio::test]
+async fn native_vertex_uses_the_first_parsed_row() {
+    let input = support::vertex_input(None);
+    let content = ["not json", support::SUCCESS_LINE, support::NATIVE_ROW].join("\n");
+    let outcome = support::finalize(
+        &input,
+        Settings::default(),
+        &[("file-out", content.as_str())],
+    )
+    .await;
+    let result = outcome.result.expect("the batch is finalized");
+    let BatchCostFinalizeResult::Final(usage) = result else {
+        panic!("a completed batch with an output file is final");
+    };
+    assert_eq!(usage.successful_requests, 1);
+    assert_eq!(usage.failed_requests, 1);
+    assert_eq!(usage.cost, Decimal::new(625, 2));
+    assert_eq!(usage.usage, support::totals(10, 5, 15));
+    assert_eq!(usage.models, vec!["gpt-4o".to_owned()]);
+}
+
+#[tokio::test]
 async fn native_vertex_rows_report_the_row_model() {
     let input = support::vertex_input(None);
     let outcome = support::finalize(
