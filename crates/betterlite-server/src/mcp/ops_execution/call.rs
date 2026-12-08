@@ -10,7 +10,6 @@ use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use chrono::{DateTime, FixedOffset, Utc};
 use secrecy::SecretString;
 
-use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_auth::byok::CredentialRead;
 use crate::mcp::ops_execution::error::{ExecutionError, USER_NOT_ALLOWED};
@@ -46,7 +45,6 @@ pub struct CallToolRequest<'call> {
     pub request_data: &'call RequestData,
     pub wire_compat: WireCompat,
     pub start_time: DateTime<FixedOffset>,
-    pub diagnostics: Option<&'call SharedAuthDiagnostics>,
 }
 
 impl<'call> CallToolRequest<'call> {
@@ -84,7 +82,6 @@ impl<'call> CallToolRequest<'call> {
             request_data: self.request_data,
             wire_compat: self.wire_compat,
             start_time: self.start_time,
-            diagnostics: self.diagnostics,
         })
     }
 }

@@ -275,7 +275,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: call.headers.oauth,
                 raw_headers: call.headers.raw,
                 client_ip: call.client_ip,
-                diagnostics: call.headers.diagnostics,
+                diagnostics: None,
             }),
         });
         self.script.list_tools.clone()
@@ -298,7 +298,7 @@ impl GatewayBackend for Fake {
                 oauth2_headers: call.headers.oauth,
                 raw_headers: call.headers.raw,
                 client_ip: call.client_ip,
-                diagnostics: call.headers.diagnostics,
+                diagnostics: None,
             }),
         });
         match kind {

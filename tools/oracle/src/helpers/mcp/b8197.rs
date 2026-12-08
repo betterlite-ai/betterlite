@@ -65,7 +65,6 @@ const fn empty_request() -> Request<'static> {
             raw: &[],
             auth: None,
             scope: None,
-            diagnostics: None,
         },
         names: None,
         client_ip: None,

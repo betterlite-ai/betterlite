@@ -204,6 +204,5 @@ pub const fn context_headers(context: &OperationContext) -> HeaderInput<'_> {
         raw: context.raw_headers.as_slice(),
         auth: context.user_api_key_auth.as_ref(),
         scope: None,
-        diagnostics: context.diagnostics.as_ref(),
     }
 }

@@ -10,7 +10,6 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 
-use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::ops_scoping::ancillary::session_id;
 use crate::mcp::upstream_auth::{Headers, RawHeaders};
@@ -45,7 +44,6 @@ pub struct Call<'call> {
     pub request_data: &'call RequestData,
     pub wire_compat: WireCompat,
     pub start_time: DateTime<FixedOffset>,
-    pub diagnostics: Option<&'call SharedAuthDiagnostics>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -15,7 +15,6 @@ use self::logging::ListingLog;
 use self::merge::{aggregate_server_key, filter_permissions, merge_tools};
 use self::scope::Scope;
 use crate::mcp::catalog_guard::types::MCPTool;
-use crate::mcp::debug::auth_diagnostics::request_context;
 use crate::mcp::ops_auth::{HeaderInput, prepare_headers};
 use crate::mcp::ops_scoping::denial::Denial;
 use crate::mcp::ops_scoping::tools::{apply_display_names, filter_tools};
@@ -121,9 +120,8 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
             oauth: request.headers.oauth,
             raw: request.headers.raw,
             auth: request.headers.auth,
-            diagnostics: request.headers.diagnostics,
         };
-        let mut context = request_context(request.headers.diagnostics);
+        let mut context = McpContext::default();
         let mut headers = prepare_headers(server, &input, &mut context)?;
         self.credentials
             .resolve(server, request.headers.auth, prefetched, &mut headers)
@@ -189,11 +187,10 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
             oauth: request.headers.oauth,
             raw: request.headers.raw,
             auth: request.headers.auth,
-            diagnostics: request.headers.diagnostics,
         };
         let mut items = DiscoveryItems::default();
         for server in &scope_servers {
-            let mut context = request_context(request.headers.diagnostics);
+            let mut context = McpContext::default();
             let headers = prepare_headers(server, &input, &mut context)?;
             let pending = self.source.discover(
                 kind,
@@ -241,7 +238,6 @@ impl<Source: Backend, Tokens: Credentials, Access: Scope, Log: ListingLog>
                 oauth: request.headers.oauth,
                 raw: request.headers.raw,
                 auth: request.headers.auth,
-                diagnostics: request.headers.diagnostics,
             },
             client_ip: request.client_ip,
             root_path: request.root_path,
