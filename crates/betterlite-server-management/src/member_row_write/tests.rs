@@ -199,6 +199,23 @@ async fn id_precedes_email() {
     assert!(matches!(calls.first(), Some(Call::UpsertUser(_))));
     assert!(matches!(calls.get(1), Some(Call::AppendTeam { .. })));
     assert_eq!(email_lookups(&calls), 0);
+    // an empty supplied id is still a supplied id: the id branch runs without an email lookup
+    let empty_tables = FakeTables::default();
+    let empty_request = request(member(Some(""), Some("member@example.com")), "team");
+    add_new_member(
+        &settings(None, None),
+        None,
+        &empty_request,
+        &empty_tables,
+        &FakeBudget::resolving(None),
+    )
+    .await
+    .expect("the empty id member");
+    let empty_calls = empty_tables.calls();
+    assert!(matches!(empty_calls.first(), Some(Call::UpsertUser(_))));
+    assert_eq!(email_lookups(&empty_calls), 0);
+    let empty_create = written_user(&empty_calls);
+    assert_eq!(string(&empty_create, "user_id").as_deref(), Some(""));
 }
 
 #[tokio::test]
