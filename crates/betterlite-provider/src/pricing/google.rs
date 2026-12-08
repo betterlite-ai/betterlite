@@ -83,26 +83,7 @@ struct GooglePriceInput<'request> {
 }
 
 fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
-    let input = match price {
-        VertexPrice::Token(request) => GooglePriceInput {
-            model: request.model,
-            provider: request.provider,
-            service_tier: request.service_tier,
-            vertex_location: request.vertex_location,
-            prompt_extras: request.prompt_extras,
-            usage: google_usage(request.usage),
-            characters: None,
-        },
-        VertexPrice::Character(request) => GooglePriceInput {
-            model: request.model,
-            provider: request.provider,
-            service_tier: request.service_tier,
-            vertex_location: request.vertex_location,
-            prompt_extras: request.prompt_extras,
-            usage: google_usage(request.usage),
-            characters: Some((request.prompt_characters, request.completion_characters)),
-        },
-    };
+    let input = prepare_input(price);
     let delegate = bundled_delegate(input.prompt_extras);
     let Some(entry) = record_entry(&delegate.lookup.catalog, input.model, Some(input.provider))
     else {
@@ -135,6 +116,30 @@ fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyEr
         ),
     };
     formula.map_err(|error| pricing_failure(input.provider, &error))
+}
+
+// both vertex formulas read the same request fields, so one conversion prepares their shared input
+fn prepare_input<'request>(price: VertexPrice<'_, 'request>) -> GooglePriceInput<'request> {
+    match price {
+        VertexPrice::Token(request) => GooglePriceInput {
+            model: request.model,
+            provider: request.provider,
+            service_tier: request.service_tier,
+            vertex_location: request.vertex_location,
+            prompt_extras: request.prompt_extras,
+            usage: google_usage(request.usage),
+            characters: None,
+        },
+        VertexPrice::Character(request) => GooglePriceInput {
+            model: request.model,
+            provider: request.provider,
+            service_tier: request.service_tier,
+            vertex_location: request.vertex_location,
+            prompt_extras: request.prompt_extras,
+            usage: google_usage(request.usage),
+            characters: Some((request.prompt_characters, request.completion_characters)),
+        },
+    }
 }
 
 fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
