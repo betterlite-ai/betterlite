@@ -280,6 +280,20 @@ def call_litellm_compact_with_short_tokens(url: str) -> ResultOrCoroutine:
     )
 
 
+def call_compact_with_plain_reasoning(url: str) -> ResultOrCoroutine:
+    return compact_responses(
+        INPUT, GOOD_MODEL, reasoning={"effort": "high"}, drop_params=True, api_base=url,
+        api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
+def call_litellm_compact_with_plain_reasoning(url: str) -> ResultOrCoroutine:
+    return LITELLM.compact_responses(
+        INPUT, GOOD_MODEL, reasoning={"effort": "high"}, drop_params=True, api_base=url,
+        api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
 def call_compact_with_gates(url: str) -> ResultOrCoroutine:
     return compact_responses(
         INPUT, GATED_MODEL, reasoning={"effort": "high"}, temperature=GATED_TEMPERATURE,
@@ -422,6 +436,14 @@ def test_compact_clamps_output_tokens() -> None:
     assert ours["model"] == reference["model"] == GOOD_MODEL
     assert ours_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
     assert reference_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
+
+
+def test_compact_does_not_drop_reasoning_for_a_plain_model() -> None:
+    with LifecycleServer() as server:
+        ours, ours_call = recorded(server, call_compact_with_plain_reasoning)
+        reference, reference_call = recorded(server, call_litellm_compact_with_plain_reasoning)
+    assert reference_call["body"].get("reasoning") is None
+    assert ours_call["body"].get("reasoning") == {"effort": "high"}
 
 
 # The map_openai_params gates are not applied here; see docs/deviations/B7842.yaml
