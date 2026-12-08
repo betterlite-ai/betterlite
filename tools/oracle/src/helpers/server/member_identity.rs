@@ -22,7 +22,8 @@ pub(crate) struct Op;
 pub(crate) enum Input {
     ResolveMemberIdentity(ResolveInput),
     MemberAlreadyInTeam(RosterInput),
-    ValidateMemberUserIdProvisioning(ProvisioningInput),
+    #[serde(rename = "validate_member_user_id_provisioning")]
+    ValidateProvisioning(ProvisioningInput),
 }
 
 #[derive(Deserialize)]
@@ -60,7 +61,7 @@ impl Helper for Op {
                 &fields.member,
                 &fields.members_with_roles,
             ))),
-            Input::ValidateMemberUserIdProvisioning(fields) => {
+            Input::ValidateProvisioning(fields) => {
                 let caller = caller(fields.user_role)?;
                 let existing: BTreeSet<String> = fields.existing_user_ids.iter().cloned().collect();
                 match check_member_provisioning(&fields.members, &existing, &caller) {
