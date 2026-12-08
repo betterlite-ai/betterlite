@@ -68,5 +68,5 @@ out_of_scope:
   - azure_ai keeps WithoutCounter, and the Google countTokens route is B10197's.
 pitfalls:
   - The service_account fixture keeps universe_domain oracle.example, since without it google-auth posts a jwt-bearer grant to token_uri that betterlite does not send (docs/deviations/B1301.yaml).
-budget: {max_changed_lines: 500, max_new_expects: 0}
+budget: {max_changed_lines: 750, max_new_expects: 0}
 review_level: standard
