@@ -226,7 +226,7 @@ impl Effects for World {
         &self,
         healthy_only: bool,
     ) -> Result<BTreeSet<String>, ModelInfoError> {
-        hidden_unhealthy_model_names(Some(healthy_only), self.health, None::<&NoHealth>).await
+        hidden_unhealthy_model_names(Some(healthy_only), self.health, Some(&NoHealth)).await
     }
 
     async fn hidden_by_callbacks(
