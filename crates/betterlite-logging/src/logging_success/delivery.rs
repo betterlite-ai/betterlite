@@ -124,10 +124,7 @@ fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
     let response = state
         .model_call_details
         .get(ASYNC_STREAM_RESPONSE_KEY)
-        .map_or_else(
-            || plan.prepared.result.response().clone(),
-            |response| response.clone(),
-        );
+        .map_or_else(|| plan.prepared.result.response().clone(), Clone::clone);
     SuccessCall {
         call_details: state.model_call_details.clone(),
         response,
