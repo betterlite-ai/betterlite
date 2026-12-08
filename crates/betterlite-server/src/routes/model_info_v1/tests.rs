@@ -12,6 +12,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_server_management::model_info_v1::pipeline::Effects as _;
 use betterlite_server_management::model_team_assignment::json::object_field;
 use rstest::rstest;
@@ -19,6 +21,7 @@ use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::effects::spec_of_row;
+use super::ports::RouterPorts;
 use super::routes;
 use super::world::World;
 use crate::auth::auth_identity::AuthContext;
@@ -29,6 +32,7 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
     StreamingHooks,
 };
+use crate::model_info_search::enrich::RouterSource as _;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
@@ -398,6 +402,41 @@ async fn enrich_uses_the_router_model_info() {
     let params = object_field(&enriched, "litellm_params").expect("litellm_params object");
     assert!(params.get("api_key").is_none());
     assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
+}
+
+// B845's discovery read through the route's router port: a stored record answers limits only while the catalog holds its index.
+#[test]
+fn router_ports_read_the_router_discovery_cache() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    let router = world.router.clone().expect("router");
+    let catalog = router.catalog_snapshot();
+    let index = catalog.id_index.get("id-first").copied().expect("id index");
+    router.discovery.store(
+        "id-first",
+        DiscoveredDeploymentModelInfo {
+            catalog: Arc::clone(&catalog),
+            index,
+            limits: TokenLimits {
+                max_tokens: Some(4321_u64),
+                max_input_tokens: None,
+                max_output_tokens: None,
+            },
+        },
+    );
+    let ports = RouterPorts { router };
+    assert_eq!(
+        ports
+            .discovered_model_info(Some("id-first"))
+            .get("max_tokens"),
+        Some(&Json::Number(Number::from(4321_u64)))
+    );
+    assert_eq!(
+        ports.discovered_model_info(Some("id-second")),
+        JsonObject::new()
+    );
+    // LiteLLM writes str() of the async client here, an object repr docs/compatibility.md leaves out
+    assert_eq!(ports.async_client_name(Some("id-first")), None);
 }
 
 #[tokio::test]
