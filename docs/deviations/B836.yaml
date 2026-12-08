@@ -1,0 +1,13 @@
+task: B836
+deviations:
+  - what: >-
+      A PATCH stores only the model_info and litellm_params values the stored row or the patch carries. LiteLLM round-trips both blobs through pydantic and stores their model_dump(exclude_none=True), which also writes the ModelInfo defaults db_model: false and member_auto_router: false, a fresh random id UUID when model_info has none, and the litellm_params switches allow_client_keepalive_override, use_in_pass_through, use_litellm_proxy, use_xai_oauth and merge_reasoning_content_in_choices as false, overwriting a stored true whenever a patch carries litellm_params.
+    why: >-
+      Those are the pydantic models' defaults and a generated id that names no row and changes on every update, not values the row or the client set; docs/compatibility.md leaves them out of the contract. The patch_merge cases edited_pricing_retained and omitted_secret read the merged blobs this leaves in place.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L982-L1006
+kept_bugs:
+  - what: >-
+      An empty model_name is treated as absent on a team assignment: a create with model_name "" stores no team_public_model_name and appends no grant, and a rename to "" adds nothing to the team.
+    why: >-
+      The empty name cannot be called, so appending it to team.models grants nothing while an empty team_public_model_name would still be stored on the row. The DoD pins it with empty_public_name_no_grant and empty_name_preserved.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1547-L1557

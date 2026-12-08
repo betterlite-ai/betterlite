@@ -5,9 +5,10 @@ use crate::routes::tests::{empty_config, state_for};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use rstest::rstest;
+use secrecy::SecretString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,6 +70,16 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn report_route_passes_the_stage_to_its_handler() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/debug/report"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]
@@ -94,6 +105,14 @@ fn nested_file_paths_are_admitted(#[case] path: &str) {
     admit(path, "GET").unwrap();
 }
 
+// LiteLLM registers these in key_management_endpoints but omits them from the route tables betterlite ports
+#[rstest]
+#[case::migrate("/credentials/migrate-encryption", "POST")]
+#[case::check("/credentials/migrate-encryption/check", "GET")]
+fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: &str) {
+    admit(path, method).unwrap();
+}
+
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]
@@ -117,11 +136,167 @@ fn shadow_eval_route_admission(#[case] path: &str, #[case] method: &str, #[case]
     assert_eq!(admit(path, method).is_ok(), expected);
 }
 
+#[rstest]
+#[case::customer_new("/customer/new")]
+#[case::end_user_new("/end_user/new")]
+#[case::customer_block("/customer/block")]
+#[case::end_user_block("/end_user/block")]
+#[case::customer_unblock("/customer/unblock")]
+#[case::end_user_unblock("/end_user/unblock")]
+#[case::customer_update("/customer/update")]
+#[case::end_user_update("/end_user/update")]
+#[case::customer_delete("/customer/delete")]
+#[case::end_user_delete("/end_user/delete")]
+fn customer_write_routes_are_admitted(#[case] path: &str) {
+    admit(path, "POST").unwrap();
+}
+
+#[tokio::test]
+async fn customer_new_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to("/customer/new"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::customer_update("/customer/update")]
+#[case::end_user_update("/end_user/update")]
+#[case::customer_delete("/customer/delete")]
+#[case::end_user_delete("/end_user/delete")]
+#[tokio::test]
+async fn customer_update_and_delete_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn shadow_eval_list_passes_the_route_match_stage() {
     let calls = Arc::new(AtomicUsize::new(0));
     let response = production_router(Arc::clone(&calls))
         .oneshot(request_to("/auto_router/shadow_eval"))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn organization_daily_activity_is_admitted() {
+    admit("/organization/daily/activity", "GET").unwrap();
+}
+
+#[rstest]
+#[case::ui("/team/filter/ui", true)]
+#[case::trailing_slash("/team/filter/ui/", false)]
+#[case::extra_segment("/team/filter/ui/extra", false)]
+fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[tokio::test]
+async fn team_filter_ui_passes_the_route_match_stage() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
+    let router = routes::router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let request = Request::builder()
+        .uri("/team/filter/ui")
+        .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[rstest]
+#[case::get("/auto_router/classifier/default_prompt", "GET", true)]
+#[case::post("/auto_router/classifier/default_prompt", "POST", true)]
+#[case::head("/auto_router/classifier/default_prompt", "HEAD", true)]
+#[case::trailing_slash("/auto_router/classifier/default_prompt/", "GET", false)]
+#[case::extra_segment("/auto_router/classifier/default_prompt/extra", "POST", false)]
+#[case::near_miss("/auto_router/classifier/default_prompts", "GET", false)]
+fn model_prompt_preview_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[tokio::test]
+async fn model_prompt_preview_passes_the_route_match_stage() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(
+            "/auto_router/classifier/default_prompt?context_window_size=3",
+        ))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::make_public("/model_group/make_public", "POST", true)]
+#[case::useful_links("/model_hub/update_useful_links", "POST", true)]
+#[case::make_public_any_method("/model_group/make_public", "GET", true)]
+#[case::make_public_extra_segment("/model_group/make_public/extra", "POST", false)]
+#[case::useful_links_extra_segment("/model_hub/update_useful_links_extra", "POST", false)]
+#[case::make_public_prefix_only("/model_group", "POST", false)]
+fn model_public_settings_route_admission(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(admit(path, method).is_ok(), expected);
+}
+
+#[rstest]
+#[case::make_public("/model_group/make_public")]
+#[case::useful_links("/model_hub/update_useful_links")]
+#[tokio::test]
+async fn public_settings_paths_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::model("/model/deprecations", true)]
+#[case::v1("/v1/model/deprecations", true)]
+#[case::trailing_slash("/model/deprecations/", false)]
+#[case::extra_segment("/model/deprecations/extra", false)]
+#[case::near_miss("/model/deprecation", false)]
+#[case::v1_extra_segment("/v1/model/deprecations/extra", false)]
+fn model_deprecation_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+#[rstest]
+#[case::model("/model/deprecations")]
+#[case::v1("/v1/model/deprecations")]
+#[tokio::test]
+async fn model_deprecation_paths_pass_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
         .await
         .unwrap();
     assert_ne!(response.status(), StatusCode::NOT_FOUND);

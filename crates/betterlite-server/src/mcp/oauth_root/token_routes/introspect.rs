@@ -12,12 +12,12 @@ use secrecy::ExposeSecret as _;
 
 use super::reply::token_reply_response;
 use super::{required_form, signing_setup};
-use crate::api::request_form::last_value;
 use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::auth_resource_grants::denial_response;
 use crate::mcp::oauth_root::{JwtSigner, RootState, trusted_snapshot};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 use crate::mcp::oauth_routes::wire::header_text;
+use crate::request_form::last_value;
 
 // The virtual-key dependency runs before the form is read, so no key is a 401 even with no body.
 #[rustfmt::skip]

@@ -14,9 +14,9 @@ use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, QueryValues, RequestContext};
 use super::vendor_state::VendorState;
 use super::{AUTHORIZE_FLOW_PATH, BrowserState, OauthBrowser, OauthBrowserError};
-use crate::api::request_form::{FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 use crate::mcp::oauth_routes::ports::OauthFlows;
 use crate::mcp::oauth_routes::wire::query_parameters;
+use crate::request_form::{FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 
 // GET /authorize/flow describes a flow, POST /authorize/complete finishes it
 pub(crate) async fn connect_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(

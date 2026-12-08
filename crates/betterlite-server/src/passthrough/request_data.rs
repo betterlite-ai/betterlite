@@ -3,7 +3,7 @@ use betterlite_core::api::request_form::values::{FormParts, PartValue};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::api::request_form::{RequestFormError, decode_request_form};
+use crate::request_form::{RequestFormError, decode_request_form};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ParsedRequestData {

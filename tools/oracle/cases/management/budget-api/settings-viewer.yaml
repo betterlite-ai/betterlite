@@ -1,0 +1,17 @@
+# The viewer role holds the admin view, so settings answers the descriptors.
+kind: helper
+name: budget-api-settings-viewer
+call:
+  b829:
+    route: settings
+    caller_role: proxy_admin_viewer
+    budget_id: settings-stored
+    row:
+      budget_id: settings-stored
+      max_budget: 12.5
+      created_at: "2030-01-01T00:00:00+00:00"
+      created_by: admin-user
+      updated_at: "2030-01-01T00:00:00+00:00"
+      updated_by: admin-user
+env: {}
+compare: {ignore: []}

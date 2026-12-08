@@ -26,7 +26,7 @@ use self::list::list_vector_stores;
 use self::state::VectorManagementReadState;
 use crate::api::vector_management_boundaries::rows::VectorStoreRows;
 use crate::auth::auth_identity::AuthContext;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 pub const LIST_PATH: &str = "/vector_store/list";
 pub const V1_LIST_PATH: &str = "/v1/vector_store/list";

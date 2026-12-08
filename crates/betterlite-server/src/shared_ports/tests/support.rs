@@ -13,6 +13,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
+use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -57,7 +58,6 @@ use crate::config_fields::ports::{
 };
 use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
-use crate::plugin_routes::config::PluginRegistry;
 use crate::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_config_state::snapshot::ConfigWithBaseline;
@@ -69,6 +69,7 @@ use crate::shared_ports::cache::params::redis_overrides;
 use crate::shared_ports::cache::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ConfigCacheSlot,
 };
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 
 pub(crate) fn value(source: &str) -> JsonValue {
     serde_json::from_str(source).expect("a JSON value")
@@ -535,6 +536,7 @@ pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
+            construction: ConstructionSettings::default(),
         })
         .expect("the empty router builds")
     });

@@ -12,9 +12,9 @@ use betterlite_core::api::request_form::values::{FormFields, FormValue, PartValu
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use crate::api::request_form::decode_request_form;
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
+use crate::request_form::decode_request_form;
 use crate::state::ServerState;
 use crate::state::request_body_safety::Slot;
 

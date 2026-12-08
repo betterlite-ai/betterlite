@@ -9,7 +9,7 @@ use betterlite_mcp::server_payload::RequestError;
 use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 
-use crate::search_tool_routes::body::BodyError;
+use betterlite_server_base::json_body::BodyError;
 
 use super::AdminError;
 

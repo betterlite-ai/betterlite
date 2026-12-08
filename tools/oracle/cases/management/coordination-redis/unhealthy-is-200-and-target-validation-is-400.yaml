@@ -1,0 +1,20 @@
+kind: helper
+name: unhealthy-is-200-and-target-validation-is-400
+call:
+  b1653:
+    calls:
+      - method: test
+        probe: error
+        probe_message: "AuthenticationError: bad password probe-secret at redis://probe-secret@redis:6379"
+        body:
+          settings: {host: redis, password: probe-secret}
+      - method: test
+        probe: build_error
+        probe_message: "the Redis client could not be built"
+        body:
+          settings: {host: redis}
+      - method: test
+        body:
+          settings: {port: 6379}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,22 @@
+name: organization-activity-first-foreign-id-denied
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: organization-activity-first-foreign-id-denied}
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+upstream: []
+request:
+  method: GET
+  path: /organization/daily/activity?organization_ids=org-a,org-b
+  headers: {Authorization: Bearer sk-alice-token}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,115 @@
+kind: helper
+name: model-group-write-middleware-role-policy
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /access_group/new
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: PUT
+        path: /access_group/alpha/update
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: DELETE
+        path: /access_group/alpha/delete
+        headers: {}
+        body: '{}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /access_group/new
+        headers:
+          authorization: 'Bearer '
+        body: '{}'
+        model: null
+calls:
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/new
+      method: POST
+      body: {}
+      token:
+        user_id: user-1
+        allowed_routes: []
+      user:
+        user_id: user-1
+        user_role: internal_user
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/alpha/update
+      method: PUT
+      body: {}
+      token:
+        user_id: user-1
+        allowed_routes: []
+      user:
+        user_id: user-1
+        user_role: internal_user
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/alpha/delete
+      method: DELETE
+      body: {}
+      token:
+        user_id: user-1
+        allowed_routes: []
+      user:
+        user_id: user-1
+        user_role: internal_user
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/new
+      method: POST
+      body: {}
+      token:
+        user_id: admin-1
+        allowed_routes: []
+      user:
+        user_id: admin-1
+        user_role: proxy_admin
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/alpha/update
+      method: PUT
+      body: {}
+      token:
+        user_id: admin-1
+        allowed_routes: []
+      user:
+        user_id: admin-1
+        user_role: proxy_admin
+  - auth_route_policy:
+      function: route_allowed
+      route: /access_group/alpha/delete
+      method: DELETE
+      body: {}
+      token:
+        user_id: admin-1
+        allowed_routes: []
+      user:
+        user_id: admin-1
+        user_role: proxy_admin
+env: {}
+compare: {ignore: []}

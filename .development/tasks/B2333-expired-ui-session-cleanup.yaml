@@ -54,6 +54,12 @@ description: >-
   removing docstrings, plus its imported constants.
 scope:
   paths:
+    - "tools/oracle/helpers/b5360/__init__.py"
+    - "tools/oracle/helpers/b809/fixtures/tables.py"
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/b809/fixtures/answers.py"
+    - "tools/oracle/helpers/b789/fixtures/world.py"
+    - "tools/oracle/helpers/b1653/fixtures/state.py"
     - crates/betterlite-server-management/src/ui_session_cleanup.rs
     - crates/betterlite-server-management/src/ui_session_cleanup/**
     - crates/betterlite-server-management/Cargo.toml

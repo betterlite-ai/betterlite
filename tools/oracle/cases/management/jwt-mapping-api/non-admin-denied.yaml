@@ -1,0 +1,68 @@
+kind: helper
+name: non-admin-denied
+call:
+  b767:
+    calls:
+      # an ordinary internal user may not mutate
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key}
+        query: {}
+        rows: []
+        caller: &plain {user_id: plain-user, user_role: internal_user}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: update
+        body: {id: m1, description: changed}
+        query: {}
+        rows: []
+        caller: *plain
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: delete
+        body: {id: m1}
+        query: {}
+        rows: []
+        caller: *plain
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # nor may it read, even with the database absent
+      - route: list
+        body: null
+        query: {}
+        rows: null
+        caller: *plain
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: null
+        caller: *plain
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # the view-only administrator is still not a writer
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key}
+        query: {}
+        rows: []
+        caller: &viewer {user_id: viewer-user, user_role: proxy_admin_viewer}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an organization administrator is not a proxy administrator
+      - route: list
+        body: null
+        query: {}
+        rows: []
+        caller: &org {user_id: org-user, user_role: org_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []
