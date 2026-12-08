@@ -5,6 +5,7 @@ mod invalidation;
 mod native;
 mod postgres;
 mod postgres_failures;
+mod postgres_more;
 mod preflight;
 mod support;
 
