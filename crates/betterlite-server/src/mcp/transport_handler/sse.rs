@@ -30,15 +30,6 @@ use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::gates::reject_disallowed_client;
 use crate::mcp::transport_checks::routing::{owner_fingerprint, servers_in_path};
 
-// the request once the gates passed: what the challenges, the fields and the transport read
-pub(super) struct SseRequest {
-    pub(super) parts: Parts,
-    pub(super) body: Body,
-    pub(super) facts: RequestFacts,
-    pub(super) client_ip: Option<String>,
-    pub(super) admitted: Admitted,
-}
-
 struct SseScope {
     auth: UserAPIKeyAuth,
     servers: Option<Vec<String>>,
@@ -53,29 +44,31 @@ struct SseSession {
     owner: String,
 }
 
-// handle_sse_mcp after the streamable gates: the allowlist, the challenges, then POST or GET
+// handle_sse_mcp: the shared gates, the allowlist, the challenges, then POST or GET
 pub(super) async fn serve_sse<Ports: TransportPorts>(
     transport: &McpTransport<Ports>,
-    request: SseRequest,
-    configured: Vec<SpecVersion>,
+    parts: &mut Parts,
+    body: Body,
+    original: &str,
 ) -> Result<Response<Body>, McpHttpError> {
-    let SseRequest {
-        mut parts,
-        body,
-        facts,
-        client_ip,
-        admitted,
-    } = request;
-    let scope = sse_scope(&admitted, &facts, client_ip);
+    let facts = transport.ports.request_facts(parts);
+    let gated = match transport
+        .gate(parts, &facts, &facts.route_path, Some(original))
+        .await
+    {
+        Ok(gated) => gated,
+        Err(response) => return Ok(*response),
+    };
+    let scope = sse_scope(&gated.admitted, &facts, gated.client_ip);
     let allowlist = transport.ports.client_allowlist();
     reject_disallowed_client(allowlist.as_ref(), &parts.headers, Some(&scope.auth))?;
     parts.headers.remove(TOOLSET_ID_HEADER);
-    challenge_sse(transport, &parts, &facts, &admitted, &scope).await?;
+    challenge_sse(transport, &parts, &facts, &gated.admitted, &scope).await?;
     let session = SseSession {
-        auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&admitted, &scope))),
+        auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&gated.admitted, &scope))),
         owner: owner_fingerprint(
             Some(&scope.auth),
-            Some(&admitted.oauth2_headers),
+            Some(&gated.admitted.oauth2_headers),
             scope.client_ip.as_deref(),
         ),
         scope,
@@ -88,7 +81,7 @@ pub(super) async fn serve_sse<Ports: TransportPorts>(
             .await;
         return Ok(response);
     }
-    connect_sse(transport, &facts, session, configured).await
+    connect_sse(transport, &facts, session, gated.configured).await
 }
 
 // _raise_preemptive_401_for_unauthenticated_servers then _check_passthrough_upstream_auth

@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 
 use self::errors::{Failure, failure_result, http_exception_response};
 use self::shared::RequestFacts;
-use self::sse::{SseRequest, serve_sse};
+use self::sse::serve_sse;
 use self::streamable::{Prepared, RequestInfo, checked_versions, prepare};
 use crate::mcp::auth_challenge::ChallengePorts;
 use crate::mcp::gateway_server::OperationsPort;
@@ -213,23 +213,8 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
     // handle_sse_mcp: the shared gates, then the legacy SSE transport
     pub async fn handle_sse(&self, request: Request<Body>) -> Result<Response<Body>, McpHttpError> {
         let original = request.uri().path().to_owned();
-        let (parts, body) = request.into_parts();
-        let facts = self.ports.request_facts(&parts);
-        let gated = match self
-            .gate(&parts, &facts, &facts.route_path, Some(&original))
-            .await
-        {
-            Ok(gated) => gated,
-            Err(response) => return Ok(*response),
-        };
-        let exchange = SseRequest {
-            parts,
-            body,
-            facts,
-            client_ip: gated.client_ip,
-            admitted: gated.admitted,
-        };
-        serve_sse(self, exchange, gated.configured).await
+        let (mut parts, body) = request.into_parts();
+        serve_sse(self, &mut parts, body, &original).await
     }
 }
 
