@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
-use crate::callback_logger::event::LoggerEvent;
+use crate::callback_logger::event::{LoggerEvent, SuccessCall};
 use crate::dynamic_callbacks::DynamicCallback;
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
@@ -56,9 +56,13 @@ pub(super) async fn deliver_async(
     logger: &dyn CallbackLogger,
     event: Arc<LoggerEvent>,
     stream_event: bool,
+    call: Option<Arc<SuccessCall>>,
 ) -> Result<(), LoggerError> {
-    if !stream_event {
-        return logger.async_log_success_event(event).await;
+    if stream_event {
+        return logger.async_log_stream_event(event).await;
     }
-    logger.async_log_stream_event(event).await
+    match call {
+        Some(call) => logger.async_log_success_call(event, call).await,
+        None => logger.async_log_success_event(event).await,
+    }
 }

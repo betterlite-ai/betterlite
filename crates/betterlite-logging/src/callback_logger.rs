@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use error::LoggerError;
-use event::LoggerEvent;
+use event::{LoggerEvent, SuccessCall};
 
 use crate::audit::payload::StandardAuditLogPayload;
 use crate::cold_storage_key::ColdStorageTarget;
@@ -57,6 +57,21 @@ pub trait CallbackLogger: Send + Sync {
 
     async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         Ok(())
+    }
+
+    // only a logger that reads the call details gets a SuccessCall; the async success loop skips
+    // building one for every other logger, the same way LiteLLM passes kwargs only to CustomLogger
+    fn reads_call_details(&self) -> bool {
+        false
+    }
+
+    // the default keeps a logger that overrides only async_log_success_event working unchanged
+    async fn async_log_success_call(
+        &self,
+        event: Arc<LoggerEvent>,
+        _call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.async_log_success_event(event).await
     }
 
     async fn async_log_failure_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {

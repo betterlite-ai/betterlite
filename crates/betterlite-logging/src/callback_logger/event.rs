@@ -13,6 +13,15 @@ pub struct GuardrailRequestSnapshot {
     pub fingerprint: String,
 }
 
+// LiteLLM's kwargs["model_call_details"] and response_obj for the async success callback, kept apart from
+// LoggerEvent so a logger that needs them opts in and every existing sync path stays as it was
+#[derive(Clone, Debug)]
+pub struct SuccessCall {
+    pub call_details: IndexMap<String, Json>,
+    pub response: Json,
+    pub message_logging_redacted: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LoggerEvent {
     pub payload: Arc<StandardLoggingPayload>,

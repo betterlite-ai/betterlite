@@ -19,7 +19,7 @@ use super::request_redaction::{
 };
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::event::LoggerEvent;
+use crate::callback_logger::event::{LoggerEvent, SuccessCall};
 use crate::dynamic_callbacks::DynamicCallback;
 use crate::dynamic_callbacks::DynamicCallbackLists;
 use crate::dynamic_callbacks::filters::get_combined_callback_list;
@@ -48,6 +48,7 @@ struct DeliveryPlan {
     callbacks: Vec<DynamicCallback>,
     stream_event: bool,
     redact: bool,
+    message_logging_redacted: bool,
 }
 
 pub fn success_handler(
@@ -86,12 +87,19 @@ async fn run_async_success(
     context: &mut CorrelationContext,
 ) {
     if let Some(plan) = begin(handler, logging, call, SuccessMode::Async) {
+        let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {
                 continue;
             }
+            let details = if logger.reads_call_details() && !plan.stream_event {
+                Some(shared_success_call(&mut shared_call, logging, &plan))
+            } else {
+                None
+            };
             if let Some(event) = callback_event(handler, logging, &plan, logger, SuccessMode::Async)
-                && let Err(failure) = deliver_async(logger.as_ref(), event, plan.stream_event).await
+                && let Err(failure) =
+                    deliver_async(logger.as_ref(), event, plan.stream_event, details).await
             {
                 handle_callback_failure(handler, logger.callback_name(), &failure);
             }
@@ -143,7 +151,8 @@ fn begin(
             .iter()
             .filter_map(callback_logger)
             .any(|logger| !logger.message_logging());
-    let redact = opted_out || should_redact_message_logging(state, handler.privacy);
+    let message_logging_redacted = should_redact_message_logging(state, handler.privacy);
+    let redact = opted_out || message_logging_redacted;
     if redact {
         redact_stored_payload(state);
     }
@@ -153,7 +162,34 @@ fn begin(
         prepared,
         callbacks,
         redact,
+        message_logging_redacted,
     })
+}
+
+// One SuccessCall serves every logger that reads it, built on the first such logger and shared after
+fn shared_success_call(
+    shared: &mut Option<Arc<SuccessCall>>,
+    state: &LoggingState,
+    plan: &DeliveryPlan,
+) -> Arc<SuccessCall> {
+    if let Some(call) = shared {
+        return Arc::clone(call);
+    }
+    let call = Arc::new(success_call(state, plan));
+    *shared = Some(Arc::clone(&call));
+    call
+}
+
+fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
+    let response = match state.model_call_details.get(ASYNC_STREAM_RESPONSE_KEY) {
+        Some(response) => response.clone(),
+        None => plan.prepared.result.response().clone(),
+    };
+    SuccessCall {
+        call_details: state.model_call_details.clone(),
+        response,
+        message_logging_redacted: plan.message_logging_redacted,
+    }
 }
 
 fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: &DeliveryPlan) {
