@@ -1,6 +1,8 @@
 mod engine;
 mod request;
 mod respond;
+#[cfg(test)]
+mod tests;
 use self::engine::Engine;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
