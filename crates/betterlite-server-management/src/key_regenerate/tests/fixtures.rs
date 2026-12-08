@@ -1,4 +1,4 @@
-pub const TOKEN_ALTERS_SQL: &str = r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "total_spend" DOUBLE PRECISION NOT NULL DEFAULT 0.0;
+pub(crate) const TOKEN_ALTERS_SQL: &str = r#"ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "total_spend" DOUBLE PRECISION NOT NULL DEFAULT 0.0;
 ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "agent_id" TEXT;
 ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "project_id" TEXT;
 ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "tpd_limit" BIGINT;
@@ -18,7 +18,7 @@ ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "key_rotation_a
 ALTER TABLE "LiteLLM_VerificationToken" ADD COLUMN IF NOT EXISTS "budget_limits" JSONB;
 "#;
 
-pub const DEPRECATED_TABLE_SQL: &str = r#"CREATE TABLE "LiteLLM_DeprecatedVerificationToken" (
+pub(crate) const DEPRECATED_TABLE_SQL: &str = r#"CREATE TABLE "LiteLLM_DeprecatedVerificationToken" (
     "id" TEXT NOT NULL,
     "token" TEXT NOT NULL,
     "active_token_id" TEXT NOT NULL,
@@ -28,7 +28,7 @@ pub const DEPRECATED_TABLE_SQL: &str = r#"CREATE TABLE "LiteLLM_DeprecatedVerifi
     CONSTRAINT "LiteLLM_DeprecatedVerificationToken_token_key" UNIQUE ("token")
 )"#;
 
-pub const DELETED_TABLE_SQL: &str = r#"CREATE TABLE "LiteLLM_DeletedVerificationToken" (
+pub(crate) const DELETED_TABLE_SQL: &str = r#"CREATE TABLE "LiteLLM_DeletedVerificationToken" (
     "id" TEXT NOT NULL,
     "token" TEXT NOT NULL,
     "key_name" TEXT,
