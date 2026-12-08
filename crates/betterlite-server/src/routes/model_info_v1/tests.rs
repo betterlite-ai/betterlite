@@ -409,7 +409,7 @@ async fn enrich_uses_the_router_model_info() {
 fn router_ports_read_the_router_discovery_cache() {
     let state = state_of(CONFIG);
     let world = World::new(&state);
-    let router = world.router.clone().expect("router");
+    let router = world.router.expect("router");
     let catalog = router.catalog_snapshot();
     let index = catalog.id_index.get("id-first").copied().expect("id index");
     router.discovery.store(
