@@ -404,6 +404,13 @@ fn limit_check_order() {
     let error = validate_team_org_change(&over_rpm.build(), &org.build(), &router.port(), false)
         .expect_err("the over-limit rpm is reported last");
     assert!(matches!(error, TeamOrgMoveError::RpmLimitExceeded { .. }));
+    let mut equal_rates = team("team-a");
+    equal_rates.tpm_limit = Some(10);
+    equal_rates.rpm_limit = Some(10);
+    assert!(
+        validate_team_org_change(&equal_rates.build(), &org.build(), &router.port(), false)
+            .expect("a rate ceiling equal to the organization's fits")
+    );
 }
 
 #[test]

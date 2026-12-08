@@ -122,6 +122,8 @@ INSERT INTO "LiteLLM_OrganizationMembership" (user_id, organization_id, user_rol
 VALUES ('u-existing', 'org-1', 'user');
 INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, admins, members, members_with_roles, models, organization_id)
 VALUES ('team-child', 'Child', ARRAY[]::text[], ARRAY[]::text[], '[]'::jsonb, ARRAY[]::text[], 'org-1');
+INSERT INTO "LiteLLM_ModelTable" (aliases, created_by, updated_by)
+VALUES ('"seed"'::jsonb, 'seed-row', 'seed-row');
 "#;
 
 const SEED_ORG_ONLY: &str = r#"
