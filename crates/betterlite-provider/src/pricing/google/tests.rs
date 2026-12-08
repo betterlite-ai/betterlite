@@ -1,0 +1,250 @@
+#![cfg(test)]
+
+use std::fmt::Debug;
+
+use betterlite_core::cost::call_price::policy::error::PolicyError;
+use betterlite_core::cost::call_price::policy::{
+    CharacterPriceRequest, ProviderPricePolicy as _, TokenPriceRequest, VertexRoute,
+};
+use betterlite_core::routes::CallType;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::token_cost::GenericCostResult;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
+use betterlite_models::usage_sum::Usage;
+
+use super::{GoogleLookup, call_type_name};
+use crate::pricing::ProviderPricing;
+
+fn cost_usage(prompt_tokens: i64, completion_tokens: i64) -> CostUsage {
+    CostUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens
+            .checked_add(completion_tokens)
+            .expect("the test counts fit"),
+        ..CostUsage::default()
+    }
+}
+
+fn token_request<'request>(
+    provider: &'request str,
+    model: &'request str,
+    usage: &'request CostUsage,
+    extras: &'request PromptExtras,
+    service_tier: Option<&'request str>,
+) -> TokenPriceRequest<'request> {
+    TokenPriceRequest {
+        provider,
+        model,
+        usage,
+        prompt_extras: extras,
+        service_tier,
+        vertex_location: None,
+    }
+}
+
+fn character_request<'request>(
+    provider: &'request str,
+    model: &'request str,
+    characters: (Option<i64>, Option<i64>),
+    usage: &'request CostUsage,
+    extras: &'request PromptExtras,
+) -> CharacterPriceRequest<'request> {
+    CharacterPriceRequest {
+        provider,
+        model,
+        prompt_characters: characters.0,
+        completion_characters: characters.1,
+        usage,
+        prompt_extras: extras,
+        service_tier: None,
+        vertex_location: None,
+    }
+}
+
+fn charges(result: Result<GenericCostResult, PolicyError>) -> (String, String) {
+    let cost = result.expect("the call prices");
+    (
+        cost.prompt_cost.normalize().to_string(),
+        cost.completion_cost.normalize().to_string(),
+    )
+}
+
+fn unavailable<T: Debug>(result: Result<T, PolicyError>) -> String {
+    match result.expect_err("the call has no price") {
+        PolicyError::UnavailableAdapter(provider) => provider,
+    }
+}
+
+fn route(model: &str, call_type: CallType) -> VertexRoute {
+    let pricing = ProviderPricing;
+    pricing
+        .vertex_route(model, call_type)
+        .expect("the model has a cost map record")
+}
+
+#[test]
+fn a_vertex_gemini_call_prices_its_token_rates_from_the_cost_map() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request("vertex_ai", "gemini-2.0-flash", &usage, &extras, None);
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.00015");
+    assert_eq!(completion, "0.0003");
+}
+
+#[test]
+fn a_vertex_ai_beta_call_reads_the_vertex_record() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request("vertex_ai_beta", "gemini-2.0-flash", &usage, &extras, None);
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.00015");
+    assert_eq!(completion, "0.0003");
+}
+
+#[test]
+fn a_vertex_regional_location_applies_the_endpoint_uplift() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = TokenPriceRequest {
+        provider: "vertex_ai",
+        model: "claude-haiku-4-5",
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: Some("us-east5"),
+    };
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.0011");
+    assert_eq!(completion, "0.00275");
+}
+
+#[test]
+fn a_character_priced_vertex_model_bills_its_character_rate() {
+    let usage = cost_usage(0, 500);
+    let extras = PromptExtras::default();
+    let request = character_request(
+        "vertex_ai",
+        "chirp",
+        (Some(1000), Some(2000)),
+        &usage,
+        &extras,
+    );
+    let (prompt, completion) = charges(ProviderPricing.character_cost(&request));
+    assert_eq!(prompt, "0.03");
+    assert_eq!(completion, "0");
+}
+
+#[test]
+fn a_gemini_studio_call_prices_through_the_studio_delegate() {
+    let usage = cost_usage(1000, 500);
+    let extras = PromptExtras::default();
+    let request = token_request("gemini", "gemini/gemini-2.5-flash", &usage, &extras, None);
+    let (prompt, completion) = charges(ProviderPricing.token_cost(&request));
+    assert_eq!(prompt, "0.0003");
+    assert_eq!(completion, "0.00125");
+    let priority = token_request(
+        "gemini",
+        "gemini/gemini-2.5-flash",
+        &usage,
+        &extras,
+        Some("priority"),
+    );
+    let (tiered_prompt, tiered_completion) = charges(ProviderPricing.token_cost(&priority));
+    assert_eq!(tiered_prompt, "0.00054");
+    assert_eq!(tiered_completion, "0.00225");
+}
+
+#[test]
+fn a_non_google_call_stays_unavailable_for_both_formulas() {
+    let usage = cost_usage(10, 5);
+    let extras = PromptExtras::default();
+    let token = token_request("anthropic", "claude-3-5-sonnet", &usage, &extras, None);
+    assert_eq!(unavailable(ProviderPricing.token_cost(&token)), "anthropic");
+    let character = character_request(
+        "anthropic",
+        "claude-3-5-sonnet",
+        (Some(1), Some(2)),
+        &usage,
+        &extras,
+    );
+    assert_eq!(
+        unavailable(ProviderPricing.character_cost(&character)),
+        "anthropic"
+    );
+}
+
+#[test]
+fn vertex_models_route_between_character_and_token_pricing() {
+    assert_eq!(
+        route("gemini-2.0-flash", CallType::Completion),
+        VertexRoute::Token
+    );
+    assert_eq!(
+        route("claude-haiku-4-5", CallType::Completion),
+        VertexRoute::Token
+    );
+    assert_eq!(route("chirp", CallType::Completion), VertexRoute::Character);
+    assert_eq!(route("chirp", CallType::Embedding), VertexRoute::Token);
+    assert_eq!(route("chirp", CallType::Aembedding), VertexRoute::Token);
+}
+
+#[test]
+fn a_vertex_model_outside_the_cost_map_stays_unavailable() {
+    let pricing = ProviderPricing;
+    assert_eq!(
+        unavailable(pricing.vertex_route("gemini", CallType::Completion)),
+        "vertex_ai"
+    );
+    let usage = cost_usage(10, 5);
+    let extras = PromptExtras::default();
+    let token = token_request("vertex_ai", "not-a-model", &usage, &extras, None);
+    assert_eq!(unavailable(pricing.token_cost(&token)), "vertex_ai");
+    let character = character_request("vertex_ai", "not-a-model", (Some(1), None), &usage, &extras);
+    assert_eq!(unavailable(pricing.character_cost(&character)), "vertex_ai");
+}
+
+#[test]
+fn the_call_type_names_are_the_strings_the_google_router_reads() {
+    assert_eq!(call_type_name(CallType::Embedding), "embedding");
+    assert_eq!(call_type_name(CallType::Aembedding), "aembedding");
+    assert_eq!(call_type_name(CallType::Completion), "completion");
+}
+
+#[test]
+fn the_delegate_lookup_resolves_prefixed_and_bare_cost_map_keys() {
+    let mut bundled = BundledCatalog::default();
+    let lookup = GoogleLookup {
+        catalog: bundled.get(),
+    };
+    assert!(
+        lookup
+            .effective_model_info("gemini-2.0-flash", Some("vertex_ai"))
+            .is_some()
+    );
+    assert!(
+        lookup
+            .effective_model_info("gemini-2.0-flash", Some("vertex_ai_beta"))
+            .is_some()
+    );
+    assert!(
+        lookup
+            .effective_model_info("gemini/gemini-2.5-flash", Some("gemini"))
+            .is_some()
+    );
+    assert!(
+        lookup
+            .effective_model_info("gemini", Some("vertex_ai"))
+            .is_none()
+    );
+    assert!(lookup.raw_cost_map_entry("vertex_ai/chirp").is_some());
+    assert!(lookup.raw_cost_map_entry("vertex_ai/gemini").is_none());
+    assert!(
+        lookup
+            .effective_priced_model("chirp", Some("vertex_ai"))
+            .is_some()
+    );
+}
