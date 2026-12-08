@@ -10,7 +10,7 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/vscode-extension/src/gateway.ts#L31-L31
   - what: >-
       A wrong virtual key on a database-backed proxy answers 401 with the message "betterlite
-      Virtual Key expected. Received=wron****-key, expected to start with 'sk-'." LiteLLM answers
+      Virtual Key expected. Received=exam****-key, expected to start with 'sk-'." LiteLLM answers
       "LiteLLM Virtual Key expected. ..." in the same envelope, with type auth_error, param "None"
       and code "401".
     why: >-

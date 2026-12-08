@@ -17,7 +17,7 @@ request:
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer wrong-key
+    authorization: Bearer example-key
     user-agent: betterlite-vscode/0.1.0
   body:
     model: oracle-model

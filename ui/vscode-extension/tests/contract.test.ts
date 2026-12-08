@@ -72,7 +72,7 @@ const EXPECTED_PARTS = new Map<string, readonly ResponsePart[]>([
   ["chat-stream-tool-round", [{ kind: "text", value: "Hello!" }]],
 ]);
 
-const BAD_KEY_MESSAGE = "LiteLLM Virtual Key expected. Received=wron****-key, expected to start with 'sk-'.";
+const BAD_KEY_MESSAGE = "LiteLLM Virtual Key expected. Received=exam****-key, expected to start with 'sk-'.";
 const BAD_KEY_BODY = JSON.stringify({ error: { message: BAD_KEY_MESSAGE, type: "auth_error", param: "None", code: "401" } });
 
 const FIXTURE_CASES: ReadonlySet<string> = new Set(["model-group-info", "model-group-info-efforts"]);
