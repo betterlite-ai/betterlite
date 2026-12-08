@@ -148,7 +148,7 @@ async fn model_hub_facet(
     facet_answer(&state, &facet, field, query.as_bytes())
         .await
         .map_or_else(
-            |problem| problem.into_response(),
+            |problem| problem_response(&problem.0),
             |response| Json(response).into_response(),
         )
 }
