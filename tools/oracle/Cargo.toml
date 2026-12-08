@@ -47,7 +47,7 @@ betterlite-secret-managers = { path = "../../crates/betterlite-secret-managers" 
 betterlite-server = { path = "../../crates/betterlite-server", features = ["testing"] }
 betterlite-server-base = { path = "../../crates/betterlite-server-base" }
 betterlite-server-guardrails = { path = "../../crates/betterlite-server-guardrails" }
-betterlite-server-inference = { path = "../../crates/betterlite-server-inference" }
+betterlite-server-inference = { path = "../../crates/betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../../crates/betterlite-server-management", features = ["testing"] }
 betterlite-server-ops = { path = "../../crates/betterlite-server-ops" }
 betterlite-streaming = { path = "../../crates/betterlite-streaming" }

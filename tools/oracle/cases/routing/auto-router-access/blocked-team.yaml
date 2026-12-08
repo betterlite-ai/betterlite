@@ -1,0 +1,29 @@
+kind: probe
+name: auto-router-access-blocked-team
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_access:
+        request_kwargs:
+          metadata:
+            user_api_key_auth: {user_id: user-1, user_role: internal_user, team_id: team-1}
+        deployment:
+          model_name: my-router
+          litellm_params:
+            model: auto_router/complexity_router
+            complexity_router_config:
+              tiers: {SIMPLE: gpt-4o-mini}
+          model_info: {member_auto_router: true, team_id: team-1}
+        team:
+          team_id: team-1
+          models: [gpt-4o-mini, router-target]
+          members: [user-1]
+          blocked: true
+        catalog:
+          - {model_name: gpt-4o-mini, model: openai/gpt-4o-mini}
+          - {model_name: router-target, model: openai/gpt-4o}
+compare:
+  ignore:
+    - pointer: /output/auto_router_access/error/message
+      why: FastAPI's str(HTTPException) prefixes the status ("403: ..."); betterlite carries the detail alone
