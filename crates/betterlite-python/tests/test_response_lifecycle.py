@@ -28,6 +28,7 @@ from responses_server import (
     ResponsesServer,
     header_of,
 )
+from typing_extensions import override
 
 from betterlite._completion.arguments import SessionLike
 from betterlite._native import NativeResponseLifecycleError
@@ -577,9 +578,11 @@ class LifecycleServer(ThreadingHTTPServer):
     def record(self, path: str, headers: dict[str, str], body: dict[str, JsonValue]) -> None:
         self.calls.append({"path": path, "headers": headers, "body": body})
 
+    @override
     def __enter__(self) -> Self:
         return self
 
+    @override
     def __exit__(
         self,
         _exc_type: type[BaseException] | None,

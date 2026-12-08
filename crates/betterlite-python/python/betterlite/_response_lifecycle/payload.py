@@ -109,16 +109,14 @@ def compact_values(
     return {**values, **forwarded}
 
 
-# the deletion record a delete call answers with, parsed where the call type stays concrete
+# ast-grep-ignore: no-one-line-functions - the record is parsed as its concrete type
 def read_deleted(value: JsonValue) -> DeleteResponseResult:
-    record = DELETED.validate_python(value)
-    return record
+    return DELETED.validate_python(value)
 
 
-# the provider's own page a list call answers with, kept as the plain JSON object LiteLLM returns
+# ast-grep-ignore: no-one-line-functions - the page stays the JSON object LiteLLM returns
 def read_page(value: JsonValue) -> dict[str, JsonValue]:
-    page = PAGE.validate_python(value)
-    return page
+    return PAGE.validate_python(value)
 
 
 def choose(session: NativeResponseLifecycleSession, operation: Operation) -> NativeCall:
