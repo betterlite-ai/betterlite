@@ -1,23 +1,18 @@
-use std::fmt::Display;
 use std::net::SocketAddr;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Extensions, HeaderMap, Parts, Request};
+use axum::http::request::Parts;
+use axum::http::{Extensions, HeaderMap, Request};
 use betterlite_auth::auth_admission::destinations::safe_headers;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use betterlite_auth::auth_backend_dispatch::ports::RequestContext;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
-use betterlite_auth::auth_identity::records::{
-    CredentialRef, NetworkContext, Principal, SourceKey, TeamIdentity,
-};
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, TeamRole};
-use betterlite_auth::auth_key_lookup::{key_identity, key_roles};
+use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::oauth_tokens::check::check_oauth2_token;
 use betterlite_auth::oauth_tokens::proxy_identity::handle_oauth2_proxy_request;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_auth::trusted_network::request::NetworkRequest;
 use betterlite_models::model_registration::JsonObject;
@@ -29,6 +24,7 @@ use crate::auth::auth_identity::credential_stages::{
 use crate::auth::auth_identity::{
     AuthContext, CarriedStageInput, StageFailure, StageInput, carried_stage_input,
 };
+use crate::auth::oauth_tokens::{context_for, value_error};
 use crate::auth::query_json;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
@@ -57,9 +53,7 @@ pub(crate) async fn run(
     );
     match selected {
         SelectedValidator::Key => Ok(None),
-        SelectedValidator::Oauth2 => oauth2(state, &parts.headers, credential.cloned())
-            .await
-            .map(Some),
+        SelectedValidator::Oauth2 => oauth2(state, credential.cloned()).await.map(Some),
         SelectedValidator::Oauth2Proxy => proxy(state, &parts.headers, &parts.extensions).map(Some),
         SelectedValidator::Jwt => jwt(state, parts, &route, body, credential.cloned())
             .await
@@ -70,7 +64,6 @@ pub(crate) async fn run(
 // Oauth2Handler.check_oauth2_token, also for a routing override that runs without the global OAuth2 switch.
 async fn oauth2(
     state: &ServerState,
-    headers: &HeaderMap,
     token: Option<SecretString>,
 ) -> Result<AuthContext, StageFailure> {
     // LiteLLM hands the introspector the absent credential; betterlite refuses it at the gateway
@@ -81,9 +74,11 @@ async fn oauth2(
     let transport = state.oauth_tokens.transport.as_ref();
     let checked = check_oauth2_token(settings, transport, &credential)
         .await
-        .map_err(|error| value_error(&error))?;
+        .map_err(|error| {
+            StageFailure::Credential(CredentialStage::BackendDispatch, value_error(&error))
+        })?;
     let hashed = safe_hash_api_key(credential.expose_secret());
-    Ok(oauth_context(
+    Ok(context_for(
         checked,
         AuthMethod::Oauth2Introspection,
         Some(hashed),
@@ -107,9 +102,11 @@ fn proxy(
         scheme: "",
     };
     let trusted = state.trusted_network.settings.as_ref();
-    let mapped = handle_oauth2_proxy_request(headers, mappings, &network, trusted)
-        .map_err(|error| value_error(&error))?;
-    Ok(oauth_context(mapped, AuthMethod::Oidc, None))
+    let mapped =
+        handle_oauth2_proxy_request(headers, mappings, &network, trusted).map_err(|error| {
+            StageFailure::Credential(CredentialStage::BackendDispatch, value_error(&error))
+        })?;
+    Ok(context_for(mapped, AuthMethod::Oidc, None))
 }
 
 // The JWT half of the builder: mapping first, then the standard builder with its budget sequence.
@@ -170,63 +167,6 @@ fn direct_peer(extensions: &Extensions) -> Option<String> {
     extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|connect_info| connect_info.0.ip().to_string())
-}
-
-// auth_exception_handler._as_proxy_exception: an unhandled error is the public auth_error answer.
-fn value_error<E>(error: &E) -> StageFailure
-where
-    E: Display,
-{
-    let exception = as_proxy_exception(&AuthFailure::Other {
-        message: error.to_string(),
-        param: None,
-    })
-    .exception()
-    .clone();
-    StageFailure::Credential(CredentialStage::BackendDispatch, Box::new(exception))
-}
-
-// The OAuth2 and proxy callers become the same principal oauth_tokens::context_for builds.
-fn oauth_context(
-    auth: UserAPIKeyAuth,
-    method: AuthMethod,
-    hashed_token: Option<String>,
-) -> AuthContext {
-    let identity = key_identity(&auth);
-    let subject = identity
-        .user_id
-        .clone()
-        .or_else(|| identity.key_name.clone())
-        .unwrap_or_else(|| hashed_token.clone().unwrap_or_default());
-    let teams = identity.team_id.clone().map_or_else(Vec::new, |id| {
-        vec![TeamIdentity {
-            id,
-            name: identity.team_alias.clone(),
-            role: TeamRole::Member,
-        }]
-    });
-    AuthContext {
-        principal: Principal {
-            principal_type: PrincipalType::Human,
-            subject,
-            issuer: None,
-            audience: Vec::new(),
-            user: None,
-            organization: None,
-            teams,
-            project: None,
-            end_user: None,
-            roles: key_roles(identity.user_role),
-            scopes: Vec::new(),
-            auth_method: method,
-            credential_ref: CredentialRef {
-                key_id: identity.key_name,
-                token_id: hashed_token,
-            },
-            network: NetworkContext::default(),
-            source_key: SourceKey(Some(auth)),
-        },
-    }
 }
 
 pub struct BackendDispatchStep;

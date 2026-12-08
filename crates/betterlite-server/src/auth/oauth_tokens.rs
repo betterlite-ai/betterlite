@@ -18,6 +18,7 @@ use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_auth::trusted_network::request::NetworkRequest;
+use betterlite_error::proxy_exception::ProxyException;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -86,14 +87,14 @@ where
 {
     let auth = match result {
         Ok(auth) => auth,
-        Err(error) => return PreStage::Rejected(value_error(&error)),
+        Err(error) => return PreStage::Rejected(StageFailure::OauthTokens(value_error(&error))),
     };
     let hashed = token.map(|value| safe_hash_api_key(value.expose_secret()));
     PreStage::Authenticated(Box::new(context_for(auth, method, hashed)))
 }
 
-// auth_exception_handler._as_proxy_exception: an unhandled ValueError is this public 401 auth_error
-fn value_error<E>(error: &E) -> StageFailure
+// auth_exception_handler._as_proxy_exception: an unhandled ValueError is the same public auth_error for every caller
+pub(crate) fn value_error<E>(error: &E) -> Box<ProxyException>
 where
     E: Display,
 {
@@ -101,10 +102,10 @@ where
         message: error.to_string(),
         param: None,
     };
-    StageFailure::OauthTokens(Box::new(as_proxy_exception(&failure).exception().clone()))
+    Box::new(as_proxy_exception(&failure).exception().clone())
 }
 
-fn context_for(
+pub(crate) fn context_for(
     auth: UserAPIKeyAuth,
     method: AuthMethod,
     hashed_token: Option<String>,
