@@ -230,7 +230,7 @@ async fn error_file_request_count(
         panic!("a completed batch with an output file is final");
     };
     assert_eq!(usage.successful_requests, 1);
-    assert_eq!(usage.failed_requests, 1 + error_failures);
+    assert_eq!(usage.failed_requests, error_failures.saturating_add(1));
     assert_eq!(outcome.calls.len(), fetches);
     assert_eq!(outcome.calls[0].file_id, "file-out");
     if fetches == 2 {
@@ -291,17 +291,17 @@ fn extraction_logs_the_resolved_id_and_the_fallback() {
     ));
 
     let broken = support::input("completed", Some(UNIFIED_WITHOUT_OUTPUT_ID), None, None);
-    let (outcome, logs) = support::captured(
+    let (broken_outcome, broken_logs) = support::captured(
         &broken,
         Settings::default(),
         &[(UNIFIED_WITHOUT_OUTPUT_ID, support::FAILED_LINE)],
     );
-    outcome
+    broken_outcome
         .result
         .expect("the unresolvable id falls back to itself");
-    assert_eq!(outcome.calls[0].file_id, UNIFIED_WITHOUT_OUTPUT_ID);
+    assert_eq!(broken_outcome.calls[0].file_id, UNIFIED_WITHOUT_OUTPUT_ID);
     assert!(support::logged(
-        &logs,
+        &broken_logs,
         Level::ERROR,
         "Failed to extract LLM output file ID from unified file ID"
     ));
@@ -360,11 +360,14 @@ async fn missing_output_file() {
     assert!(matches!(&error, BatchCostFinalizeError::MissingOutputFile));
 
     let unreadable = support::input("completed", Some("file-out"), None, None);
-    let error = fetch_output_file_content(&files, &unreadable)
+    let unreadable_error = fetch_output_file_content(&files, &unreadable)
         .await
         .expect_err("an unscripted output file cannot be read");
-    assert!(matches!(&error, BatchCostFinalizeError::File { .. }));
-    assert!(error.to_string().contains("file-out"));
+    assert!(matches!(
+        &unreadable_error,
+        BatchCostFinalizeError::File { .. }
+    ));
+    assert!(unreadable_error.to_string().contains("file-out"));
 }
 
 #[rstest::rstest]

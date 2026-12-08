@@ -17,6 +17,7 @@ use betterlite_models::token_rates::ModelInfo;
 use betterlite_models::usage_sum::Usage as SummedUsage;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use tokio::runtime::Builder;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber};
@@ -117,10 +118,13 @@ fn native_row_stats(row: &Json, model_name: Option<&str>) -> Option<VertexRowSta
         completion_tokens,
         prompt_tokens.saturating_add(completion_tokens),
     );
-    let mut model = model_name.map(str::to_owned);
-    if let Some(Json::Text(name)) = response.get("model") {
-        model = Some(name.clone());
-    }
+    let model = match response.get("model") {
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            model_name.map(str::to_owned)
+        }
+        Some(Json::Text(name)) => Some(name.clone()),
+    };
     Some(VertexRowStats {
         total_tokens: usage.total_tokens,
         usage,
@@ -323,7 +327,7 @@ pub(super) fn captured(
 ) -> (Outcome, Vec<(Level, String)>) {
     let logs = CapturedLogs::default();
     let subscriber = tracing_subscriber::registry().with(logs.clone());
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("the test runtime builds");
