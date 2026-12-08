@@ -10,11 +10,16 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::routes;
+use super::world::World;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::model_info_search::enrich::RouterSource as _;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -453,4 +458,38 @@ model_list:
     let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(names(body_fields(&body)), vec!["public-model"]);
+}
+
+// B845's discovery read through the route's router source: a stored record answers limits only while the catalog holds its index.
+#[test]
+fn router_source_reads_the_router_discovery_cache() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    let router = world.router.as_ref().expect("router");
+    let catalog = router.catalog_snapshot();
+    let index = catalog.id_index.get("id-first").copied().expect("id index");
+    router.discovery.store(
+        "id-first",
+        DiscoveredDeploymentModelInfo {
+            catalog: Arc::clone(&catalog),
+            index,
+            limits: TokenLimits {
+                max_tokens: Some(4321_u64),
+                max_input_tokens: None,
+                max_output_tokens: None,
+            },
+        },
+    );
+    assert_eq!(
+        world
+            .discovered_model_info(Some("id-first"))
+            .get("max_tokens"),
+        Some(&Json::Number(Number::from(4321_u64)))
+    );
+    assert_eq!(
+        world.discovered_model_info(Some("id-second")),
+        JsonObject::new()
+    );
+    // LiteLLM writes str() of the async client here, an object repr docs/compatibility.md leaves out
+    assert_eq!(world.async_client_name(Some("id-first")), None);
 }

@@ -46,3 +46,5 @@ pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoV
     }
     Ok(spec)
 }
+
+mod tests;
