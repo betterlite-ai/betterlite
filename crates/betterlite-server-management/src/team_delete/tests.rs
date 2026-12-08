@@ -314,13 +314,16 @@ fn archive_records() -> Vec<JsonValue> {
     .unwrap()
 }
 
-fn assert_archive_fields(records: &[JsonValue]) {
+fn assert_archive_identity(records: &[JsonValue]) {
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["deleted_at"], records[1]["deleted_at"]);
     assert_eq!(records[0]["deleted_by"], "admin-user");
     assert_eq!(records[0]["deleted_by_api_key"], CALLEE);
     assert_eq!(records[0]["litellm_changed_by"], "header-actor");
     assert!(records[1]["litellm_changed_by"].is_null());
+}
+
+fn assert_archive_payload(records: &[JsonValue]) {
     let roster: JsonValue =
         serde_json::from_str(records[0]["members_with_roles"].as_str().unwrap()).unwrap();
     assert_eq!(roster[0]["user_id"], "u1");
@@ -343,7 +346,8 @@ fn assert_archive_fields(records: &[JsonValue]) {
 #[test]
 fn archive_json() {
     let records = archive_records();
-    assert_archive_fields(&records);
+    assert_archive_identity(&records);
+    assert_archive_payload(&records);
 }
 
 #[tokio::test]
@@ -725,7 +729,7 @@ async fn assert_pinned_team_rows(db: &Db) {
     assert!(!id.is_empty());
 }
 
-async fn assert_pinned_key_and_user_rows(db: &Db) {
+async fn assert_pinned_key_rows(db: &Db) {
     assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
     assert_eq!(
         db.scalar_i64(
@@ -742,23 +746,27 @@ async fn assert_pinned_key_and_user_rows(db: &Db) {
         .await,
         "u1|admin-user"
     );
+}
+
+async fn assert_pinned_member_rows(db: &Db) {
+    let teams_u1 = db
+        .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
+        .await;
+    let teams_email = db
+        .scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'email-user'"#)
+        .await;
+    let deleted_members = db.scalar_i64(MEMBERSHIP_COUNT).await;
+    let other_members = db
+        .scalar_i64(r#"SELECT count(*) FROM "LiteLLM_TeamMembership" WHERE team_id = 'team-b'"#)
+        .await;
     assert_eq!(
-        db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
-            .await,
-        "{team-keep}"
-    );
-    assert_eq!(
-        db.scalar_text(
-            r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'email-user'"#
-        )
-        .await,
-        "{team-keep-2}"
-    );
-    assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, 0);
-    assert_eq!(
-        db.scalar_i64(r#"SELECT count(*) FROM "LiteLLM_TeamMembership" WHERE team_id = 'team-b'"#)
-            .await,
-        1
+        (
+            teams_u1.as_str(),
+            teams_email.as_str(),
+            deleted_members,
+            other_members
+        ),
+        ("{team-keep}", "{team-keep-2}", 0, 1)
     );
 }
 
@@ -769,7 +777,8 @@ async fn postgres_pinned_rows() {
     assert_eq!(outcome.status, 200);
     assert_eq!(outcome.deleted_teams, vec!["team-a"]);
     assert_pinned_team_rows(&db).await;
-    assert_pinned_key_and_user_rows(&db).await;
+    assert_pinned_key_rows(&db).await;
+    assert_pinned_member_rows(&db).await;
     db.close().await;
 }
 
@@ -789,17 +798,29 @@ async fn assert_failure_effects(case: &FailureCase) {
     db.execute(&trigger(case.stage, case.table)).await;
     let outcome = run_pg(&db, &pg_spec()).await;
     assert_eq!(outcome.status, 500);
+    assert_failure_team_rows(&db, case).await;
+    assert_failure_key_rows(&db, case).await;
+    assert_failure_member_rows(&db, case).await;
+    db.close().await;
+}
+
+async fn assert_failure_team_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(TEAM_COUNT).await, case.team_rows);
     assert_eq!(db.scalar_i64(DELETED_TEAM_COUNT).await, case.archived_teams);
+}
+
+async fn assert_failure_key_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(ARCHIVED_KEY_COUNT).await, case.archived_keys);
     assert_eq!(db.scalar_i64(TOKEN_COUNT).await, case.token_rows);
+}
+
+async fn assert_failure_member_rows(db: &Db, case: &FailureCase) {
     assert_eq!(db.scalar_i64(MEMBERSHIP_COUNT).await, case.membership_rows);
     assert_eq!(
         db.scalar_text(r#"SELECT teams::text FROM "LiteLLM_UserTable" WHERE user_id = 'u1'"#)
             .await,
         case.user_teams
     );
-    db.close().await;
 }
 
 const ARCHIVE_FAILURE: FailureCase = FailureCase {
