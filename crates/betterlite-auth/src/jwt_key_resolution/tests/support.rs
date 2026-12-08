@@ -168,10 +168,6 @@ fn prisma_error(message: &str) -> DbError {
     }
 }
 
-pub(super) fn database_failure() -> AuthFailure {
-    AuthFailure::Database(prisma_error("connection reset"))
-}
-
 pub(super) fn identity_failure() -> AuthFailure {
     AuthFailure::Other {
         message: "Invalid proxy server token passed".to_owned(),

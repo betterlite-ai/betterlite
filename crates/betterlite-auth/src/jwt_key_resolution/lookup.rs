@@ -55,9 +55,9 @@ pub async fn resolve_jwt_to_virtual_key(
         ),
         Some(token_hash) => (Some(token_hash.to_owned()), Miss::Cached),
     };
-    if let Some(token_hash) = token_hash {
+    if let Some(hash) = token_hash {
         // B870 resolves and validates the mapped key; a missing or revoked key fails here rather than being bypassed.
-        let key = deps.identity.resolve(&token_hash).await?;
+        let key = deps.identity.resolve(&hash).await?;
         return Ok(Resolution::Key(Box::new(key)));
     }
     no_mapping_answer(&policy, &text, &cache_key, miss, deps).await
