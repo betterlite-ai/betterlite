@@ -152,12 +152,14 @@ fn build_ports(scenario: &Scenario) -> Result<Ports, Box<HelperError>> {
 fn input_token(
     fields: Option<&BTreeMap<String, JsonData>>,
 ) -> Result<Option<UserAPIKeyAuth>, Box<HelperError>> {
-    match fields {
-        None => Ok(None),
-        Some(values) => Ok(Some(
-            UserAPIKeyAuth::construct(AuthInput::Dict(values.clone())).or_value_error()?,
-        )),
-    }
+    fields.map_or_else(
+        || Ok(None),
+        |values| {
+            Ok(Some(
+                UserAPIKeyAuth::construct(AuthInput::Dict(values.clone())).or_value_error()?,
+            ))
+        },
+    )
 }
 
 fn observe_outcome(
@@ -209,10 +211,7 @@ fn allowed(token: &UserAPIKeyAuth) -> Result<Value, Box<HelperError>> {
 }
 
 fn field(value: &Value, name: &str) -> Value {
-    match value.get(name) {
-        Some(field) => field.clone(),
-        None => Value::Null,
-    }
+    value.get(name).map_or(Value::Null, Clone::clone)
 }
 
 fn denied(exception: &ProxyException) -> Value {
@@ -276,10 +275,10 @@ impl CachedTokenSource for Ports {
         &self,
         _hashed_token: &str,
     ) -> Result<UserAPIKeyAuth, IdentityStoreError> {
-        match self.token.as_ref() {
-            Some(token) => Ok(token.clone()),
-            None => Err(IdentityStoreError::PrincipalMissingSourceKey),
-        }
+        self.token.as_ref().map_or_else(
+            || Err(IdentityStoreError::PrincipalMissingSourceKey),
+            |token| Ok(token.clone()),
+        )
     }
 
     async fn blob_token(
@@ -293,22 +292,23 @@ impl CachedTokenSource for Ports {
         &self,
         token: &UserAPIKeyAuth,
     ) -> Result<UserAPIKeyAuth, PublicDenial> {
-        match self.refreshed.as_ref() {
-            Some(refreshed) => Ok(refreshed.clone()),
-            None => Ok(token.clone()),
-        }
+        self.refreshed
+            .as_ref()
+            .map_or_else(|| Ok(token.clone()), |refreshed| Ok(refreshed.clone()))
     }
 
     async fn cached_team(
         &self,
         team_id: &str,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        match self.team.as_ref() {
-            Some(team) => Ok(team.clone()),
-            None => Err(TeamLookupError::NotInCache {
-                team_id: team_id.to_owned(),
-            }),
-        }
+        self.team.as_ref().map_or_else(
+            || {
+                Err(TeamLookupError::NotInCache {
+                    team_id: team_id.to_owned(),
+                })
+            },
+            |team| Ok(team.clone()),
+        )
     }
 
     async fn evict_key(&self, _presented: &SecretString) {}
