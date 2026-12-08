@@ -36,6 +36,18 @@ impl TagReadError {
             | Self::Decode(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
+
+    // The daily activity port's failures come from B3091, whose detail nests under "error"; every other failure is plain.
+    const fn envelope(&self) -> Envelope {
+        match self {
+            Self::ActivityBadRequest { .. } | Self::ActivityFailed { .. } => Envelope::Nested,
+            Self::DatabaseNotConnected
+            | Self::BadRequest { .. }
+            | Self::Internal { .. }
+            | Self::Database(_)
+            | Self::Decode(_) => Envelope::Plain,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -53,36 +65,26 @@ struct NestedBody {
     detail: NestedDetail,
 }
 
+#[derive(Clone, Copy)]
+enum Envelope {
+    Plain,
+    Nested,
+}
+
 impl IntoResponse for TagReadError {
     fn into_response(self) -> Response {
         let status = self.status_code();
-        match self {
-            Self::ActivityBadRequest { message } | Self::ActivityFailed { message } => {
+        let envelope = self.envelope();
+        let message = self.to_string();
+        match envelope {
+            Envelope::Nested => {
                 let body = NestedBody {
                     detail: NestedDetail { error: message },
                 };
                 (status, Json(body)).into_response()
             }
-            Self::DatabaseNotConnected => {
-                let body = DetailBody {
-                    detail: String::from("Database not connected"),
-                };
-                (status, Json(body)).into_response()
-            }
-            Self::BadRequest { message } | Self::Internal { message } => {
+            Envelope::Plain => {
                 let body = DetailBody { detail: message };
-                (status, Json(body)).into_response()
-            }
-            Self::Database(error) => {
-                let body = DetailBody {
-                    detail: error.to_string(),
-                };
-                (status, Json(body)).into_response()
-            }
-            Self::Decode(error) => {
-                let body = DetailBody {
-                    detail: error.to_string(),
-                };
                 (status, Json(body)).into_response()
             }
         }
