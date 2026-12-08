@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -70,6 +71,10 @@ pub struct KeyRow {
     pub team_id: Option<String>,
     #[serde(default)]
     pub role: Option<CallerRole>,
+    #[serde(default)]
+    pub blocked: Option<bool>,
+    #[serde(default)]
+    pub expires: Option<DateTime<Utc>>,
 }
 
 impl PartialEq for KeyRow {
@@ -82,6 +87,8 @@ impl PartialEq for KeyRow {
         ) && self.user_id == other.user_id
             && self.team_id == other.team_id
             && self.role == other.role
+            && self.blocked == other.blocked
+            && self.expires == other.expires
     }
 }
 

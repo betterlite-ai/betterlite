@@ -4,6 +4,7 @@ use std::future::{Future as _, poll_fn};
 use std::task::Poll;
 use std::{process, time::Duration};
 
+use chrono::DateTime;
 use clap::Parser;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -64,6 +65,8 @@ fn fixture_seed(user_id: &str, token: &str) -> FixtureSeed {
         user_id: user_id.to_owned(),
         team_id: None,
         role: None,
+        blocked: None,
+        expires: None,
     });
     seed
 }
@@ -177,6 +180,8 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         user_id: "user".to_owned(),
         team_id: None,
         role: Some(second_role),
+        blocked: None,
+        expires: None,
     });
     let result = seed.validate();
     if second_role == CallerRole::InternalUser {
@@ -186,6 +191,32 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
             matches!(result, Err(FixtureError::ConflictingUserRole { user_id }) if user_id == "user")
         );
     }
+}
+#[tokio::test]
+async fn key_rows_write_blocked_and_expires() {
+    let mut seed = fixture_seed("key-state-user", "open-token");
+    seed.keys.push(KeyRow {
+        token: url("blocked-token"),
+        user_id: "key-state-user".to_owned(),
+        team_id: None,
+        role: None,
+        blocked: Some(true),
+        expires: DateTime::from_timestamp(1_577_836_800, 0),
+    });
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &seed).await;
+    let blocked = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS TRUE";
+    assert_eq!(fixture_scalar::<i64>(&fixture, blocked).await, 1);
+    let open = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS NULL";
+    assert_eq!(fixture_scalar::<i64>(&fixture, open).await, 1);
+    let expires = "SELECT extract(epoch from \"expires\")::bigint FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS TRUE";
+    assert_eq!(
+        fixture_scalar::<i64>(&fixture, expires).await,
+        1_577_836_800
+    );
+    let unset = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"expires\" IS NULL";
+    assert_eq!(fixture_scalar::<i64>(&fixture, unset).await, 1);
+    fixture.close_async().await.unwrap();
 }
 #[tokio::test]
 async fn independent_databases_have_all_baseline_foreign_keys() {

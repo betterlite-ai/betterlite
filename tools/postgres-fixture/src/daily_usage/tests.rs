@@ -318,12 +318,16 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
                 user_id: "alice".to_owned(),
                 team_id: None,
                 role: None,
+                blocked: None,
+                expires: None,
             },
             KeyRow {
                 token: SecretString::from("sk-bob-token"),
                 user_id: "bob".to_owned(),
                 team_id: None,
                 role: None,
+                blocked: None,
+                expires: None,
             },
         ],
         teams: vec![TeamRow {

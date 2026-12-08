@@ -40,24 +40,32 @@ fn fixture_keys() -> Vec<KeyRow> {
             user_id: "alice".to_owned(),
             team_id: Some("team-red".to_owned()),
             role: Some(CallerRole::ProxyAdmin),
+            blocked: None,
+            expires: None,
         },
         KeyRow {
             token: secret("sk-second-red"),
             user_id: "alice".to_owned(),
             team_id: Some("team-red".to_owned()),
             role: None,
+            blocked: None,
+            expires: None,
         },
         KeyRow {
             token: secret("sk-bob-token"),
             user_id: "bob".to_owned(),
             team_id: Some("team-blue".to_owned()),
             role: None,
+            blocked: None,
+            expires: None,
         },
         KeyRow {
             token: secret("sk-teamless-token"),
             user_id: "bob".to_owned(),
             team_id: None,
             role: None,
+            blocked: None,
+            expires: None,
         },
     ]
 }
