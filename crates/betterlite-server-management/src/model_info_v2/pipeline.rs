@@ -180,15 +180,12 @@ pub async fn list(
         },
     );
     // Every earlier count is overwritten by the materialized length after the filters, as LiteLLM does after the agent rows.
-    let total_count = i64::try_from(models.len()).unwrap_or(i64::MAX);
     let translated = models.iter().map(translate_for_response).collect();
-    Ok(page_body(effects.paginate(
-        translated,
-        &PageCall {
-            page: query.page,
-            size: query.size,
-            total_count,
-            search: query.search.as_deref(),
-        },
-    )))
+    let call = PageCall {
+        page: query.page,
+        size: query.size,
+        total_count: i64::try_from(models.len()).unwrap_or(i64::MAX),
+        search: query.search.as_deref(),
+    };
+    Ok(page_body(effects.paginate(translated, &call)))
 }

@@ -204,10 +204,10 @@ async fn v2_model_id_bypasses_the_name_filter() {
     assert_eq!(number(fields, "total_count"), 1);
     let (status, body) = call(&state, Some(&master), "/v2/model/info?modelId=missing").await;
     assert_eq!(status, StatusCode::OK);
-    let fields = fields_of(&body);
-    assert!(names(fields).is_empty());
-    assert_eq!(number(fields, "total_count"), 0);
-    assert_eq!(number(fields, "total_pages"), 0);
+    let missing_fields = fields_of(&body);
+    assert!(names(missing_fields).is_empty());
+    assert_eq!(number(missing_fields, "total_count"), 0);
+    assert_eq!(number(missing_fields, "total_pages"), 0);
 }
 
 #[tokio::test]
