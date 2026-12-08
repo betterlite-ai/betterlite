@@ -339,6 +339,11 @@ async fn both_identity_unknown() {
 }
 
 #[tokio::test]
+async fn both_identity_match() {
+    Box::pin(postgres::both_identity_match()).await;
+}
+
+#[tokio::test]
 async fn both_identity_mismatch() {
     Box::pin(postgres::both_identity_mismatch()).await;
 }

@@ -77,6 +77,17 @@ pub(super) async fn both_identity_unknown() {
     harness.close().await;
 }
 
+pub(super) async fn both_identity_match() {
+    let harness = Harness::open().await;
+    harness.seed_user("u1", Some("a@example.com")).await;
+    let supplied = member(Some("u1"), Some("a@example.com"));
+    let populated = populate_member_identity(&supplied, &harness.identity())
+        .await
+        .unwrap();
+    assert_eq!(populated, supplied);
+    harness.close().await;
+}
+
 pub(super) async fn both_identity_mismatch() {
     let harness = Harness::open().await;
     harness.seed_user("u1", Some("a@example.com")).await;
