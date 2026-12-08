@@ -715,14 +715,21 @@ async fn assert_pinned_team_rows(db: &Db) {
     assert_eq!(db.scalar_i64(TEAM_COUNT).await, 0);
     let archived = db
         .scalar_text(
-            r#"SELECT concat_ws('|', team_alias, deleted_by, deleted_by_api_key, litellm_changed_by, deleted_at::text, members_with_roles->0->>'user_id', jsonb_array_length(members_with_roles)::text, metadata->>'cipher', model_spend->>'m1', router_settings->>'num_retries') FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#,
+            r#"SELECT concat_ws('|', team_alias, deleted_by, deleted_by_api_key, COALESCE(litellm_changed_by, '<null>'), deleted_at::text) FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#,
         )
         .await;
     // LiteLLM's UserAPIKeyAuth validator hashes an sk- caller key before the tombstone stores it
     assert_eq!(
         archived,
-        "Alias A|admin-user|1d71265f679cf044facdd9cbfdc3483b1d401dc974733d739df8aab86934fd4c||1970-01-01 00:00:00|u1|2|sealed-text|10.5|2"
+        "Alias A|admin-user|1d71265f679cf044facdd9cbfdc3483b1d401dc974733d739df8aab86934fd4c|<null>|1970-01-01 00:00:00"
     );
+    // LiteLLM json.dumps the JSON fields and Prisma stores that text as a jsonb string, so read each one back first
+    let payload = db
+        .scalar_text(
+            r#"SELECT concat_ws('|', ((members_with_roles #>> '{}')::jsonb) -> 0 ->> 'user_id', jsonb_array_length((members_with_roles #>> '{}')::jsonb)::text, ((metadata #>> '{}')::jsonb) ->> 'cipher', ((model_spend #>> '{}')::jsonb) ->> 'm1', ((router_settings #>> '{}')::jsonb) ->> 'num_retries') FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#,
+        )
+        .await;
+    assert_eq!(payload, "u1|2|sealed-text|10.5|2");
     let id = db
         .scalar_text(r#"SELECT id FROM "LiteLLM_DeletedTeamTable" WHERE team_id = 'team-a'"#)
         .await;
