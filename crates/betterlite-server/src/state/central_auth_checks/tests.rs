@@ -7,18 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_common_checks::context::{
-    EndUserBudgetPort as _, ResourceGrantPort as _, TeamOrganizationFailure,
-    TeamOrganizationPort as _, UserAlertSink as _, UserBudgetAlert,
-};
+use betterlite_auth::auth_common_checks::context::{TeamOrganizationFailure, UserBudgetAlert};
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_key_budgets::money::Money;
-use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader as _};
-use betterlite_auth::auth_model_patterns::view::ModelAccessView as _;
-use betterlite_auth::auth_pricing::catalog::PricingCatalog as _;
+use betterlite_auth::auth_key_budgets::spend::SpendReadError;
 use betterlite_auth::auth_resource_grants::vector_store::VectorStoreCheckError;
-use betterlite_auth::auth_tag_budgets::rows::BudgetRows as _;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::central_auth_checks::fetch::{SlotFailure, TeamSlotFailure};
@@ -26,7 +20,6 @@ use betterlite_auth::central_auth_checks::input::{EndUserFetch, PreAuthMetadata 
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::model_budget_limiter::clock::BudgetClock;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
-use betterlite_auth::model_grant_intersection::sources::{GrantSources as _, ServingGroups as _};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_auth::spend_reseed::locks::LockRegistry;
@@ -35,7 +28,6 @@ use betterlite_auth::spend_reseed::rows::{
     SpendAggregateRow, SpendCounterRows, WindowEntity, WindowSpendRow,
 };
 use betterlite_auth::spend_writes::source::SourceSpendCache;
-use betterlite_auth::team_budget_admission::sources::DefaultBudgetSource as _;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
