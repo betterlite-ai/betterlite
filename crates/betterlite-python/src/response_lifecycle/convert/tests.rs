@@ -15,7 +15,8 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 use super::super::error::Failure;
 use super::{
-    compact_call, decoded_provider, hidden_params, read_input_items, read_retrieve, write_call,
+    ConvertError, compact_call, decoded_provider, hidden_params, read_input_items, read_retrieve,
+    write_call,
 };
 
 fn redactor() -> Redactor {
@@ -209,7 +210,19 @@ fn error_compact_missing_provider_is_a_connection_error() {
     .payload(&redactor);
     assert_eq!(payload.kind, "APIConnectionError");
     assert_eq!(payload.status_code, Some(500));
+    assert_eq!(payload.llm_provider, None);
     assert_eq!(payload.model.as_deref(), Some("gpt-4o"));
+}
+
+#[test]
+fn error_conversion_refusal_is_a_value_error() {
+    let redactor = redactor();
+    let source = serde_json::from_str::<Json>("{").unwrap_err();
+    let payload = Failure::Convert(ConvertError::Json { source }).payload(&redactor);
+    assert_eq!(payload.kind, "ValueError");
+    assert_eq!(payload.status_code, Some(400));
+    assert_eq!(payload.llm_provider, None);
+    assert_eq!(payload.model, None);
 }
 
 #[test]
