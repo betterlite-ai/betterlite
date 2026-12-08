@@ -211,14 +211,14 @@ async fn model_info_answers_one_id_and_a_missing_id() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed_names(&body), vec!["first"]);
-    let (status, body) = call(
+    let (missing_status, missing_body) = call(
         &state,
         Some(&master),
         "/model/info?litellm_model_id=missing",
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let Json::Object(fields) = &body else {
+    assert_eq!(missing_status, StatusCode::BAD_REQUEST);
+    let Json::Object(fields) = &missing_body else {
         panic!("object body");
     };
     let Some(Json::Object(detail)) = fields.get("detail") else {
@@ -237,68 +237,68 @@ fn world_rows_carry_config_params_and_aliases() {
     let world = World::new(&state);
     let (rows, aliases) = world.rows().expect("router rows");
     assert_eq!(rows.len(), 2);
-
-    let mut first_params = JsonObject::new();
-    first_params.insert("model".to_owned(), text("openai/gpt-4o"));
-    first_params.insert("ssl_verify".to_owned(), Json::Bool(false));
-    first_params.insert("api_key".to_owned(), text("sk-first"));
-    first_params.insert(
-        "timeout".to_owned(),
-        Json::Number(Number::from_f64(30.0).expect("timeout")),
-    );
-    first_params.insert("litellm_credential_name".to_owned(), text("cred-a"));
-    first_params.insert(
-        "default_api_key_tpm_limit".to_owned(),
-        Json::Number(Number::from(1000_i64)),
-    );
-    first_params.insert(
-        "default_api_key_rpm_limit".to_owned(),
-        Json::Number(Number::from(60_i64)),
-    );
-    first_params.extend(false_flags());
-    let mut first_info = JsonObject::new();
-    first_info.insert("id".to_owned(), text("id-first"));
-    first_info.insert(
-        "access_groups".to_owned(),
-        Json::List(vec![text("group-a")]),
-    );
-    first_info.insert("db_model".to_owned(), Json::Bool(false));
-    first_info.insert("member_auto_router".to_owned(), Json::Bool(false));
-    assert_eq!(rows[0].get("model_name"), Some(&text("first")));
-    assert_eq!(
-        rows[0].get("litellm_params"),
-        Some(&Json::Object(first_params.clone()))
-    );
-    assert_eq!(
-        rows[0].get("model_info"),
-        Some(&Json::Object(first_info.clone()))
-    );
-
-    let mut second_params = JsonObject::new();
-    second_params.insert("model".to_owned(), text("openai/gpt-4o-mini"));
-    second_params.insert("api_key".to_owned(), text("sk-second"));
-    second_params.extend(false_flags());
-    let mut second_info = JsonObject::new();
-    second_info.insert("id".to_owned(), text("id-second"));
-    second_info.insert("db_model".to_owned(), Json::Bool(false));
-    second_info.insert("member_auto_router".to_owned(), Json::Bool(false));
-    assert_eq!(
-        rows[1].get("litellm_params"),
-        Some(&Json::Object(second_params))
-    );
-    assert_eq!(rows[1].get("model_info"), Some(&Json::Object(second_info)));
-
+    assert_first_row(&rows[0]);
+    assert_second_row(&rows[1]);
     // the hidden alias never lists, and the visible one is the target row under the alias name
     assert_eq!(aliases.len(), 1);
     assert_eq!(aliases[0].get("model_name"), Some(&text("alias-first")));
-    assert_eq!(
-        aliases[0].get("litellm_params"),
-        Some(&Json::Object(first_params))
+    assert_alias_row(&aliases[0]);
+}
+
+fn first_row_parts() -> (JsonObject, JsonObject) {
+    let mut params = JsonObject::new();
+    params.insert("model".to_owned(), text("openai/gpt-4o"));
+    params.insert("ssl_verify".to_owned(), Json::Bool(false));
+    params.insert("api_key".to_owned(), text("sk-first"));
+    params.insert(
+        "timeout".to_owned(),
+        Json::Number(Number::from_f64(30.0).expect("timeout")),
     );
-    assert_eq!(
-        aliases[0].get("model_info"),
-        Some(&Json::Object(first_info))
+    params.insert("litellm_credential_name".to_owned(), text("cred-a"));
+    params.insert(
+        "default_api_key_tpm_limit".to_owned(),
+        Json::Number(Number::from(1000_i64)),
     );
+    params.insert(
+        "default_api_key_rpm_limit".to_owned(),
+        Json::Number(Number::from(60_i64)),
+    );
+    params.extend(false_flags());
+    let mut info = JsonObject::new();
+    info.insert("id".to_owned(), text("id-first"));
+    info.insert(
+        "access_groups".to_owned(),
+        Json::List(vec![text("group-a")]),
+    );
+    info.insert("db_model".to_owned(), Json::Bool(false));
+    info.insert("member_auto_router".to_owned(), Json::Bool(false));
+    (params, info)
+}
+
+fn assert_first_row(row: &JsonObject) {
+    let (params, info) = first_row_parts();
+    assert_eq!(row.get("model_name"), Some(&text("first")));
+    assert_eq!(row.get("litellm_params"), Some(&Json::Object(params)));
+    assert_eq!(row.get("model_info"), Some(&Json::Object(info)));
+}
+
+fn assert_alias_row(row: &JsonObject) {
+    let (params, info) = first_row_parts();
+    assert_eq!(row.get("litellm_params"), Some(&Json::Object(params)));
+    assert_eq!(row.get("model_info"), Some(&Json::Object(info)));
+}
+
+fn assert_second_row(row: &JsonObject) {
+    let mut params = JsonObject::new();
+    params.insert("model".to_owned(), text("openai/gpt-4o-mini"));
+    params.insert("api_key".to_owned(), text("sk-second"));
+    params.extend(false_flags());
+    let mut info = JsonObject::new();
+    info.insert("id".to_owned(), text("id-second"));
+    info.insert("db_model".to_owned(), Json::Bool(false));
+    info.insert("member_auto_router".to_owned(), Json::Bool(false));
+    assert_eq!(row.get("litellm_params"), Some(&Json::Object(params)));
+    assert_eq!(row.get("model_info"), Some(&Json::Object(info)));
 }
 
 // The model_info and litellm_params keys this route reads from its own section reach the router rows by model_list position.
@@ -526,7 +526,7 @@ impl ProxyCallback for HidingFirst {
         }
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "hiding-first"
     }
 
@@ -549,9 +549,12 @@ impl ProxyCallback for HidingFirst {
     async fn filter_listed_models(
         &self,
         _caller: &UserAPIKeyAuth,
-        names: Vec<String>,
+        model_names: Vec<String>,
     ) -> Result<Vec<String>, ProxyHookError> {
-        Ok(names.into_iter().filter(|name| name != "first").collect())
+        Ok(model_names
+            .into_iter()
+            .filter(|name| name != "first")
+            .collect())
     }
 }
 

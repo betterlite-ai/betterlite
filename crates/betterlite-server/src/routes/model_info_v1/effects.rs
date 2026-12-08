@@ -135,7 +135,10 @@ impl Effects for World {
                 catalog: &source,
                 router: Some(&source),
             };
-            enrich_model_info(&model, false, &context).now_or_never()
+            let answer = enrich_model_info(&model, false, &context).now_or_never();
+            // significant_drop_tightening cannot see that the context borrows the guard through the call
+            drop(registry);
+            answer
         };
         let Some(result) = enriched else {
             return Err(ModelInfoError::message(
