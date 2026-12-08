@@ -41,23 +41,6 @@ impl From<tokio_postgres::Error> for MemberStoreError {
     }
 }
 
-// the statement organization_member_update writes through for each nullable column
-const fn update_sql(field: MembershipField) -> &'static str {
-    match field {
-        MembershipField::Role => UPDATE_ROLE_SQL,
-        MembershipField::Budget => UPDATE_BUDGET_SQL,
-    }
-}
-
-// find_unique's include only when the caller asks for the budget relation
-const fn membership_sql(with_budget: bool) -> &'static str {
-    if with_budget {
-        MEMBERSHIP_WITH_BUDGET_SQL
-    } else {
-        MEMBERSHIP_SQL
-    }
-}
-
 // a table row's single JSON column, decoded into the type the table stores
 trait JsonRow: Sized + DeserializeOwned {
     fn from_json_row(row: Row) -> Result<Self, MemberStoreError> {
@@ -157,8 +140,12 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         organization_id: &str,
         with_budget: bool,
     ) -> Result<Option<OrganizationMembership>, MemberStoreError> {
-        self.query_json(membership_sql(with_budget), &[&user_id, &organization_id])
-            .await
+        let sql = if with_budget {
+            MEMBERSHIP_WITH_BUDGET_SQL
+        } else {
+            MEMBERSHIP_SQL
+        };
+        self.query_json(sql, &[&user_id, &organization_id]).await
     }
 
     async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError> {
@@ -177,9 +164,13 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         field: MembershipField,
         value: &str,
     ) -> Result<(), MemberStoreError> {
+        let sql = match field {
+            MembershipField::Role => UPDATE_ROLE_SQL,
+            MembershipField::Budget => UPDATE_BUDGET_SQL,
+        };
         let client = self.session().await?;
         let changed = client
-            .execute(update_sql(field), &[&user_id, &organization_id, &value])
+            .execute(sql, &[&user_id, &organization_id, &value])
             .await
             .map_err(MemberStoreError::from)?;
         if changed == 0 {

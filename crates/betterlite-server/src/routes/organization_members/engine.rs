@@ -66,9 +66,8 @@ pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared
         user_role: identity.user_role,
         admin_view: caller_has_admin_view(&principal),
     };
-    let source_key = principal.source_key.0.clone();
     Ok(Prepared {
-        source_key,
+        source_key: principal.source_key.0.clone(),
         principal,
         caller: member,
     })

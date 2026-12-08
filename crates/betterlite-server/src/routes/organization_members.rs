@@ -49,8 +49,6 @@ use crate::state::ServerState;
 const ADD_PATH: &str = "/organization/member_add";
 const UPDATE_PATH: &str = "/organization/member_update";
 const DELETE_PATH: &str = "/organization/member_delete";
-const ADD_FUNCTION: &str = "organization_member_add";
-const UPDATE_FUNCTION: &str = "organization_member_update";
 
 // the body each route decodes and the response it builds, chosen by the route's own layer
 #[derive(Clone, Copy)]
@@ -210,7 +208,7 @@ async fn call_add(
     request: &OrganizationMemberAddRequest,
 ) -> Result<AddedMembers, MemberError> {
     let ports = MemberPorts::new(engine);
-    wrapped(prepared, ADD_FUNCTION, async move {
+    wrapped(prepared, "organization_member_add", async move {
         let context = AddContext {
             store: ports.tables(),
             access: &ports.access,
@@ -239,7 +237,7 @@ async fn call_update(
         database: &engine.database,
     };
     let ports = MemberPorts::new(engine);
-    wrapped(prepared, UPDATE_FUNCTION, async move {
+    wrapped(prepared, "organization_member_update", async move {
         let context = UpdateContext {
             store: ports.tables(),
             access: &ports.access,
