@@ -29,8 +29,11 @@ use tokio_postgres::{Config, NoTls};
 use crate::member_request_contracts::members::{OneOrMany, TeamMemberAddRequest};
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::fixtures::budgets::FakeBudget;
-use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
+use crate::member_row_write::ports::{
+    MemberBudgetRequest, MemberBudgetSelection, MemberTableWrites as _,
+};
 use crate::team_member_add_service::error::MemberAddError;
+use crate::team_member_add_service::member_tables::SessionMemberTables;
 use crate::team_member_add_service::{TeamMemberAddDeps, add_team_members_to_team};
 
 const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
@@ -542,6 +545,31 @@ async fn add_reuses_the_user_registered_with_the_email() {
     assert_eq!(roster[0].base.user_id.as_deref(), Some("test-known"));
     assert_eq!(harness.count(COUNT_USERS, &[&"test-known"]).await, 1);
     assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-known"]).await, 1);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_create_key_that_names_no_user_column_is_rejected() {
+    let harness = Harness::open(2).await;
+    let mut client = harness.pool.get().await.expect("a pooled connection");
+    let transaction = client.transaction().await.expect("the transaction");
+    let tables = SessionMemberTables {
+        session: &transaction,
+    };
+    let mut create = BTreeMap::new();
+    create.insert(
+        "test_column".to_owned(),
+        JsonData::String("test-value".to_owned()),
+    );
+    let error = tables
+        .upsert_user(&create)
+        .await
+        .expect_err("the unknown user column");
+    assert!(
+        matches!(&error, MemberRowWriteError::Column { field } if field.as_str() == "test_column"),
+        "the guard names the key it refused: {error}"
+    );
+    transaction.commit().await.expect("the commit");
     harness.close().await;
 }
 
