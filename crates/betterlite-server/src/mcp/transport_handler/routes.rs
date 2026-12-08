@@ -32,7 +32,10 @@ struct EnabledBody {
 }
 
 // mcp_app_routes: the sub app LiteLLM mounts at /mcp, with the legacy SSE paths and the streamable fallthrough
-pub fn mcp_app_routes<Ports: TransportPorts>(transport: Arc<McpTransport<Ports>>) -> Router {
+pub fn mcp_app_routes<Ports>(transport: Arc<McpTransport<Ports>>) -> Router
+where
+    Ports: TransportPorts,
+{
     Router::new()
         // get_mcp_server_enabled: MCP is always built in
         .route(
@@ -49,11 +52,14 @@ pub fn mcp_app_routes<Ports: TransportPorts>(transport: Arc<McpTransport<Ports>>
 }
 
 // the template the router matched says which transport owns the request, so the table stays the only route list
-async fn mcp_endpoint<Ports: TransportPorts>(
+async fn mcp_endpoint<Ports>(
     State(transport): State<Arc<McpTransport<Ports>>>,
     matched: MatchedPath,
     request: Request<Body>,
-) -> Response<Body> {
+) -> Response<Body>
+where
+    Ports: TransportPorts,
+{
     let path = request.uri().path().to_owned();
     let streamable = matched.as_str() == MCP_ROOT_PATH || matched.as_str() == MCP_WILDCARD_PATH;
     let handled = if streamable {

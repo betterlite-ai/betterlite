@@ -1,6 +1,6 @@
 pub mod errors;
 pub mod routes;
-mod shared;
+pub mod shared;
 pub mod sse;
 pub mod streamable;
 mod tests;
@@ -17,6 +17,7 @@ use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use tokio::task::JoinSet;
 
 use self::errors::Failure;
+use self::shared::RequestFacts;
 use crate::mcp::auth_challenge::ChallengePorts;
 use crate::mcp::gateway_server::OperationsPort;
 use crate::mcp::modern_transport::ModernTransport;
@@ -25,8 +26,6 @@ use crate::mcp::session_registry::tracking::Tracking as _;
 use crate::mcp::session_registry::{SessionRegistry, SystemClock, TrackingState};
 use crate::mcp::sse_transport::SseTransport;
 use crate::mcp::stream_transport::StreamTransport;
-
-pub use self::shared::RequestFacts;
 
 // extract_mcp_auth_context's inputs: the request the admission reads and the route it authorizes
 pub struct AdmitRequest<'request> {

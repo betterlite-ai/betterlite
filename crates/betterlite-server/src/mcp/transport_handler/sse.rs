@@ -13,11 +13,11 @@ use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 
 use super::AdmitRequest;
 use super::McpTransport;
-use super::RequestFacts;
 use super::TransportPorts;
 use super::errors::failure_result;
 use super::shared::AuthInputs;
 use super::shared::ChallengeInputs;
+use super::shared::RequestFacts;
 use super::shared::TOOLSET_ID_HEADER;
 use super::shared::auth_fields;
 use super::shared::header_map;

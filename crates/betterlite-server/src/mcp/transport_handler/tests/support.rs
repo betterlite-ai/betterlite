@@ -35,10 +35,10 @@ use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::routing::owner_fingerprint;
 use crate::mcp::transport_handler::AdmitRequest;
 use crate::mcp::transport_handler::McpTransport;
-use crate::mcp::transport_handler::RequestFacts;
 use crate::mcp::transport_handler::TransportPorts;
 use crate::mcp::transport_handler::errors::Failure;
 use crate::mcp::transport_handler::routes::mcp_app_routes;
+use crate::mcp::transport_handler::shared::RequestFacts;
 
 pub(crate) const TEST_IP: &str = "203.0.113.9";
 pub(crate) const DEFAULT_API_KEY: &str = "sk-test-key";

@@ -113,6 +113,8 @@ async fn start_runs_the_cleanup_loop() {
     );
     transport.start();
     transport.start();
+    // let the cleanup task register its timer at the current instant before the clock moves
+    settle().await;
     assert!(transport.stateful.terminate(&first));
     advance(IDLE_TIMEOUT).await;
     settle().await;
