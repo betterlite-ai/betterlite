@@ -32,6 +32,18 @@ pub const fn object(value: Option<&Json>) -> Option<&JsonObject> {
     }
 }
 
+// a request field: absent and null take the default, and a value of another type is refused
+pub fn request_text<'json>(
+    value: Option<&'json Json>,
+    field: &str,
+) -> Result<Option<&'json str>, MemberRouterError> {
+    match value {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(MemberRouterError::invalid(field)),
+    }
+}
+
 #[must_use]
 pub fn config_of(params: &JsonObject) -> Option<Json> {
     params
@@ -45,6 +57,28 @@ pub struct InfoSet {
     pub fields_set: BTreeSet<String>,
     pub id: Option<String>,
     pub team_id: Option<String>,
+}
+
+// a request's model_info: absent and null are no info, a wrong type names the field instead of vanishing
+pub fn request_info_set(value: Option<&Json>) -> Result<Option<InfoSet>, MemberRouterError> {
+    let fields = match value {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Object(fields)) => fields,
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Text(_)) => {
+            return Err(MemberRouterError::invalid("model_info"));
+        }
+    };
+    let id = fields.get("id");
+    let known = matches!(id, None | Some(Json::Null | Json::Text(_)))
+        || matches!(id, Some(Json::Number(number)) if number.is_i64() || number.is_u64());
+    if !known {
+        return Err(MemberRouterError::invalid("model_info.id"));
+    }
+    let team = fields.get("team_id");
+    if team.is_some_and(|value| !matches!(value, Json::Null | Json::Text(_))) {
+        return Err(MemberRouterError::invalid("model_info.team_id"));
+    }
+    Ok(Some(info_set(fields)))
 }
 
 // ModelInfo records an id on every write, so "id" is in fields_set even when the body omitted it

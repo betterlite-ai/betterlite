@@ -7,7 +7,7 @@ use crate::model_effective_fields::{decrypted_model, decrypted_text};
 
 use super::body::{
     CREATE_TOP_FIELDS, DEFAULT_MODEL_FIELD, STRATEGY_PARAM_FIELDS, StoredRow, config_of, info_set,
-    object, text,
+    object, request_info_set, request_text, text,
 };
 use super::caller::MemberRouterCaller;
 use super::config::validate_member_config;
@@ -19,6 +19,8 @@ use super::{
 
 // updateDeployment's declared fields; a patch naming any of them joins the restricted-field check
 const PATCH_TOP_FIELDS: [&str; 4] = ["model_name", "litellm_params", "model_info", "blocked"];
+const MODEL_FIELD: &str = "litellm_params.model";
+const DEFAULT_MODEL_LOCATION: &str = "litellm_params.complexity_router_default_model";
 
 fn has_forbidden(fields: &JsonObject, allowed: &[&str]) -> bool {
     fields
@@ -48,18 +50,19 @@ fn create_identity(
     request: &JsonObject,
     params: &JsonObject,
 ) -> Result<(String, JsonObject, Option<String>), MemberRouterError> {
-    let model = text(params.get("model"))
-        .ok_or_else(|| MemberRouterError::invalid("litellm_params.model"))?;
+    let model = request_text(params.get("model"), MODEL_FIELD)?
+        .ok_or_else(|| MemberRouterError::invalid(MODEL_FIELD))?;
     if !is_complexity_model(Some(model)) {
         return Err(MemberRouterError::NotComplexity);
     }
-    let public_name = text(request.get("model_name"))
+    let public_name = request_text(request.get("model_name"), "model_name")?
         .ok_or_else(|| MemberRouterError::invalid("model_name"))?
         .to_owned();
     check_public_name(&public_name)?;
     let raw_config = config_of(params).ok_or(MemberRouterError::ConfigRequired)?;
     let config = validate_member_config(&config_object(&raw_config)?)?;
-    let default_model = text(params.get(DEFAULT_MODEL_FIELD)).map(str::to_owned);
+    let default_model =
+        request_text(params.get(DEFAULT_MODEL_FIELD), DEFAULT_MODEL_LOCATION)?.map(str::to_owned);
     Ok((public_name, config, default_model))
 }
 
@@ -71,8 +74,8 @@ pub(super) async fn create_write(
     services: &MemberRouterServices<'_>,
 ) -> Result<MemberAutoRouterWrite, MemberRouterError> {
     let params = create_params(request)?;
-    let info =
-        object(request.get("model_info")).map_or_else(|| info_set(&JsonObject::new()), info_set);
+    let info = request_info_set(request.get("model_info"))?
+        .unwrap_or_else(|| info_set(&JsonObject::new()));
     check_info(&info, team, None, false)?;
     let (public_name, config, default_model) = create_identity(request, params)?;
     authorize_router_dependencies(&config, default_model.as_deref(), profile, team, services)
@@ -106,7 +109,7 @@ fn update_model(
     cipher: &DbCipher,
 ) -> Result<(), MemberRouterError> {
     let existing_model = decrypted_model(cipher, stored_params.get("model"));
-    let written = text(params.get("model"))
+    let written = request_text(params.get("model"), MODEL_FIELD)?
         .map(str::to_owned)
         .or_else(|| existing_model.clone());
     if !is_complexity_model(written.as_deref()) || written != existing_model {
@@ -120,7 +123,7 @@ fn update_public_name(patch: &JsonObject, stored: &StoredRow) -> Result<String, 
     let public_name = text(stored.info.get("team_public_model_name"))
         .map_or_else(|| stored.model_name.clone(), str::to_owned);
     check_public_name(&public_name)?;
-    let renamed = text(patch.get("model_name"))
+    let renamed = request_text(patch.get("model_name"), "model_name")?
         .is_some_and(|name| name != public_name && name != stored.model_name);
     if renamed {
         return Err(MemberRouterError::Rename);
@@ -144,14 +147,11 @@ fn update_default_model(
     params: &JsonObject,
     stored_params: &JsonObject,
     cipher: &DbCipher,
-) -> Option<String> {
-    text(params.get(DEFAULT_MODEL_FIELD)).map_or_else(
-        || {
-            text(stored_params.get(DEFAULT_MODEL_FIELD))
-                .map(|model| decrypted_text(cipher, model, DEFAULT_MODEL_FIELD))
-        },
-        |model| Some(model.to_owned()),
-    )
+) -> Result<Option<String>, MemberRouterError> {
+    let written = request_text(params.get(DEFAULT_MODEL_FIELD), DEFAULT_MODEL_LOCATION)?;
+    let stored = text(stored_params.get(DEFAULT_MODEL_FIELD))
+        .map(|model| decrypted_text(cipher, model, DEFAULT_MODEL_LOCATION));
+    Ok(written.map_or_else(|| stored, |model| Some(model.to_owned())))
 }
 
 // an update's two bodies: the patch the caller sends and the stored row it edits
@@ -173,13 +173,13 @@ pub(super) async fn update_write(
         return Err(MemberRouterError::NotOwner);
     }
     let params = patch_params(patch)?;
-    if let Some(info) = object(patch.get("model_info")).map(info_set) {
+    if let Some(info) = request_info_set(patch.get("model_info"))? {
         check_info(&info, team, info_set(&stored.info).id.as_deref(), true)?;
     }
     update_model(params, &stored.params, services.cipher)?;
     let public_name = update_public_name(patch, &stored)?;
     let config = update_config(params, &stored.params)?;
-    let default_model = update_default_model(params, &stored.params, services.cipher);
+    let default_model = update_default_model(params, &stored.params, services.cipher)?;
     authorize_router_dependencies(&config, default_model.as_deref(), profile, team, services)
         .await?;
     Ok(MemberAutoRouterWrite {
