@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull, Timestamp};
+use betterlite_db::team_rows::membership::{Counter, LiteLLMTeamMembership, MembershipBudget};
 use betterlite_server_base::key_fields::values::Amount;
+use chrono::DateTime;
 
 use super::amount;
 use super::fixtures::rows::{BudgetRow, Patch, membership};
@@ -158,4 +160,35 @@ fn audit_null_projection() {
     assert_eq!(entries.len(), 2);
     assert_budgeted_member(&entries[0]);
     assert_unbudgeted_member(&entries[1]);
+}
+
+#[test]
+fn audit_reset_timestamp() {
+    let row = BudgetRow::new("b1").max_budget(5);
+    let budget = LiteLLMBudgetTableFull {
+        budget: row.table(),
+        created_at: Timestamp::Aware(
+            DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").expect("timestamp"),
+        ),
+        budget_reset_at: Some(Timestamp::Aware(
+            DateTime::parse_from_rfc3339("2025-01-02T03:04:05.678901+00:00").expect("timestamp"),
+        )),
+    };
+    let full = LiteLLMTeamMembership {
+        user_id: "u1".to_owned(),
+        team_id: "t1".to_owned(),
+        budget_id: Some("b1".to_owned()),
+        spend: Counter::default(),
+        total_spend: Counter::default(),
+        litellm_budget_table: Some(MembershipBudget::Full(budget)),
+    };
+    let value = limits_audit_value(&[full]).expect("the audit value serializes");
+    let entries = audit_entries(&value);
+    let JsonData::Object(member) = &entries[0] else {
+        panic!("each member is an object");
+    };
+    assert_eq!(
+        member.get("budget_reset_at"),
+        Some(&JsonData::String("2025-01-02T03:04:05.678901Z".to_owned()))
+    );
 }
