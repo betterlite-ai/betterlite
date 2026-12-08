@@ -57,8 +57,7 @@ struct MembershipResponse {
 struct AddResponse {
     organization_id: String,
     updated_users: Vec<LiteLLMUserTable>,
-    // ast-grep-ignore: no-long-names - the LiteLLM add response field name
-    updated_organization_memberships: Vec<MembershipResponse>,
+    updated_organization_memberships: Vec<MembershipResponse>, // ast-grep-ignore: no-long-names - the LiteLLM add response field name
 }
 
 #[derive(Serialize)]
@@ -189,8 +188,7 @@ pub fn add_response(result: Result<AddedMembers, MemberError>) -> Response {
         Ok(added) => Json(AddResponse {
             organization_id: added.organization_id,
             updated_users: added.users,
-            // ast-grep-ignore: no-long-names - the LiteLLM add response field name
-            updated_organization_memberships: added
+            updated_organization_memberships: added // ast-grep-ignore: no-long-names - the LiteLLM add response field name
                 .memberships
                 .iter()
                 .map(MembershipResponse::from)

@@ -6,8 +6,7 @@ use crate::organization_members::store::DeletedMembership;
 // organization_member_delete: the composite membership row is the only thing removed
 pub async fn delete_members(
     context: &DeleteContext<'_>,
-    // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
-    request: &OrganizationMemberDeleteRequest,
+    request: &OrganizationMemberDeleteRequest, // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
 ) -> Result<DeletedMembership, MemberError> {
     let Some(store) = context.store else {
         return Err(MemberError::DatabaseNotConnected);

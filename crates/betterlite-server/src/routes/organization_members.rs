@@ -230,8 +230,7 @@ async fn call_add(
 async fn call_update(
     engine: &Engine,
     prepared: &Prepared,
-    // ast-grep-ignore: no-long-names - the LiteLLM update request type name
-    request: &OrganizationMemberUpdateRequest,
+    request: &OrganizationMemberUpdateRequest, // ast-grep-ignore: no-long-names - the LiteLLM update request type name
 ) -> Result<OrganizationMembership, MemberError> {
     let auth = management_auth(prepared)?;
     let caller = match Caller::from_principal(&prepared.principal) {

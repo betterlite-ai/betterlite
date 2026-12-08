@@ -10,8 +10,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-// ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
-use crate::member_request_contracts::members::OrganizationMemberDeleteRequest;
+use crate::member_request_contracts::members::OrganizationMemberDeleteRequest; // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
 use crate::organization_members::error::MemberError;
 use crate::organization_members::store::OrganizationMemberStore;
 
@@ -104,8 +103,7 @@ async fn verify_access(
 // find_member_if_email: a missing row, several rows and a lookup failure are all the same 400
 async fn resolve_identity(
     store: &dyn OrganizationMemberStore,
-    // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
-    base: &OrganizationMemberDeleteRequest,
+    base: &OrganizationMemberDeleteRequest, // ast-grep-ignore: no-long-names - the LiteLLM delete request type carries the identity fields
 ) -> Result<String, MemberError> {
     if let Some(user_id) = &base.user_id {
         return Ok(user_id.clone());
