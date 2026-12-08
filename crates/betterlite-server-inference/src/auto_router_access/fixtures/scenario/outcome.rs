@@ -1,4 +1,4 @@
-use betterlite_server_management::member_router_writes::fixtures::scenario::outcome::ErrorView;
+pub(crate) use betterlite_server_management::member_router_writes::fixtures::scenario::outcome::ErrorView;
 use serde::{Deserialize, Serialize};
 
 // an allowed inference, or the HTTPException shape a refusal becomes
