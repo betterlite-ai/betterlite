@@ -28,21 +28,21 @@ fn ui_login(value: &str) -> Settings {
 fn ui_login_absent_attempts() {
     let absent = settings("model_list: []", &[]);
     assert_eq!(absent.experimental_ui_login, None);
-    assert!(absent.attempts_ui_login());
+    assert!(!matches!(absent.experimental_ui_login, Some(false)));
 }
 
 #[test]
 fn ui_login_false_skips() {
     let disabled = ui_login("false");
     assert_eq!(disabled.experimental_ui_login, Some(false));
-    assert!(!disabled.attempts_ui_login());
+    assert!(matches!(disabled.experimental_ui_login, Some(false)));
 }
 
 #[test]
 fn ui_login_true_attempts() {
     let enabled = ui_login("true");
     assert_eq!(enabled.experimental_ui_login, Some(true));
-    assert!(enabled.attempts_ui_login());
+    assert!(!matches!(enabled.experimental_ui_login, Some(false)));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn ui_login_secret_bool_conversion() {
     // any other text is unset, and an unset value still attempts decryption
     let unknown = ui_login("yes");
     assert_eq!(unknown.experimental_ui_login, None);
-    assert!(unknown.attempts_ui_login());
+    assert!(!matches!(unknown.experimental_ui_login, Some(false)));
     assert_eq!(ui_login("1").experimental_ui_login, None);
     assert_eq!(ui_login("").experimental_ui_login, None);
 }

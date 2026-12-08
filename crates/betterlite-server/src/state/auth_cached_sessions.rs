@@ -14,7 +14,10 @@ impl Slot {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
             database: auth_resource_grants::Slot::new(config, shared).database,
-            ui_login: config.sections.auth_cached_sessions.attempts_ui_login(),
+            ui_login: !matches!(
+                config.sections.auth_cached_sessions.experimental_ui_login,
+                Some(false)
+            ),
             max_end_user_budget_id: config
                 .sections
                 .auth_end_users

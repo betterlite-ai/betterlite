@@ -1,6 +1,6 @@
 task: B876
 deviations:
-  - what: A decrypted UI blob that fails to validate answers 401 with "Authentication Error, Invalid hash key. Error: <typed error>". LiteLLM's message also carries the presented hash and the decrypted token, so a rejected login would put a session token into the response body and the logs.
+  - what: "A decrypted UI blob that fails to validate answers 401 with \"Authentication Error, Invalid hash key. Error: <typed error>\". LiteLLM's message also carries the presented hash and the decrypted token, so a rejected login would put a session token into the response body and the logs."
     why: The envelope (type auth_error, param "None", code 401) is unchanged, and no working setup reads that text; a message that leaks a secret is fixed rather than copied.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3737-L3740
   - what: The cached-session credential stage rejects an expired PROXY_ADMIN key without deleting its cached entry; LiteLLM deletes the hashed key from the cache before raising the 401.

@@ -47,10 +47,11 @@ async fn blob(
     if presented.starts_with("sk-") || deps.ui_login == Some(false) {
         return Ok(None);
     }
+    // the decrypted blob's secrets stay out of the message, unlike LiteLLM's text
     deps.tokens
         .blob_token(request.api_key)
         .await
-        .map_err(|error| Box::new(errors::blob_failure(&error)))
+        .map_err(|error| Box::new(errors::other(format!("Invalid hash key. Error: {error}"))))
 }
 
 // a session token's grants are reread before any role check, whether or not the database is reachable

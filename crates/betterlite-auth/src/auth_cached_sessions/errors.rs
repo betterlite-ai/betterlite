@@ -5,9 +5,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_team_lookup::error::TeamLookupError;
-use crate::end_user_identity::resolve::ResolveError;
 use crate::identity_grants::denial::PublicDenial;
-use crate::session_token_codec::builders::SessionTokenError;
 
 const UNAUTHORIZED: u16 = 401;
 const FORBIDDEN: u16 = 403;
@@ -29,16 +27,6 @@ pub(super) fn expired_key(message: &str, param: String) -> AuthFailure {
         ),
         invalid_virtual_key: false,
     }
-}
-
-// resolve_and_validate_end_user_id sits outside the enrichment try, so its failure reaches the handler
-pub(super) fn resolve_failure(error: &ResolveError) -> AuthFailure {
-    other(error.to_string())
-}
-
-// the decrypted blob's secrets stay out of the message, unlike LiteLLM's text
-pub(super) fn blob_failure(error: &SessionTokenError) -> AuthFailure {
-    other(format!("Invalid hash key. Error: {error}"))
 }
 
 pub(super) fn denial_failure(denial: &PublicDenial) -> AuthFailure {

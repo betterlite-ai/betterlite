@@ -19,11 +19,6 @@ use super::request::{CachedSessionDependencies, CachedSessionRequest};
 const MINIMUM_CUSTOM_KEY_LENGTH: i64 = 16;
 
 #[must_use]
-pub const fn is_proxy_admin(token: &UserAPIKeyAuth) -> bool {
-    matches!(token.extra.user_role, Some(UserRole::ProxyAdmin))
-}
-
-#[must_use]
 pub fn is_expired_key(failure: &AuthFailure) -> bool {
     matches!(
         failure,
@@ -37,7 +32,7 @@ pub fn check_presented_admin_expiry(
     presented: &SecretString,
     now: DateTime<FixedOffset>,
 ) -> Result<(), Box<AuthFailure>> {
-    if !is_proxy_admin(token) {
+    if !matches!(token.extra.user_role, Some(UserRole::ProxyAdmin)) {
         return Ok(());
     }
     let Some(expires) = token.view.token.expires.as_ref() else {

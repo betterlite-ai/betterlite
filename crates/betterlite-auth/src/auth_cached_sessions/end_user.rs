@@ -14,10 +14,11 @@ pub(super) async fn resolved_id(
     deps: &CachedSessionDependencies<'_>,
     request: &CachedSessionRequest<'_>,
 ) -> Result<Option<String>, Box<AuthFailure>> {
+    // resolve_and_validate_end_user_id sits outside the enrichment try, so its failure reaches the handler
     deps.end_user_ids
         .resolve_end_user_id(request.raw_end_user_id)
         .await
-        .map_err(|error| Box::new(errors::resolve_failure(&error)))
+        .map_err(|error| Box::new(errors::other(error.to_string())))
 }
 
 // _identity_cache_keys with valid_token's value at this point, before the cache or blob resolution

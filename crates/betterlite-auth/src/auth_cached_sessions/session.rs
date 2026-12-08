@@ -1,5 +1,6 @@
 use crate::auth_errors::conversion::AuthFailure;
 use crate::resolved_key::auth::UserAPIKeyAuth;
+use crate::user_roles::UserRole;
 
 use super::request::{CachedSessionDependencies, CachedSessionOutcome, CachedSessionRequest};
 use super::{admin, end_user, master, team, token};
@@ -13,7 +14,7 @@ pub async fn cached_session(
     let (end_user_params, end_user_object) = end_user::enrich(deps, end_user_id.as_deref()).await?;
     let mut token = token::resolve(deps, request).await?;
     if let Some(current) = token.as_mut() {
-        if admin::is_proxy_admin(current) {
+        if matches!(current.extra.user_role, Some(UserRole::ProxyAdmin)) {
             admin::admit(
                 deps,
                 request,

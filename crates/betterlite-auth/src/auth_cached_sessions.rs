@@ -8,5 +8,4 @@ pub mod session;
 pub mod team;
 pub mod token;
 
-#[cfg(test)]
 mod tests;

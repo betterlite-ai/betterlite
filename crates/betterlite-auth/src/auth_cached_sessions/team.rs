@@ -27,8 +27,7 @@ pub(super) async fn refresh(deps: &CachedSessionDependencies<'_>, token: &mut Us
     apply(&team, token);
 }
 
-// the source compares two pydantic floats with strictly greater, and only when both joint views
-// carry a timestamp; the token's decimal text is read back as the same f64 Python parsed
+// the source compares two pydantic floats with strictly greater only when both joint views carry a timestamp, and the token's decimal text is read back as the same f64 Python parsed
 fn is_newer(team: &LiteLLMTeamTableCachedObj, token: &UserAPIKeyAuth) -> bool {
     let (Some(team_refreshed), Some(token_refreshed)) =
         (team.last_refreshed_at, token.view.last_refreshed_at)
@@ -41,9 +40,7 @@ fn is_newer(team: &LiteLLMTeamTableCachedObj, token: &UserAPIKeyAuth) -> bool {
         .is_ok_and(|token_time| team_refreshed > token_time)
 }
 
-// every team_{k} field the token declares that the team row has, nulls included; the loop names the
-// target team_ plus the row key, so a row's team_alias would aim at a nonexistent team_team_alias and
-// the token keeps its stale alias
+// every team_{k} field the token declares that the team row has, nulls included; the loop names the target team_ plus the row key, so a row's team_alias aims at a nonexistent team_team_alias and the token keeps its stale alias
 fn apply(team: &LiteLLMTeamTableCachedObj, token: &mut UserAPIKeyAuth) {
     let fields = &team.team.fields;
     token.view.team_spend = fields.spend;

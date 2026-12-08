@@ -15,14 +15,6 @@ pub struct Settings {
     pub experimental_ui_login: Option<bool>,
 }
 
-impl Settings {
-    // the source attempts the UI blob unless the resolved setting is an explicit false
-    #[must_use]
-    pub const fn attempts_ui_login(&self) -> bool {
-        !matches!(self.experimental_ui_login, Some(false))
-    }
-}
-
 impl Section for Raw {
     type Settings = Settings;
 
