@@ -1,0 +1,11 @@
+task: B10265
+deviations:
+  - what: >-
+      A transport fault during the key object read answers the request as a database outage; LiteLLM attempts a
+      reconnect and, when that succeeds, replays the same read once before letting the error out.
+    why: >-
+      The key reader this composition installs carries no DbReconnect handle: B738's reader supports one, but the
+      server has no reconnect client wired into the state yet, so the read fails closed with the deadline and gate
+      classification LiteLLM also applies. Healing a dropped connection is the transport task's to wire.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3788-L3810'
+kept_bugs: []
