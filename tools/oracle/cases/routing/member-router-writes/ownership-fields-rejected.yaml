@@ -28,5 +28,5 @@ probes:
             created_by: user-1
 compare:
   ignore:
-    - pointer: /error/message
+    - pointer: /output/member_router_writes/error/message
       why: betterlite words the restricted-field refusal itself

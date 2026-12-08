@@ -116,7 +116,7 @@ class FailedOutput(Strict):
 
 class MembershipTable:
     def __init__(self, row: LiteLLM_TeamMembership | None) -> None:
-        self.row = row
+        self.row: LiteLLM_TeamMembership | None = row
 
     async def find_unique(
         self, where: Mapping[str, object], include: Mapping[str, object] | None = None
@@ -132,7 +132,7 @@ class MembershipTable:
 
 class OrganizationTable:
     def __init__(self, row: LiteLLM_OrganizationTable | None) -> None:
-        self.row = row
+        self.row: LiteLLM_OrganizationTable | None = row
 
     async def find_unique(
         self, where: Mapping[str, object], include: Mapping[str, object] | None = None
@@ -147,7 +147,7 @@ class OrganizationTable:
 
 class ProjectTable:
     def __init__(self, row: LiteLLM_ProjectTable | None) -> None:
-        self.row = row
+        self.row: LiteLLM_ProjectTable | None = row
 
     async def find_unique(
         self, where: Mapping[str, object], include: Mapping[str, object] | None = None
@@ -174,7 +174,7 @@ class FakeDb:
 
 class FakePrisma:
     def __init__(self, db: FakeDb) -> None:
-        self.db = db
+        self.db: FakeDb = db
 
 
 def actor(caller: CallerInput) -> UserAPIKeyAuth:
@@ -268,12 +268,15 @@ class MemberRouterWrites(Operation):
     project: ProjectInput | None = None
     catalog: list[ModelInput] = Field(default_factory=list)
     failure: FailureKind = "none"
+    objects: bool = True
     write: WriteInput
 
     @override
     def run(self) -> Strict:
         if self.failure != "none":
             raise ProbeError("invalid_request", "the oracle supports no injected database failure")
+        if not self.objects:
+            raise ProbeError("invalid_request", "the oracle supports no scenario without object rows")
         return asyncio.run(self.authorize())
 
     async def authorize(self) -> OkOutput | FailedOutput:
