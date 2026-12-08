@@ -242,9 +242,8 @@ fn the_delegate_lookup_resolves_prefixed_and_bare_cost_map_keys() {
     );
     assert!(lookup.raw_cost_map_entry("vertex_ai/chirp").is_some());
     assert!(lookup.raw_cost_map_entry("vertex_ai/gemini").is_none());
-    assert!(
-        lookup
-            .effective_priced_model("chirp", Some("vertex_ai"))
-            .is_some()
-    );
+    let priced = lookup
+        .effective_priced_model("chirp", Some("vertex_ai"))
+        .expect("the chirp record resolves");
+    assert!(priced.record.contains_key("input_cost_per_character"));
 }

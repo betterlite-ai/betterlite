@@ -8,23 +8,30 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
+use super::{VertexCounter, VertexPin, first_credential, first_text};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 use crate::utility_routes::TokenCountResponse;
+use crate::utility_routes::metadata::MetadataState;
+use crate::utility_routes::provider_counter::count::ProviderCounter;
+use crate::utility_routes::provider_counter::{CounterLookup, counter_for, provider_token_counter};
 use crate::utility_routes::routes;
 
 const VERTEX_HOST: &str = "us-central1-aiplatform.googleapis.com";
@@ -85,6 +92,14 @@ fn vertex_state(address: SocketAddr) -> Arc<ServerState> {
         "model_list:\n  - model_name: gemini-2.5-flash\n    litellm_params:\n      model: vertex_ai/gemini-2.5-flash\n      vertex_project: oracle-project\n      vertex_location: us-central1\n      vertex_credentials: '{credentials}'\n"
     ));
     state_with_resolved_client(&config, VERTEX_HOST, address)
+}
+
+// a state whose only deployment declares the given litellm model, for the choice tests that never reach a network
+fn deployment_state(model: &str) -> Arc<ServerState> {
+    let config = config(&format!(
+        "model_list:\n  - model_name: test-model\n    litellm_params:\n      model: {model}\n      api_key: sk-test\n"
+    ));
+    state_for(&config)
 }
 
 // the Vertex count TLS URL is fixed, so the test client resolves its host to the fixture instead of the api_base
@@ -183,19 +198,38 @@ fn count_url(location: &str) -> String {
     )
 }
 
+// both halves of one count exchange, under a deadline so a request that never arrives fails the test instead of
+// waiting on the fixture until nextest kills it
+async fn exchange_count(
+    listener: &TcpListener,
+    acceptor: &TlsAcceptor,
+    response: (&str, &str),
+    state: &Arc<ServerState>,
+    model: &str,
+) -> ((String, String, String), (StatusCode, Vec<u8>)) {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::join!(
+            serve_count(listener, acceptor, response.0, response.1),
+            post_counter(state, model)
+        ),
+    )
+    .await
+    .expect("the count exchange ends")
+}
+
 #[tokio::test]
 async fn a_vertex_deployment_counts_through_count_tokens() {
     let (listener, acceptor, address) = tls_server().await;
     let state = vertex_state(address);
-    let (served, answered) = tokio::join!(
-        serve_count(
-            &listener,
-            &acceptor,
-            "HTTP/1.1 200 OK",
-            r#"{"totalTokens":7}"#
-        ),
-        post_counter(&state, "gemini-2.5-flash")
-    );
+    let (served, answered) = exchange_count(
+        &listener,
+        &acceptor,
+        ("HTTP/1.1 200 OK", r#"{"totalTokens":7}"#),
+        &state,
+        "gemini-2.5-flash",
+    )
+    .await;
     let (status, body) = answered;
     let (line, head, sent) = served;
     assert_eq!(status, StatusCode::OK);
@@ -220,10 +254,14 @@ async fn a_vertex_deployment_counts_through_count_tokens() {
 async fn a_vertex_reply_without_total_tokens_counts_locally() {
     let (listener, acceptor, address) = tls_server().await;
     let state = vertex_state(address);
-    let (served, answered) = tokio::join!(
-        serve_count(&listener, &acceptor, "HTTP/1.1 200 OK", "{}"),
-        post_counter(&state, "gemini-2.5-flash")
-    );
+    let (served, answered) = exchange_count(
+        &listener,
+        &acceptor,
+        ("HTTP/1.1 200 OK", "{}"),
+        &state,
+        "gemini-2.5-flash",
+    )
+    .await;
     assert_eq!(served.0, count_url("us-central1"));
     let (status, body) = answered;
     assert_eq!(status, StatusCode::OK);
@@ -240,15 +278,20 @@ async fn supplied_contents_skip_the_message_conversion() {
     let body = Body::from(
         r#"{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hello"}],"contents":[{"role":"user","parts":[{"text":"from contents"}]}],"tools":[{"type":"function","function":{"name":"f"}}],"system":"be nice"}"#,
     );
-    let (served, answered) = tokio::join!(
-        serve_count(
-            &listener,
-            &acceptor,
-            "HTTP/1.1 200 OK",
-            r#"{"totalTokens":3}"#
+    let (served, answered) = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::join!(
+            serve_count(
+                &listener,
+                &acceptor,
+                "HTTP/1.1 200 OK",
+                r#"{"totalTokens":3}"#
+            ),
+            post_body(&state, "/utils/token_counter?call_endpoint=true", body)
         ),
-        post_body(&state, "/utils/token_counter?call_endpoint=true", body)
-    );
+    )
+    .await
+    .expect("the count exchange ends");
     let (line, _head, sent) = served;
     assert_eq!(line, count_url("us-central1"));
     assert!(sent.contains(r#""text":"from contents""#), "{sent}");
@@ -264,15 +307,14 @@ async fn supplied_contents_skip_the_message_conversion() {
 async fn a_failed_vertex_count_answers_the_generic_500() {
     let (listener, acceptor, address) = tls_server().await;
     let state = vertex_state(address);
-    let (served, answered) = tokio::join!(
-        serve_count(
-            &listener,
-            &acceptor,
-            "HTTP/1.1 500 Internal Server Error",
-            "{}"
-        ),
-        post_counter(&state, "gemini-2.5-flash")
-    );
+    let (served, answered) = exchange_count(
+        &listener,
+        &acceptor,
+        ("HTTP/1.1 500 Internal Server Error", "{}"),
+        &state,
+        "gemini-2.5-flash",
+    )
+    .await;
     assert_eq!(served.0, count_url("us-central1"));
     assert_eq!(answered.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
@@ -296,7 +338,12 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
         "model_list:\n  - model_name: claude-3-5-sonnet-v2@20241022\n    litellm_params:\n      model: vertex_ai/claude-3-5-sonnet-v2@20241022\n      api_base: http://{address}\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n"
     ));
     let state = state_for(&config);
-    let (status, body) = post_counter(&state, "claude-3-5-sonnet-v2@20241022").await;
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(30),
+        post_counter(&state, "claude-3-5-sonnet-v2@20241022"),
+    )
+    .await
+    .expect("the partner count answers");
     let served = serving.finish().expect("the fixture answers");
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -346,4 +393,114 @@ async fn an_absent_deployment_counts_locally() {
     assert_eq!(answer.request_model, "vertex_ai/gemini-2.5-flash");
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
     assert!(answer.total_tokens > 0);
+}
+
+#[test]
+fn a_vertex_deployment_chooses_the_vertex_counter() {
+    let state = deployment_state("vertex_ai/gemini-2.5-flash");
+    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+    assert!(matches!(choice.counter, Some(ProviderCounter::Vertex(_))));
+    assert_eq!(choice.provider.as_deref(), Some("vertex_ai"));
+    assert_eq!(choice.model.as_deref(), Some("gemini-2.5-flash"));
+}
+
+#[test]
+fn a_registry_only_provider_falls_back_to_the_anthropic_counter() {
+    let state = deployment_state("veniceai/anthropic-claude");
+    let choice = provider_token_counter(&state, &state.config.model_list[0], 0);
+    assert!(matches!(
+        choice.counter,
+        Some(ProviderCounter::Anthropic(_))
+    ));
+    assert_eq!(choice.model.as_deref(), Some("anthropic-claude"));
+    assert_eq!(choice.provider, None);
+}
+
+// an LlmProviders member the counter table does not list gets no fallback, while a counterless one keeps its model
+#[test]
+fn the_counter_table_separates_counterless_from_unlisted_providers() {
+    let state = state_for(&empty_config());
+    let metadata = MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
+        .expect("the metadata builds");
+    assert!(matches!(
+        counter_for(&state, &metadata, "xai", 0),
+        CounterLookup::WithoutCounter
+    ));
+    assert!(matches!(
+        counter_for(&state, &metadata, "deepseek", 0),
+        CounterLookup::Unlisted
+    ));
+}
+
+#[test]
+fn the_studio_and_vertex_providers_get_their_counters() {
+    let state = state_for(&empty_config());
+    let metadata = MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
+        .expect("the metadata builds");
+    assert!(matches!(
+        counter_for(&state, &metadata, "gemini", 0),
+        CounterLookup::Counter(_)
+    ));
+    assert!(matches!(
+        counter_for(&state, &metadata, "vertex_ai", 0),
+        CounterLookup::Counter(_)
+    ));
+}
+
+#[test]
+fn only_the_matching_google_provider_uses_the_remote_counter() {
+    let state = state_for(&empty_config());
+    let vertex = ProviderCounter::Vertex(VertexCounter::from_deployment(&state, 0));
+    assert!(vertex.should_use(Some("vertex_ai")));
+    assert!(!vertex.should_use(Some("gemini")));
+    assert!(!vertex.should_use(None));
+    let studio = ProviderCounter::Gemini(StudioTokenCounter {
+        settings: state.config.sections.studio_identity.clone(),
+    });
+    assert!(studio.should_use(Some("gemini")));
+    assert!(!studio.should_use(Some("vertex_ai")));
+}
+
+#[test]
+fn the_deployment_pin_reads_the_first_nonempty_alias_spelling() {
+    let credentials = service_account_document();
+    let config = config(&format!(
+        "model_list:\n  - model_name: pinned\n    litellm_params:\n      model: vertex_ai/gemini-2.5-flash\n      vertex_project: ''\n      vertex_ai_project: oracle-project\n      vertex_location: ''\n      vertex_ai_location: europe-west1\n      vertex_credentials: ''\n      vertex_ai_credentials: '{credentials}'\n"
+    ));
+    let state = state_for(&config);
+    let pin = VertexPin::from_chat(&state.executor.deployments[0]);
+    assert_eq!(pin.project.as_deref(), Some("oracle-project"));
+    assert_eq!(pin.location.as_deref(), Some("europe-west1"));
+    assert!(pin.credentials.is_some());
+}
+
+#[test]
+fn the_first_nonempty_text_wins_the_alias_pair() {
+    assert_eq!(first_text(None, None), None);
+    assert_eq!(
+        first_text(Some("primary"), Some("secondary")),
+        Some("primary")
+    );
+    assert_eq!(first_text(Some(""), Some("secondary")), Some("secondary"));
+    assert_eq!(first_text(Some("primary"), Some("")), Some("primary"));
+}
+
+#[test]
+fn the_first_nonempty_credentials_win_the_alias_pair() {
+    let empty = SecretString::from("");
+    let primary = SecretString::from("primary-key");
+    let secondary = SecretString::from("secondary-key");
+    let chosen_secondary =
+        first_credential(Some(&empty), Some(&secondary)).expect("the secondary key wins");
+    match chosen_secondary {
+        ConfiguredCredentials::Text(secret) => assert_eq!(secret.expose_secret(), "secondary-key"),
+        ConfiguredCredentials::Source(_) => panic!("the pin keeps the text form"),
+    }
+    let chosen_primary =
+        first_credential(Some(&primary), Some(&empty)).expect("the primary key wins");
+    match chosen_primary {
+        ConfiguredCredentials::Text(secret) => assert_eq!(secret.expose_secret(), "primary-key"),
+        ConfiguredCredentials::Source(_) => panic!("the pin keeps the text form"),
+    }
+    assert!(first_credential(None, None).is_none());
 }
