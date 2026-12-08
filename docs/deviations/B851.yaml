@@ -1,29 +1,6 @@
 task: B851
 deviations:
   - what: >-
-      A config deployment without model_info.id receives a random UUID from betterlite, while
-      LiteLLM derives a deterministic model id from the model name and its parameters.
-    why: >-
-      betterlite's config loader does not carry LiteLLM's generate_model_id derivation; a
-      deployment that needs a stable id sets model_info.id in the config.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9575
-  - what: >-
-      The list path never hides a model through background health state or listing callbacks;
-      both hidden-name sets are empty and the discoverable flag is the only listing filter.
-    why: >-
-      The server state this route is built with has no health router and no proxy-logging
-      callback registry to ask; the health and callback owners (B842, B8598) are not wired
-      into model information yet, so the listing fails open as LiteLLM does without that state.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16214-L16244
-  - what: >-
-      The user_model branch answers ONE object from the pipeline, but no betterlite server mode
-      sets a user model, so the live route never takes that branch while LiteLLM's CLI --model
-      mode does.
-    why: >-
-      betterlite has no CLI user-model source in its server state; the branch is exercised
-      through the management pipeline tests instead.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16122-L16140
-  - what: >-
       A litellm_credential_name that names an unset environment variable fails the config load,
       while LiteLLM resolves it to None and lists the deployment with no credential name.
     why: >-
