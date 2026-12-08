@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use betterlite_env::EnvError;
 use rstest::rstest;
@@ -112,6 +114,22 @@ fn loads_settings(#[case] source: &str, #[case] env: &[(&str, &str)], #[case] ex
         }
         (other, want) => panic!("{want:?} expected, got {other:?}"),
     }
+}
+
+// every request-setup seed loads through B002's decoder with the key accepted
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/request-setup-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(path).expect("every corpus seed is readable");
+    let lookup: BTreeMap<String, String> = BTreeMap::new();
+    let config = ConfigLoader { lookup }
+        .load(&source)
+        .expect("every corpus seed loads");
+    assert!(matches!(
+        config.sections.request_setup.use_x_forwarded_for,
+        None | Some(true)
+    ));
 }
 
 // the negative control: a near miss of a supported key still reaches the unsupported-key report
