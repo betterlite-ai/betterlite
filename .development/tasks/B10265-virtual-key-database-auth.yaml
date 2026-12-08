@@ -118,6 +118,8 @@ description: >-
 scope:
   paths:
     - "crates/betterlite-server/src/auth/auth_route_policy.rs"
+    - crates/betterlite-server/src/key_persistence.rs
+    - crates/betterlite-server/src/key_persistence/**
     - "crates/betterlite-server/src/state/central_auth_checks/build/stores.rs"
     - "crates/betterlite-server/src/state/central_auth_checks/build/**"
     - "tools/postgres-fixture/src/pinned_schema/tests.rs"
@@ -240,5 +242,5 @@ pitfalls:
   - The expiry and the admin-only messages differ between peers for honest reasons (the current time, B742's own wording), so those two cases ignore /error/message and nothing else.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
