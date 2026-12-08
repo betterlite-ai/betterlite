@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the daily activity scenario provisions one database and reads its page"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -106,15 +110,18 @@ impl TagDailyActivity for Activity {
 }
 
 fn mounted(store: Option<Arc<Store>>, activity: Option<Arc<Activity>>) -> Router {
-    let store: Option<Arc<dyn TagReadStore>> = match store {
+    let store_port: Option<Arc<dyn TagReadStore>> = match store {
         None => None,
         Some(fake) => Some(fake),
     };
-    let activity: Option<Arc<dyn TagDailyActivity>> = match activity {
+    let activity_port: Option<Arc<dyn TagDailyActivity>> = match activity {
         None => None,
         Some(fake) => Some(fake),
     };
-    http::mount(Arc::new(TagReadState { store, activity }))
+    http::mount(Arc::new(TagReadState {
+        store: store_port,
+        activity: activity_port,
+    }))
 }
 
 fn auth_key(user_id: &str, role: UserRole, api_key: &str) -> UserAPIKeyAuth {
