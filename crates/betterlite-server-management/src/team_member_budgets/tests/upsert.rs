@@ -275,7 +275,7 @@ async fn input_fields_removed() {
 async fn supplied_rates_update() {
     let fixture = fixture();
     let metadata = metadata_with(JsonData::String("b2".to_owned()));
-    let mut updated_kv = updated_with(&metadata);
+    let mut updated_kv = input_fields_with(&metadata);
     let declared = supplied(&[]);
     upsert_team_member_budget_table(
         &fixture.writes,
@@ -305,6 +305,7 @@ async fn supplied_rates_update() {
     assert_eq!(request.rpm_limit, Some(4));
     assert_eq!(request.tpm_limit, Some(5));
     assert_eq!(request.budget_duration.as_deref(), Some("1d"));
+    assert_input_fields_removed(&updated_kv);
 }
 
 #[tokio::test]
