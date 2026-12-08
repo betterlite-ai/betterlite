@@ -226,6 +226,8 @@ fn decode_reads_signed_and_fractional_integers_like_pydantic() {
     assert_eq!(real_fraction.0[0].kind, "int_parsing");
     let mixed_fraction = decode_tag_query(b"page=1.50").unwrap_err();
     assert_eq!(mixed_fraction.0[0].kind, "int_parsing");
+    let empty_fraction = decode_tag_query(b"page=4.").unwrap_err();
+    assert_eq!(empty_fraction.0[0].kind, "int_parsing");
     let trailing_underscore = decode_tag_query(b"page=1_").unwrap_err();
     assert_eq!(trailing_underscore.0[0].kind, "int_parsing");
     let leading_underscore = decode_tag_query(b"page=_1").unwrap_err();
@@ -614,6 +616,20 @@ async fn only_an_internal_role_without_admin_view_is_scoped(
 async fn internal_scope_is_the_current_key_and_the_owned_tokens_sorted_and_deduplicated() {
     let store = store_with_owned_key();
     let scope = tag_list_scope(&store, &internal_caller()).await.unwrap();
+    assert_eq!(
+        scope,
+        Some(vec![String::from("sk-current"), String::from("sk-owned")])
+    );
+}
+
+#[tokio::test]
+async fn internal_scope_drops_an_empty_current_key() {
+    let store = store_with_owned_key();
+    let caller = TagReadCaller {
+        current_api_key_hash: Some(String::new()),
+        ..internal_caller()
+    };
+    let scope = tag_list_scope(&store, &caller).await.unwrap();
     assert_eq!(
         scope,
         Some(vec![String::from("sk-current"), String::from("sk-owned")])

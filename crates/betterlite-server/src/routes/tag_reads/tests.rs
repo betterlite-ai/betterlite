@@ -376,7 +376,9 @@ const DAILY_TAG_ROW_SQL: &str = r#"
 INSERT INTO "LiteLLM_DailyTagSpend"
     (id, tag, date, api_key, model, spend, prompt_tokens, completion_tokens, api_requests, successful_requests, updated_at)
 VALUES
-    ('row-1', 'red', '2026-01-01', '', 'gpt-4o', 2.5, 10, 5, 2, 2, CURRENT_TIMESTAMP);
+    ('row-1', 'red', '2026-01-01', '', 'gpt-4o', 2.5, 10, 5, 2, 2, CURRENT_TIMESTAMP),
+    ('row-2', 'red', '2026-01-02', 'sk-alpha', 'gpt-4o', 7.5, 6, 2, 3, 3, CURRENT_TIMESTAMP),
+    ('row-3', 'red', '2026-01-02', 'sk-beta', 'gpt-4o', 4.0, 3, 1, 2, 2, CURRENT_TIMESTAMP);
 "#;
 
 #[tokio::test]
@@ -428,6 +430,28 @@ async fn daily_activity_reads_the_tag_table() {
     assert_eq!(page.metadata.total_api_requests, 2_i64);
     assert_eq!(page.metadata.total_pages, 1_i64);
     assert!(!page.metadata.has_more);
+    let filtered = activity
+        .daily_activity(TagDailyActivityRequest {
+            tags: Some(vec![String::from("red")]),
+            start_date: Some(String::from("2026-01-02")),
+            end_date: Some(String::from("2026-01-02")),
+            model: None,
+            api_key: TagApiKeyFilter::Requested(Some(String::from("sk-alpha"))),
+            page: 1_i64,
+            page_size: 10_i64,
+        })
+        .await
+        .unwrap();
+    assert_eq!(filtered.results.len(), 1);
+    assert_eq!(
+        filtered.results[0].metrics.spend,
+        "7.5".parse::<Decimal>().unwrap()
+    );
+    assert_eq!(
+        filtered.metadata.total_spend,
+        "7.5".parse::<Decimal>().unwrap()
+    );
+    assert_eq!(filtered.metadata.total_api_requests, 3_i64);
     pool.close();
     fixture.close_async().await.unwrap();
 }
