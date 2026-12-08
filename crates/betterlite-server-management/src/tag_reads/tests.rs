@@ -317,7 +317,7 @@ async fn list_answers_stored_rows_then_the_dynamic_tags() {
         listed(&entries),
         vec![
             ("stored", "team-alpha", Some("2026-01-02T03:04:05+00:00")),
-            ("dynamic", "team-beta", Some("2026-01-05T00:00:00+00:00")),
+            ("dynamic", "team-beta", Some("2026-01-05T00:00:00.000Z")),
         ]
     );
     assert_eq!(*store.group_filters.lock().unwrap(), vec![None]);
@@ -339,7 +339,7 @@ async fn dynamic_entries_carry_the_pinned_description_and_no_models() {
     assert_eq!(entry.models, None);
     assert_eq!(
         entry.updated_at.as_deref(),
-        Some("2026-01-06T00:00:00+00:00")
+        Some("2026-01-06T00:00:00.000Z")
     );
 }
 
@@ -372,7 +372,7 @@ async fn list_keeps_a_dynamic_tag_whose_name_is_empty() {
         .unwrap();
     assert_eq!(
         listed(&entries),
-        vec![("dynamic", "", Some("2026-01-05T00:00:00+00:00"))]
+        vec![("dynamic", "", Some("2026-01-05T00:00:00.000Z"))]
     );
 }
 
@@ -386,7 +386,7 @@ async fn list_narrows_both_reads_to_the_internal_users_keys() {
         .unwrap();
     assert_eq!(
         listed(&entries),
-        vec![("dynamic", "team-beta", Some("2026-01-05T00:00:00+00:00"))]
+        vec![("dynamic", "team-beta", Some("2026-01-05T00:00:00.000Z"))]
     );
     assert_eq!(
         *store.group_filters.lock().unwrap(),

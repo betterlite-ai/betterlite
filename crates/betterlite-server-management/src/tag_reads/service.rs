@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
 
 use betterlite_analytics::daily_metrics::{DailySpendMetadata, DailySpendPage};
-use betterlite_db::budget_permission_rows::Timestamp;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, SecondsFormat};
 
 use crate::organization_activity::DailyActivityFailure;
-use crate::scim_projections::timestamps::isoformat;
 use crate::tag_reads::decode::{TagDailyQuery, TagListQuery};
 use crate::tag_reads::error::TagReadError;
 use crate::tag_reads::ports::{TagDailyActivity, TagDailyActivityRequest, TagReadStore};
@@ -91,10 +89,10 @@ fn dynamic_entry(group: DynamicTagGroup) -> DynamicTagEntry {
         models: None,
         created_at: group
             .created_at
-            .map(|time| isoformat(Timestamp::Aware(time.utc().fixed_offset()))),
+            .map(|time| time.utc().to_rfc3339_opts(SecondsFormat::Millis, true)),
         updated_at: group
             .updated_at
-            .map(|time| isoformat(Timestamp::Aware(time.utc().fixed_offset()))),
+            .map(|time| time.utc().to_rfc3339_opts(SecondsFormat::Millis, true)),
     }
 }
 
