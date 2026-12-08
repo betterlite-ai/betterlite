@@ -23,5 +23,5 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1775
   - what: "A sync `compact_responses(..., acompact_responses=True)` answers a coroutine whose awaited result carries the rewritten response id, where LiteLLM's flagged call leaves the id as the provider sent it."
     why: "The only awaitable entry the native layer exposes is the async twin, and the core compact wrapper encodes the id before Python sees the reply."
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L2265
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L2264
 kept_bugs: []
