@@ -142,3 +142,6 @@ pub(crate) fn facts(error: &MemberError) -> ExceptionFacts {
     };
     failure_facts(class_name, error.to_string(), Some(status))
 }
+
+#[cfg(test)]
+mod tests;
