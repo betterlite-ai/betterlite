@@ -72,7 +72,7 @@ pub async fn list_tags(
     let mut entries = Vec::new();
     for row in stored_rows {
         stored_names.insert(row.tag_name.clone());
-        entries.push(TagListEntry::Stored(row.into_entry()?));
+        entries.push(TagListEntry::Stored(Box::new(row.into_entry()?)));
     }
     for group in groups {
         if !stored_names.contains(&group.tag) {
@@ -149,9 +149,7 @@ fn validate_list_dates(
     let (Some(start), Some(end)) = (start_date, end_date) else {
         return Ok(());
     };
-    let start = parse_list_date(start)?;
-    let end = parse_list_date(end)?;
-    if start > end {
+    if parse_list_date(start)? > parse_list_date(end)? {
         return Err(TagReadError::BadRequest {
             message: String::from(DATE_ORDER_MESSAGE),
         });
@@ -176,10 +174,11 @@ fn parse_calendar_date(text: &str) -> Option<NaiveDate> {
     if parts.next().is_some() {
         return None;
     }
-    let year = four_digit_year(year)?;
-    let month = decimal_digits(month, 2_usize)?;
-    let day = decimal_digits(day, 2_usize)?;
-    NaiveDate::from_ymd_opt(year, u32::try_from(month).ok()?, u32::try_from(day).ok()?)
+    NaiveDate::from_ymd_opt(
+        four_digit_year(year)?,
+        u32::try_from(decimal_digits(month, 2_usize)?).ok()?,
+        u32::try_from(decimal_digits(day, 2_usize)?).ok()?,
+    )
 }
 
 // CPython's %Y pattern is \d\d\d\d, and datetime rejects the year 0 after strptime matches it.
@@ -187,7 +186,7 @@ fn four_digit_year(text: &str) -> Option<i32> {
     if text.len() != 4 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    text.parse::<i32>().ok().filter(|year| *year >= 1)
+    text.parse::<i32>().ok().filter(|year| *year >= 1_i32)
 }
 
 fn decimal_digits(text: &str, max_digits: usize) -> Option<i32> {

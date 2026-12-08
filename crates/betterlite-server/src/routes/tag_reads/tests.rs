@@ -396,8 +396,8 @@ async fn daily_activity_reads_the_tag_table() {
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     {
         let client = pool.get().await.unwrap();
-        client.batch_execute(DAILY_TAG_ROW_SQL).await.unwrap();
-    }
+        client.batch_execute(DAILY_TAG_ROW_SQL).await.unwrap()
+    };
     let activity = DatabaseTagDailyActivity {
         store: Arc::new(PostgresStore {
             pool: Some(pool.clone()),

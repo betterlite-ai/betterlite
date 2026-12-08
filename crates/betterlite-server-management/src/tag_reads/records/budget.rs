@@ -60,21 +60,25 @@ pub struct BudgetTableRecord {
 impl BudgetTableRecord {
     // to_jsonb hands a stored time over as plain text; Prisma's datetime is UTC, and pydantic writes it with Z.
     pub fn with_zulu_dates(mut self) -> Result<Self, TagReadError> {
-        self.budget_reset_at = self.budget_reset_at.map(zulu_text).transpose()?;
-        self.temp_budget_expiry = self.temp_budget_expiry.map(zulu_text).transpose()?;
-        self.created_at = zulu_text(self.created_at)?;
-        self.updated_at = zulu_text(self.updated_at)?;
+        self.budget_reset_at = self.budget_reset_at.as_deref().map(zulu_text).transpose()?;
+        self.temp_budget_expiry = self
+            .temp_budget_expiry
+            .as_deref()
+            .map(zulu_text)
+            .transpose()?;
+        self.created_at = zulu_text(self.created_at.as_str())?;
+        self.updated_at = zulu_text(self.updated_at.as_str())?;
         Ok(self)
     }
 }
 
-fn zulu_text(text: String) -> Result<String, TagReadError> {
+fn zulu_text(text: &str) -> Result<String, TagReadError> {
     let naive = match text.parse::<NaiveDateTime>() {
         Ok(value) => value,
-        Err(_) => DateTime::parse_from_rfc3339(&text)
+        Err(_) => DateTime::parse_from_rfc3339(text)
             .map(|value| value.naive_utc())
-            .map_err(|_| TagReadError::Internal {
-                message: format!("the stored time {text} is not readable"),
+            .map_err(|cause| TagReadError::Internal {
+                message: format!("the stored time {text} is not readable: {cause}"),
             })?,
     };
     Ok(zulu_datetime(microsecond_precision(naive.and_utc())))

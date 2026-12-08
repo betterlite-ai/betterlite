@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::scim_projections::timestamps::isoformat;
 use crate::tag_reads::error::TagReadError;
 
-mod budget;
+pub mod budget;
 
-pub use self::budget::BudgetTableRecord;
+use self::budget::BudgetTableRecord;
 
 // The one sentence list_tags writes for a tag that only appears in the daily spend table.
 pub const DYNAMIC_TAG_DESCRIPTION: &str = "This is just a spend tag that was passed dynamically in a request. It does not control any LLM models.";
@@ -69,7 +69,7 @@ pub struct DynamicTagEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum TagListEntry {
-    Stored(StoredTagEntry),
+    Stored(Box<StoredTagEntry>),
     Dynamic(DynamicTagEntry),
 }
 

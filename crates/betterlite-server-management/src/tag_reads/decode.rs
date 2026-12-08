@@ -79,11 +79,11 @@ fn query_integer(
 // pydantic trims the text, takes one sign, reads digits joined by single underscores, and drops a zero fraction after the dot
 fn parse_int_text(text: &str) -> Option<i64> {
     let trimmed = text.trim();
-    let (negative, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
+    let negative = trimmed.starts_with('-');
+    let unsigned = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('+'))
+        .unwrap_or(trimmed);
     let (whole, fraction) = unsigned
         .split_once('.')
         .map_or((unsigned, None), |(whole, fraction)| {
@@ -112,7 +112,7 @@ fn decimal_underscored(text: &str) -> Option<u128> {
         for byte in part.bytes() {
             magnitude = magnitude
                 .saturating_mul(10_u128)
-                .saturating_add(u128::from(byte - b'0'));
+                .saturating_add(u128::from(byte.saturating_sub(b'0')));
         }
     }
     Some(magnitude)

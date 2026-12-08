@@ -61,15 +61,16 @@ impl TagReadStore for FakeTagStore {
             .lock()
             .unwrap()
             .push(names.map(<[String]>::to_vec));
-        let rows = match names {
-            None => self.stored.clone(),
-            Some(names) => self
-                .stored
-                .iter()
-                .filter(|row| names.contains(&row.tag_name))
-                .cloned()
-                .collect(),
-        };
+        let rows = names.map_or_else(
+            || self.stored.clone(),
+            |wanted| {
+                self.stored
+                    .iter()
+                    .filter(|row| wanted.contains(&row.tag_name))
+                    .cloned()
+                    .collect()
+            },
+        );
         Ok(rows)
     }
 
@@ -248,7 +249,7 @@ async fn info_answers_a_name_keyed_map_and_parses_json_model_info() {
     let tags = info_tags(&store, vec![String::from("team-alpha")])
         .await
         .unwrap();
-    let entry = tags.get("team-alpha").unwrap();
+    let entry = &tags["team-alpha"];
     let mut expected = BTreeMap::new();
     expected.insert(
         String::from("team"),
@@ -266,10 +267,7 @@ async fn info_reads_a_falsy_model_info_as_given_and_fails_a_bad_string() {
     let tags = info_tags(&store, vec![String::from("team-alpha")])
         .await
         .unwrap();
-    assert_eq!(
-        tags.get("team-alpha").unwrap().model_info,
-        JsonData::Bool(false)
-    );
+    assert_eq!(tags["team-alpha"].model_info, JsonData::Bool(false));
 
     let mut broken = FakeTagStore::default();
     let mut broken_row = stored_row("team-alpha");
@@ -311,7 +309,7 @@ async fn info_carries_the_linked_budget_record_with_zulu_dates() {
     let tags = info_tags(&store, vec![String::from("budgeted")])
         .await
         .unwrap();
-    let text = serde_json::to_string(tags.get("budgeted").unwrap()).unwrap();
+    let text = serde_json::to_string(&tags["budgeted"]).unwrap();
     assert!(text.contains(r#""budget_id":"budget-1""#));
     assert!(text.contains(r#""max_budget":10.5"#));
     assert!(text.contains(r#""created_at":"2025-12-01T00:00:00Z""#));
@@ -336,7 +334,11 @@ async fn info_answers_500_when_a_stored_budget_time_is_unreadable() {
         .await
         .unwrap_err();
     assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(error.to_string(), "the stored time soon is not readable");
+    assert!(
+        error
+            .to_string()
+            .starts_with("the stored time soon is not readable")
+    );
 }
 
 #[tokio::test]
@@ -676,8 +678,7 @@ async fn daily_passes_the_split_tags_and_the_requested_page() {
     let _page = tag_daily_activity(&store, &internal_caller(), query, &activity)
         .await
         .unwrap();
-    let requests = activity.requests.lock().unwrap();
-    let request = &requests[0];
+    let request = activity.requests.lock().unwrap()[0].clone();
     assert_eq!(
         request.tags,
         Some(vec![
@@ -790,8 +791,8 @@ async fn postgres_store_reads_the_tag_relations() {
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     {
         let client = pool.get().await.unwrap();
-        client.batch_execute(TAG_READ_SEED).await.unwrap();
-    }
+        client.batch_execute(TAG_READ_SEED).await.unwrap()
+    };
     let store = PostgresTagReadStore {
         store: Arc::new(PostgresStore {
             pool: Some(pool.clone()),
@@ -821,7 +822,7 @@ async fn postgres_store_reads_the_tag_relations() {
 
     let groups = store.dynamic_tag_groups(None, None, None).await.unwrap();
     let mut names: Vec<&str> = groups.iter().map(|group| group.tag.as_str()).collect();
-    names.sort();
+    names.sort_unstable();
     assert_eq!(names, vec!["team-alpha", "team-beta", "team-gamma"]);
     let first = groups
         .iter()
@@ -836,7 +837,7 @@ async fn postgres_store_reads_the_tag_relations() {
         .await
         .unwrap();
     let mut scoped_names: Vec<&str> = scoped.iter().map(|group| group.tag.as_str()).collect();
-    scoped_names.sort();
+    scoped_names.sort_unstable();
     assert_eq!(scoped_names, vec!["team-beta", "team-gamma"]);
     let day = store
         .dynamic_tag_groups(Some(&owned), Some("2026-01-03"), Some("2026-01-03"))
