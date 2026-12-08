@@ -48,12 +48,6 @@ pub fn effective_max_budget(
         .or_else(|| legacy.legacy_max_budget())
 }
 
-// budget_duration is the one default an explicit null suppresses: it asks for a never-resetting budget
-#[must_use]
-pub fn applies_default(field: &str, was_set: bool) -> bool {
-    field != "budget_duration" || !was_set
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -104,22 +98,39 @@ where
     L: EnvironmentLookup,
 {
     let JsonValue::Object(fields) = entry else {
-        return Err(invalid_entry(index, python_type(entry)));
+        return Err(invalid_entry(index, type_name(entry)));
     };
     let Some(JsonValue::String(team_id)) = fields.get("team_id") else {
-        return Err(invalid_entry(index, format!("dict_keys([{}])", keys(fields))));
+        let names = fields
+            .keys()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<String>>()
+            .join(", ");
+        return Err(invalid_entry(
+            index,
+            format!("the entry's keys are [{names}]"),
+        ));
     };
     let path = format!("{SETTINGS_PATH}[{index}]");
     let team_id = resolve_string(team_id.clone(), &format!("{path}.team_id"), lookup)?;
     let max_budget = match fields.get("max_budget") {
         None | Some(JsonValue::Null) => None,
         Some(amount) => {
-            let raw: RawNumber = serde_json::from_value(amount.clone())
-                .map_err(|_error| yaml_error(&format!("{path}.max_budget"), "the value must be a number"))?;
-            resolve_number(Some(raw), &format!("{path}.max_budget"), lookup, parse_money)?
+            let raw: RawNumber = serde_json::from_value(amount.clone()).map_err(|_error| {
+                yaml_error(&format!("{path}.max_budget"), "the value must be a number")
+            })?;
+            resolve_number(
+                Some(raw),
+                &format!("{path}.max_budget"),
+                lookup,
+                parse_money,
+            )?
         }
     };
-    Ok(TeamDefaultSettings { team_id, max_budget })
+    Ok(TeamDefaultSettings {
+        team_id,
+        max_budget,
+    })
 }
 
 // LiteLLM reports every rejected entry as a missing team_id, dict or not
@@ -135,28 +146,20 @@ where
     )
 }
 
-fn keys(fields: &serde_json::Map<String, JsonValue>) -> String {
-    fields
-        .keys()
-        .map(|name| format!("'{}'", name.replace('\\', "\\\\").replace('\'', "\\'")))
-        .collect::<Vec<String>>()
-        .join(", ")
-}
-
-fn python_type(value: &JsonValue) -> &'static str {
+fn type_name(value: &JsonValue) -> &'static str {
     match value {
-        JsonValue::Null => "<class 'NoneType'>",
-        JsonValue::Bool(_) => "<class 'bool'>",
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "a boolean",
         JsonValue::Number(number) => {
             if number.is_f64() {
-                "<class 'float'>"
+                "a decimal number"
             } else {
-                "<class 'int'>"
+                "a whole number"
             }
         }
-        JsonValue::String(_) => "<class 'str'>",
-        JsonValue::Array(_) => "<class 'list'>",
-        JsonValue::Object(_) => "<class 'dict'>",
+        JsonValue::String(_) => "a string",
+        JsonValue::Array(_) => "a list",
+        JsonValue::Object(_) => "a mapping",
     }
 }
 

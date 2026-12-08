@@ -68,7 +68,7 @@ pub(super) fn insert_statement(
     let mut parameters = Vec::with_capacity(fields.len());
     for (name, value) in fields {
         let column = column_for(name).ok_or_else(|| {
-            TeamCreateError::failure(format!("the team row has no column named {name}"))
+            TeamCreateError::Failure(format!("the team row has no column named {name}"))
         })?;
         let (parameter, cast) = encode(column, value)?;
         let (sql_name, _) = column.sql_definition();
@@ -132,22 +132,20 @@ fn encode(
         && matches!(value, JsonData::Object(_) | JsonData::Array(_))
     {
         let serialized = serde_json::to_string(value)
-            .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
         let quoted = serde_json::to_string(&JsonData::String(serialized))
-            .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
         return Ok((WriteParameter::Text(Some(quoted)), cast));
     }
     let parameter = match value {
         JsonData::String(text) => WriteParameter::Text(Some(text.clone())),
-        JsonData::Bool(flag) => WriteParameter::Text(Some(String::from(if *flag {
-            "true"
-        } else {
-            "false"
-        }))),
+        JsonData::Bool(flag) => {
+            WriteParameter::Text(Some(String::from(if *flag { "true" } else { "false" })))
+        }
         JsonData::Number(number) => WriteParameter::Text(Some(number.to_string())),
         JsonData::Object(_) => WriteParameter::Text(Some(
             serde_json::to_string(value)
-                .map_err(|error| TeamCreateError::failure(error.to_string()))?,
+                .map_err(|error| TeamCreateError::Failure(error.to_string()))?,
         )),
         JsonData::Array(items) => WriteParameter::Array(Some(string_items(name, items)?)),
         JsonData::Null => null_parameter(sql_type),
@@ -164,7 +162,7 @@ fn string_items(name: &'static str, items: &[JsonData]) -> Result<Vec<String>, T
             | JsonData::Bool(_)
             | JsonData::Number(_)
             | JsonData::Array(_)
-            | JsonData::Object(_) => Err(TeamCreateError::failure(format!(
+            | JsonData::Object(_) => Err(TeamCreateError::Failure(format!(
                 "the team column {name} holds a value that is not text"
             ))),
         })
@@ -208,7 +206,7 @@ pub(super) fn string_field(
             | JsonData::Number(_)
             | JsonData::Array(_)
             | JsonData::Object(_),
-        ) => Err(TeamCreateError::failure(format!(
+        ) => Err(TeamCreateError::Failure(format!(
             "the team row needs a text {name}"
         ))),
     }
@@ -223,12 +221,12 @@ pub(super) async fn read_back(
         .await
         .map_err(backend::<Infallible>)?;
     let Some(row) = rows.first() else {
-        return Err(TeamCreateError::failure("create returned no team row"));
+        return Err(TeamCreateError::Failure("create returned no team row"));
     };
     let stored: String = row.try_get(0).map_err(backend::<Infallible>)?;
     let record = TeamRecord::parse(stored.as_bytes())
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     decode_team_record(record.as_ref())
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?
-        .ok_or_else(|| TeamCreateError::failure("create returned no team row"))
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?
+        .ok_or_else(|| TeamCreateError::Failure("create returned no team row"))
 }

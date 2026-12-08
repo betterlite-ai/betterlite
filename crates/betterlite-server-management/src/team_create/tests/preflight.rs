@@ -7,6 +7,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::member::MemberRole;
 use betterlite_server_base::management_guards::amounts::Amount as GuardAmount;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::team_fields::metadata::TeamMetadataValidationPayload;
@@ -25,8 +26,8 @@ fn detail_text(error: &TeamCreateError) -> String {
 
 fn http_failure(error: &TeamCreateError) -> (u16, String) {
     match error {
-        TeamCreateError::Http { status, detail } => (*status, detail.to_string()),
-        TeamCreateError::NoDatabase | TeamCreateError::Failure { .. } => {
+        TeamCreateError::Http { status, message } => (*status, message.clone()),
+        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
             panic!("expected an HTTPException, got {error:?}")
         }
     }
@@ -34,6 +35,18 @@ fn http_failure(error: &TeamCreateError) -> (u16, String) {
 
 fn standard() -> Environment {
     Environment::new(FakeBackend::with_database())
+}
+
+fn duration_default(duration: Option<&str>, max_budget: Option<Decimal>) -> DefaultTeamParams {
+    DefaultTeamParams {
+        models: None,
+        max_budget,
+        budget_duration: duration.map(str::to_owned),
+        tpm_limit: None,
+        rpm_limit: None,
+        team_member_permissions: None,
+        organization_id: None,
+    }
 }
 
 fn organization_json() -> OrganizationTable {
@@ -55,40 +68,49 @@ async fn no_database() {
     assert_eq!(detail_text(&error), "No db connected");
 }
 
+enum RefusedBudget {
+    Negative(&'static str),
+    NonFinite(GuardAmount, &'static str),
+}
+
+#[rstest]
+#[case::max_budget(RefusedBudget::Negative("max_budget"))]
+#[case::team_member_budget(RefusedBudget::Negative("team_member_budget"))]
+#[case::soft_budget(RefusedBudget::Negative("soft_budget"))]
+#[case::nan(RefusedBudget::NonFinite(GuardAmount::Nan, "nan"))]
+#[case::positive_infinity(RefusedBudget::NonFinite(GuardAmount::PositiveInfinity, "inf"))]
+#[case::negative_infinity(RefusedBudget::NonFinite(GuardAmount::NegativeInfinity, "-inf"))]
 #[tokio::test]
-async fn each_negative_or_nonfinite_budget() {
-    for field in ["max_budget", "team_member_budget", "soft_budget"] {
-        let body = format!(r#"{{"{field}":-1}}"#);
-        let environment = standard();
-        let team = request(&body);
-        let error = environment
-            .run(&team, &admin(), &principal(true), &super::support::cipher())
-            .await
-            .unwrap_err();
-        let (status, detail) = http_failure(&error);
-        assert_eq!(status, 400, "{field} is refused");
-        assert!(
-            detail.contains(&format!(
-                "{field} must be a non-negative finite number. Received: -1.0"
-            )),
-            "{field}: {detail}"
-        );
-    }
-    for (amount, received) in [
-        (GuardAmount::Nan, "nan"),
-        (GuardAmount::PositiveInfinity, "inf"),
-        (GuardAmount::NegativeInfinity, "-inf"),
-    ] {
-        let error = preflight::validate_budget_amount("max_budget", Some(amount)).unwrap_err();
-        let (status, _) = http_failure(&error);
-        assert_eq!(status, 400);
-        assert!(
-            detail_text(&error).contains(&format!(
-                "max_budget must be a non-negative finite number. Received: {received}"
-            )),
-            "{}",
-            detail_text(&error)
-        );
+async fn each_negative_or_nonfinite_budget(#[case] case: RefusedBudget) {
+    match case {
+        RefusedBudget::Negative(field) => {
+            let environment = standard();
+            let body = format!(r#"{{"{field}":-1}}"#);
+            let team = request(&body);
+            let error = environment
+                .run(&team, &admin(), &principal(true), &super::support::cipher())
+                .await
+                .unwrap_err();
+            let (status, detail) = http_failure(&error);
+            assert_eq!(status, 400, "{field} is refused");
+            assert!(
+                detail.contains(&format!(
+                    "{field} must be a non-negative finite number. Received: -1.0"
+                )),
+                "{field}: {detail}"
+            );
+        }
+        RefusedBudget::NonFinite(amount, received) => {
+            let error = preflight::validate_budget_amount("max_budget", Some(amount)).unwrap_err();
+            let (status, detail) = http_failure(&error);
+            assert_eq!(status, 400);
+            assert!(
+                detail.contains(&format!(
+                    "max_budget must be a non-negative finite number. Received: {received}"
+                )),
+                "{detail}"
+            );
+        }
     }
 }
 
@@ -103,41 +125,40 @@ async fn zero_budget() {
     assert!(!created.fields.base.team_id.is_empty());
 }
 
+#[rstest]
+#[case::equal("10", "10")]
+#[case::above("11", "10")]
 #[tokio::test]
-async fn soft_budget_equal_or_above() {
-    for (soft, maximum) in [("10", "10"), ("11", "10")] {
-        let environment = standard();
-        let team = request(&format!(
-            r#"{{"max_budget":{maximum},"soft_budget":{soft}}}"#
-        ));
-        let error = environment
-            .run(&team, &admin(), &principal(true), &super::support::cipher())
-            .await
-            .unwrap_err();
-        let (status, detail) = http_failure(&error);
-        assert_eq!(status, 400);
-        assert!(
-            detail.contains("must be strictly lower than max_budget"),
-            "{detail}"
-        );
-        assert!(
-            detail.contains(&format!("soft_budget ({soft}.0)")),
-            "{detail}"
-        );
-        assert!(
-            detail.contains(&format!("max_budget ({maximum}.0)")),
-            "{detail}"
-        );
-    }
+async fn soft_budget_equal_or_above(#[case] soft: &str, #[case] maximum: &str) {
+    let environment = standard();
+    let team = request(&format!(
+        r#"{{"max_budget":{maximum},"soft_budget":{soft}}}"#
+    ));
+    let error = environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .unwrap_err();
+    let (status, detail) = http_failure(&error);
+    assert_eq!(status, 400);
+    assert!(
+        detail.contains("must be strictly lower than max_budget"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&format!("soft_budget ({soft}.0)")),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&format!("max_budget ({maximum}.0)")),
+        "{detail}"
+    );
 }
 
 #[tokio::test]
 async fn soft_budget_without_explicit_max() {
     let mut environment = standard();
-    environment.team_limits.default_team_params = Some(DefaultTeamParams {
-        max_budget: Some(Decimal::from(5)),
-        ..DefaultTeamParams::default()
-    });
+    environment.team_limits.default_team_params =
+        Some(duration_default(None, Some(Decimal::from(5))));
     let team = request(r#"{"soft_budget":10}"#);
     environment
         .run(&team, &admin(), &principal(true), &super::support::cipher())
@@ -146,25 +167,53 @@ async fn soft_budget_without_explicit_max() {
     let inserted = environment.backend.inserted_team();
     assert_eq!(
         inserted.get("max_budget"),
-        Some(&JsonData::Number(5.into()))
+        Some(&JsonData::Number(serde_json::Number::from(5)))
     );
 }
 
 #[tokio::test]
-async fn invalid_durations() {
-    for body in [
-        r#"{"budget_duration":"nonsense"}"#,
-        r#"{"team_member_budget_duration":"nonsense"}"#,
-    ] {
-        let environment = standard();
-        let team = request(body);
-        let error = environment
-            .run(&team, &admin(), &principal(true), &super::support::cipher())
-            .await
-            .unwrap_err();
-        let (status, _) = http_failure(&error);
-        assert_eq!(status, 400, "{body}");
-    }
+async fn explicit_null_budget_duration_suppresses_default() {
+    let mut environment = standard();
+    environment.team_limits.default_team_params = Some(duration_default(Some("30d"), None));
+    let team = request(r#"{"budget_duration":null}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with a never-resetting budget");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(inserted.get("budget_duration"), None);
+    assert_eq!(inserted.get("budget_reset_at"), None);
+}
+
+#[tokio::test]
+async fn omitted_budget_duration_takes_default() {
+    let mut environment = standard();
+    environment.team_limits.default_team_params = Some(duration_default(Some("30d"), None));
+    let team = request(r#"{"team_alias":"defaulted"}"#);
+    environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .expect("a team with the configured budget duration");
+    let inserted = environment.backend.inserted_team();
+    assert_eq!(
+        inserted.get("budget_duration"),
+        Some(&JsonData::String(String::from("30d")))
+    );
+}
+
+#[rstest]
+#[case::team_budget_duration(r#"{"budget_duration":"nonsense"}"#)]
+#[case::member_budget_duration(r#"{"team_member_budget_duration":"nonsense"}"#)]
+#[tokio::test]
+async fn invalid_durations(#[case] body: &str) {
+    let environment = standard();
+    let team = request(body);
+    let error = environment
+        .run(&team, &admin(), &principal(true), &super::support::cipher())
+        .await
+        .unwrap_err();
+    let (status, _) = http_failure(&error);
+    assert_eq!(status, 400, "{body}");
 }
 
 #[tokio::test]
@@ -266,13 +315,26 @@ async fn duplicate_team_id() {
 #[tokio::test]
 async fn duplicate_alias_allowed() {
     let environment = standard();
-    for _ in 0..2 {
-        let team = request(r#"{"team_alias":"shared-alias"}"#);
-        environment
-            .run(&team, &admin(), &principal(true), &super::support::cipher())
-            .await
-            .expect("no duplicate alias guard");
-    }
+    let first = request(r#"{"team_alias":"shared-alias"}"#);
+    environment
+        .run(
+            &first,
+            &admin(),
+            &principal(true),
+            &super::support::cipher(),
+        )
+        .await
+        .expect("no duplicate alias guard");
+    let second = request(r#"{"team_alias":"shared-alias"}"#);
+    environment
+        .run(
+            &second,
+            &admin(),
+            &principal(true),
+            &super::support::cipher(),
+        )
+        .await
+        .expect("no duplicate alias guard");
     assert_eq!(
         environment.backend.inserted_team().get("team_alias"),
         Some(&JsonData::String(String::from("shared-alias")))
@@ -414,27 +476,25 @@ async fn creator_without_user_id() {
     assert!(environment.backend.added_roster().is_empty());
 }
 
+#[rstest]
+#[case::passthrough_routes(r#"{"allowed_passthrough_routes":["/v1/chat/completions"]}"#)]
+#[case::guardrail_opt_out(r#"{"disable_global_guardrails":true}"#)]
 #[tokio::test]
-async fn metadata_guardrails() {
-    for body in [
-        r#"{"allowed_passthrough_routes":["/v1/chat/completions"]}"#,
-        r#"{"disable_global_guardrails":true}"#,
-    ] {
-        let environment = standard();
-        let team = request(body);
-        let error = environment
-            .run(
-                &team,
-                &ordinary("creator"),
-                &principal(false),
-                &super::support::cipher(),
-            )
-            .await
-            .unwrap_err();
-        let (status, detail) = http_failure(&error);
-        assert_eq!(status, 403, "{body}");
-        assert!(detail.contains("Only proxy admins"), "{detail}");
-    }
+async fn metadata_guardrails(#[case] body: &str) {
+    let environment = standard();
+    let team = request(body);
+    let error = environment
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
+        .await
+        .unwrap_err();
+    let (status, detail) = http_failure(&error);
+    assert_eq!(status, 403, "{body}");
+    assert!(detail.contains("Only proxy admins"), "{detail}");
 }
 
 struct RejectingValidator;

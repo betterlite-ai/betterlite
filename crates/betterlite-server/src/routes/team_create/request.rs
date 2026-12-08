@@ -11,13 +11,17 @@ struct ValidationBody {
     detail: String,
 }
 
-fn unprocessable(message: String) -> Response {
-    let body = ValidationBody { detail: message };
-    (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
-}
-
 pub(super) fn decode(body: &[u8]) -> Result<NewTeamRequest, Box<Response>> {
-    let value: Json =
-        serde_json::from_slice(body).map_err(|error| Box::new(unprocessable(error.to_string())))?;
-    NewTeamRequest::from_value(&value).map_err(|error| Box::new(unprocessable(error.to_string())))
+    let value: Json = serde_json::from_slice(body).map_err(|error| {
+        let body = ValidationBody {
+            detail: error.to_string(),
+        };
+        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response())
+    })?;
+    NewTeamRequest::from_value(&value).map_err(|error| {
+        let body = ValidationBody {
+            detail: error.to_string(),
+        };
+        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response())
+    })
 }

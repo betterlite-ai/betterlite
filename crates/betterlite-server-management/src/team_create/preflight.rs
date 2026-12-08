@@ -59,13 +59,13 @@ pub fn validate_budget_amount(
     );
     let non_finite = !matches!(&amount, Some(GuardAmount::Finite(_)) | None);
     if negative || non_finite {
-        return Err(TeamCreateError::http_error(
-            400,
-            format!(
+        return Err(TeamCreateError::Http {
+            status: 400,
+            message: format!(
                 "{field} must be a non-negative finite number. Received: {}",
                 amount_text(amount)
             ),
-        ));
+        });
     }
     Ok(())
 }
@@ -82,7 +82,7 @@ fn amount_text(amount: Option<GuardAmount>) -> String {
 }
 
 // validate_budget_duration runs for the team, then the member budget; both answer 400
-pub fn check_durations(
+pub fn check_budget_guards(
     request: &NewTeamRequest,
     settings: &BudgetResetSettings,
     clocks: ResetClocks<'_>,
@@ -102,15 +102,6 @@ pub fn check_durations(
         clocks,
         database,
     )?;
-    Ok(())
-}
-
-pub fn check_model_budget(
-    request: &NewTeamRequest,
-    settings: &BudgetResetSettings,
-    clocks: ResetClocks<'_>,
-    database: &TimeZoneDatabase,
-) -> Result<(), TeamCreateError> {
     let configs = request.extra.model_max_budget.as_ref().map(|budgets| {
         budgets
             .iter()
@@ -141,14 +132,14 @@ pub fn check_soft_budget(request: &NewTeamRequest) -> Result<(), TeamCreateError
     if soft < maximum {
         return Ok(());
     }
-    Err(TeamCreateError::http_error(
-        400,
-        format!(
+    Err(TeamCreateError::Http {
+        status: 400,
+        message: format!(
             "soft_budget ({}) must be strictly lower than max_budget ({})",
             float_text(soft.to_f64().unwrap_or_default()),
             float_text(maximum.to_f64().unwrap_or_default())
         ),
-    ))
+    })
 }
 
 // enforce_output_token_estimates_are_admin_only and enforce_batch_enqueued_token_limit_is_admin_only
@@ -157,13 +148,19 @@ pub fn check_admin_only(
     caller: &UserAPIKeyAuth,
 ) -> Result<(), TeamCreateError> {
     let mut estimate_fields = BTreeSet::new();
-    if was_sent(request, "metadata") {
+    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
         estimate_fields.insert(OutputTokenEstimateField::Metadata);
     }
-    if was_sent(request, "default_estimated_output_tokens") {
+    if matches!(
+        &request.raw,
+        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens")
+    ) {
         estimate_fields.insert(OutputTokenEstimateField::Estimate);
     }
-    if was_sent(request, "default_estimated_output_tokens_per_model") {
+    if matches!(
+        &request.raw,
+        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens_per_model")
+    ) {
         estimate_fields.insert(OutputTokenEstimateField::EstimatePerModel);
     }
     let per_model = request
@@ -179,7 +176,11 @@ pub fn check_admin_only(
     enforce_estimate_admin_only(
         &OutputTokenEstimateRequest {
             metadata: request.team.metadata.as_ref(),
-            estimate: request.extra.estimated_output_tokens.as_ref().map(|value| value.0),
+            estimate: request
+                .extra
+                .estimated_output_tokens
+                .as_ref()
+                .map(|value| value.0),
             estimate_per_model: per_model.as_ref(),
             model_fields_set: &estimate_fields,
         },
@@ -188,7 +189,7 @@ pub fn check_admin_only(
         ManagementEntity::Team,
     )?;
     let mut batch_fields = BTreeSet::new();
-    if was_sent(request, "metadata") {
+    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
         batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
     }
     enforce_batch_admin_only(
@@ -201,8 +202,4 @@ pub fn check_admin_only(
         ManagementEntity::Team,
     )?;
     Ok(())
-}
-
-fn was_sent(request: &NewTeamRequest, field: &str) -> bool {
-    matches!(&request.raw, JsonData::Object(fields) if fields.contains_key(field))
 }

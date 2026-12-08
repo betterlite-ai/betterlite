@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::team_create::{
-    SETTINGS_PATH, Settings, TeamDefaultSettings, applies_default, effective_max_budget,
+    SETTINGS_PATH, Settings, TeamDefaultSettings, effective_max_budget,
 };
 
 fn loaded(source: &str) -> crate::types::Config {
@@ -63,7 +63,11 @@ litellm_settings:
     );
     assert_eq!(
         effective_max_budget(
-            legacy_only.sections.team_limits.default_team_params.as_ref(),
+            legacy_only
+                .sections
+                .team_limits
+                .default_team_params
+                .as_ref(),
             &legacy_only.sections.team_create
         ),
         Some(money("99"))
@@ -115,10 +119,6 @@ litellm_settings:
         .unwrap();
     assert_eq!(params.budget_duration, None);
     assert_eq!(params.max_budget, Some(money("10")));
-    assert!(!applies_default("budget_duration", true));
-    assert!(applies_default("budget_duration", false));
-    assert!(applies_default("max_budget", true));
-    assert!(applies_default("team_member_permissions", true));
 
     // a written duration still loads, so the default applies when the request omits it
     let written = loaded(
@@ -135,7 +135,6 @@ litellm_settings:
         .as_ref()
         .unwrap();
     assert_eq!(params.budget_duration.as_deref(), Some("30d"));
-    assert!(applies_default("budget_duration", false));
 }
 
 #[test]
@@ -216,12 +215,22 @@ litellm_settings:
   store_audit_logs: false
 ",
     );
-    assert!(!explicit.sections.audit_events.is_audit_logging_enabled(None));
+    assert!(
+        !explicit
+            .sections
+            .audit_events
+            .is_audit_logging_enabled(None)
+    );
 
     let mut lookup = BTreeMap::new();
     lookup.insert("LITELLM_STORE_AUDIT_LOGS".to_owned(), "true".to_owned());
     let from_env = loaded_with("litellm_settings: {}\n", lookup.clone());
-    assert!(from_env.sections.audit_events.is_audit_logging_enabled(None));
+    assert!(
+        from_env
+            .sections
+            .audit_events
+            .is_audit_logging_enabled(None)
+    );
 
     let explicit_wins = loaded_with(
         "\
@@ -230,10 +239,12 @@ litellm_settings:
 ",
         lookup,
     );
-    assert!(!explicit_wins
-        .sections
-        .audit_events
-        .is_audit_logging_enabled(None));
+    assert!(
+        !explicit_wins
+            .sections
+            .audit_events
+            .is_audit_logging_enabled(None)
+    );
 
     // the source default is on when neither the setting nor the environment says otherwise
     let default = loaded("litellm_settings: {}\n");
@@ -255,7 +266,7 @@ litellm_settings:
     let message = source.to_string();
     assert!(message.contains(SETTINGS_PATH));
     assert!(message.contains(
-        "team_id missing from default_team_settings at index=0\npassed in value=dict_keys(['max_budget'])"
+        "team_id missing from default_team_settings at index=0\npassed in value=the entry's keys are ['max_budget']"
     ));
 }
 
@@ -271,11 +282,9 @@ litellm_settings:
     let ConfigError::Yaml { source } = error else {
         panic!("the invalid legacy entry fails the config load as YAML");
     };
-    assert!(
-        source
-            .to_string()
-            .contains("team_id missing from default_team_settings at index=0\npassed in value=<class 'str'>")
-    );
+    assert!(source.to_string().contains(
+        "team_id missing from default_team_settings at index=0\npassed in value=a string"
+    ));
 }
 
 #[test]

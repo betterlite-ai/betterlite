@@ -9,16 +9,15 @@ use betterlite_models::decisions::Json;
 use uuid::Uuid;
 
 use crate::router_weight_references::settings::validate_settings_weights;
-use crate::team_fields::metadata::{
-    MetadataRequest, TeamMetadataOperation, TeamMetadataRequester,
-};
+use crate::team_fields::metadata::{MetadataRequest, TeamMetadataOperation, TeamMetadataRequester};
+// ast-grep-ignore: no-long-names - LiteLLM names this validator
 use crate::team_fields::validation::validate_team_metadata_if_configured;
 use crate::team_logging_controls::caller::LoggingCaller;
+// ast-grep-ignore: no-long-names - LiteLLM names this method
 use crate::team_member_budgets::create::create_team_member_budget_table;
 use crate::team_member_budgets::input::{MemberBudgetLimits, NewTeamMemberBudget};
-use crate::team_member_budgets::pure::{
-    should_create_budget, strip_system_managed_metadata_keys,
-};
+// ast-grep-ignore: no-long-names - LiteLLM names this method
+use crate::team_member_budgets::pure::{should_create_budget, strip_system_managed_metadata_keys};
 use crate::team_parent_limits::request::TeamLimitRequest;
 use crate::team_request_contracts::create::NewTeamRequest;
 use betterlite_server_base::management_guards::caller::{
@@ -48,18 +47,20 @@ pub(super) async fn team_id(
         return Ok(Uuid::new_v4().to_string());
     };
     if supplied == UI_TEAM_ID {
-        return Err(TeamCreateError::http_error(
-            400,
-            format!(
+        return Err(TeamCreateError::Http {
+            status: 400,
+            message: format!(
                 "team_id '{UI_TEAM_ID}' is reserved for LiteLLM UI dashboard sessions and cannot be used for a real team. Please use a different team id."
             ),
-        ));
+        });
     }
     if backend.team_exists(&supplied).await? {
-        return Err(TeamCreateError::http_error(
-            400,
-            format!("Team id = {supplied} already exists. Please use a different team id."),
-        ));
+        return Err(TeamCreateError::Http {
+            status: 400,
+            message: format!(
+                "Team id = {supplied} already exists. Please use a different team id."
+            ),
+        });
     }
     Ok(supplied)
 }
@@ -72,10 +73,10 @@ pub(super) async fn check_organization(
         return Ok(());
     };
     let Some(organization) = backend.organization(&organization_id).await? else {
-        return Err(TeamCreateError::http_text(
-            400,
-            format!("Organization not found for organization_id={organization_id}"),
-        ));
+        return Err(TeamCreateError::Http {
+            status: 400,
+            message: format!("Organization not found for organization_id={organization_id}"),
+        });
     };
     backend
         .check_org_limits(&organization, &TeamLimitRequest::New(data))
@@ -108,13 +109,14 @@ pub(super) fn strip_system_metadata(data: &mut NewTeamRequest) {
         return;
     };
     let mut value = JsonData::Object(metadata.clone());
+    // ast-grep-ignore: no-long-names - LiteLLM names this method
     strip_system_managed_metadata_keys(&mut value);
     if let JsonData::Object(cleaned) = value {
         *metadata = cleaned;
     }
 }
 
-pub(super) async fn validate_metadata(
+pub(super) async fn check_validators(
     data: &NewTeamRequest,
     team_id: &str,
     facts: &CallerFacts,
@@ -125,6 +127,7 @@ pub(super) async fn validate_metadata(
         .metadata
         .as_ref()
         .map_or(JsonData::Null, |entries| JsonData::Object(entries.clone()));
+    // ast-grep-ignore: no-long-names - LiteLLM names this validator
     validate_team_metadata_if_configured(
         MetadataRequest {
             operation: TeamMetadataOperation::Create,
@@ -142,19 +145,12 @@ pub(super) async fn validate_metadata(
         settings.metadata_settings,
     )
     .await
-    .map_err(TeamCreateError::from)
-}
-
-pub(super) async fn validate_router_settings(
-    data: &NewTeamRequest,
-    team_id: &str,
-    settings: &TeamCreateSettings<'_>,
-) -> Result<(), TeamCreateError> {
+    .map_err(TeamCreateError::from)?;
     let router_settings: Option<Json> = match data.team.router_settings.as_ref() {
         Some(entries) => Some(
             serde_json::to_value(entries)
                 .and_then(serde_json::from_value)
-                .map_err(|error| TeamCreateError::failure(error.to_string()))?,
+                .map_err(|error| TeamCreateError::Failure(error.to_string()))?,
         ),
         None => None,
     };
@@ -200,6 +196,7 @@ pub(super) async fn create_member_budget(
         return Ok(());
     }
     let supplied = supplied_fields(data);
+    // ast-grep-ignore: no-long-names - LiteLLM names this method
     create_team_member_budget_table(
         ports.budget_writes,
         ports.budget_ids,
@@ -226,12 +223,10 @@ fn supplied_fields(data: &NewTeamRequest) -> BTreeSet<String> {
     }
 }
 
-pub(super) fn caller_facts(
-    caller: &UserAPIKeyAuth,
-) -> Result<CallerFacts, TeamCreateError> {
+pub(super) fn caller_facts(caller: &UserAPIKeyAuth) -> Result<CallerFacts, TeamCreateError> {
     serde_json::to_value(caller)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::failure(error.to_string()))
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))
 }
 
 pub(super) fn schedule_audit(
@@ -250,7 +245,7 @@ pub(super) fn schedule_audit(
         .with_roster(&team.fields.base.members_with_roles)
         .encode()?;
     let logging = LoggingCaller::from_auth(caller)
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let identity = logging.identity();
     audit.schedule(&TeamCreateAuditEntry {
         object_id: team_id,

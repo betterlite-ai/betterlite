@@ -21,10 +21,10 @@ use crate::team_parent_limits::request::TeamLimitRequest;
 use crate::team_parent_limits::user::check_user_team_limits;
 use crate::team_request_contracts::create::NewTeamRequest;
 
-use super::{defaults, fields, preflight, service_checks};
 use super::error::TeamCreateError;
 use super::fields::FieldReset;
 use super::ports::{TeamCreateAudit, TeamCreateBackend};
+use super::{defaults, fields, preflight, service_checks};
 
 pub struct TeamCreateCall<'call> {
     pub request: &'call NewTeamRequest,
@@ -56,9 +56,7 @@ pub struct TeamCreateSettings<'settings> {
     pub now: DateTime<Utc>,
 }
 
-// new_team in the source's order: the preflight checks, the id, the defaults, the ceilings, the creator,
-// the caller guards, the validators, the alias row, the permission and budget rows, the team write,
-// the cache eviction, the members and the audit event.
+// new_team in the source's order: preflight, the id, defaults, ceilings, creator, guards, rows, members, audit.
 pub async fn create_team(
     ports: &TeamCreatePorts<'_>,
     settings: &TeamCreateSettings<'_>,
@@ -69,13 +67,7 @@ pub async fn create_team(
     }
     let mut data = call.request.clone();
     preflight::check_budget_amounts(&data)?;
-    preflight::check_durations(
-        &data,
-        settings.budget_reset,
-        settings.clocks,
-        settings.timezone_database,
-    )?;
-    preflight::check_model_budget(
+    preflight::check_budget_guards(
         &data,
         settings.budget_reset,
         settings.clocks,
@@ -104,8 +96,7 @@ pub async fn create_team(
     );
     service_checks::check_caller_guards(&data, call.principal)?;
     service_checks::strip_system_metadata(&mut data);
-    service_checks::validate_metadata(&data, &team_id, &facts, settings).await?;
-    service_checks::validate_router_settings(&data, &team_id, settings).await?;
+    service_checks::check_validators(&data, &team_id, &facts, settings).await?;
     let model_id = service_checks::create_alias(ports.backend, &data, &facts, settings).await?;
     let mut fields = fields::project(&data, &team_id, model_id)?;
     let is_proxy_admin = facts.user_role == Some(UserRole::ProxyAdmin);

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error as StdError;
 
 use async_trait::async_trait;
 use betterlite_core::budget_reset::compute_budget_reset_at;
@@ -96,7 +95,7 @@ impl TeamBudgetSelection<'_> {
             .store
             .find_one(default_id)
             .await
-            .map_err(budget_error)?
+            .map_err(|error| MemberRowWriteError::Budget(Box::new(error)))?
         else {
             return Ok(None);
         };
@@ -104,7 +103,11 @@ impl TeamBudgetSelection<'_> {
             return Ok(Some(default_id.to_owned()));
         };
         let values = cloned_values(&found, actor, duration, &self.clock)?;
-        let created = self.store.create(values).await.map_err(budget_error)?;
+        let created = self
+            .store
+            .create(values)
+            .await
+            .map_err(|error| MemberRowWriteError::Budget(Box::new(error)))?;
         Ok(created.budget_id)
     }
 }
@@ -128,7 +131,11 @@ impl MemberBudgetSelection for TeamBudgetSelection<'_> {
             return Ok(None);
         }
         let values = created_values(request, &self.clock)?;
-        let created = self.store.create(values).await.map_err(budget_error)?;
+        let created = self
+            .store
+            .create(values)
+            .await
+            .map_err(|error| MemberRowWriteError::Budget(Box::new(error)))?;
         Ok(created.budget_id)
     }
 }
@@ -229,15 +236,8 @@ fn reset_json(
     clock: &BudgetResetClock<'_>,
 ) -> Result<JsonData, MemberRowWriteError> {
     let reset = compute_budget_reset_at(duration, clock.settings, clock.now, clock.database)
-        .map_err(budget_error)?;
+        .map_err(|error| MemberRowWriteError::Budget(Box::new(error)))?;
     Ok(JsonData::String(zulu_datetime(microsecond_precision(
         reset.instant,
     ))))
-}
-
-fn budget_error<E>(error: E) -> MemberRowWriteError
-where
-    E: StdError + Send + Sync + 'static,
-{
-    MemberRowWriteError::Budget(Box::new(error))
 }

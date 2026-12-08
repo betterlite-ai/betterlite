@@ -11,6 +11,7 @@ use betterlite_server_base::management_guards::metadata::{
 };
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
+use serde_json::Number;
 
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 use crate::team_callbacks::cipher::CallbackVarsCipher;
@@ -56,9 +57,9 @@ pub fn project(
 ) -> Result<BTreeMap<String, JsonData>, TeamCreateError> {
     let resolved = request
         .resolved()
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let JsonData::Object(declared) = resolved else {
-        return Err(TeamCreateError::failure(
+        return Err(TeamCreateError::Failure(
             "the new team request does not serialize to an object",
         ));
     };
@@ -85,10 +86,7 @@ pub fn project(
         fields.insert("blocked".to_owned(), JsonData::Bool(false));
     }
     if !fields.contains_key("model_spend") {
-        fields.insert(
-            "model_spend".to_owned(),
-            JsonData::Object(BTreeMap::new()),
-        );
+        fields.insert("model_spend".to_owned(), JsonData::Object(BTreeMap::new()));
     }
     if !matches!(fields.get("model_max_budget"), Some(JsonData::Object(_))) {
         fields.insert(
@@ -100,12 +98,12 @@ pub fn project(
         "allow_team_guardrail_config".to_owned(),
         JsonData::Bool(false),
     );
-    fields.insert(
-        "members_with_roles".to_owned(),
-        JsonData::Array(Vec::new()),
-    );
+    fields.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
     if let Some(model_id) = model_id {
-        fields.insert("model_id".to_owned(), JsonData::Number(model_id.into()));
+        fields.insert(
+            "model_id".to_owned(),
+            JsonData::Number(Number::from(model_id)),
+        );
     }
     Ok(fields)
 }
@@ -117,9 +115,9 @@ pub fn move_metadata_fields(
 ) -> Result<(), TeamCreateError> {
     let resolved = request
         .resolved()
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let JsonData::Object(values) = resolved else {
-        return Err(TeamCreateError::failure(
+        return Err(TeamCreateError::Failure(
             "the new team request does not serialize to an object",
         ));
     };
@@ -129,7 +127,7 @@ pub fn move_metadata_fields(
         Some(
             JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_),
         ) => {
-            return Err(TeamCreateError::failure(
+            return Err(TeamCreateError::Failure(
                 "the team metadata is not a JSON object",
             ));
         }
@@ -175,9 +173,9 @@ impl Snapshot {
 
     pub fn encode(&self) -> Result<String, TeamCreateError> {
         let text = serde_json::to_string(&self.fields)
-            .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
         serde_json::to_string(&JsonData::String(text))
-            .map_err(|error| TeamCreateError::failure(error.to_string()))
+            .map_err(|error| TeamCreateError::Failure(error.to_string()))
     }
 }
 
@@ -196,7 +194,12 @@ pub fn finish(
         let reset_at = reset_time(&duration, reset)?;
         fields.insert(
             "budget_reset_at".to_owned(),
-            JsonData::String(timestamp_text(reset_at)),
+            JsonData::String(
+                reset_at
+                    .naive_utc()
+                    .format("%Y-%m-%dT%H:%M:%S%.f")
+                    .to_string(),
+            ),
         );
         image.fields.insert(
             "budget_reset_at".to_owned(),
@@ -205,10 +208,7 @@ pub fn finish(
     }
     initialize_windows(fields, reset)?;
     initialize_windows(&mut image.fields, reset)?;
-    fields.insert(
-        "members_with_roles".to_owned(),
-        JsonData::Array(Vec::new()),
-    );
+    fields.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
     image
         .fields
         .insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
@@ -218,9 +218,10 @@ pub fn finish(
         JsonData::Object(router_settings.clone()),
     );
     if request.team.router_settings.is_some() {
-        image
-            .fields
-            .insert("router_settings".to_owned(), JsonData::Object(router_settings));
+        image.fields.insert(
+            "router_settings".to_owned(),
+            JsonData::Object(router_settings),
+        );
     } else {
         image.fields.remove("router_settings");
     }
@@ -228,13 +229,10 @@ pub fn finish(
     Ok(image)
 }
 
-fn reset_time(
-    duration: &str,
-    reset: &FieldReset<'_>,
-) -> Result<DateTime<Utc>, TeamCreateError> {
+fn reset_time(duration: &str, reset: &FieldReset<'_>) -> Result<DateTime<Utc>, TeamCreateError> {
     compute_budget_reset_at(duration, reset.settings, reset.now, reset.database)
         .map(|computed| computed.instant)
-        .map_err(|error| TeamCreateError::failure(error.to_string()))
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))
 }
 
 // budget_limits windows get an isoformat reset_at written into the stored JSON
@@ -247,20 +245,17 @@ fn initialize_windows(
     };
     for window in windows {
         let JsonData::Object(entries) = window else {
-            return Err(TeamCreateError::failure(
+            return Err(TeamCreateError::Failure(
                 "a budget_limits window is not an object",
             ));
         };
         let Some(JsonData::String(duration)) = entries.get("budget_duration").cloned() else {
-            return Err(TeamCreateError::failure(
+            return Err(TeamCreateError::Failure(
                 "a budget_limits window has no budget_duration",
             ));
         };
         let reset_at = reset_time(&duration, reset)?;
-        entries.insert(
-            "reset_at".to_owned(),
-            JsonData::String(isoformat(reset_at)),
-        );
+        entries.insert("reset_at".to_owned(), JsonData::String(isoformat(reset_at)));
     }
     Ok(())
 }
@@ -274,19 +269,14 @@ fn encrypt_metadata(
     };
     let plain: Json = serde_json::to_value(&metadata)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     // encrypt_callback_vars answers the value it was given when the cipher cannot encrypt it
     let Ok(encrypted) = cipher.encrypt(&plain) else {
         return Ok(());
     };
     let encrypted: JsonData = serde_json::to_value(&encrypted)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     fields.insert("metadata".to_owned(), encrypted);
     Ok(())
-}
-
-// the stored TIMESTAMP(3) column text
-fn timestamp_text(instant: DateTime<Utc>) -> String {
-    instant.naive_utc().format("%Y-%m-%dT%H:%M:%S%.f").to_string()
 }

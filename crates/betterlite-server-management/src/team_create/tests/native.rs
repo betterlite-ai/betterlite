@@ -4,12 +4,19 @@ use super::support::{Environment, FakeBackend, admin, cipher, principal, request
 #[tokio::test]
 async fn native_team_creation_has_no_license_cap() {
     let environment = Environment::new(FakeBackend::with_database());
-    for index in 0..6 {
-        let body = format!(r#"{{"team_alias":"team-{index}"}}"#);
-        let team = request(&body);
-        environment
-            .run(&team, &admin(), &principal(true), &cipher())
-            .await
-            .expect("no team-count license cap");
-    }
+    created(&environment, "team-0").await;
+    created(&environment, "team-1").await;
+    created(&environment, "team-2").await;
+    created(&environment, "team-3").await;
+    created(&environment, "team-4").await;
+    created(&environment, "team-5").await;
+}
+
+async fn created(environment: &Environment, alias: &str) {
+    let body = format!(r#"{{"team_alias":"{alias}"}}"#);
+    let team = request(&body);
+    environment
+        .run(&team, &admin(), &principal(true), &cipher())
+        .await
+        .expect("no team-count license cap");
 }

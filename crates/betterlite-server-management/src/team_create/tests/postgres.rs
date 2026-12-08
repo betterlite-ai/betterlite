@@ -438,7 +438,7 @@ impl TeamCreateBackend for FailingCacheBackend<'_> {
     }
 
     async fn invalidate_access_groups(&self, _groups: &[String]) -> Result<(), TeamCreateError> {
-        Err(TeamCreateError::failure(String::from(
+        Err(TeamCreateError::Failure(String::from(
             "injected cache eviction failure",
         )))
     }

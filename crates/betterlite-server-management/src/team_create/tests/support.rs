@@ -87,20 +87,17 @@ pub fn organization(text: &str) -> OrganizationTable {
 }
 
 pub fn cipher() -> DbCipher {
-    StoredCipher {
-        settings: CipherSettings {
-            signing_key: Some(SecretString::from(KEY.to_owned())),
-            algorithm: Algorithm::XSalsa20Poly1305,
-        },
-        nonces: OsNonces,
-        diagnostics: TracingDiagnostics,
-    }
+    with_signing_key(Some(SecretString::from(KEY.to_owned())))
 }
 
 pub fn failing_cipher() -> DbCipher {
+    with_signing_key(None)
+}
+
+fn with_signing_key(signing_key: Option<SecretString>) -> DbCipher {
     StoredCipher {
         settings: CipherSettings {
-            signing_key: None,
+            signing_key,
             algorithm: Algorithm::XSalsa20Poly1305,
         },
         nonces: OsNonces,
@@ -125,7 +122,14 @@ impl FakeBackend {
     pub fn with_database() -> Self {
         Self {
             has_database: true,
-            ..Self::default()
+            existing_team: None,
+            organization: None,
+            org_rejection: None,
+            org_checks: Mutex::new(0),
+            alias_actors: Mutex::new(Vec::new()),
+            permission_checks: Mutex::new(0),
+            inserted: Mutex::new(None),
+            added_rosters: Mutex::new(Vec::new()),
         }
     }
 
@@ -167,7 +171,10 @@ impl TeamCreateBackend for FakeBackend {
     ) -> Result<(), TeamCreateError> {
         *self.org_checks.lock().unwrap() += 1;
         match &self.org_rejection {
-            Some(message) => Err(TeamCreateError::http_error(400, message.clone())),
+            Some(message) => Err(TeamCreateError::Http {
+                status: 400,
+                message: message.clone(),
+            }),
             None => Ok(()),
         }
     }
@@ -196,7 +203,7 @@ impl TeamCreateBackend for FakeBackend {
     ) -> Result<InsertedTeam, TeamCreateError> {
         *self.inserted.lock().unwrap() = Some(fields.clone());
         let team = LiteLLMTeamTable::try_from(JsonData::Object(fields))
-            .map_err(|error| TeamCreateError::failure(error.to_string()))?;
+            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
         Ok(InsertedTeam {
             team,
             affected_access_groups: Vec::new(),
