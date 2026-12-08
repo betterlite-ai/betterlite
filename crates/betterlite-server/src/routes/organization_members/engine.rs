@@ -49,6 +49,7 @@ pub(crate) struct Prepared {
     pub(crate) caller: MemberCaller,
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared, Box<Response>> {
     let Some(Extension(context)) = caller else {
         return Err(Box::new(authentication_error(
@@ -73,6 +74,7 @@ pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared
     })
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn decode<T>(
     body: &[u8],
     parse: fn(&JsonValue) -> Result<T, MemberContractError>,

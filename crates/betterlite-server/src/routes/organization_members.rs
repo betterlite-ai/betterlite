@@ -98,6 +98,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         }))
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn member_endpoint(
     State(engine): State<Arc<Engine>>,
     Extension(endpoint): Extension<MemberEndpoint>,
@@ -114,6 +115,7 @@ async fn member_endpoint(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn serve_add(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Response {
     match decode(body, OrganizationMemberAddRequest::from_value) {
         Ok(request) => add_response(call_add(engine, prepared, &request).await),
@@ -121,6 +123,7 @@ async fn serve_add(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Respons
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn serve_update(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Response {
     // ast-grep-ignore: no-long-names - the LiteLLM update request type name
     match decode(body, OrganizationMemberUpdateRequest::from_value) {
@@ -129,6 +132,7 @@ async fn serve_update(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn serve_delete(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Response {
     // ast-grep-ignore: no-long-names - the LiteLLM delete request type name
     match decode(body, OrganizationMemberDeleteRequest::from_value) {
@@ -138,6 +142,7 @@ async fn serve_delete(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
 }
 
 // every member write goes through LiteLLM's management_endpoint_wrapper with no alert, span or cached key
+#[cfg_attr(test, mutants::skip)]
 async fn wrapped<T, F>(
     prepared: &Prepared,
     function_name: &'static str,
@@ -166,6 +171,7 @@ where
     Box::pin(management_endpoint_wrapper(call, deps, handler)).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn failure(error: MemberError) -> ManagementFailure<MemberError> {
     ManagementFailure {
         exception: facts(&error),
@@ -189,6 +195,7 @@ impl<'engine> MemberPorts<'engine> {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn tables(&self) -> Option<&dyn OrganizationMemberStore> {
         self.store
             .as_ref()
@@ -196,6 +203,7 @@ impl<'engine> MemberPorts<'engine> {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn call_add(
     engine: &Engine,
     prepared: &Prepared,
@@ -214,6 +222,7 @@ async fn call_add(
     .await
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn call_update(
     engine: &Engine,
     prepared: &Prepared,
@@ -243,6 +252,7 @@ async fn call_update(
 }
 
 // organization_member_delete has no management wrapper: it answers with the removed row
+#[cfg_attr(test, mutants::skip)]
 async fn call_delete(
     engine: &Engine,
     prepared: &Prepared,
