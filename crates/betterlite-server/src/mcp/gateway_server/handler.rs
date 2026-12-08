@@ -1,4 +1,5 @@
 mod context;
+mod dispatch;
 mod params;
 mod progress;
 mod results;
@@ -14,8 +15,8 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 
-use self::context::{ensure_not_proxy, operation_context, session_version};
-use self::params::{prompt_params, resource_url};
+use self::context::{operation_context, session_version};
+use self::dispatch::{Listing, Request, execute, list_with, prepare_operation};
 use self::progress::host_progress;
 use self::results::{
     discover_result, gateway_error, get_prompt, list_prompts, list_resource_templates,
@@ -134,21 +135,7 @@ where
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let version = session_version(&self.policy, &context)?;
-        ensure_not_proxy(self.context.proxy_mode)?;
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        match self
-            .operations
-            .execute(GatewayOperation::ListPrompts, &operation_context, progress)
-            .await
-        {
-            Ok(result) => list_prompts(result),
-            Err(error) => {
-                tracing::error!("Error in list_prompts endpoint: {error}");
-                Ok(ListPromptsResult::default())
-            }
-        }
+        list_with(self, &context, Listing::Prompts, list_prompts).await
     }
 
     async fn get_prompt(
@@ -156,17 +143,8 @@ where
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        let version = session_version(&self.policy, &context)?;
-        ensure_not_proxy(self.context.proxy_mode)?;
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let operation = GatewayOperation::GetPrompt(prompt_params(&request)?);
-        let progress = host_progress(&context);
-        let result = self
-            .operations
-            .execute(operation, &operation_context, progress)
-            .await
-            .map_err(|error| gateway_error(&error))?;
-        get_prompt(result)
+        let (prepared, operation) = prepare_operation(self, &context, Request::Prompt(&request))?;
+        get_prompt(execute(operation, self, &context, &prepared).await?)
     }
 
     async fn list_resources(
@@ -174,25 +152,7 @@ where
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let version = session_version(&self.policy, &context)?;
-        ensure_not_proxy(self.context.proxy_mode)?;
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        match self
-            .operations
-            .execute(
-                GatewayOperation::ListResources,
-                &operation_context,
-                progress,
-            )
-            .await
-        {
-            Ok(result) => list_resources(result),
-            Err(error) => {
-                tracing::error!("Error in list_resources endpoint: {error}");
-                Ok(ListResourcesResult::default())
-            }
-        }
+        list_with(self, &context, Listing::Resources, list_resources).await
     }
 
     async fn list_resource_templates(
@@ -200,25 +160,7 @@ where
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        let version = session_version(&self.policy, &context)?;
-        ensure_not_proxy(self.context.proxy_mode)?;
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        match self
-            .operations
-            .execute(
-                GatewayOperation::ListResourceTemplates,
-                &operation_context,
-                progress,
-            )
-            .await
-        {
-            Ok(result) => list_resource_templates(result),
-            Err(error) => {
-                tracing::error!("Error in list_resource_templates endpoint: {error}");
-                Ok(ListResourceTemplatesResult::default())
-            }
-        }
+        list_with(self, &context, Listing::Templates, list_resource_templates).await
     }
 
     async fn read_resource(
@@ -226,19 +168,7 @@ where
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let version = session_version(&self.policy, &context)?;
-        ensure_not_proxy(self.context.proxy_mode)?;
-        let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        let result = self
-            .operations
-            .execute(
-                GatewayOperation::ReadResource(resource_url(&request.uri)?),
-                &operation_context,
-                progress,
-            )
-            .await
-            .map_err(|error| gateway_error(&error))?;
-        read_resource(result)
+        let (prepared, operation) = prepare_operation(self, &context, Request::Resource(&request))?;
+        read_resource(execute(operation, self, &context, &prepared).await?)
     }
 }

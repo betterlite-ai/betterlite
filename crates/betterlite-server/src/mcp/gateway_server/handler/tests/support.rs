@@ -28,11 +28,7 @@ use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_gateway::context::OperationContext;
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::{GatewayOperation, ProgressSink};
-use crate::mcp::ops_gateway::results::{
-    GatewayResult, ListPromptsResult as WireListPromptsResult,
-    ListResourceTemplatesResult as WireListResourceTemplatesResult,
-    ListResourcesResult as WireListResourcesResult, ListToolsResult as WireListToolsResult,
-};
+use crate::mcp::ops_gateway::results::GatewayResult;
 use crate::mcp::session_auth::SessionAuth;
 
 pub(super) const TEST_AUTH_KEY: &str = "test-user";
@@ -240,7 +236,26 @@ impl OperationsPort for FakeOperations {
             .clone()
             .unwrap_or_default()
         {
-            Reply::Canonical => Ok(canonical(&operation)),
+            Reply::Canonical => Ok(match &operation {
+                GatewayOperation::Discover => GatewayResult::Discover(parse(DISCOVER_WIRE)),
+                GatewayOperation::Authorized(_) | GatewayOperation::CallTool(_) => {
+                    GatewayResult::ToolCall(parse(TOOL_CALL_WIRE))
+                }
+                GatewayOperation::ListTools => GatewayResult::ListTools(parse(LIST_TOOLS_WIRE)),
+                GatewayOperation::ListPrompts => {
+                    GatewayResult::ListPrompts(parse(LIST_PROMPTS_WIRE))
+                }
+                GatewayOperation::GetPrompt(_) => GatewayResult::GetPrompt(parse(GET_PROMPT_WIRE)),
+                GatewayOperation::ListResources => {
+                    GatewayResult::ListResources(parse(LIST_RESOURCES_WIRE))
+                }
+                GatewayOperation::ListResourceTemplates => {
+                    GatewayResult::ListResourceTemplates(parse(LIST_TEMPLATES_WIRE))
+                }
+                GatewayOperation::ReadResource(_) => {
+                    GatewayResult::ReadResource(parse(READ_RESOURCE_WIRE))
+                }
+            }),
             Reply::Error(error) => Err(error),
             Reply::Mismatch => Ok(mismatch_result()),
             Reply::Unconvertible => Ok(unconvertible_result()),
@@ -248,33 +263,6 @@ impl OperationsPort for FakeOperations {
                 parse(INPUT_REQUIRED_WIRE),
             ))),
         }
-    }
-}
-
-fn canonical(operation: &GatewayOperation) -> GatewayResult {
-    match operation {
-        GatewayOperation::Discover => GatewayResult::Discover(parse(DISCOVER_WIRE)),
-        GatewayOperation::Authorized(_) | GatewayOperation::CallTool(_) => {
-            GatewayResult::ToolCall(parse(TOOL_CALL_WIRE))
-        }
-        GatewayOperation::ListTools => {
-            let wire: WireListToolsResult = parse(LIST_TOOLS_WIRE);
-            GatewayResult::ListTools(wire)
-        }
-        GatewayOperation::ListPrompts => {
-            let wire: WireListPromptsResult = parse(LIST_PROMPTS_WIRE);
-            GatewayResult::ListPrompts(wire)
-        }
-        GatewayOperation::GetPrompt(_) => GatewayResult::GetPrompt(parse(GET_PROMPT_WIRE)),
-        GatewayOperation::ListResources => {
-            let wire: WireListResourcesResult = parse(LIST_RESOURCES_WIRE);
-            GatewayResult::ListResources(wire)
-        }
-        GatewayOperation::ListResourceTemplates => {
-            let wire: WireListResourceTemplatesResult = parse(LIST_TEMPLATES_WIRE);
-            GatewayResult::ListResourceTemplates(wire)
-        }
-        GatewayOperation::ReadResource(_) => GatewayResult::ReadResource(parse(READ_RESOURCE_WIRE)),
     }
 }
 

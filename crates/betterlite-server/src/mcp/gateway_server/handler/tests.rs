@@ -31,7 +31,7 @@ use crate::mcp::message_tracing::{MessageTrace, MessageTraceScope, meta_carrier}
 use crate::mcp::ops_gateway::error::GatewayError;
 use crate::mcp::ops_gateway::operation::ProgressSink as _;
 
-const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01";
+const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-00f0671c9d02b7e4-01";
 const TRACESTATE: &str = "test=state";
 const PROGRESS_TOKEN: &str = "test-progress-token";
 
@@ -137,7 +137,7 @@ fn http_error(encoded_detail: &str) -> GatewayError {
 fn span_context() -> SpanContext {
     SpanContext::new(
         TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").expect("the trace id parses"),
-        SpanId::from_hex("00f067aa0ba902b7").expect("the span id parses"),
+        SpanId::from_hex("00f0671c9d02b7e4").expect("the span id parses"),
         TraceFlags::SAMPLED,
         false,
         TraceState::default(),

@@ -34,42 +34,31 @@ pub(super) fn gateway_error(error: &GatewayError) -> ErrorData {
     }
 }
 
-// Tool requires inputSchema, where the SDK's Tool defaults it to an empty dict
-pub(super) fn list_tools(result: GatewayResult) -> Result<ListToolsResult, ErrorData> {
-    match result {
-        GatewayResult::ListTools(mut wire) => {
-            for tool in &mut wire.tools {
-                if tool.input_schema.is_none() {
-                    tool.input_schema = Some(Object::new());
-                }
-            }
-            convert(&wire)
-        }
-        GatewayResult::Discover(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
+// the port's failure becomes the handler's error data wherever a handler propagates it
+impl From<GatewayError> for ErrorData {
+    fn from(error: GatewayError) -> Self {
+        gateway_error(&error)
     }
 }
 
-pub(super) fn tool_call(result: GatewayResult) -> Result<CallToolResponse, ErrorData> {
-    match result {
-        GatewayResult::ToolCall(wire) => tool_call_response(&wire),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
+// Tool requires inputSchema, where the SDK's Tool defaults it to an empty dict
+pub(super) fn list_tools(result: GatewayResult) -> Result<ListToolsResult, ErrorData> {
+    let GatewayResult::ListTools(mut wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    for tool in &mut wire.tools {
+        if tool.input_schema.is_none() {
+            tool.input_schema = Some(Object::new());
         }
     }
+    convert(&wire)
+}
+
+pub(super) fn tool_call(result: GatewayResult) -> Result<CallToolResponse, ErrorData> {
+    let GatewayResult::ToolCall(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    tool_call_response(&wire)
 }
 
 fn tool_call_response(wire: &ToolCallResult) -> Result<CallToolResponse, ErrorData> {
@@ -82,93 +71,45 @@ fn tool_call_response(wire: &ToolCallResult) -> Result<CallToolResponse, ErrorDa
 }
 
 pub(super) fn list_prompts(result: GatewayResult) -> Result<ListPromptsResult, ErrorData> {
-    match result {
-        GatewayResult::ListPrompts(wire) => convert(&wire),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::ListPrompts(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire)
 }
 
 pub(super) fn get_prompt(result: GatewayResult) -> Result<GetPromptResponse, ErrorData> {
-    match result {
-        GatewayResult::GetPrompt(wire) => convert(&wire).map(GetPromptResponse::Complete),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::GetPrompt(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire).map(GetPromptResponse::Complete)
 }
 
 pub(super) fn list_resources(result: GatewayResult) -> Result<ListResourcesResult, ErrorData> {
-    match result {
-        GatewayResult::ListResources(wire) => convert(&wire),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::ListResources(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire)
 }
 
 pub(super) fn list_resource_templates(
     result: GatewayResult,
 ) -> Result<ListResourceTemplatesResult, ErrorData> {
-    match result {
-        GatewayResult::ListResourceTemplates(wire) => convert(&wire),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::ListResourceTemplates(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire)
 }
 
 pub(super) fn read_resource(result: GatewayResult) -> Result<ReadResourceResponse, ErrorData> {
-    match result {
-        GatewayResult::ReadResource(wire) => convert(&wire).map(ReadResourceResponse::Complete),
-        GatewayResult::Discover(_)
-        | GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::ReadResource(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire).map(ReadResourceResponse::Complete)
 }
 
 pub(super) fn discover_result(result: GatewayResult) -> Result<DiscoverResult, ErrorData> {
-    match result {
-        GatewayResult::Discover(wire) => convert(&wire),
-        GatewayResult::ListTools(_)
-        | GatewayResult::ToolCall(_)
-        | GatewayResult::ListPrompts(_)
-        | GatewayResult::GetPrompt(_)
-        | GatewayResult::ListResources(_)
-        | GatewayResult::ListResourceTemplates(_)
-        | GatewayResult::ReadResource(_) => {
-            Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None))
-        }
-    }
+    let GatewayResult::Discover(wire) = result else {
+        return Err(ErrorData::internal_error(INVALID_RESULT_MESSAGE, None));
+    };
+    convert(&wire)
 }
