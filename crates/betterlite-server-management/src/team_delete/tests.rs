@@ -875,6 +875,34 @@ async fn postgres_failure_effects() {
     assert_failure_effects(&FINAL_FAILURE).await;
 }
 
+// a sequence survives the aborted statement, so the second delete attempt is allowed
+const FAIL_ONCE_SQL: &str = r#"
+CREATE SEQUENCE team_delete_attempts;
+CREATE FUNCTION team_delete_fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF nextval('team_delete_attempts') = 1 THEN
+        RAISE EXCEPTION 'injected transient failure';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER team_delete_fail_once_key BEFORE DELETE ON "LiteLLM_VerificationToken" FOR EACH STATEMENT EXECUTE FUNCTION team_delete_fail_once();
+"#;
+
+#[tokio::test]
+async fn postgres_key_delete_retries_transient_failure() {
+    let db = database(&pg_seed()).await;
+    db.execute(FAIL_ONCE_SQL).await;
+    let outcome = run_pg(&db, &pg_spec()).await;
+    assert_eq!(outcome.status, 200);
+    assert_eq!(db.scalar_i64(TOKEN_COUNT).await, 0);
+    assert_eq!(
+        db.scalar_i64("SELECT last_value FROM team_delete_attempts")
+            .await,
+        2
+    );
+    db.close().await;
+}
+
 fn spawn_delete_task(
     store: PostgresStore,
     invalidation: AuthInvalidation,
