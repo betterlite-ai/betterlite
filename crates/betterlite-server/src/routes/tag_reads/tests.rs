@@ -300,7 +300,8 @@ async fn list_answers_stored_then_dynamic_under_the_callers_scope() {
         .token_hash
         .expect("the key hashes")
         .to_owned();
-    let response = mounted(Some(Arc::clone(&store)), None)
+    let store_port: Arc<dyn TagReadStore> = Arc::<Store>::clone(&store);
+    let response = mounted(Some(store_port), None)
         .oneshot(get("/tag/list", Some(caller(&key))))
         .await
         .expect("the router answers");
@@ -328,16 +329,14 @@ async fn list_answers_stored_then_dynamic_under_the_callers_scope() {
 async fn daily_activity_requests_reach_the_port() {
     let activity = Arc::new(Activity::default());
     let key = auth_key("admin", UserRole::ProxyAdmin, "sk-admin");
-    let response = mounted(
-        Some(Arc::new(Store::default())),
-        Some(Arc::clone(&activity)),
-    )
-    .oneshot(get(
-        "/tag/daily/activity?tags=red,blue&page=2&page_size=5",
-        Some(caller(&key)),
-    ))
-    .await
-    .expect("the router answers");
+    let activity_port: Arc<dyn TagDailyActivity> = Arc::<Activity>::clone(&activity);
+    let response = mounted(Some(Arc::new(Store::default())), Some(activity_port))
+        .oneshot(get(
+            "/tag/daily/activity?tags=red,blue&page=2&page_size=5",
+            Some(caller(&key)),
+        ))
+        .await
+        .expect("the router answers");
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         *activity.requests.lock().expect("activity lock"),
