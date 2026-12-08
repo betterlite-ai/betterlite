@@ -73,6 +73,7 @@ struct Ports {
     default_budget: Option<LiteLLMBudgetTable>,
     team: Option<LiteLLMTeamTableCachedObj>,
     refreshed: Option<UserAPIKeyAuth>,
+    database: bool,
 }
 
 pub(crate) struct Op;
@@ -138,6 +139,7 @@ fn build_ports(scenario: &Scenario) -> Result<Ports, Box<HelperError>> {
         default_budget: scenario.default_budget.clone(),
         team: scenario.team.clone(),
         refreshed: input_token(scenario.refreshed_token.as_ref())?,
+        database: scenario.database,
     })
 }
 

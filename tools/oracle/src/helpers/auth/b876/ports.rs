@@ -40,6 +40,10 @@ impl EndUserSource for Ports {
         &self,
         _request: &EndUserRequest<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, EndUserSourceError> {
+        // get_end_user_object raises before any lookup when no database is wired
+        if !self.database {
+            return Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase));
+        }
         if let Some(script) = self.budget_error.as_ref() {
             return Err(EndUserSourceError::BudgetExceeded {
                 message: script.message.clone(),
@@ -47,10 +51,8 @@ impl EndUserSource for Ports {
                 llm_provider: script.llm_provider.clone(),
             });
         }
-        if let Some(object) = self.end_user.as_ref() {
-            return Ok(Some(object.clone()));
-        }
-        Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase))
+        // a missing row answers None, and the caller then applies the configured default budget
+        Ok(self.end_user.clone())
     }
 
     async fn default_end_user_budget(
