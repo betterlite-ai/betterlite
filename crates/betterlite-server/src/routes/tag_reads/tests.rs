@@ -222,6 +222,31 @@ async fn missing_callers_get_the_auth_error() {
 }
 
 #[tokio::test]
+async fn reads_answer_500_without_a_database() {
+    let key = auth_key("admin", UserRole::ProxyAdmin, "sk-admin");
+    let application = mounted(None, None);
+    let list = application
+        .clone()
+        .oneshot(get("/tag/list", Some(caller(&key))))
+        .await
+        .expect("the router answers");
+    assert_eq!(list.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        &*body_of(list).await,
+        br#"{"detail":"Database not connected"}"#
+    );
+    let info_response = application
+        .oneshot(info(r#"{"names":["team-alpha"]}"#, Some(caller(&key))))
+        .await
+        .expect("the router answers");
+    assert_eq!(info_response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        &*body_of(info_response).await,
+        br#"{"detail":"Database not connected"}"#
+    );
+}
+
+#[tokio::test]
 async fn info_answers_the_name_keyed_map() {
     let store = Arc::new(Store::default());
     store
