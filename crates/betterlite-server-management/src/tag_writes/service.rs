@@ -80,7 +80,13 @@ impl TagWriteService<'_> {
             .await?;
         let models = request.models.clone().unwrap_or_default();
         let model_info = store.model_names(&models).await.unwrap_or_default();
-        let data = update_data(request, &models, &model_info, &budget_id, &existing);
+        let mut data = tag_fields(request, &models, &model_info);
+        if budget_id.as_deref() != existing.budget_id.as_deref() {
+            data.insert(
+                String::from("budget_id"),
+                budget_id.clone().map_or(JsonData::Null, JsonData::String),
+            );
+        }
         let Some(row) = store.update_tag(&request.name, data).await? else {
             return Err(TagWriteError {
                 detail: format!("404: Tag {} not found", request.name),
@@ -173,40 +179,24 @@ fn create_data(
     user_id: Option<&str>,
 ) -> BTreeMap<String, JsonData> {
     let mut data = tag_fields(request, models, model_info);
-    data.insert(
-        String::from("tag_name"),
-        JsonData::String(request.name.clone()),
-    );
-    data.insert(
-        String::from("spend"),
-        Number::from_f64(0.0_f64).map_or(JsonData::Null, JsonData::Number),
-    );
-    data.insert(
-        String::from("budget_id"),
-        budget_id.map_or(JsonData::Null, JsonData::String),
-    );
-    data.insert(
-        String::from("created_by"),
-        user_id.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
-    );
-    data
-}
-
-// update_tag replaces description and models even when the request omits them, and budget_id only on change.
-fn update_data(
-    request: &TagRequest,
-    models: &[String],
-    model_info: &BTreeMap<String, String>,
-    budget_id: &Option<String>,
-    existing: &TagRecord,
-) -> BTreeMap<String, JsonData> {
-    let mut data = tag_fields(request, models, model_info);
-    if budget_id.as_deref() != existing.budget_id.as_deref() {
-        data.insert(
+    data.extend([
+        (
+            String::from("tag_name"),
+            JsonData::String(request.name.clone()),
+        ),
+        (
+            String::from("spend"),
+            Number::from_f64(0.0_f64).map_or(JsonData::Null, JsonData::Number),
+        ),
+        (
             String::from("budget_id"),
-            budget_id.clone().map_or(JsonData::Null, JsonData::String),
-        );
-    }
+            budget_id.map_or(JsonData::Null, JsonData::String),
+        ),
+        (
+            String::from("created_by"),
+            user_id.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
+        ),
+    ]);
     data
 }
 

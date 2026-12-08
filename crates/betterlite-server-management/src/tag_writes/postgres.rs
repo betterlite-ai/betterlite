@@ -127,12 +127,12 @@ impl TagStore for PostgresTagStore {
         &self,
         data: BTreeMap<String, JsonData>,
     ) -> Result<TagRecord, TagWriteError> {
-        let row = self
-            .table(TagBinding)?
-            .create(RowWrite(data))
-            .await
-            .map_err(table_failure)?;
-        row_record(row)
+        row_record(
+            self.table(TagBinding)?
+                .create(RowWrite(data))
+                .await
+                .map_err(table_failure)?,
+        )
     }
 
     async fn update_tag(

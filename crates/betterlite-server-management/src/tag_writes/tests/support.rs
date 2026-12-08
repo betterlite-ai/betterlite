@@ -359,14 +359,20 @@ fn row_from_create(name: &str, data: &BTreeMap<String, JsonData>) -> TagRecord {
     }
 }
 
-pub(crate) fn created(events: &[Event]) -> BTreeMap<String, JsonData> {
-    let mut found: Option<BTreeMap<String, JsonData>> = None;
-    for event in events {
-        if let Event::Create(data) = event {
-            found = Some(data.clone());
-        }
+fn create_payload(event: &Event) -> Option<&BTreeMap<String, JsonData>> {
+    if let Event::Create(data) = event {
+        Some(data)
+    } else {
+        None
     }
-    found.expect("the test expected a create event")
+}
+
+pub(crate) fn created(events: &[Event]) -> BTreeMap<String, JsonData> {
+    events
+        .iter()
+        .find_map(create_payload)
+        .cloned()
+        .expect("the test expected a create event")
 }
 
 pub(crate) fn updated(events: &[Event]) -> BTreeMap<String, JsonData> {
