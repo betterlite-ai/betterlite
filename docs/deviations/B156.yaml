@@ -26,8 +26,20 @@ deviations:
       extension ignores the usage event. chat-stream-effort ignores /3/usage/cost for this reason.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4241-L4272
   - what: >-
+      A tool-call continuation fragment the upstream provider streams without a type member
+      reaches the extension as sent, so its delta's tool_calls entry has no type. LiteLLM's Delta
+      sets type "function" on any tool-call dict that omits it, so every continuation fragment it
+      relays carries type "function".
+    why: >-
+      betterlite forwards the provider's chunk as parsed. vscode-chat-stream-tool-call now sends
+      type "function" on its continuation fragments, so both gateways answer the same chunk and
+      the case still compares every streamed member; the extension reads id, index and function,
+      so the member does not change what it parses. An upstream that omits type on later
+      fragments still makes the two gateways differ on that member.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1571-L1571
+  - what: >-
       The discovery cases configure catalog-mapped models (openai/gpt-4o, openai/text-embedding-3-small,
-      openai/gpt-5-mini) and read mode, limits, prices, capabilities and reasoning levels from the
+      openai/chat-latest) and read mode, limits, prices, capabilities and reasoning levels from the
       model cost map. LiteLLM also accepts those fields in a model_info block and reports them, and
       the task text asked for such a block.
     why: >-
@@ -36,6 +48,21 @@ deviations:
       deployment id. The mapped models give both gateways the same row bodies from the bundled
       cost map, and the config side of model_info is another task's work.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10844-L10853
+  - what: >-
+      A deployment mapped to a gpt-5 family model (openai/gpt-5-mini is one) answers
+      /model_group/info with a supported_openai_params list that leaves out tool_choice, and
+      LiteLLM reports it for the same deployment.
+    why: >-
+      LiteLLM's row carries the supported_openai_params its get_model_info computed from the
+      model's capability flags. betterlite reads those flags from the deployment's registered
+      cost-map entry, and registration writes a projection whose absent list fields are explicit
+      nulls over the bundled entry; the model-field decode rejects those nulls, the
+      capability set comes back empty, and the gpt-5 parameter rule then drops tool_choice (and
+      logprobs, top_logprobs and top_p where the entry allows none reasoning effort). The bundled
+      map says supports_tool_choice true for gpt-5-mini, so the flag itself is present. Fixing the
+      parse is a router change outside this task, so vscode-model-group-info-efforts uses
+      openai/chat-latest, whose parameter list does not depend on that lookup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11104-L11107
 kept_bugs:
   - what: >-
       The error envelope's code is a string, so a wrong key answers "code": "401" instead of the

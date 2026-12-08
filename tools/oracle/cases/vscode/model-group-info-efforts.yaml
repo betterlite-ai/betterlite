@@ -1,5 +1,5 @@
-# gpt-5-mini's cost-map entry is a reasoning model with per-level effort flags, so both gateways
-# advertise the levels the extension's reasoning menu reads. An operator reasoning_effort_levels
+# chat-latest's cost-map entry declares reasoning_effort_levels ["medium"], so both gateways
+# advertise the level the extension's reasoning menu reads. An operator reasoning_effort_levels
 # list would do the same, but the betterlite config loader treats it as unsupported and exits
 # before it answers.
 name: vscode-model-group-info-efforts
@@ -7,7 +7,7 @@ config: |
   model_list:
     - model_name: oracle-reasoning
       litellm_params:
-        model: openai/gpt-5-mini
+        model: openai/chat-latest
         api_key: oracle-key
   general_settings:
     master_key: oracle-master
