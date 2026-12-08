@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Error;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +19,7 @@ use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
@@ -545,6 +547,69 @@ async fn add_reuses_the_user_registered_with_the_email() {
     assert_eq!(roster[0].base.user_id.as_deref(), Some("test-known"));
     assert_eq!(harness.count(COUNT_USERS, &[&"test-known"]).await, 1);
     assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-known"]).await, 1);
+    harness.close().await;
+}
+
+// records the actor every member budget selection saw
+#[derive(Default)]
+struct ActorBudget {
+    actors: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl MemberBudgetSelection for ActorBudget {
+    async fn resolve<'call>(
+        &self,
+        request: &'call MemberBudgetRequest<'call>,
+        _session: Option<&'call DbSession<'call>>,
+    ) -> Result<Option<String>, MemberRowWriteError> {
+        self.actors
+            .lock()
+            .expect("the actor list")
+            .push(request.actor.to_owned());
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn the_proxy_admin_name_falls_back_to_litellm_default() {
+    let harness = Harness::open(2).await;
+    let seeded = "[]".to_owned();
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let budget = ActorBudget::default();
+    let anonymous =
+        UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the caller");
+    let mut first = team("test-team", &[]);
+    let first_call = request("test-team", vec![member(Some("test-one"), None)]);
+    add_team_members_to_team(
+        environment.deps_with(&budget),
+        &first_call,
+        &mut first,
+        &anonymous,
+        Some("test-override"),
+    )
+    .await
+    .expect("the first member add");
+    let mut second = team("test-team", &[]);
+    let second_call = request("test-team", vec![member(Some("test-two"), None)]);
+    add_team_members_to_team(
+        environment.deps_with(&budget),
+        &second_call,
+        &mut second,
+        &anonymous,
+        None,
+    )
+    .await
+    .expect("the second member add");
+    let actors = budget.actors.lock().expect("the actor list").clone();
+    assert_eq!(
+        actors,
+        vec![
+            "test-override".to_owned(),
+            LITELLM_PROXY_ADMIN_NAME.to_owned()
+        ]
+    );
     harness.close().await;
 }
 
