@@ -88,6 +88,10 @@ fn check(raw: &str, expected: Check) {
     r#"{"tier_model_configs": {"SIMPLE": [{"model_name": "gpt-4o-mini", "litellm_params": {"max_tokens": 5}}]}}"#,
     Check::Accepted(r#"{"tier_model_configs":{"SIMPLE":[{"model_name":"gpt-4o-mini","litellm_params":{"max_tokens":5}}]},"tiers":{"SIMPLE":"gpt-4o-mini","MEDIUM":"gpt-4o","COMPLEX":"claude-sonnet-4-20250514","REASONING":"claude-sonnet-4-20250514"},"classifier_type":"heuristic","semantic_keyword_matching":false}"#),
 )]
+#[case::a_cross_field_rule_litellm_enforces(
+    r#"{"plan_mode_min_tier": "NONEXISTENT"}"#,
+    Check::Accepted(r#"{"plan_mode_min_tier":"NONEXISTENT","tiers":{"SIMPLE":"gpt-4o-mini","MEDIUM":"gpt-4o","COMPLEX":"claude-sonnet-4-20250514","REASONING":"claude-sonnet-4-20250514"},"classifier_type":"heuristic","semantic_keyword_matching":false}"#),
+)]
 #[case::an_unknown_key(r#"{"mystery": 1}"#, Check::Refused(at("mystery")))]
 #[case::a_non_null_plugin(r#"{"plugins": [{"name": "x"}]}"#, Check::Refused(at("plugins")))]
 #[case::a_non_null_classifier_plugin(
