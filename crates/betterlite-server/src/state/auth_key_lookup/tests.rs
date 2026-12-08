@@ -254,6 +254,38 @@ async fn member_key_generates_a_key() {
     fixture.close_async().await.expect("the fixture closes");
 }
 
+// LiteLLM's admin-viewer branch refuses key management before any role fallback (route_checks.py L321-L323).
+#[tokio::test]
+async fn viewer_key_is_refused_key_management() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-viewer-token",
+            user_id: "viewer-owner",
+            role: "proxy_admin_viewer",
+            blocked: false,
+            expired: false,
+            team_id: None,
+        }],
+    )
+    .await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = post(
+        &application(&state),
+        "/key/generate",
+        "sk-viewer-token",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body.contains("an admin viewer may not call /key/generate"),
+        "{body}"
+    );
+    fixture.close_async().await.expect("the fixture closes");
+}
+
 // LiteLLM refuses this route with its own sentence and the member key's role and masked user_id (route_checks.py L246-L256).
 #[tokio::test]
 async fn member_key_is_refused_the_ui_route_with_litellms_message() {
