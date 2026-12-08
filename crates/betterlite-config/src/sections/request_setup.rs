@@ -60,29 +60,20 @@ where
     match value {
         None => Ok(None),
         Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
-        Some(RawFlag::Text(reference)) => environment_flag(reference, path, lookup),
+        Some(RawFlag::Text(reference)) => {
+            let Some(variable) = reference.strip_prefix("os.environ/").map(str::to_owned) else {
+                return Err(ConfigError::Environment {
+                    source: betterlite_env::EnvError::Bool {
+                        name: path.to_owned(),
+                    },
+                });
+            };
+            let resolved = resolve_string(reference, path, lookup)?;
+            Ok(betterlite_env::flag(&variable, &resolved)?)
+        }
         Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
             path: path.to_owned(),
             value: false,
         }),
     }
-}
-
-fn environment_flag<L>(
-    reference: String,
-    path: &str,
-    lookup: &L,
-) -> Result<Option<bool>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let Some(variable) = reference.strip_prefix("os.environ/").map(str::to_owned) else {
-        return Err(ConfigError::Environment {
-            source: betterlite_env::EnvError::Bool {
-                name: path.to_owned(),
-            },
-        });
-    };
-    let resolved = resolve_string(reference, path, lookup)?;
-    Ok(betterlite_env::flag(&variable, &resolved)?)
 }

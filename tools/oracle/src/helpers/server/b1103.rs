@@ -6,16 +6,20 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::request_headers::Settings as HeadersSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::request_intake::error::RequestIntakeError;
 use betterlite_core::api::request_intake::input::{
-    IntakePrincipal, RequestFacts, RequestIntakeInput,
+    IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
 use betterlite_core::api::request_intake::pipeline::RequestIntake;
 use betterlite_core::api::request_intake::settings::{
     IntakeClock, IntakeSettings, NoopObserver, PlaintextDecryption,
 };
 use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
+use betterlite_core::api::request_setup::error::RequestSetupError;
 use betterlite_core::api::request_setup::finish::RequestSetup;
-use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
+use betterlite_core::api::request_setup::input::{
+    ClientAddress, RequestSetupInput, RequestSetupResult,
+};
 use betterlite_core::api::request_setup_options::{
     RandomSessionIds, RequestSetupOptions, RequestSetupSettings,
 };
@@ -105,8 +109,31 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
         via_virtual_key: call.via_virtual_key,
         ..call.principal.clone()
     };
+    let result = run_intake(call, principal.clone()).map_err(|error| {
+        let facts = error.facts();
+        setup::boxed_error(
+            "RequestIntakeError",
+            (facts.status, facts.error_type, facts.param, facts.code),
+            error.to_string(),
+        )
+    })?;
+    let finished = run_tail(call, &principal, result).map_err(|error| {
+        let facts = error.facts();
+        setup::boxed_error(
+            "RequestSetupError",
+            (facts.status, facts.error_type, facts.param, facts.code),
+            error.to_string(),
+        )
+    })?;
+    Ok(serde_json::to_value(setup::normalized(finished.data))?)
+}
+
+fn run_intake(
+    call: &Call,
+    principal: IntakePrincipal,
+) -> Result<RequestIntakeResult, RequestIntakeError> {
     let settings: IntakeSettings = setup::intake_settings(call);
-    let intake = RequestIntake {
+    let pipeline = RequestIntake {
         settings: &settings,
         request_headers: &HeadersSettings::default(),
         setup: &RequestSetupOptions {
@@ -127,21 +154,26 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
         clock: &FixedClock(call.request.received_at),
         observer: &NoopObserver,
     };
-    let result = intake
-        .run(RequestIntakeInput {
-            data: call.data.clone(),
-            request: facts(&call.request),
-            principal: principal.clone(),
-            version: call.version.clone(),
-            carried_budget: call.carried_budget.clone(),
-        })
-        .map_err(|error| setup::intake_error(&error))?;
+    pipeline.run(RequestIntakeInput {
+        data: call.data.clone(),
+        request: facts(&call.request),
+        principal,
+        version: call.version.clone(),
+        carried_budget: call.carried_budget.clone(),
+    })
+}
+
+fn run_tail(
+    call: &Call,
+    principal: &IntakePrincipal,
+    result: RequestIntakeResult,
+) -> Result<RequestSetupResult, RequestSetupError> {
     let overrides = setup::overrides(call);
     let policies = setup::policies(call)?;
     let setup_settings = setup::forwarded_for(call);
     let attachments = AttachmentRegistry::default();
     let metadata_variable_name = result.metadata_variable_name;
-    let finished = RequestSetup {
+    RequestSetup {
         settings: &setup_settings,
         overrides: &overrides,
         policies: &policies,
@@ -151,15 +183,13 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
     .run(RequestSetupInput {
         data: result.data,
         source: call.data.clone(),
-        principal,
+        principal: principal.clone(),
         metadata_variable_name,
         client: ClientAddress {
             forwarded_for: header(&call.request.headers, FORWARDED_FOR_HEADER),
             client_host: call.request.client_host.clone(),
         },
     })
-    .map_err(|error| setup::setup_error(&error))?;
-    Ok(serde_json::to_value(setup::normalized(finished.data))?)
 }
 
 fn facts(spec: &RequestSpec) -> RequestFacts {

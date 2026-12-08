@@ -27,8 +27,7 @@ const BUDGET_FIELDS: [&str; 7] = [
 ];
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
-// the chat edge: the intake callable prepares the request, and the setup stage completes its tail with the
-// configured credential, policy and alias repositories before the request is replayed for dispatch
+// the chat edge: run the intake callable, complete its tail, then replay the request for dispatch
 pub(crate) fn prepare(
     server: &ServerState,
     caller: &IntakeCaller,

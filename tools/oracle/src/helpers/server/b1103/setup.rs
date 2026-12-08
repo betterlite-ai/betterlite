@@ -5,10 +5,8 @@ use betterlite_config::sections::request_model_overrides::Settings as ModelOverr
 use betterlite_config::sections::request_setup::Settings as ForwardedForSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::api::request_intake::error::RequestIntakeError;
 use betterlite_core::api::request_intake::settings::{IntakeFlag, IntakeSettings};
 use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
-use betterlite_core::api::request_setup::error::RequestSetupError;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{ErrorCode, HelperError};
 use betterlite_policy::registry::{PolicyRegistry, RegistryError};
@@ -68,32 +66,32 @@ pub(super) fn intake_settings(call: &Call) -> IntakeSettings {
 }
 
 pub(super) fn forwarded_for(call: &Call) -> ForwardedForSettings {
+    let value = call
+        .general_settings
+        .as_ref()
+        .and_then(|settings| settings.get(X_FORWARDED_KEY));
+    let use_x_forwarded_for = match value {
+        Some(Json::Bool(enabled)) => Some(*enabled),
+        Some(Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    };
     ForwardedForSettings {
-        use_x_forwarded_for: call
-            .general_settings
-            .as_ref()
-            .and_then(|settings| settings.get(X_FORWARDED_KEY))
-            .and_then(|flag| match flag {
-                Json::Bool(value) => Some(*value),
-                Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
-            }),
+        use_x_forwarded_for,
     }
 }
 
 pub(super) fn overrides(call: &Call) -> RequestModelOverridesService {
-    RequestModelOverridesService::new(
-        ModelOverridesSettings {
-            credential_overrides: call
-                .litellm_settings
-                .get(CREDENTIAL_OVERRIDES_KEY)
-                .is_some_and(|flag| matches!(flag, Json::Bool(true))),
-            ..ModelOverridesSettings::default()
-        },
-        None,
-        Arc::new(credentials(call)),
-    )
+    let credential_overrides = call
+        .litellm_settings
+        .get(CREDENTIAL_OVERRIDES_KEY)
+        .is_some_and(|flag| matches!(flag, Json::Bool(true)));
+    let settings = ModelOverridesSettings {
+        credential_overrides,
+        enforced_params: None,
+        service_account_params: None,
+        team_stale_alias_bypass: false,
+    };
+    RequestModelOverridesService::new(settings, None, Arc::new(credentials(call)))
 }
 
 fn credentials(call: &Call) -> CredentialSnapshot {
@@ -117,8 +115,7 @@ pub(super) fn policies(call: &Call) -> Result<PolicyRegistry, Box<HelperError>> 
     Ok(registry)
 }
 
-// LiteLLM builds these two lists from Python sets, so their order follows the process hash seed; sorting
-// both answers compares membership, while the behavior tests pin the order betterlite produces
+// LiteLLM builds these lists from sets, so sorting both answers compares membership
 pub(super) fn normalized(mut data: RequestData) -> RequestData {
     if let Some(Json::Object(bucket)) = data.get_mut(METADATA_FIELD) {
         for key in [GUARDRAILS_KEY, APPLIED_POLICIES_KEY] {
@@ -187,26 +184,17 @@ fn registry_error(error: &RegistryError) -> Box<HelperError> {
     })
 }
 
-pub(super) fn intake_error(error: &RequestIntakeError) -> Box<HelperError> {
-    let facts = error.facts();
+pub(super) fn boxed_error(
+    class: &str,
+    facts: (u16, &'static str, Option<String>, &'static str),
+    message: String,
+) -> Box<HelperError> {
     Box::new(HelperError {
-        class: "RequestIntakeError".to_owned(),
-        status: Some(facts.status),
-        error_type: Some(Some(facts.error_type.to_owned())),
-        param: Some(facts.param),
-        code: Some(Some(ErrorCode::Text(facts.code.to_owned()))),
-        message: error.to_string(),
-    })
-}
-
-pub(super) fn setup_error(error: &RequestSetupError) -> Box<HelperError> {
-    let facts = error.facts();
-    Box::new(HelperError {
-        class: "RequestSetupError".to_owned(),
-        status: Some(facts.status),
-        error_type: Some(Some(facts.error_type.to_owned())),
-        param: Some(facts.param),
-        code: Some(Some(ErrorCode::Text(facts.code.to_owned()))),
-        message: error.to_string(),
+        class: class.to_owned(),
+        status: Some(facts.0),
+        error_type: Some(Some(facts.1.to_owned())),
+        param: Some(facts.2),
+        code: Some(Some(ErrorCode::Text(facts.3.to_owned()))),
+        message,
     })
 }

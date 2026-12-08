@@ -9,8 +9,7 @@ pub struct ClientAddress {
     pub client_host: Option<String>,
 }
 
-// one preparation run: the intake result the tail completes, the caller's decoded body it restores from,
-// and the authenticated principal and metadata slot the tail re-reads
+// one preparation run: the request data, the caller body to restore from, and the authenticated principal
 #[derive(Debug, Clone)]
 pub struct RequestSetupInput {
     pub data: RequestData,

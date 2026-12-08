@@ -44,7 +44,7 @@ class Call(TypedDict):
     litellm_settings: dict[str, JsonValue]
     carried_budget: dict[str, JsonValue]
     credentials: list[CredentialSpec]
-    policies: dict[str, dict[str, object]]
+    policies: dict[str, dict[str, JsonValue]]
 
 
 class Input(TypedDict):
@@ -64,6 +64,7 @@ class UnavailableQueryRequest(Request):
 
 JSON: Final = TypeAdapter(JsonValue)
 METADATA: Final = TypeAdapter(dict[str, JsonValue])
+TEXT_LIST: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
 INTAKE: Final = cast(Callable[[dict[str, JsonValue], Request, UserAPIKeyAuth, proxy_server.ProxyConfig, dict[str, JsonValue] | None, str | None], Awaitable[dict[str, JsonValue]]], litellm_pre_call_utils.add_litellm_data_to_request)  # noqa: E501  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2000
 
@@ -73,7 +74,9 @@ def module_flag(settings: dict[str, JsonValue], name: str) -> JsonValue:
     return False if value is None else value
 
 
-def apply_module_settings(settings: dict[str, JsonValue], credentials: list[CredentialSpec]) -> None:
+def apply_module_settings(
+    settings: dict[str, JsonValue], credentials: list[CredentialSpec]
+) -> None:
     forward = module_flag(settings, "forward_llm_provider_auth_headers")
     object.__setattr__(litellm, "forward_llm_provider_auth_headers", forward)
     overwrite = module_flag(settings, "overwrite_user_with_key_hash")
@@ -82,36 +85,35 @@ def apply_module_settings(settings: dict[str, JsonValue], credentials: list[Cred
     object.__setattr__(litellm, "turn_off_message_logging", turn_off)
     enabled = settings.get("enable_model_config_credential_overrides")
     litellm.enable_model_config_credential_overrides = enabled is True
-    litellm.credential_list = [
-        CredentialItem(
-            credential_name=item["credential_name"],
-            credential_info={},
-            credential_values=item["credential_values"],
+    items: list[CredentialItem] = []
+    for item in credentials:
+        info: dict[str, JsonValue] = {}
+        items.append(
+            CredentialItem(
+                credential_name=item["credential_name"],
+                credential_info=info,
+                credential_values=item["credential_values"],
+            )
         )
-        for item in credentials
-    ]
+    litellm.credential_list = items
     proxy_server.premium_user = True
 
 
-def install_policies(policies: dict[str, dict[str, object]]) -> None:
+def install_policies(policies: dict[str, dict[str, JsonValue]]) -> None:
     registry = get_policy_registry()
     registry.clear()
     registry.load_policies(policies)
     get_attachment_registry().clear()
 
 
-def sorted_text_list(value: JsonValue) -> JsonValue:
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return sorted(value)
-    return value
-
-
-# LiteLLM builds these lists from Python sets, so their order follows the process hash seed; sorting both
-# answers compares membership, while the Rust behavior tests pin the order betterlite produces
+# LiteLLM builds these lists from sets, so sorting both answers compares membership
 def sort_set_lists(slot: dict[str, JsonValue]) -> None:
-    for key in ("guardrails", "applied_policies"):
-        if key in slot:
-            slot[key] = sorted_text_list(slot[key])
+    guardrails = slot.get("guardrails")
+    if guardrails is not None:
+        slot["guardrails"] = JSON.validate_python(sorted(TEXT_LIST.validate_python(guardrails)))
+    applied = slot.get("applied_policies")
+    if applied is not None:
+        slot["applied_policies"] = JSON.validate_python(sorted(TEXT_LIST.validate_python(applied)))
 
 
 def scope_for(spec: RequestSpec) -> Scope:

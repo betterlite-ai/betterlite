@@ -117,14 +117,11 @@ fn loads_settings(#[case] source: &str, #[case] env: &[(&str, &str)], #[case] ex
 // the negative control: a near miss of a supported key still reaches the unsupported-key report
 #[test]
 fn reports_unknown_sibling_key() {
-    let error = load("general_settings:\n  use_x_forwarded_forr: true\n", &[])
+    let error = load("general_settings:\n  use_forwarded_for: true\n", &[])
         .expect_err("an unknown key must fail the load");
     match error {
         ConfigError::Unsupported { paths } => {
-            assert_eq!(
-                paths,
-                vec!["general_settings.use_x_forwarded_forr".to_owned()]
-            );
+            assert_eq!(paths, vec!["general_settings.use_forwarded_for".to_owned()]);
         }
         other @ (ConfigError::CustomDimensions(_)
         | ConfigError::Environment { .. }

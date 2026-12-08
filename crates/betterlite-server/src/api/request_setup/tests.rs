@@ -23,7 +23,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 
-use crate::api::request_intake::{IntakeCaller, IntakeFailure, IntakeOutcome};
+use crate::api::request_intake::IntakeCaller;
 use crate::auth::auth_identity::AuthContext;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -123,26 +123,14 @@ fn caller(
     }
 }
 
-fn attempt(
-    server: &Arc<ServerState>,
-    auth: &AuthContext,
-    body: &str,
-    headers: &[(&str, &str)],
-    client_host: Option<&str>,
-) -> Result<IntakeOutcome, IntakeFailure> {
+fn prepared(intake_caller: &IntakeCaller, body: &str) -> (ChatRequest, RequestIntakeResult) {
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
-    let caller = caller(server, auth, headers, client_host);
-    prepare(server, &caller, &request, body.as_bytes())
-}
-
-fn prepared(
-    server: &Arc<ServerState>,
-    auth: &AuthContext,
-    body: &str,
-    headers: &[(&str, &str)],
-    client_host: Option<&str>,
-) -> (ChatRequest, RequestIntakeResult) {
-    let outcome = attempt(server, auth, body, headers, client_host).expect("the request prepares");
+    let server = intake_caller
+        .server
+        .as_deref()
+        .expect("the caller's server");
+    let outcome =
+        prepare(server, intake_caller, &request, body.as_bytes()).expect("the request prepares");
     (outcome.request, outcome.result)
 }
 
@@ -233,7 +221,8 @@ fn team_project_metadata_order(
 ) {
     let server = state("");
     server.request_setup.set_policies(order_registry());
-    let (_, result) = prepared(&server, &auth_for(key(principal)), CHAT, &[], None);
+    let call = caller(&server, &auth_for(key(principal)), &[], None);
+    let (_, result) = prepared(&call, CHAT);
     let metadata = slot(&result);
     assert_eq!(texts(metadata, "guardrails"), guardrails);
     assert_eq!(texts(metadata, "applied_policies"), policies);
@@ -265,7 +254,8 @@ fn alias_registry() -> PolicyRegistry {
 fn alias_after_policy(#[case] principal: &str, #[case] body: &str, #[case] expected_model: &str) {
     let server = state("");
     server.request_setup.set_policies(alias_registry());
-    let (request, result) = prepared(&server, &auth_for(key(principal)), body, &[], None);
+    let call = caller(&server, &auth_for(key(principal)), &[], None);
+    let (request, result) = prepared(&call, body);
     assert_eq!(request.model.as_deref(), Some(expected_model));
     assert_eq!(text(&result.data, "model"), Some(expected_model));
     let metadata = slot(&result);
@@ -282,7 +272,8 @@ const CREDENTIAL_EXTRA: &str = "litellm_settings:\n  enable_model_config_credent
 #[case::disabled("", false)]
 fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
     let server = state(extra);
-    let (_, result) = prepared(&server, &auth_for(key(CREDENTIAL_KEY)), CHAT, &[], None);
+    let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
+    let (_, result) = prepared(&call, CHAT);
     assert_eq!(text(&result.data, "model"), Some("team-g"));
     let snapshot = object(&object(&result.data, "proxy_server_request"), "body");
     assert!(!snapshot.contains_key("api_key"));
@@ -321,7 +312,9 @@ fn assert_settings_case(
             let headers: Vec<(&str, &str)> =
                 header.map_or_else(Vec::new, |value| vec![("x-forwarded-for", value)]);
             let auth = auth_for(key(SETTINGS_KEY));
-            let (_, result) = prepared(&server(&config), &auth, CHAT, &headers, client_host);
+            let loaded = server(&config);
+            let call = caller(&loaded, &auth, &headers, client_host);
+            let (_, result) = prepared(&call, CHAT);
             assert_eq!(text(slot(&result), "requester_ip_address"), Some(want));
         }
         (Err(ConfigError::Environment { source: failure }), Expect::InvalidEnvironment(want)) => {
@@ -422,11 +415,11 @@ fn assert_settings_case(
     Expect::InvalidScalar(FORWARDED_FOR_PATH)
 )]
 #[case::forwarded_for_with_unknown_sibling(
-    "general_settings:\n  use_x_forwarded_for: true\n  use_x_forwarded_forr: true\n",
+    "general_settings:\n  use_x_forwarded_for: true\n  use_forwarded_for: true\n",
     &[],
     None,
     None,
-    Expect::Unsupported("general_settings.use_x_forwarded_forr")
+    Expect::Unsupported("general_settings.use_forwarded_for")
 )]
 fn loads_settings(
     #[case] extra: &str,

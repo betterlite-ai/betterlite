@@ -15,7 +15,7 @@ use crate::api::request_metadata_safety::metadata::MetadataField;
 use crate::api::request_model_overrides::{
     OverridesPrincipal, RequestModelOverridesInput, RequestModelOverridesService,
 };
-use crate::api::request_principal_metadata::Metadata;
+use crate::api::request_principal_metadata::{Metadata, PrincipalFacts};
 
 use super::error::RequestSetupError;
 use super::input::{ClientAddress, RequestSetupInput, RequestSetupResult};
@@ -24,13 +24,12 @@ const MODEL_FIELD: &str = "model";
 const POLICIES_FIELD: &str = "policies";
 const GUARDRAILS_FIELD: &str = "guardrails";
 const GUARDRAIL_CONFIG_FIELD: &str = "guardrail_config";
-const INCLUDE_GUARDRAIL_RESPONSE_FIELD: &str = "include_guardrail_response";
+const INCLUDE_RESPONSE_FIELD: &str = "include_guardrail_response";
 const REQUESTER_IP_KEY: &str = "requester_ip_address";
 const GUARDRAILS_KEY: &str = "guardrails";
 const POLICIES_KEY: &str = "policies";
 
-// add_litellm_data_to_request's tail over the intake result: the forwarded-for address, guardrails from
-// key/team/project metadata and policies, then the model aliases, credential overrides and enforced params
+// add_litellm_data_to_request's tail over the intake result, run in LiteLLM's order
 pub struct RequestSetup<'service> {
     pub settings: &'service RequestSetupSettings,
     pub overrides: &'service RequestModelOverridesService,
@@ -48,7 +47,7 @@ impl RequestSetup<'_> {
         self.apply_requester_ip(&mut input.data, &input.client, input.metadata_variable_name);
         let excluded_policies = self.apply_guardrails(
             &mut input.data,
-            &input.principal,
+            &input.principal.facts,
             input.metadata_variable_name,
         )?;
         self.apply_model_overrides(&mut input.data, &input.principal)?;
@@ -82,10 +81,9 @@ impl RequestSetup<'_> {
     fn apply_guardrails(
         &self,
         data: &mut RequestData,
-        principal: &IntakePrincipal,
+        facts: &PrincipalFacts,
         slot: MetadataField,
     ) -> Result<Vec<String>, RequestSetupError> {
-        let facts = &principal.facts;
         let input = RequestGuardrailPolicyInput {
             data: data.clone(),
             principal: GuardrailPrincipal {
@@ -118,16 +116,17 @@ impl RequestSetup<'_> {
         // the diagnostic LiteLLM prints after the alias rewrite and before the credential copy
         tracing::debug!("[PROXY] returned data from litellm_pre_call_utils: {data:?}");
         let facts = &principal.facts;
+        let overrides = OverridesPrincipal {
+            team_id: facts.team_id.clone(),
+            team_model_aliases: text_map(principal.team_model_aliases.as_ref()),
+            aliases: text_map(principal.aliases.as_ref()),
+            metadata: Some(facts.metadata.clone()),
+            team_metadata: facts.team_metadata.clone(),
+            project_metadata: facts.project_metadata.clone(),
+        };
         let input = RequestModelOverridesInput {
             data: data.clone(),
-            principal: OverridesPrincipal {
-                team_id: facts.team_id.clone(),
-                team_model_aliases: text_map(principal.team_model_aliases.as_ref()),
-                aliases: text_map(principal.aliases.as_ref()),
-                metadata: Some(facts.metadata.clone()),
-                team_metadata: facts.team_metadata.clone(),
-                project_metadata: facts.project_metadata.clone(),
-            },
+            principal: overrides,
             premium_user: true,
         };
         *data = self.overrides.apply(&input)?.data;
@@ -135,15 +134,14 @@ impl RequestSetup<'_> {
     }
 }
 
-// the intake tail runs once with empty registries, so the tail fields it consumed come back from the
-// caller's body and the guardrails it appended are cut off; the stages below then run exactly once
+// the intake ran the tail with empty registries, so its consumed fields come back from the caller body
 fn restore_tail(data: &mut RequestData, source: &RequestData, slot: MetadataField) {
     for field in [
         MODEL_FIELD,
         POLICIES_FIELD,
         GUARDRAILS_FIELD,
         GUARDRAIL_CONFIG_FIELD,
-        INCLUDE_GUARDRAIL_RESPONSE_FIELD,
+        INCLUDE_RESPONSE_FIELD,
     ] {
         match source.get(field) {
             Some(value) => {
