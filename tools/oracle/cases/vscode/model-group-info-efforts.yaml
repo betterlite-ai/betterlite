@@ -9,7 +9,9 @@ config: |
       model_info:
         mode: chat
         supports_reasoning: true
-        reasoning_effort_levels: [low, medium, high]
+        # Out of order with a duplicate and an unknown level, so the answer proves LiteLLM
+        # sorts by advertisement order, collapses duplicates and drops unknown levels.
+        reasoning_effort_levels: [high, turbo, low, medium, low]
   general_settings:
     master_key: oracle-master
 env: {}
