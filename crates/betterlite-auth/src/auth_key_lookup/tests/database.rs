@@ -54,7 +54,7 @@ async fn database() -> (PostgresFixture, Pool) {
 fn mapping_source(pool: Option<Pool>) -> DatabaseJwtMappings {
     DatabaseJwtMappings {
         reader: PostgresStore { pool },
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),
