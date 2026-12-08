@@ -1,0 +1,13 @@
+kind: helper
+name: member-row-write-absent-null-and-zero-defaults
+call:
+  member_row_write:
+    user_id: member-2
+    user_email: null
+    default_internal_user_params:
+      models: null
+      user_email: null
+    max_internal_user_budget: 0.0
+    internal_user_budget_duration: null
+env: {}
+compare: {ignore: []}
