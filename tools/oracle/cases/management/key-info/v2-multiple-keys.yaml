@@ -1,0 +1,19 @@
+kind: helper
+name: key-info-v2-multiple-keys
+call:
+  b778:
+    route: v2
+    caller: {role: proxy_admin, api_key: sk-admin, user_id: admin-1}
+    key: null
+    keys: [hash-one, hash-two]
+    key_aliases: null
+    live: null
+    deleted: null
+    rows:
+      - {token: hash-one, user_id: owner-1, key_alias: one}
+      - {token: hash-two, user_id: owner-2}
+    alias_rows: []
+    windows: {}
+    model_spend: {}
+env: {}
+compare: {ignore: []}

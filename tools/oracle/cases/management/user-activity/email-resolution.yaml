@@ -1,0 +1,27 @@
+kind: helper
+name: user-activity-email-resolution
+call:
+  b798:
+    calls:
+      - function: metadata
+        records: [alice, alice, null, "", bob, ghost, ""]
+        users:
+          - {user_id: alice, user_email: alice@example.com, user_alias: null}
+          - {user_id: bob, user_email: null, user_alias: bee}
+          - {user_id: dave, user_email: dave@example.com, user_alias: dee}
+          - {user_id: "", user_email: empty@example.com, user_alias: empty}
+      - function: metadata
+        records: [null, ""]
+        users:
+          - {user_id: "", user_email: empty@example.com, user_alias: empty}
+      - function: metadata
+        records: []
+        users:
+          - {user_id: alice, user_email: alice@example.com, user_alias: null}
+      - function: metadata
+        records: [dave]
+        users:
+          - {user_id: alice, user_email: alice@example.com, user_alias: null}
+          - {user_id: dave, user_email: dave@example.com, user_alias: dee}
+env: {}
+compare: {ignore: []}

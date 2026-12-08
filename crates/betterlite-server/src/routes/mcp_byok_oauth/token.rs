@@ -13,7 +13,7 @@ use betterlite_mcp::byok_token_exchange::ports::{AuthCodeLookup, ByokCredentialS
 use betterlite_mcp::byok_token_exchange::{TokenError, TokenForm};
 use betterlite_mcp::oauth_resource::challenge::TOKEN_NO_CACHE_HEADERS;
 
-use crate::api::request_form::{
+use crate::request_form::{
     DetailBody, URLENCODED_FORM_CONTENT_TYPES, ValidationBody, last_value, read_form,
     validation_body,
 };

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod construction;
+mod model_info;
+
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::io;
@@ -8,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
 use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -227,14 +231,31 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
 }
 
 #[test]
-fn build_keeps_a_deployment_of_an_unknown_provider() {
+fn build_skips_a_deployment_of_an_unknown_provider() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(UNKNOWN_PROVIDER_CONFIG)
     .expect("the unknown provider config loads");
     let router = router_from_config(&config, false);
-    assert_eq!(router.catalog_snapshot().models.len(), 1);
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 0);
+    assert_eq!(
+        snapshot
+            .provider_unresolved
+            .iter()
+            .map(|input| input.model_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["mystery"]
+    );
+    assert_eq!(
+        snapshot
+            .model_names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["mystery"]
+    );
 }
 
 // LiteLLM expands an organization list into one deployment per organization; the typed config refuses the key.
@@ -363,6 +384,7 @@ fn build_keeps_untyped_litellm_params() {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        construction: ConstructionSettings::default(),
     })
     .expect("the router builds");
     let snapshot = router.catalog_snapshot();
@@ -493,7 +515,7 @@ router_settings:
       routing_strategy: simple-shuffle
 ";
 
-// A group named after the entry seed_catalog skipped: LiteLLM's known names hold only created deployments.
+// A group named after the entry set_model_list skipped: LiteLLM's known names hold only created deployments.
 const SKIPPED_NAME_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat

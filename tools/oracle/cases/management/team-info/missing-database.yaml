@@ -1,0 +1,21 @@
+name: team-info-missing-database
+# no database fixture on purpose: this case proves the 500 that precedes every team read
+config: |
+  # a comment keeps this database-less case out of the shared-fixture group below
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /team/info?team_id=t1
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes the DATABASE_NOT_CONNECTED text as a string, while LiteLLM's ProxyException carries the HTTPException detail dict

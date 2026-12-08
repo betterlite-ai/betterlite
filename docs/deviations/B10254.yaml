@@ -1,0 +1,24 @@
+task: B10254
+deviations:
+  - what: >-
+      A github_copilot deployment's own model_info.mode cannot make it native; betterlite decides native
+      against the bundled catalog entry (mode then supported_endpoints) and merges only the deployment's
+      model_info.id and access_groups over it.
+    why: >-
+      LiteLLM's gate reads the merged model info, which the router builds from the catalog entry plus each
+      deployment's model_info, so a model_list entry with model_info.mode "responses" or "chat" overrides the
+      catalog. betterlite's config type keeps only id and access_groups under model_info, so the mode never
+      reaches the gate; the oracle cases use catalog-decided models (gpt-5.3-codex native, gpt-4o bridged),
+      and the unit tests inject a mode overlay directly to prove the merge order.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/github_copilot/responses/transformation.py#L43-L72"
+  - what: >-
+      The cost betterlite writes on a Responses stream's usage is the exact decimal product of the model's
+      rates (0.0000455 for 2 input and 3 output tokens at gpt-5.3-codex's prices), where LiteLLM's Python
+      float sum lands one ulp below (0.000045499999999999995).
+    why: >-
+      betterlite's cost service computes in decimal and serializes the exact value, while LiteLLM's
+      cost_per_token multiplies Python floats, so the two differ in the last bit when a rate product is not
+      representable. The copilot-stream-item-ids case declares both values with expected_difference, and the
+      difference is visible only in the serialized digits.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1706"
+kept_bugs: []

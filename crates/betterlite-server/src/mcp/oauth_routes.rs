@@ -30,9 +30,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use self::ports::{FlowError, OauthFlows, RequestParts, RouteAuth, SessionLookup};
-use crate::api::request_form::{FormError, ValidationBody};
 use crate::auth::auth_resource_grants::denial_response;
 use crate::failure_hook::ports::Clock;
+use crate::request_form::{FormError, ValidationBody};
 
 pub const AUTHORIZE_PATH: &str = "/v1/mcp/server/oauth/{server_id}/authorize";
 pub const TOKEN_PATH: &str = "/v1/mcp/server/oauth/{server_id}/token";

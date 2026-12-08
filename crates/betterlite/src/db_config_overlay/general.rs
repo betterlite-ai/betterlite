@@ -7,7 +7,7 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_pyhost::json_values::JsonObject;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
-use betterlite_server::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 
 use super::error::OverlayError;
 use super::pass_through::{

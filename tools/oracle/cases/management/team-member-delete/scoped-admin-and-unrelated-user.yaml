@@ -1,0 +1,118 @@
+name: team-member-delete-unrelated-user-forbidden
+config: |
+  # no master key in the file: LiteLLM reads oracle-master from LITELLM_MASTER_KEY and resolves
+  # sk-unrelated from the seeded row, while betterlite takes its no-master branch and hands the
+  # endpoint the presented key; either way the endpoint's TEAM_OR_ORG_ADMIN check answers 403
+  general_settings: {}
+env: {}
+request:
+  method: POST
+  path: /team/member_delete
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-unrelated
+  body:
+    team_id: team-forbidden
+    user_id: member-user
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: keys-user
+      - user_id: keys-other
+      - user_id: email-user
+        user_email: row@example.com
+      - user_id: race-user
+      - user_id: race-other
+      - user_id: stale-user
+      - user_id: stale-other
+      - user_id: rollback-user
+      - user_id: admin-user
+      - user_id: member-user
+      - user_id: caller-user
+      - user_id: absent-team-member
+      - user_id: validation-member
+    keys:
+      - token: sk-target
+        user_id: keys-user
+        team_id: team-keys
+      - token: sk-other
+        user_id: keys-other
+        team_id: team-keys
+      - token: sk-unrelated
+        user_id: caller-user
+    teams:
+      - team_id: team-keys
+      - team_id: team-email
+      - team_id: team-race
+      - team_id: team-stale
+      - team_id: team-rollback
+      - team_id: team-forbidden
+      - team_id: team-absent
+      - team_id: team-validation
+    memberships:
+      - user_id: keys-user
+        team_id: team-keys
+      - user_id: email-user
+        team_id: team-email
+      - user_id: race-user
+        team_id: team-race
+      - user_id: stale-user
+        team_id: team-stale
+    scim:
+      users:
+        - user_id: keys-user
+          teams: [team-keys]
+        - user_id: email-user
+          teams: [team-email]
+        - user_id: race-user
+          teams: [team-race]
+        - user_id: stale-user
+          teams: [team-stale]
+      teams:
+        - team_id: team-keys
+          members_with_roles:
+            - user_id: keys-user
+              role: user
+            - user_id: keys-other
+              role: user
+        - team_id: team-email
+          members_with_roles:
+            - user_email: row@example.com
+              role: user
+            - user_id: email-other
+              role: user
+        - team_id: team-race
+          members_with_roles:
+            - user_id: race-user
+              role: user
+            - user_id: race-other
+              role: user
+        - team_id: team-stale
+          members_with_roles:
+            - user_id: stale-other
+              role: user
+        - team_id: team-rollback
+          members_with_roles:
+            - user_id: rollback-user
+              role: user
+        - team_id: team-forbidden
+          members_with_roles:
+            - user_id: admin-user
+              role: admin
+            - user_id: member-user
+              role: user
+        - team_id: team-absent
+          members_with_roles:
+            - user_id: absent-team-member
+              role: user
+        - team_id: team-validation
+          members_with_roles:
+            - user_id: validation-member
+              role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

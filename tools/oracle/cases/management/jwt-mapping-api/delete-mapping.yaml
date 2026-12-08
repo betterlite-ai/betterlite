@@ -1,0 +1,37 @@
+kind: helper
+name: delete-mapping
+call:
+  b767:
+    calls:
+      # a scoped mapping is removed and its scoped identity evicted after the write
+      - route: delete
+        body: {id: m1}
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+          - {id: m2, jwt_issuer: "", jwt_claim_name: team, jwt_claim_value: t1, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", description: null, is_active: false, created_at: "2026-01-01T03:00:00Z", updated_at: "2026-01-01T03:00:00Z", created_by: seed, updated_by: seed}
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a global mapping evicts the global identity
+      - route: delete
+        body: {id: m2}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an absent id is a 404 and nothing is evicted
+      - route: delete
+        body: {id: m9}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

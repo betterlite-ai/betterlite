@@ -1,0 +1,13 @@
+id: B10261
+milestone: M4 keys, spend and management
+title: "test: /model/info oracle cases for seeded virtual keys, their model grants, teams and BYOK rows"
+status: todo
+depends_on: [B851, B10258, B10109, B10265]
+file: tasks/B10261-model-info-v1-grant-cases.yaml
+covers: []
+parent: B124
+split_from: B851
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

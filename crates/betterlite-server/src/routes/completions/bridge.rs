@@ -95,12 +95,9 @@ pub(super) async fn chat_bridge(
     call: &TextCompletionCallInput<'_>,
     mode: ChatCallMode,
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-    let runtime = calls.anthropic()?;
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
-    let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
     if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
         Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
     {
@@ -112,9 +109,10 @@ pub(super) async fn chat_bridge(
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
-        anthropic: Some(runtime),
+        anthropic: Some(calls.anthropic()?),
         regional: Some(regional),
-        self_hosted,
+        self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
+        subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
@@ -146,7 +144,8 @@ async fn streamed_answer(
             | Provider::Regional(_)
             | Provider::EmbeddingRerank(_)
             | Provider::HostedPlatform(_)
-            | Provider::SelfHosted(_))
+            | Provider::SelfHosted(_)
+            | Provider::Subscription(_))
     ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
@@ -156,6 +155,7 @@ async fn streamed_answer(
         anthropic: runtimes.anthropic,
         regional: runtimes.regional,
         self_hosted: runtimes.self_hosted,
+        subscription: runtimes.subscription,
         azure: runtimes.azure,
     };
     let started = Instant::now();

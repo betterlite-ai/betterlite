@@ -1,7 +1,7 @@
 id: B10110
 title: Seeded users prove the organization route policy over HTTP
 description: >-
-  B1229 builds the organization role checks in crates/betterlite-auth/src/organization_route_policy and installs them as an auth stage, and its proof stops at helper cases and behavior tests. Its HTTP cases could not run: an organization error needs a non-admin caller with organization memberships, and until B052 authenticates virtual keys every bearer but the master key gets 401 at the master stage. B870 then resolves the key to a user with memberships, and B754 calls the stage with that user and the team-org lookup. The postgres fixture also seeds no organization or membership rows. This task adds the cases once all of that has landed.
+  B1229 builds the organization role checks in crates/betterlite-auth/src/organization_route_policy and installs them as an auth stage, and its proof stops at helper cases and behavior tests. Its HTTP cases could not run: an organization error needs a non-admin caller with organization memberships. B052 wired key authentication into the auth pipeline, but until B10265 installs the database key lookup every bearer but the master key gets "Authentication Error, No connected db." at the master stage. B870 then resolves the key to a user with memberships, and B754 calls the stage with that user and the team-org lookup. The postgres fixture also seeds no organization or membership rows. This task adds the cases once all of that has landed.
 
 
   A case database gets LiteLLM's pinned schema from B10258, and it has LiteLLM_OrganizationTable, LiteLLM_OrganizationMembership and LiteLLM_UserTable.user_role, so the fixture's schema doesn't change. Let a seed carry organization rows and organization memberships with their user_role, and a user's own user_role, the way schema.prisma declares them, and insert them in seed_sql.rs. Then add HTTP cases under tools/oracle/cases/auth/organization-route-policy/ with keys for a proxy admin, an org_admin of one organization, an org_admin of another and an internal user with one membership: POST /organization/new by a non-admin answers 401 auth_error with param user_role; an org-admin route without organization_id, and one naming an organization the caller does not administer, answer 401 with param organization_id; the org_admin of the team's organization passes to the route; POST /team/new by the one-membership user without organization_id answers the multiple-organizations 401; a /team/update without organization_id is enriched from the team's organization; and a caller's own organization_id is kept.
@@ -52,7 +52,7 @@ oracle_cases:
 - tools/oracle/cases/auth/entity-model-access/org-model-denial.yaml
 deviations: []
 out_of_scope:
-- The organization checks (B1229), key authentication (B052), the user and memberships (B870) and the call site (B754). This task only seeds the fixture and adds the cases.
+- The organization checks (B1229), key authentication (B052) with its database install (B10265), the user and memberships (B870) and the call site (B754). This task only seeds the fixture and adds the cases.
 - tools/postgres-fixture/fixtures/baseline.sql stays byte for byte, since betterlite-db's identity tests pin it.
 pitfalls:
 - The new seed fields default to empty, so an older case needs no change.

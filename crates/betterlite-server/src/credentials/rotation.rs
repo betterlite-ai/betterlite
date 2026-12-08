@@ -98,7 +98,7 @@ where
         let prepared = deployments
             .iter()
             .map(|deployment| {
-                prepare_encrypted_model(deployment, self.cipher, self.new_master_key, actor)
+                prepare_encrypted_model(deployment, self.cipher, Some(self.new_master_key), actor)
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.store

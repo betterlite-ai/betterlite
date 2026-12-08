@@ -1,7 +1,7 @@
 [graph]
 all-features = true
 # the two fuzz tools build only test targets; clippy, shear and the crates check still cover them
-exclude = ["betterlite-router-fuzz", "betterlite-server-base-fuzz", "betterlite-server-fuzz", "betterlite-server-guardrails-fuzz", "betterlite-server-inference-fuzz", "betterlite-server-management-fuzz", "betterlite-server-ops-fuzz", "betterlite-server-passthrough-fuzz", "betterlite-server-spend-fuzz"]
+exclude = ["betterlite-router-fuzz", "betterlite-server-base-fuzz", "betterlite-server-fuzz", "betterlite-server-guardrails-fuzz", "betterlite-server-inference-fuzz", "betterlite-server-management-fuzz", "betterlite-server-mcp-fuzz", "betterlite-server-ops-fuzz", "betterlite-server-passthrough-fuzz", "betterlite-server-spend-fuzz"]
 # reqwest with rustls pulls in webpki-root-certs (CDLA-Permissive-2.0) for wasm32 only, so checks cover the targets betterlite ships; add a target here before shipping a build for it
 targets = [
   "x86_64-unknown-linux-gnu",
@@ -99,6 +99,10 @@ skip = [
   "openssl-probe@0.1.6",
   "prettyplease@0.2.37",
   "shlex@1.3.0",
+  # axum 0.8's ws feature pulls tokio-tungstenite 0.29, tungstenite 0.29 and sha1 0.10, beside the locked 0.30, 0.30 and 0.11 releases (B8642)
+  "sha1@0.10.7",
+  "tokio-tungstenite@0.29.0",
+  "tungstenite@0.29.0",
 ]
 deny = [
   { crate = "openssl", use-instead = "rustls", wrappers = ["samael"] },
@@ -110,16 +114,16 @@ deny = [
   # Google's Rust SDK sends through its own client: google-cloud-auth for Vertex credentials (B1301), google-cloud-gax-internal for Speech (B1358)
   { crate = "reqwest", wrappers = ["betterlite-http", "betterlite-oracle", "betterlite-oracle-core-ops", "betterlite-oracle-guardrails", "betterlite-oracle-http", "betterlite-oracle-openai", "betterlite-oracle-prompts", "betterlite-guardrails", "betterlite-secret-managers", "google-cloud-auth", "google-cloud-gax-internal", "hf-hub", "reqwest-middleware", "xet-client", "xet-runtime"] },
   { crate = "betterlite-router", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-server", "betterlite-python", "betterlite-router-fuzz", "betterlite-router-ports", "betterlite-server", "betterlite-server-base", "betterlite-server-inference", "betterlite-server-management", "betterlite-server-ops", "betterlite-server-passthrough"] },
-  { crate = "betterlite-router-ports", wrappers = ["betterlite", "betterlite-python", "betterlite-server"] },
+  { crate = "betterlite-router-ports", wrappers = ["betterlite", "betterlite-oracle-server", "betterlite-python", "betterlite-server"] },
   { crate = "betterlite-server", wrappers = ["betterlite", "betterlite-backend", "betterlite-gateway", "betterlite-oracle", "betterlite-oracle-a2a", "betterlite-oracle-auth", "betterlite-oracle-guardrails", "betterlite-oracle-logging", "betterlite-oracle-mcp", "betterlite-oracle-models", "betterlite-oracle-openapi", "betterlite-oracle-roi", "betterlite-oracle-server", "betterlite-server-fuzz"] },
   { crate = "betterlite-server-passthrough", wrappers = ["betterlite-oracle-server", "betterlite-server", "betterlite-server-passthrough-fuzz"] },
-  { crate = "betterlite-server-base", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-openapi", "betterlite-oracle-server", "betterlite-server", "betterlite-server-base-fuzz", "betterlite-server-guardrails", "betterlite-server-inference", "betterlite-server-management", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
-  { crate = "betterlite-server-guardrails", wrappers = ["betterlite-oracle", "betterlite-oracle-guardrails", "betterlite-oracle-server", "betterlite-server", "betterlite-server-guardrails-fuzz", "betterlite-server-management", "betterlite-server-ops", "betterlite-server-spend"] },
-  { crate = "betterlite-server-management", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-server", "betterlite-server", "betterlite-server-inference", "betterlite-server-management-fuzz", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
+  { crate = "betterlite-server-base", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-openapi", "betterlite-oracle-server", "betterlite-server", "betterlite-server-base-fuzz", "betterlite-server-guardrails", "betterlite-server-inference", "betterlite-server-management", "betterlite-server-mcp", "betterlite-server-mcp-fuzz", "betterlite-server-ops", "betterlite-server-spend"] },
+  { crate = "betterlite-server-guardrails", wrappers = ["betterlite-oracle", "betterlite-oracle-guardrails", "betterlite-oracle-server", "betterlite-server", "betterlite-server-guardrails-fuzz", "betterlite-server-management", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
+  { crate = "betterlite-server-management", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-logging", "betterlite-oracle-server", "betterlite-server", "betterlite-server-fuzz", "betterlite-server-inference", "betterlite-server-management-fuzz", "betterlite-server-mcp", "betterlite-server-ops", "betterlite-server-spend"] },
   { crate = "betterlite-server-spend", wrappers = ["betterlite-oracle-roi", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops", "betterlite-server-spend-fuzz"] },
-  { crate = "betterlite-server-mcp", wrappers = ["betterlite", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops"] },
+  { crate = "betterlite-server-mcp", wrappers = ["betterlite", "betterlite-oracle-server", "betterlite-server", "betterlite-server-mcp-fuzz", "betterlite-server-ops"] },
   { crate = "betterlite-server-inference", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-models", "betterlite-oracle-server", "betterlite-server", "betterlite-server-inference-fuzz"] },
-  { crate = "betterlite-server-ops", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops-fuzz"] },
+  { crate = "betterlite-server-ops", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-mcp", "betterlite-oracle-server", "betterlite-server", "betterlite-server-ops-fuzz"] },
 ]
 [sources]
 unknown-registry = "deny"

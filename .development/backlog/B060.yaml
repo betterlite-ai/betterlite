@@ -1,14 +1,14 @@
 id: B060
 milestone: M4 keys, spend and management
 title: Model group info, deprecations and management integration
-status: done
-depends_on: [B001, B002, B003, B007, B052, B302, B732, B759, B842, B843, B846, B860, B8398, B8598]
+status: todo
+depends_on: [B001, B002, B003, B007, B052, B302, B732, B759, B842, B843, B846, B860, B8398, B8598, B10260]
 file: tasks/B060-model-management.yaml
 covers:
   - "litellm/proxy/proxy_server.py"
 parent: null
 split_from: null
-resolution: merged
+resolution: null
 superseded_by: null
 blocked_reason: null
-pr: 3763
+pr: null

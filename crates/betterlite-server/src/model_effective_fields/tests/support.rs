@@ -10,9 +10,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
+use betterlite_server_management::credential_store::{CredentialStore, CredentialStoreError};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::credentials::store::{CredentialStore, CredentialStoreError};
 use crate::jobs::ptu::attribution::PtuAttribution;
 
 pub(super) fn cipher() -> DbCipher {

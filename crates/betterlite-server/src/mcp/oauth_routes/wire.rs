@@ -20,7 +20,7 @@ use betterlite_models::decisions::Json as JsonValue;
 use indexmap::IndexMap;
 
 use super::ports::{FlowBody, FlowReply, RequestParts};
-use crate::api::request_body::read_request_body;
+use crate::request_body::read_request_body;
 
 // a flow reply reaches the client as it was built, its JSON or empty redirect body under its own headers
 pub(crate) fn flow_reply_response(reply: FlowReply) -> Response {

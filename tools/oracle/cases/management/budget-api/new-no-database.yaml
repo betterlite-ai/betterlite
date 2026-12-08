@@ -1,0 +1,19 @@
+# Creating a budget without a database answers the database error.
+name: budget-api-new-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: budget-api-no-database}
+request:
+  method: POST
+  path: /budget/new
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

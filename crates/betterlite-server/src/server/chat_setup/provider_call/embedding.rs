@@ -61,6 +61,7 @@ pub(crate) async fn provider_embedding(
             anthropic: None,
             regional,
             self_hosted: None,
+            subscription: None,
             azure,
         },
     )
@@ -78,6 +79,7 @@ pub(crate) async fn provider_embedding_with(
     let mut inputs = Deployment::from_chat(deployment);
     inputs.regional = runtimes.regional.cloned();
     inputs.self_hosted = runtimes.self_hosted.cloned();
+    inputs.subscription = runtimes.subscription.cloned();
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

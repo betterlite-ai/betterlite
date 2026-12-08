@@ -7,8 +7,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_lens::models::settings::Scope;
 use serde::Deserialize;
 
+use crate::caller_identity::caller_identity;
 use crate::lens_access::error::LensAccessError;
-use crate::plugin_routes::routes::caller_identity;
 
 // the UserAPIKeyAuth fields the Lens routes read, taken once from the key's serde form
 #[derive(Debug, Default, Deserialize)]

@@ -1,0 +1,30 @@
+kind: probe
+name: system-prompt-invariance
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_evaluation:
+        function: classify
+        prompt: "Hello!"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_evaluation:
+        function: classify
+        prompt: "Hello!"
+        system_prompt: "You are a coding agent. Write code to implement a function, debug the error, and optimize the algorithm step by step."
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_evaluation:
+        function: classify
+        prompt: "Summarize the history of the Roman Republic"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_evaluation:
+        function: classify
+        prompt: "Summarize the history of the Roman Republic"
+        system_prompt: "You must think through every request, explain your reasoning step by step, analyze this carefully, and compare the pros and cons."
+compare: {ignore: []}

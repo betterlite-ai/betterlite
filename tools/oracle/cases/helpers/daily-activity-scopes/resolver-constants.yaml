@@ -1,0 +1,7 @@
+kind: helper
+name: daily-activity-scopes-resolver-constants
+call:
+  b3094:
+    function: resolvers
+env: {}
+compare: {ignore: []}

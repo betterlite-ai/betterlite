@@ -11,6 +11,7 @@ use super::organization::{OrgId, get_org_object};
 use super::project::get_project_object;
 use crate::auth_errors::conversion::AuthFailure;
 
+mod gateway;
 mod postgres;
 mod support;
 

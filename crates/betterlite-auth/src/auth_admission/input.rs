@@ -42,7 +42,8 @@ pub struct AdmissionDeps<'deps, Ports: AuthErrorPorts + ?Sized> {
     pub registry: &'deps PassThroughRegistry,
     pub names: &'deps dyn ModelNameRules,
     pub resolve_model: &'deps SharedModelResolver<'deps>,
-    pub managed: &'deps dyn ManagedAdmission,
+    // None until B8544 installs the real port; the order refuses what it cannot check instead of skipping it
+    pub managed: Option<&'deps dyn ManagedAdmission>,
     pub checks: &'deps dyn CentralChecksGate,
     pub end_users: &'deps dyn EndUserIdResolution,
     pub handler: &'deps AuthErrorHandler<'deps, Ports>,

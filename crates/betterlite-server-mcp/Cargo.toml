@@ -7,23 +7,29 @@ publish.workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
-axum = { workspace = true, features = ["query"] }
+axum = { workspace = true, features = ["query", "ws"] }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-lens = { path = "../betterlite-lens" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
+betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-management = { path = "../betterlite-server-management" }
 chrono = { workspace = true, features = ["clock"] }
 deadpool-postgres.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
@@ -33,6 +39,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tracing.workspace = true
+url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
@@ -42,6 +49,8 @@ betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-error = { path = "../betterlite-error" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 rstest = "=0.27.0"
 tempfile = "3.27.0"

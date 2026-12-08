@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::types::Config;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::chat::{
     ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer,
     TextCallMode,
@@ -54,6 +55,7 @@ pub(crate) struct ChatCalls {
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
+    pub(crate) subscription: Arc<SubscriptionRuntime>,
     pub(crate) azure: Arc<Composition>,
 }
 
@@ -74,6 +76,7 @@ impl ChatCalls {
             anthropic: state.anthropic_runtime.runtime.clone()?,
             regional: state.regional_runtime.runtime.clone()?,
             self_hosted: state.self_hosted_runtime.runtime.clone()?,
+            subscription: Arc::clone(&state.subscription_runtime),
             azure: Arc::clone(&state.azure_runtime.composition),
         })
     }
@@ -109,6 +112,7 @@ impl ChatCall for ChatCalls {
                 anthropic: Some(&self.anthropic),
                 regional: Some(&self.regional),
                 self_hosted: Some(&self.self_hosted),
+                subscription: Some(&self.subscription),
                 azure: &self.azure,
             },
         )
@@ -158,6 +162,7 @@ impl ChatCall for ChatCalls {
                 anthropic: Some(&self.anthropic),
                 regional: Some(&self.regional),
                 self_hosted: Some(&self.self_hosted),
+                subscription: Some(&self.subscription),
                 azure: &self.azure,
             },
         )

@@ -1,0 +1,23 @@
+kind: probe
+name: jev-classifier-malformed-verdict-fallback
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://typesafe.test
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        steps:
+          - {}
+          - {}
+          - {}
+        replies:
+          - body: '{"answers":{}}'
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":1.5,"deep":0.1}}}}'
+          - body: 'not-json'

@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use axum::response::Response;
+use betterlite_auth::auth_context_sources::context::context_failure;
 use betterlite_auth::auth_context_sources::router_settings::TeamRouterSettings;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
@@ -19,7 +20,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
-use crate::api::request_body::read_request_body;
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
@@ -27,6 +27,7 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
 use crate::auth::jwt_verification;
 use crate::auth::{headers_json, prefetch_stage, query_json};
+use crate::request_body::read_request_body;
 use crate::state::ServerState;
 
 use super::PreAuthenticated;
@@ -50,6 +51,10 @@ pub struct Markers {
     pub resolved: bool,
     pub client_model: Option<String>,
 }
+
+// whether the raw JSON body request_data.get("model") reads was there; the admission's name pass needs it again
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawBodyAvailable(pub(crate) bool);
 
 #[async_trait]
 impl TeamRouterSettings for RewriteRule {
@@ -191,8 +196,11 @@ async fn rewrite(
         },
     )
     .await
-    .map_err(StageFailure::AuthContextSources)?;
+    .map_err(|error| StageFailure::AuthContextSources(Box::new(context_failure(&error))))?;
     request.extensions_mut().insert(markers);
+    request
+        .extensions_mut()
+        .insert(RawBodyAvailable(raw_available));
     Ok(cache_rewrite(request, input, decoded, target))
 }
 

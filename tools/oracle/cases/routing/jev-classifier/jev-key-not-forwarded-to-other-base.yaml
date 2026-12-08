@@ -1,0 +1,23 @@
+kind: probe
+name: jev-classifier-key-not-forwarded-to-other-base
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://other.test
+        env_api_key: sk-environment
+        env_api_base: https://environment.test
+        request_kwargs:
+          api_key: sk-caller
+          api_base: https://caller.test
+          user: alice
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        replies:
+          - body: '{"answers":{"tier":{"type":"choice","choice":"cheap","confidence":0.9,"probabilities":{"cheap":0.9,"deep":0.1}}},"usage":{"input_tokens":0,"output_tokens":0}}'

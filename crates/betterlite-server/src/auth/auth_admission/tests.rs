@@ -240,6 +240,7 @@ fn build_rule(
     names: Arc<dyn ModelNameRules>,
     end_users: Arc<dyn EndUserIdResolution>,
 ) -> Arc<AuthAdmissionRule> {
+    let managed: Arc<dyn ManagedAdmission> = Arc::new(Managed);
     Arc::new(AuthAdmissionRule {
         auth: key(),
         api_key: SecretString::from("sk-test".to_owned()),
@@ -253,7 +254,7 @@ fn build_rule(
         }),
         names,
         resolve_model: Arc::new(resolve_model),
-        managed: Arc::new(Managed),
+        managed: Some(managed),
         checks: gate,
         end_users,
         state,
