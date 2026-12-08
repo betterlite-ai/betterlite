@@ -1,0 +1,195 @@
+import asyncio
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Final, Literal, TypeAlias, TypeVar
+
+from pydantic import JsonValue, TypeAdapter
+
+from betterlite._endpoints.payload import CallValue, to_call_payload
+from betterlite._endpoints.proxy import proxy_headers
+from betterlite._endpoints.runner import (
+    AsyncNativeCall,
+    NativeCall,
+    acall_native,
+    call_native,
+)
+from betterlite._endpoints.settings import read_settings
+from betterlite._native import NativeResponseLifecycleError, NativeResponseLifecycleSession
+from betterlite._responses.results import ENVELOPE, RESPONSE, stamp_provider
+from betterlite.types.responses import DeleteResponseResult
+from betterlite.types.responses.api_response import ResponsesAPIResponse
+
+HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
+DELETED: Final[TypeAdapter[DeleteResponseResult]] = TypeAdapter(DeleteResponseResult)
+PAGE: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+SETTINGS: Final[tuple[str, ...]] = ("api_key", "api_base", "openai_key", "drop_params")
+DROPPED: Final[tuple[str, ...]] = ("litellm_logging_obj",)
+IDENTITY: Final[tuple[str, ...]] = (
+    "api_base",
+    "api_key",
+    "ssl_verify",
+    "litellm_call_id",
+    "metadata",
+    "litellm_metadata",
+)
+Operation: TypeAlias = Literal["get", "delete", "cancel", "list", "compact"]
+T = TypeVar("T")
+
+
+# the litellm_settings one call reads at call time, where the SDK decorator would read them
+def session_settings() -> str:
+    settings = read_settings(SETTINGS)
+    wire: dict[str, JsonValue] = {
+        "api_key": settings["api_key"],
+        "api_base": settings["api_base"],
+        "openai_key": settings["openai_key"],
+        "drop_params": settings["drop_params"],
+    }
+    return json.dumps(wire)
+
+
+def native_session() -> NativeResponseLifecycleSession:
+    settings = session_settings()
+    return NativeResponseLifecycleSession(settings)
+
+
+# building a session parses the catalog and the clients, so the event loop waits in a thread
+async def async_session() -> NativeResponseLifecycleSession:
+    settings = session_settings()
+    return await asyncio.to_thread(NativeResponseLifecycleSession, settings)
+
+
+# the caller's headers and the proxy's, as every family's request carries them
+def request_headers(extra_headers: CallValue) -> dict[str, str] | None:
+    headers: dict[str, str] = {}
+    if extra_headers is not None:
+        headers = HEADERS.validate_python(extra_headers)
+    merged = {**headers, **proxy_headers()}
+    if not merged:
+        return None
+    return merged
+
+
+# the kwargs GenericLiteLLMParams reads for a get, list, delete or cancel's identity and transport
+def read_values(
+    named: Mapping[str, CallValue],
+    kwargs: Mapping[str, CallValue],
+) -> dict[str, CallValue]:
+    values: dict[str, CallValue] = {
+        name: value for name, value in named.items() if value is not None
+    }
+    for name in IDENTITY:
+        if name in kwargs:
+            values[name] = kwargs[name]
+    return values
+
+
+# delete and cancel hand litellm_params a nested map, never the top level's own copy
+def write_values(
+    named: Mapping[str, CallValue],
+    kwargs: Mapping[str, CallValue],
+) -> dict[str, CallValue]:
+    values = read_values(named, kwargs)
+    params: dict[str, CallValue] = {}
+    for name in IDENTITY:
+        if name in values:
+            params[name] = values.pop(name)
+    if params:
+        values["params"] = params
+    return values
+
+
+# compact forwards every other keyword, since each one can be an optional request parameter
+def compact_values(
+    named: Mapping[str, CallValue],
+    kwargs: Mapping[str, CallValue],
+) -> dict[str, CallValue]:
+    values: dict[str, CallValue] = {
+        name: value for name, value in named.items() if value is not None
+    }
+    for name, value in kwargs.items():
+        if name not in DROPPED:
+            values[name] = value
+    return values
+
+
+def choose(session: NativeResponseLifecycleSession, operation: Operation) -> NativeCall:
+    match operation:
+        case "get":
+            return session.get_response
+        case "delete":
+            return session.delete_response
+        case "cancel":
+            return session.cancel_response
+        case "list":
+            return session.list_input_items
+        case "compact":
+            return session.compact_response
+
+
+def achoose(session: NativeResponseLifecycleSession, operation: Operation) -> AsyncNativeCall:
+    match operation:
+        case "get":
+            return session.aget_response
+        case "delete":
+            return session.adelete_response
+        case "cancel":
+            return session.acancel_response
+        case "list":
+            return session.alist_input_items
+        case "compact":
+            return session.acompact_response
+
+
+def execute(
+    operation: Operation,
+    values: Mapping[str, CallValue],
+    read: Callable[[JsonValue], T],
+) -> T:
+    payload = to_call_payload(values)
+    answer = call_native(choose(native_session(), operation), payload, NativeResponseLifecycleError)
+    return read(answer)
+
+
+async def execute_async(
+    operation: Operation,
+    values: Mapping[str, CallValue],
+    read: Callable[[JsonValue], T],
+) -> T:
+    payload = to_call_payload(values)
+    session = await async_session()
+    method = achoose(session, operation)
+    answer = await acall_native(method, payload, NativeResponseLifecycleError)
+    return read(answer)
+
+
+# the sync twin answers a coroutine when its async keyword is set, and its result itself otherwise
+def settled(
+    asynchronous: bool,
+    operation: Operation,
+    values: Mapping[str, CallValue],
+    read: Callable[[JsonValue], T],
+) -> T | Awaitable[T]:
+    match asynchronous:
+        case True:
+            return execute_async(operation, values, read)
+        case False:
+            return execute(operation, values, read)
+
+
+async def awaited(pending: T | Awaitable[T]) -> T:
+    match pending:
+        case Awaitable():
+            return await pending
+        case object():
+            return pending
+
+
+# the body and the provider stamp LiteLLM leaves on a get, cancel or compact answer
+def answered(value: JsonValue) -> ResponsesAPIResponse:
+    envelope = ENVELOPE.validate_python(value)
+    response = RESPONSE.validate_python(envelope["response"])
+    hidden = envelope.get("hidden_params")
+    if hidden is not None:
+        stamp_provider(response, hidden)
+    return response
