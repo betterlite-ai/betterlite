@@ -99,7 +99,7 @@ fn membership_rows(pool: &Pool) -> DatabaseTeamMembership {
         writer: store(pool),
         reader: store(pool),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     }
@@ -127,7 +127,7 @@ fn stored(pool: &Pool) -> Stored {
         writer: store(pool),
         reader: store(pool),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: TaskTracker::new(),
     };

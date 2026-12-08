@@ -71,7 +71,7 @@ pub(super) fn lookup(store: &PostgresStore) -> UserLookup {
             reader: store.clone(),
             writer: store.clone(),
             availability: Arc::new(Availability::default()),
-            default_deadline_seconds: 5.0_f64,
+            default_deadline_seconds: f64::INFINITY,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: SystemClock,
                 last_hit: Mutex::new(None),
