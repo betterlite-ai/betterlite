@@ -30,6 +30,7 @@ use crate::member_request_contracts::members::{OneOrMany, TeamMemberAddRequest};
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::fixtures::budgets::FakeBudget;
 use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
+use crate::team_member_add_service::error::MemberAddError;
 use crate::team_member_add_service::{TeamMemberAddDeps, add_team_members_to_team};
 
 const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "updated_at") VALUES ($1, $2::text::jsonb, TIMESTAMP '2000-01-01 00:00:00')"#;
@@ -532,6 +533,41 @@ async fn add_reuses_the_user_registered_with_the_email() {
     assert_eq!(roster[0].base.user_id.as_deref(), Some("test-known"));
     assert_eq!(harness.count(COUNT_USERS, &[&"test-known"]).await, 1);
     assert_eq!(harness.count(COUNT_MEMBERSHIPS, &[&"test-known"]).await, 1);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn member_errors_keep_b1206_status_and_detail() {
+    let harness = Harness::open(2).await;
+    let seeded = "[]".to_owned();
+    harness.exec(INSERT_TEAM, &[&"test-team", &seeded]).await;
+    harness
+        .exec(
+            INSERT_USER,
+            &[&"test-duplicate-one", &"test-shared@example.com"],
+        )
+        .await;
+    harness
+        .exec(
+            INSERT_USER,
+            &[&"test-duplicate-two", &"test-shared@example.com"],
+        )
+        .await;
+    let environment = MemberAddEnvironment::new(&harness.store);
+    let mut team_row = team("test-team", &[]);
+    let call = request(
+        "test-team",
+        vec![member(None, Some("test-shared@example.com"))],
+    );
+    let error = add_team_members_to_team(environment.deps(), &call, &mut team_row, &caller(), None)
+        .await
+        .expect_err("the duplicate email");
+    assert!(matches!(&error, MemberAddError::Member(_)));
+    assert_eq!(error.status(), 500);
+    assert_eq!(
+        error.to_string(),
+        "Unable to add user - test-shared@example.com, to team - test-team, for reason - Multiple users with this email found in db. Please use 'user_id' instead."
+    );
     harness.close().await;
 }
 
