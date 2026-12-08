@@ -18,7 +18,7 @@ pub async fn update_team_member_role(
     tx.execute_raw(TEAM_ADVISORY_LOCK_SQL, &[&team_id]).await?;
     let locked = tx.members_with_roles(team_id).await?;
     let change = role_change(team_id, user_id, &role, user_email, locked)?;
-    write_members_with_roles(session, team_id, &change.1).await?;
+    let _record = write_members_with_roles(session, team_id, &change.1).await?;
     Ok(change)
 }
 
