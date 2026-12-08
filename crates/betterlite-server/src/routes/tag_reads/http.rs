@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
@@ -32,8 +32,8 @@ const DAILY_PATH: &str = "/tag/daily/activity";
 pub(crate) fn mount(state: Arc<TagReadState>) -> Router {
     Router::new()
         .route(INFO_PATH, post(info_route))
-        .route(LIST_PATH, get(list_route))
-        .route(DAILY_PATH, get(daily_route))
+        .route(LIST_PATH, get(read_route))
+        .route(DAILY_PATH, get(read_route))
         .with_state(state)
 }
 
@@ -107,32 +107,25 @@ async fn info_route(
     json_or_error(info_tags(store, request.names).await)
 }
 
-async fn list_route(
+// /tag/list and /tag/daily/activity share admission and caller scope; only their decoder and port differ.
+async fn read_route(
     State(state): State<Arc<TagReadState>>,
     authenticated: Caller,
-    RawQuery(raw_query): RawQuery,
+    request: Request,
 ) -> Response {
     let caller = match read_caller(authenticated) {
         Ok(caller) => caller,
         Err(response) => return *response,
     };
-    let Some(store) = state.store.as_deref() else {
-        return TagReadError::DatabaseNotConnected.into_response();
-    };
-    let query = decode_tag_list_query(raw_query.as_deref().unwrap_or("").as_bytes());
-    json_or_error(list_tags(store, &caller, query).await)
-}
-
-async fn daily_route(
-    State(state): State<Arc<TagReadState>>,
-    authenticated: Caller,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let caller = match read_caller(authenticated) {
-        Ok(caller) => caller,
-        Err(response) => return *response,
-    };
-    let query = match decode_tag_query(raw_query.as_deref().unwrap_or("").as_bytes()) {
+    let raw_query = request.uri().query().unwrap_or("").as_bytes();
+    if request.uri().path() == LIST_PATH {
+        let Some(store) = state.store.as_deref() else {
+            return TagReadError::DatabaseNotConnected.into_response();
+        };
+        let query = decode_tag_list_query(raw_query);
+        return json_or_error(list_tags(store, &caller, query).await);
+    }
+    let query = match decode_tag_query(raw_query) {
         Ok(query) => query,
         Err(issues) => {
             return (

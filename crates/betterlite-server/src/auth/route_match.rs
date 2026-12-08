@@ -72,6 +72,8 @@ const BUDGET_ROUTES: [&str; 6] = [
 
 // tag_management_endpoints registers the three writes; LiteLLM's route tables carry no tag write
 const TAG_WRITE_ROUTES: [&str; 3] = ["/tag/new", "/tag/update", "/tag/delete"];
+// tag_management_endpoints registers the info read; LiteLLM's route tables carry the other two tag reads
+const TAG_INFO_PATH: &str = "/tag/info";
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
@@ -143,6 +145,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || BUDGET_ROUTES.contains(&route)
         || TAG_WRITE_ROUTES.contains(&route)
+        || route == TAG_INFO_PATH
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
