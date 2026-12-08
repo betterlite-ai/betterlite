@@ -568,16 +568,22 @@ async fn postgres_failure_effects() {
         .await
         .unwrap_err();
     assert!(matches!(second_error, MemberError::Storage(_)));
-    for user_id in ["b-first", "b-second"] {
-        assert_eq!(
-            count(
-                &database,
-                &format!(r#"SELECT count(*) FROM "LiteLLM_UserTable" WHERE "user_id"='{user_id}'"#),
-            )
-            .await,
-            1
-        );
-    }
+    assert_eq!(
+        count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_UserTable" WHERE "user_id"='b-first'"#,
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_UserTable" WHERE "user_id"='b-second'"#,
+        )
+        .await,
+        1
+    );
     assert_eq!(
         count(
             &database,
