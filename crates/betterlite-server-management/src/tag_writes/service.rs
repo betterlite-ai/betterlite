@@ -84,7 +84,7 @@ impl TagWriteService<'_> {
         if budget_id.as_deref() != existing.budget_id.as_deref() {
             data.insert(
                 String::from("budget_id"),
-                budget_id.clone().map_or(JsonData::Null, JsonData::String),
+                budget_id.map_or(JsonData::Null, JsonData::String),
             );
         }
         let Some(row) = store.update_tag(&request.name, data).await? else {
