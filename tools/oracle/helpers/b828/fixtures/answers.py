@@ -1,6 +1,8 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Final, TypeAlias, cast
 
+import litellm
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from litellm.models.organization_membership import LiteLLM_OrganizationMembershipTable
@@ -16,6 +18,8 @@ from starlette.types import ExceptionHandler
 
 from .fakes import FakeDb, FakePrisma
 from .types import CREATED_AT, JSON, Answer, Input, MembershipSeed
+
+litellm.suppress_debug_info = True
 
 AuthCheck: TypeAlias = Callable[[Request], Awaitable[UserAPIKeyAuth]]
 AuthAnswer: TypeAlias = Callable[[], UserAPIKeyAuth]
@@ -113,3 +117,8 @@ async def answer_for(input_value: Input) -> JsonValue:
     answer = call(client, input_value)
     answer["state"] = state_of(database)
     return JSON.validate_python(answer)
+
+
+def run(input_value: Input) -> JsonValue:
+    with asyncio.Runner() as runner:
+        return runner.run(answer_for(input_value))
