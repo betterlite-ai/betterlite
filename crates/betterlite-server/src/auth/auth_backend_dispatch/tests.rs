@@ -145,10 +145,10 @@ async fn oauth_without_credential_refuses() {
     let Err(failure) = run(&state, &parts, &JsonObject::new(), None).await else {
         panic!("an absent credential on the OAuth2 branch refuses the request");
     };
-    let StageFailure::Authentication(failure) = failure else {
+    let StageFailure::Authentication(missing) = failure else {
         panic!("the missing credential keeps its own failure");
     };
-    assert!(matches!(*failure, AuthenticationFailure::Missing));
+    assert!(matches!(*missing, AuthenticationFailure::Missing));
 }
 
 // the B732 constructor reaches this production stage, and the stage hands the caller on unchanged

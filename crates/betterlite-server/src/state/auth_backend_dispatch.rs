@@ -64,7 +64,7 @@ impl Slot {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if ports.agents.is_none() {
-            ports.agents = self.agent_identity.clone();
+            ports.agents.clone_from(&self.agent_identity);
         }
         ports
     }

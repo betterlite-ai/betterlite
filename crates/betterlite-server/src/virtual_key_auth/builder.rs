@@ -83,9 +83,14 @@ impl Builder<'_> {
         if let Some(resolved) = self.public_route()? {
             return Ok(resolved);
         }
-        let dispatched =
-            auth_backend_dispatch::run(self.state, self.parts, &*self.body, selected.as_ref())
-                .await?;
+        // the full backend dispatch future is large, and boxing it keeps this builder's future small enough for the middleware
+        let dispatched = Box::pin(auth_backend_dispatch::run(
+            self.state,
+            self.parts,
+            &*self.body,
+            selected.as_ref(),
+        ))
+        .await?;
         if let Some(context) = dispatched {
             return self.dispatched(context);
         }

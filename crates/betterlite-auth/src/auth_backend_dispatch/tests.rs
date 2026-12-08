@@ -629,7 +629,7 @@ async fn admin_sentinel_ttl_and_early_return() {
         .unwrap();
     assert_eq!(
         parts.mapping.sentinel.lock().unwrap().clone(),
-        Some((cache_key, ADMIN_SENTINEL.to_owned(), 90.0))
+        Some((cache_key, ADMIN_SENTINEL.to_owned(), 90.0_f64))
     );
     assert_eq!(
         parts.order.calls(),
