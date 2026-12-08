@@ -465,6 +465,7 @@ async fn update_reports_a_row_that_vanished() {
 async fn delete_invalidates_both_keys() {
     let fake = Fake::new();
     fake.with_tag(record("alpha"));
+    fake.with_delete_result(true);
     let response = service(&fake, true).delete("alpha").await.unwrap();
     assert_eq!(response.message, "Tag alpha deleted successfully");
     assert_eq!(
