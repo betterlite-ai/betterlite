@@ -19,7 +19,7 @@ mod tests;
 
 // The composed key reader, cache and permission stores, built once from the proxy's own database.
 pub struct Slot {
-    tasks: TaskTracker,
+    pub(crate) tasks: TaskTracker,
     installed: Mutex<Installed>,
     building: AsyncMutex<()>,
 }
