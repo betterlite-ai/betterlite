@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each name states one LiteLLM behavior and asserts it end to end"
+)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -329,10 +333,14 @@ fn missing_environment_fails_the_load() {
     }
     .load("litellm_settings:\n  internal_user_budget_duration: os.environ/USER_MISSING\n")
     .expect_err("a missing variable is reported at load");
-    let ConfigError::MissingEnvironment { path, .. } = duration else {
+    let ConfigError::MissingEnvironment {
+        path: duration_path,
+        ..
+    } = duration
+    else {
         panic!("a missing variable is its own error");
     };
-    assert_eq!(path, DURATION_PATH);
+    assert_eq!(duration_path, DURATION_PATH);
 }
 
 #[test]
@@ -371,11 +379,15 @@ fn invalid_param_values_name_the_field() {
         None,
     )
     .expect_err("a duration must be text");
-    let ConfigError::InvalidScalar { path, .. } = numeric_duration else {
+    let ConfigError::InvalidScalar {
+        path: duration_path,
+        ..
+    } = numeric_duration
+    else {
         panic!("a numeric duration is invalid");
     };
     assert_eq!(
-        path,
+        duration_path,
         "litellm_settings.default_internal_user_params.budget_duration"
     );
     let numeric_email = defaults_with(
@@ -385,11 +397,14 @@ fn invalid_param_values_name_the_field() {
         None,
     )
     .expect_err("an email must be text");
-    let ConfigError::InvalidScalar { path, .. } = numeric_email else {
+    let ConfigError::InvalidScalar {
+        path: email_path, ..
+    } = numeric_email
+    else {
         panic!("a numeric email is invalid");
     };
     assert_eq!(
-        path,
+        email_path,
         "litellm_settings.default_internal_user_params.user_email"
     );
     // a supplied email short-circuits the configured value, even an invalid one

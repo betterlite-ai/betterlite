@@ -79,11 +79,11 @@ impl Settings {
         user_id: &str,
         supplied_email: Option<&str>,
     ) -> Result<InternalUserDefaults, ConfigError> {
-        let values = params.map(|params| &params.values);
-        let models = models_value(values.and_then(|values| values.get("models")))?;
-        let max_budget = budget_value(self, values.and_then(|values| values.get("max_budget")))?;
+        let values = params.map(|supplied| &supplied.values);
+        let models = models_value(values.and_then(|map| map.get("models")))?;
+        let max_budget = budget_value(self, values.and_then(|map| map.get("max_budget")))?;
         let budget_duration = text_parameter(
-            values.and_then(|values| values.get("budget_duration")),
+            values.and_then(|map| map.get("budget_duration")),
             self.internal_user_budget_duration.clone(),
             &format!("{PARAMS_PATH}.budget_duration"),
         )?;
@@ -91,7 +91,7 @@ impl Settings {
         let user_email = match supplied_email {
             Some(email) if !email.is_empty() => Some(email.to_owned()),
             _ => text_parameter(
-                values.and_then(|values| values.get("user_email")),
+                values.and_then(|map| map.get("user_email")),
                 None,
                 &format!("{PARAMS_PATH}.user_email"),
             )?,
@@ -150,7 +150,7 @@ fn models_json(models: &[String]) -> Vec<JsonData> {
 fn models_value(value: Option<&JsonData>) -> Result<Vec<String>, ConfigError> {
     let path = format!("{PARAMS_PATH}.models");
     match value {
-        None | Some(JsonData::Null) | Some(JsonData::Bool(false)) => Ok(Vec::new()),
+        None | Some(JsonData::Null | JsonData::Bool(false)) => Ok(Vec::new()),
         Some(JsonData::Number(number)) if number.as_f64() == Some(0.0_f64) => Ok(Vec::new()),
         Some(JsonData::String(text)) if text.is_empty() => Ok(Vec::new()),
         Some(JsonData::Array(items)) => models_entries(items, &path),
@@ -176,10 +176,10 @@ fn budget_value(
     settings: &Settings,
     value: Option<&JsonData>,
 ) -> Result<Option<Decimal>, ConfigError> {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return Ok(settings.max_internal_user_budget);
     };
-    match value {
+    match present {
         JsonData::Null => Ok(None),
         JsonData::Number(number) => text_decimal(&number.to_string())
             .map(Some)
