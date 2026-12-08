@@ -96,12 +96,10 @@ def request_with_nulls(
         team_id="" if team_id is None else team_id,
         member=EMPTY_MEMBERS if member is None else member,
     )
-    if team_id is None and member is None:
-        return request.model_copy(update={"team_id": None, "member": None})
     if team_id is None:
-        return request.model_copy(update={"team_id": None})
+        object.__setattr__(request, "team_id", None)
     if member is None:
-        return request.model_copy(update={"member": None})
+        object.__setattr__(request, "member", None)
     return request
 
 
