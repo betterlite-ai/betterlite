@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::Member;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -9,6 +11,7 @@ use tokio_postgres::{Config, NoTls};
 
 use crate::member_identity::error::MemberIdentityError;
 use crate::member_identity::populate::populate_member_identity;
+use crate::member_identity::provisioning::existing_member_user_ids;
 use crate::member_identity::tables::PostgresMemberIdentity;
 
 use super::support::member;
@@ -128,6 +131,13 @@ pub(super) async fn duplicate_email_400() {
     );
 }
 
+pub(super) async fn email_exact_match() {
+    let supplied = member(None, Some("a@example.com"));
+    let seeded = [("u1", Some("a@example.com"))];
+    let populated = run(&seeded, &supplied).await.unwrap();
+    assert_identity(&populated, Some("u1"), Some("a@example.com"));
+}
+
 pub(super) async fn email_insensitive_first_match() {
     let supplied = member(None, Some("mixed@example.com"));
     let seeded = [("u1", Some("Mixed@Example.com"))];
@@ -151,4 +161,16 @@ pub(super) async fn id_fills_email() {
 pub(super) async fn id_unknown_unchanged() {
     let supplied = member(Some("u9"), None);
     assert_eq!(run(&[], &supplied).await.unwrap(), supplied);
+}
+
+pub(super) async fn ids_resolved_from_postgres() {
+    let harness = Harness::open().await;
+    harness.seed_user("u1", Some("a@example.com")).await;
+    harness.seed_user("u2", None).await;
+    let members = [member(Some("u1"), None), member(Some("u3"), None)];
+    let existing = existing_member_user_ids(&members, &harness.identity())
+        .await
+        .unwrap();
+    assert_eq!(existing, BTreeSet::from(["u1".to_owned()]));
+    harness.close().await;
 }

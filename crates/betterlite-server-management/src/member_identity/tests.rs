@@ -354,6 +354,11 @@ async fn duplicate_email_400() {
 }
 
 #[tokio::test]
+async fn email_exact_match() {
+    Box::pin(postgres::email_exact_match()).await;
+}
+
+#[tokio::test]
 async fn email_insensitive_first_match() {
     Box::pin(postgres::email_insensitive_first_match()).await;
 }
@@ -371,6 +376,11 @@ async fn id_fills_email() {
 #[tokio::test]
 async fn id_unknown_unchanged() {
     Box::pin(postgres::id_unknown_unchanged()).await;
+}
+
+#[tokio::test]
+async fn ids_resolved_from_postgres() {
+    Box::pin(postgres::ids_resolved_from_postgres()).await;
 }
 
 #[tokio::test]
