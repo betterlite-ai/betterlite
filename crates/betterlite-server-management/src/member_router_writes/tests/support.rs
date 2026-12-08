@@ -145,13 +145,14 @@ pub(super) fn with_team(mut scenario: Scenario, models: &[&str], members: &[&str
 }
 
 pub(super) fn with_catalog(mut scenario: Scenario, entries: &[(&str, &str)]) -> Scenario {
-    scenario.catalog = entries
-        .iter()
-        .map(|(name, model_name)| ModelInput {
+    let mut catalog = Vec::new();
+    for (name, model_name) in entries {
+        catalog.push(ModelInput {
             model_name: (*name).to_owned(),
             model: (*model_name).to_owned(),
-        })
-        .collect();
+        });
+    }
+    scenario.catalog = catalog;
     scenario
 }
 
@@ -173,21 +174,26 @@ pub(super) fn blocked(mut scenario: Scenario) -> Scenario {
     scenario
 }
 
-pub(super) fn with_membership(mut scenario: Scenario, allowed: &[&str]) -> Scenario {
-    scenario.membership = Some(MembershipInput {
+fn membership_input(allowed: &[&str]) -> MembershipInput {
+    MembershipInput {
         user_id: "user-1".to_owned(),
         team_id: "team-1".to_owned(),
         allowed: Some(names(allowed)),
-    });
+    }
+}
+
+pub(super) fn with_membership(mut scenario: Scenario, allowed: &[&str]) -> Scenario {
+    scenario.membership = Some(membership_input(allowed));
     scenario
 }
 
 pub(super) fn with_organization(mut scenario: Scenario, models: &[&str]) -> Scenario {
-    scenario.team.organization_id = Some("org-1".to_owned());
-    scenario.organization = Some(OrganizationInput {
+    let organization = OrganizationInput {
         organization_id: "org-1".to_owned(),
         models: names(models),
-    });
+    };
+    scenario.team.organization_id = Some(organization.organization_id.clone());
+    scenario.organization = Some(organization);
     scenario
 }
 
@@ -207,13 +213,14 @@ pub(super) fn with_project(
     blocked: bool,
     models: &[&str],
 ) -> Scenario {
-    scenario.caller = obj(PROJECT_CALLER);
-    scenario.project = Some(ProjectInput {
+    let project = ProjectInput {
         project_id: "project-1".to_owned(),
         team_id: team_id.map(str::to_owned),
         blocked,
         models: names(models),
-    });
+    };
+    scenario.caller = obj(PROJECT_CALLER);
+    scenario.project = Some(project);
     scenario
 }
 
