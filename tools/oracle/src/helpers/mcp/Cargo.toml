@@ -38,6 +38,7 @@ tokio = { version = "=1.53.3", features = ["rt", "net", "sync", "test-util", "ti
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "registry"] }
+url = "2.5.8"
 
 [dev-dependencies]
 rstest = "=0.27.0"
