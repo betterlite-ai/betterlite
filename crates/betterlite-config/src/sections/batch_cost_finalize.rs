@@ -1,3 +1,5 @@
+mod tests;
+
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
