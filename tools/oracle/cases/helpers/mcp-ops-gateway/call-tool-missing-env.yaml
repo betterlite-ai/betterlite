@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-ops-gateway-call-tool-missing-env
+call:
+  b8199:
+    operation: call_tool
+    context:
+      mcp_servers: null
+      client_ip: 1.2.3.4
+      mcp_proxy_mode: false
+      wire_compat: legacy
+      protocol_version: null
+      trace_id: chain-1
+    servers:
+      - server: {server_id: srv, name: srv, transport: http, allow_all_keys: true}
+        names: [echo]
+        fail: false
+    owners: {srv-echo: srv}
+    prompt: srv-prompt
+    resource: file:///item
+    call: {name: srv-echo, arguments: {text: hello}, outcome: missing_env}
+env: {}
+compare: {ignore: []}

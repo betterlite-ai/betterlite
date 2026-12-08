@@ -1,0 +1,60 @@
+kind: http_scenario
+name: deprecation-aliases-and-window
+config: |-
+  model_list:
+    - model_name: chat-alias
+      litellm_params:
+        model: openai/gpt-3.5-turbo
+        api_key: sk-openai
+    - model_name: audio-alias
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-openai
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: default-window-keeps-the-distant-model-upcoming
+    request:
+      method: GET
+      path: /model/deprecations
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock
+  - name: wide-window-makes-the-distant-model-imminent
+    request:
+      method: GET
+      path: /v1/model/deprecations?warn_within_days=100000
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock
+  - name: narrow-window-keeps-the-distant-model-upcoming
+    request:
+      method: GET
+      path: /model/deprecations?warn_within_days=60
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock
+  - name: negative-window-is-accepted
+    request:
+      method: GET
+      path: /model/deprecations?warn_within_days=-1
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock

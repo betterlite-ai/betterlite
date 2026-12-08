@@ -1,0 +1,18 @@
+task: B8199
+deviations:
+  - what: >-
+      The execute overloads become one GatewayOperation enum and one GatewayResult enum, with a
+      single execute that matches on the operation.
+    why: Rust has no overloads, and a match on the enum is the plain form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L3117-L3242
+  - what: >-
+      A guardrail failure during a tool call is reported as a blocked PII entity when its message
+      starts with "Blocked entity detected: "; LiteLLM tells BlockedPiiEntityError apart from
+      GuardrailRaisedException by exception class, so a custom guardrail that raises
+      GuardrailRaisedException with that text gets "Error: Guardrail violation - ..." there.
+    why: >-
+      betterlite's guardrail pipeline raises one ProxyHookError::GuardrailRaised for both classes,
+      and the message betterlite's PII guardrails produce is the one LiteLLM's
+      BlockedPiiEntityError carries.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L2834
+kept_bugs: []
