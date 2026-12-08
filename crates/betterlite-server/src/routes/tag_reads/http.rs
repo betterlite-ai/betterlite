@@ -72,7 +72,10 @@ fn read_caller(authenticated: Caller) -> Result<TagReadCaller, Box<Response>> {
 }
 
 // Every tag read ends the same way: the JSON body on success, the error envelope otherwise.
-fn json_or_error<T: Serialize>(result: Result<T, TagReadError>) -> Response {
+fn json_or_error<T>(result: Result<T, TagReadError>) -> Response
+where
+    T: Serialize,
+{
     match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => error.into_response(),

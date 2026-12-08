@@ -166,12 +166,7 @@ fn get(uri: &str, auth: Option<AuthContext>) -> Request<Body> {
 }
 
 fn info(body: &'static str, auth: Option<AuthContext>) -> Request<Body> {
-    request(
-        Method::POST,
-        "/tag/info",
-        auth,
-        Body::from_static(body.as_bytes()),
-    )
+    request(Method::POST, "/tag/info", auth, Body::from(body))
 }
 
 async fn body_of(response: Response) -> Bytes {

@@ -807,7 +807,7 @@ async fn postgres_store_reads_the_tag_relations() {
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     {
         let client = pool.get().await.unwrap();
-        client.batch_execute(TAG_READ_SEED).await.unwrap()
+        client.batch_execute(TAG_READ_SEED).await.unwrap();
     };
     let store = PostgresTagReadStore {
         store: Arc::new(PostgresStore {
