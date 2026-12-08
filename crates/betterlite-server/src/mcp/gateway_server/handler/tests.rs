@@ -495,10 +495,11 @@ async fn calls_tools_passes_other_failures_through() {
 
 #[rstest]
 #[case::discover(DISCOVER)]
+#[case::tools_list(TOOLS_LIST)]
 #[case::prompts_get(PROMPTS_GET)]
 #[case::resources_read(RESOURCES_READ)]
 #[tokio::test]
-async fn passes_mcp_errors_through_for_discover_prompts_and_resources(#[case] request: &str) {
+async fn passes_mcp_errors_through_for_the_passthrough_methods(#[case] request: &str) {
     let mut session = start_modern();
     session.set_reply(Reply::Error(GatewayError::Mcp {
         code: -32601,
