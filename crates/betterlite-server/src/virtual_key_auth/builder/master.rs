@@ -71,7 +71,7 @@ async fn master_gate(
         end_user_params: EndUserParams::default(),
         end_user_object: None,
     };
-    let resolver = master_database_auth::resolver_for(builder.state);
+    let resolver = master_database_auth::resolver_for(builder.state).await;
     let outcome = master_database_auth::resolve(builder.state, resolver, request, master).await?;
     *builder.body = outcome.request_data;
     Ok(Resolved {
@@ -86,7 +86,10 @@ async fn authenticator_credential(
     builder: &Builder<'_>,
     presented: &SecretString,
 ) -> Result<Option<Resolved>, StageFailure> {
-    if master_database_auth::resolver_for(builder.state).is_some() {
+    if master_database_auth::resolver_for(builder.state)
+        .await
+        .is_some()
+    {
         return Ok(None);
     }
     let Some(authenticator) = auth_key_lookup::authenticator_for(&builder.parts.extensions) else {

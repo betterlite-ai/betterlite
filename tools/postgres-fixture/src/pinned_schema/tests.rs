@@ -100,6 +100,8 @@ fn seeded_member(user_id: &str, token: &str, role: Option<CallerRole>) -> Fixtur
         user_id: user_id.to_owned(),
         team_id: Some("fixture-team".to_owned()),
         role,
+        blocked: None,
+        expires: None,
     });
     seed
 }

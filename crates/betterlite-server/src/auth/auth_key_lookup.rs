@@ -72,8 +72,7 @@ pub(crate) fn authenticator_for(extensions: &Extensions) -> Option<Arc<dyn KeyAu
             extensions
                 .get::<Arc<ServerState>>()?
                 .auth_key_lookup
-                .authenticator
-                .clone()
+                .authenticator()
         })
 }
 

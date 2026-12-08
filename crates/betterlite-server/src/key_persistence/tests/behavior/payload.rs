@@ -17,7 +17,7 @@ use super::super::support::{
     BrokenNonces, CountingNonces, Ports, cipher, empty_input, failing_cipher, fixture, json, map,
     object, settings, strings, text,
 };
-use super::{TOKEN, string_field};
+use super::TOKEN;
 
 #[test]
 fn callbacks_encrypted_before_user_and_key() {
@@ -33,13 +33,17 @@ fn callbacks_encrypted_before_user_and_key() {
     };
     let prepared = prepare(&input, &cipher, fixture.clock(), &random, &settings)
         .expect("the encrypted metadata");
-    let user_metadata = string_field(&prepared.user_data, "metadata");
-    let key_metadata = string_field(&prepared.key_data, "metadata");
+    let user_metadata = prepared
+        .user_data
+        .get("metadata")
+        .expect("the user metadata");
+    let key_metadata = prepared.key_data.get("metadata").expect("the key metadata");
     assert_eq!(user_metadata, key_metadata);
-    assert!(!user_metadata.contains("sk-callback"));
-    assert!(!user_metadata.contains("sk-settings"));
+    let rendered = serde_json::to_string(key_metadata).expect("the metadata renders");
+    assert!(!rendered.contains("sk-callback"));
+    assert!(!rendered.contains("sk-settings"));
 
-    let JsonData::Object(fields) = json(user_metadata) else {
+    let JsonData::Object(fields) = key_metadata else {
         panic!("the metadata is an object");
     };
     let Some(JsonData::Array(logging)) = fields.get("logging") else {
@@ -83,7 +87,8 @@ fn callback_ciphertext_not_double_encrypted() {
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the sealed metadata");
-    let stored = string_field(&prepared.key_data, "metadata");
+    let stored = serde_json::to_string(prepared.key_data.get("metadata").expect("the metadata"))
+        .expect("the metadata renders");
     assert_eq!(stored.matches("litellm_enc::").count(), 1);
     assert!(stored.contains("litellm_enc::c2VhbGVk"));
 }
@@ -102,7 +107,8 @@ fn callback_encryption_failure_preserves_source_value() {
     };
     let prepared = prepare(&input, &cipher, fixture.clock(), &random, &settings)
         .expect("the plaintext metadata");
-    let stored = string_field(&prepared.key_data, "metadata");
+    let stored = serde_json::to_string(prepared.key_data.get("metadata").expect("the metadata"))
+        .expect("the metadata renders");
     assert!(stored.contains("sk-plain"));
     assert!(!stored.contains("litellm_enc::"));
     assert!(stored.contains("https://example.test"));
@@ -181,11 +187,11 @@ fn user_conditional_teams_and_model_budgets() {
         prepare(&budgets, &cipher, fixture.clock(), &random, &settings).expect("the model budgets");
     assert_eq!(
         prepared.user_data.get("model_max_budget"),
-        Some(&text("{\"gpt-4o\":{\"max_budget\":12}}"))
+        Some(&json(r#"{"gpt-4o":{"max_budget":12}}"#))
     );
     assert_eq!(
         prepared.key_data.get("model_max_budget"),
-        Some(&text("{\"gpt-4o\":{\"max_budget\":12}}"))
+        Some(&json(r#"{"gpt-4o":{"max_budget":12}}"#))
     );
 
     let absent = GenerateKeyInput {
@@ -197,7 +203,7 @@ fn user_conditional_teams_and_model_budgets() {
     assert!(!prepared.user_data.contains_key("model_max_budget"));
     assert_eq!(
         prepared.key_data.get("model_max_budget"),
-        Some(&text("null"))
+        Some(&JsonData::Null)
     );
 }
 
@@ -270,7 +276,7 @@ fn key_all_fields_and_unused_inputs() {
         ("user_role", text("internal_user")),
         ("spend", json("1.25")),
         ("models", strings(&["m1", "m2"])),
-        ("metadata", text("{\"team\":\"t1\"}")),
+        ("metadata", json(r#"{"team":"t1"}"#)),
         ("max_parallel_requests", json("7")),
         ("tpm_limit", json("100")),
         ("rpm_limit", json("200")),
@@ -280,7 +286,7 @@ fn key_all_fields_and_unused_inputs() {
         ("sso_user_id", text("sso-1")),
         ("object_permission_id", text("op-1")),
         ("teams", strings(&["team-a"])),
-        ("model_max_budget", text("{\"gpt-4o\":{\"max_budget\":12}}")),
+        ("model_max_budget", json(r#"{"gpt-4o":{"max_budget":12}}"#)),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -292,8 +298,8 @@ fn key_all_fields_and_unused_inputs() {
         ("key_alias", text("alias-1")),
         ("expires", text("2026-05-02T10:00:00.123456Z")),
         ("models", strings(&["m1", "m2"])),
-        ("aliases", text("{\"a\":1}")),
-        ("config", text("{\"b\":true}")),
+        ("aliases", json(r#"{"a":1}"#)),
+        ("config", json(r#"{"b":true}"#)),
         ("spend", json("1.25")),
         ("max_budget", json("5")),
         ("user_id", text("u1")),
@@ -301,15 +307,15 @@ fn key_all_fields_and_unused_inputs() {
         ("agent_id", text("agent-1")),
         ("project_id", text("project-1")),
         ("max_parallel_requests", json("7")),
-        ("metadata", text("{\"team\":\"t1\"}")),
+        ("metadata", json(r#"{"team":"t1"}"#)),
         ("tpm_limit", json("100")),
         ("rpm_limit", json("200")),
         ("tpd_limit", json("300")),
         ("budget_duration", text("2d")),
         ("budget_reset_at", text("2026-05-03T00:00:00Z")),
         ("allowed_cache_controls", strings(&["no-cache"])),
-        ("permissions", text("{\"get_spend_routes\":true}")),
-        ("model_max_budget", text("{\"gpt-4o\":{\"max_budget\":12}}")),
+        ("permissions", json(r#"{"get_spend_routes":true}"#)),
+        ("model_max_budget", json(r#"{"gpt-4o":{"max_budget":12}}"#)),
         ("budget_fallbacks", json(r#"{"gpt-4o":["claude"]}"#)),
         ("organization_id", text("org-1")),
         ("budget_id", text("budget-9")),
@@ -320,7 +326,7 @@ fn key_all_fields_and_unused_inputs() {
         ("allowed_routes", strings(&["/chat"])),
         ("key_type", text("default")),
         ("object_permission_id", text("op-1")),
-        ("router_settings", text("{\"num_retries\":2}")),
+        ("router_settings", json(r#"{"num_retries":2}"#)),
         ("access_group_ids", strings(&["g1", "g2"])),
     ]
     .into_iter()

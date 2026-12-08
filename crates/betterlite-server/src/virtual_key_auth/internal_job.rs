@@ -126,7 +126,7 @@ async fn resolve_identity(
     job: &Job<'_>,
     route: &str,
 ) -> Result<(Arc<dyn MasterKeyResolver>, JsonObject, UserAPIKeyAuth), InternalJobError> {
-    let Some(resolver) = master_database_auth::resolver_for(state) else {
+    let Some(resolver) = master_database_auth::resolver_for(state).await else {
         return Err(denied(
             job.request_data.clone(),
             AuthFailure::Other {
