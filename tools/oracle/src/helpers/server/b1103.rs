@@ -15,7 +15,6 @@ use betterlite_core::api::request_intake::settings::{
     IntakeClock, IntakeSettings, NoopObserver, PlaintextDecryption,
 };
 use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
-use betterlite_core::api::request_setup::error::RequestSetupError;
 use betterlite_core::api::request_setup::finish::RequestSetup;
 use betterlite_core::api::request_setup::input::{
     ClientAddress, RequestSetupInput, RequestSetupResult,
@@ -117,14 +116,7 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
             error.to_string(),
         )
     })?;
-    let finished = run_tail(call, &principal, result).map_err(|error| {
-        let facts = error.facts();
-        setup::boxed_error(
-            "RequestSetupError",
-            (facts.status, facts.error_type, facts.param, facts.code),
-            error.to_string(),
-        )
-    })?;
+    let finished = run_tail(call, &principal, result)?;
     Ok(serde_json::to_value(setup::normalized(finished.data))?)
 }
 
@@ -167,7 +159,7 @@ fn run_tail(
     call: &Call,
     principal: &IntakePrincipal,
     result: RequestIntakeResult,
-) -> Result<RequestSetupResult, RequestSetupError> {
+) -> Result<RequestSetupResult, Box<HelperError>> {
     let overrides = setup::overrides(call);
     let policies = setup::policies(call)?;
     let setup_settings = setup::forwarded_for(call);
@@ -189,6 +181,14 @@ fn run_tail(
             forwarded_for: header(&call.request.headers, FORWARDED_FOR_HEADER),
             client_host: call.request.client_host.clone(),
         },
+    })
+    .map_err(|error| {
+        let facts = error.facts();
+        setup::boxed_error(
+            "RequestSetupError",
+            (facts.status, facts.error_type, facts.param, facts.code),
+            error.to_string(),
+        )
     })
 }
 
