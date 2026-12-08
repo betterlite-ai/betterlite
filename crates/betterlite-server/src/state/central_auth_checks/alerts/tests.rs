@@ -103,6 +103,28 @@ fn proxy_alerts(slack: Arc<RecordingSlack>) -> ProxyAlerts {
     }
 }
 
+// a key budget alert as B751 hands it over, in the TeamMember group and with the alert emails it carries
+fn key_alert(kind: KeyAlertKind) -> BudgetAlert {
+    BudgetAlert {
+        kind,
+        spend: Decimal::new(25, 1),
+        max_budget: Some(Money::Finite(Decimal::new(5, 0))),
+        soft_budget: None,
+        token: Some(SecretString::from("sk-token".to_owned())),
+        user_id: Some("user-1".to_owned()),
+        team_id: Some("team-1".to_owned()),
+        team_alias: None,
+        organization_id: None,
+        user_email: Some("user@example.com".to_owned()),
+        key_alias: Some("key-alias".to_owned()),
+        event_group: KeyEventGroup::TeamMember,
+        max_budget_alert_emails: Some(BTreeMap::from([(
+            "ops@example.com".to_owned(),
+            vec!["admin@example.com".to_owned()],
+        )])),
+    }
+}
+
 // budget_alerts(type="proxy_budget", user_info=CallInfo(...)), spawned rather than awaited
 #[tokio::test]
 async fn schedule_spawns_the_proxy_budget_alert() {
@@ -157,27 +179,9 @@ async fn common_alerts_forward_each_budget_kind() {
         user_email: Some("user@example.com".to_owned()),
         event_group: "user",
     });
-    KeyBudgetAlertSink::schedule(
-        &sink,
-        BudgetAlert {
-            kind: KeyAlertKind::TokenBudget,
-            spend: Decimal::new(25, 1),
-            max_budget: Some(Money::Finite(Decimal::new(5, 0))),
-            soft_budget: None,
-            token: Some(SecretString::from("sk-token".to_owned())),
-            user_id: Some("user-1".to_owned()),
-            team_id: Some("team-1".to_owned()),
-            team_alias: None,
-            organization_id: None,
-            user_email: Some("user@example.com".to_owned()),
-            key_alias: Some("key-alias".to_owned()),
-            event_group: KeyEventGroup::TeamMember,
-            max_budget_alert_emails: Some(BTreeMap::from([(
-                "ops@example.com".to_owned(),
-                vec!["admin@example.com".to_owned()],
-            )])),
-        },
-    );
+    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::TokenBudget));
+    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::SoftBudget));
+    KeyBudgetAlertSink::schedule(&sink, key_alert(KeyAlertKind::MaxBudgetAlert));
     TeamAlertSink::schedule(
         &sink,
         TeamAlert {
@@ -216,10 +220,12 @@ async fn common_alerts_forward_each_budget_kind() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    assert_eq!(calls.len(), 4_usize);
+    assert_eq!(calls.len(), 6_usize);
     let kinds: Vec<BudgetAlertKind> = calls.iter().map(|(kind, _)| *kind).collect();
     assert!(kinds.contains(&BudgetAlertKind::UserBudget));
     assert!(kinds.contains(&BudgetAlertKind::TokenBudget));
+    assert!(kinds.contains(&BudgetAlertKind::SoftBudget));
+    assert!(kinds.contains(&BudgetAlertKind::MaxBudgetAlert));
     assert!(kinds.contains(&BudgetAlertKind::TeamBudget));
     assert!(kinds.contains(&BudgetAlertKind::ProjectBudget));
     let user = calls
