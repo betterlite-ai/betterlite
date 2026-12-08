@@ -1,0 +1,62 @@
+kind: helper
+name: model-hub-v1-facet-modes
+call:
+  b3193:
+    function: model_hub_facet
+    groups:
+      "chat-a":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "chat-b":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "embed":
+        model_group: null
+        providers: []
+        mode: "embedding"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["chat-a", "chat-b", "embed"]
+    database: false
+    health_mode: ok
+    health: []
+    query: ""
+    facet: "modes"
+env: {}
+compare: {ignore: []}

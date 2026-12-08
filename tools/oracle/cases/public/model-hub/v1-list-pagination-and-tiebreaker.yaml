@@ -1,0 +1,94 @@
+kind: helper
+name: model-hub-v1-list-pagination-and-tiebreaker
+call:
+  b3193:
+    function: model_hub_list
+    groups:
+      "alpha":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "beta":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "gamma":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "delta":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "epsilon":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["epsilon", "delta", "gamma", "beta", "alpha"]
+    database: false
+    health_mode: ok
+    health: []
+    query: "sort=mode&page=2&page_size=2"
+    facet: "providers"
+env: {}
+compare: {ignore: []}

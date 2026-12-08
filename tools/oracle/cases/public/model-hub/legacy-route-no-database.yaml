@@ -1,0 +1,35 @@
+kind: helper
+name: model-hub-legacy-route-no-database
+call:
+  b3193:
+    function: legacy_model_hub
+    groups:
+      "gpt":
+        model_group: null
+        providers: ["openai"]
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["gpt", "ghost"]
+    database: false
+    health_mode: ok
+    health:
+      - model_name: "gpt"
+        model_id: null
+        status: "healthy"
+        response_time_ms: 12.5
+        checked_at: "2026-01-02T03:04:05+00:00"
+    query: ""
+    facet: "providers"
+env: {}
+compare: {ignore: []}
