@@ -53,9 +53,7 @@ class World:
 
     def remove_team_from_users(self, team_id: str) -> None:
         for user in self.users:
-            teams = user.teams
-            if teams is not None:
-                user.teams = [team for team in teams if team != team_id]
+            user.teams = [team for team in user.teams if team != team_id]
 
     def remove_memberships(self, team_ids: list[str]) -> None:
         self.memberships = [
