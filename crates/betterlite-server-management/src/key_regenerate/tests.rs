@@ -1,0 +1,757 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_config::sections::key_rotation_write::Settings as KeyRotationSettings;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::team_rows::team::TeamFields;
+use betterlite_server_base::key_fields::decode::TypedValue;
+use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
+use betterlite_server_base::key_fields::response::GenerateKeyResponse;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::task::TaskTracker;
+
+use super::flow::regenerate_key;
+use super::ports::{
+    DatabaseDeps, EarlyDeps, KeyRowError, KeyRows, MasterKeyRotation, ResourceGrants,
+};
+use crate::key_create_caller::CreateCaller;
+use crate::key_info::access_support::{empty_team_lookup, team_lookup};
+use crate::key_management::error::CaughtFailure;
+use crate::key_rotation_write::service::{RotationSettings, RotationTime};
+use crate::key_rotation_write::tests::fixtures::database::TestDatabase;
+use crate::key_rotation_write::tests::fixtures::recorder::{Call, Recorder};
+use crate::key_rotation_write::tests::fixtures::support::{FixedRandom, Run, TestPolicy, old_hash};
+
+fn instant() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-05-06T07:08:09Z")
+        .expect("the fixed instant parses")
+        .with_timezone(&Utc)
+}
+
+fn principal(admin: bool) -> Principal {
+    let text = if admin {
+        r#"{"principal_type":"human","subject":"admin","roles":["platform_admin"],"auth_method":"api_key"}"#
+    } else {
+        r#"{"principal_type":"human","subject":"caller","roles":[],"auth_method":"api_key"}"#
+    };
+    serde_json::from_str(text).expect("a principal")
+}
+
+fn caller(user_id: &str, role: Option<UserRole>) -> CreateCaller {
+    CreateCaller {
+        user_id: Some(user_id.to_owned()),
+        user_role: role,
+        ..CreateCaller::default()
+    }
+}
+
+fn body(fields: &[(&str, JsonData)]) -> RegenerateKeyRequest {
+    let mut object = BTreeMap::new();
+    for (name, value) in fields {
+        object.insert((*name).to_owned(), value.clone());
+    }
+    RegenerateKeyRequest::read(&TypedValue {
+        json: JsonData::Object(object),
+    })
+    .expect("the regenerate body decodes")
+}
+
+fn text(value: &str) -> JsonData {
+    JsonData::String(value.to_owned())
+}
+
+fn key(key: &str) -> (&'static str, JsonData) {
+    ("key", text(key))
+}
+
+fn row(user_id: Option<&str>, team_id: Option<&str>) -> LiteLLMVerificationToken {
+    let mut stored = Run::new().existing;
+    stored.user_id = user_id.map(str::to_owned);
+    stored.team_id = team_id.map(str::to_owned);
+    stored.access_group_ids = None;
+    stored.metadata = Default::default();
+    stored
+}
+
+#[derive(Default)]
+struct RecorderState {
+    lookups: Vec<String>,
+    reads: usize,
+    master_calls: usize,
+    grants: Vec<&'static str>,
+    search_saw_normalized: bool,
+}
+
+struct World {
+    row: Option<LiteLLMVerificationToken>,
+    lookup_error: bool,
+    master_key: Option<String>,
+    has_database: bool,
+    changed_by: Option<String>,
+    master_error: Option<CaughtFailure>,
+    normalize_mcp: bool,
+    recorder: Recorder,
+    teams: TeamLookup,
+    config: KeyRotationSettings,
+    reset: BudgetResetSettings,
+    tz: TimeZoneDatabase,
+    now: DateTime<Utc>,
+    principal: Principal,
+    policy: TestPolicy,
+    randomness: FixedRandom,
+    state: Mutex<RecorderState>,
+}
+
+impl World {
+    fn new(row: Option<LiteLLMVerificationToken>) -> Self {
+        Self {
+            row,
+            lookup_error: false,
+            master_key: None,
+            has_database: true,
+            changed_by: None,
+            master_error: None,
+            normalize_mcp: false,
+            recorder: Recorder::default(),
+            teams: empty_team_lookup(),
+            config: KeyRotationSettings::default(),
+            reset: BudgetResetSettings::default(),
+            tz: TimeZoneDatabase::from_env(),
+            now: instant(),
+            principal: principal(false),
+            policy: TestPolicy { allow: true },
+            randomness: FixedRandom { byte: 7 },
+            state: Mutex::new(RecorderState::default()),
+        }
+    }
+
+    fn with_teams(mut self, teams: TeamLookup) -> Self {
+        self.teams = teams;
+        self
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, RecorderState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn run(
+        &self,
+        caller: &CreateCaller,
+        data: Option<&mut RegenerateKeyRequest>,
+        path: Option<&str>,
+    ) -> Result<GenerateKeyResponse, CaughtFailure> {
+        let early = EarlyDeps {
+            caller,
+            principal: &self.principal,
+            master: self,
+            master_key: self.master_key.as_deref(),
+            has_database: self.has_database,
+        };
+        let settings = RotationSettings {
+            config: &self.config,
+            upperbounds: None,
+            policy: &self.policy,
+            randomness: &self.randomness,
+        };
+        let time = RotationTime {
+            now: self.now,
+            reset: &self.reset,
+            timezone: None,
+            database: &self.tz,
+        };
+        let database = DatabaseDeps {
+            rows: self,
+            teams: &self.teams,
+            grants: self,
+            effects: &self.recorder,
+            settings: &settings,
+            time: &time,
+            changed_by: self.changed_by.as_deref(),
+        };
+        regenerate_key(&early, Some(&database), path, data).await
+    }
+}
+
+#[async_trait]
+impl KeyRows for World {
+    async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError> {
+        {
+            let mut state = self.state();
+            state.lookups.push(hashed.to_owned());
+            state.reads += 1;
+        }
+        if self.lookup_error {
+            return Err(KeyRowError::Read {
+                message: String::from("the row read failed"),
+            });
+        }
+        Ok(self.row.clone())
+    }
+}
+
+#[async_trait]
+impl MasterKeyRotation for World {
+    async fn rotate(
+        &self,
+        _caller: &CreateCaller,
+        _new_master_key: &SecretString,
+    ) -> Result<(), CaughtFailure> {
+        self.state().master_calls += 1;
+        match &self.master_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl ResourceGrants for World {
+    async fn mcp_servers(
+        &self,
+        permission: Option<&mut JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        self.state().grants.push("mcp");
+        if self.normalize_mcp {
+            if let Some(JsonData::Object(fields)) = permission {
+                fields.insert(
+                    String::from("mcp_servers"),
+                    JsonData::Array(vec![text("srv-1")]),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn search_tools(
+        &self,
+        permission: Option<&JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        let saw = matches!(permission, Some(JsonData::Object(fields)) if fields.contains_key("mcp_servers"));
+        let mut state = self.state();
+        state.grants.push("search");
+        state.search_saw_normalized = saw;
+        Ok(())
+    }
+
+    async fn vector_stores(
+        &self,
+        _permission: Option<&JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        self.state().grants.push("vector");
+        Ok(())
+    }
+}
+
+fn http(failure: &CaughtFailure) -> (u16, String) {
+    match failure {
+        CaughtFailure::Http { status, detail } => (*status, detail.text().to_owned()),
+        other @ (CaughtFailure::Proxy(_) | CaughtFailure::Failure { .. }) => {
+            panic!("expected an HTTP failure, got {other:?}")
+        }
+    }
+}
+
+fn queue_changed_by(recorder: &Recorder) -> Option<String> {
+    recorder.calls().into_iter().find_map(|call| match call {
+        Call::Queue(queue) => Some(queue.changed_by),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn native_virtual_regeneration_without_license() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let response = world
+        .run(&caller("user-1", None), None, Some(&old_hash()))
+        .await
+        .expect("a licensed-free regeneration succeeds");
+    let secret = response
+        .response
+        .key
+        .as_ref()
+        .and_then(Option::as_ref)
+        .expect("the response carries the new key");
+    assert!(secret.expose_secret().starts_with("sk-"));
+    assert!(world.recorder.names().contains(&"update_token"));
+}
+
+#[tokio::test]
+async fn body_target_precedence() {
+    let world = World::new(None);
+    let mut data = body(&[key("body-hash")]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), Some("path-hash"))
+        .await
+        .expect_err("no row answers");
+    assert_eq!(http(&error).0, 404);
+    assert_eq!(world.state().lookups, ["body-hash"]);
+}
+
+#[tokio::test]
+async fn empty_target_400() {
+    let world = World::new(None);
+    let error = world
+        .run(&caller("user-1", None), None, Some(""))
+        .await
+        .expect_err("an empty target is refused");
+    assert_eq!(http(&error), (400, String::from("No key passed in.")));
+}
+
+#[tokio::test]
+async fn missing_db_500() {
+    let mut world = World::new(None);
+    world.has_database = false;
+    let error = world
+        .run(&caller("user-1", None), None, Some("hash"))
+        .await
+        .expect_err("a proxy without a database refuses");
+    assert_eq!(
+        http(&error),
+        (500, String::from("DB not connected. prisma_client is None"))
+    );
+}
+
+#[tokio::test]
+async fn missing_master_replacement_400() {
+    let mut world = World::new(None);
+    world.master_key = Some(String::from("sk-master"));
+    let mut data = body(&[key("sk-master")]);
+    let error = world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            None,
+        )
+        .await
+        .expect_err("the master branch needs the replacement");
+    assert_eq!(
+        http(&error),
+        (400, String::from("New master key is required."))
+    );
+    assert_eq!(world.state().master_calls, 0);
+}
+
+#[tokio::test]
+async fn master_without_body_virtual_lookup() {
+    let mut world = World::new(None);
+    world.master_key = Some(String::from("sk-master"));
+    let error = world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            None,
+            Some("sk-master"),
+        )
+        .await
+        .expect_err("a bodyless master target takes the lookup path");
+    assert_eq!(http(&error).0, 404);
+    assert_eq!(world.state().lookups, [hash_token("sk-master")]);
+    assert_eq!(world.state().master_calls, 0);
+}
+
+#[tokio::test]
+async fn substring_sk_hashing() {
+    let world = World::new(None);
+    let error = world
+        .run(&caller("user-1", None), None, Some("abc-sk-xyz"))
+        .await
+        .expect_err("no row answers");
+    assert_eq!(http(&error).0, 404);
+    assert_eq!(world.state().lookups, [hash_token("abc-sk-xyz")]);
+}
+
+#[tokio::test]
+async fn missing_target_redacts_secret() {
+    let world = World::new(None);
+    let error = world
+        .run(&caller("user-1", None), None, Some("sk-super-secret"))
+        .await
+        .expect_err("no row answers");
+    let (status, message) = http(&error);
+    assert_eq!(status, 404);
+    assert!(message.contains("[REDACTED]"));
+    assert!(!message.contains("sk-super-secret"));
+}
+
+#[tokio::test]
+async fn guardrail_opt_out_denied() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let mut data = body(&[
+        key("hash"),
+        ("disable_global_guardrails", JsonData::Bool(true)),
+    ]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), None)
+        .await
+        .expect_err("a non-admin cannot opt out");
+    assert_eq!(http(&error).0, 403);
+}
+
+#[tokio::test]
+async fn non_owner_not_team_admin_403() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let error = world
+        .run(&caller("other-user", None), None, Some("hash"))
+        .await
+        .expect_err("a different user cannot regenerate");
+    assert_eq!(
+        http(&error),
+        (
+            403,
+            String::from("You are not authorized to regenerate this key")
+        )
+    );
+}
+
+#[tokio::test]
+async fn allowed_owner_or_team_admin() {
+    let personal = World::new(Some(row(Some("user-1"), None)));
+    personal
+        .run(&caller("user-1", None), None, Some("hash"))
+        .await
+        .expect("the owner regenerates a personal key");
+    let database = TestDatabase::start().await;
+    seed_team(
+        &database,
+        "team-1",
+        r#"[{"user_id":"team-admin","role":"admin"}]"#,
+        None,
+    )
+    .await;
+    let store = database.store();
+    let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
+        &store,
+        30.0,
+        TaskTracker::new(),
+    ));
+    world
+        .run(&caller("team-admin", None), None, Some("hash"))
+        .await
+        .expect("a team admin regenerates a team key");
+}
+
+async fn seed_team(
+    database: &TestDatabase,
+    team_id: &str,
+    members_with_roles: &str,
+    permissions: Option<&str>,
+) {
+    let metadata = permissions.unwrap_or("{}");
+    database
+        .client()
+        .await
+        .execute(
+            r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "admins", "members", "models", "metadata")
+               VALUES ($1, $2::text::jsonb, ARRAY[]::TEXT[], ARRAY[]::TEXT[], ARRAY[]::TEXT[], $3::text::jsonb)"#,
+            &[&team_id, &members_with_roles, &metadata],
+        )
+        .await
+        .expect("the team row seeds");
+}
+
+#[tokio::test]
+async fn team_member_missing_permission() {
+    let database = TestDatabase::start().await;
+    seed_team(
+        &database,
+        "team-1",
+        r#"[{"user_id":"member","role":"user"}]"#,
+        None,
+    )
+    .await;
+    let store = database.store();
+    let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
+        &store,
+        30.0,
+        TaskTracker::new(),
+    ));
+    let error = world
+        .run(&caller("member", None), None, Some("hash"))
+        .await
+        .expect_err("a member without the route permission is refused");
+    assert_eq!(http(&error).0, 403);
+}
+
+#[tokio::test]
+async fn preset_does_not_write_routes() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let mut data = body(&[("key_type", text("generate"))]);
+    world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            Some("hash"),
+        )
+        .await
+        .expect("the preset check passes");
+    assert!(data.base.key_fields.allowed_routes.is_none());
+    assert!(world.recorder.names().contains(&"update_token"));
+}
+
+#[tokio::test]
+async fn empty_groups_skip_resource_branch() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let mut data = body(&[("access_group_ids", JsonData::Array(Vec::new()))]);
+    world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            Some("hash"),
+        )
+        .await
+        .expect("an empty group list alone skips the branch");
+    assert!(world.state().grants.is_empty());
+}
+
+#[tokio::test]
+async fn existing_team_resource_check_order() {
+    let database = TestDatabase::start().await;
+    seed_team(
+        &database,
+        "team-1",
+        r#"[{"user_id":"owner","role":"admin"}]"#,
+        None,
+    )
+    .await;
+    let store = database.store();
+    let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
+        &store,
+        30.0,
+        TaskTracker::new(),
+    ));
+    let mut data = body(&[("access_group_ids", JsonData::Array(vec![text("group-1")]))]);
+    world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            Some("hash"),
+        )
+        .await
+        .expect("the team and grants resolve");
+    assert_eq!(world.state().grants, ["mcp", "search", "vector"]);
+}
+
+#[tokio::test]
+async fn mcp_normalization_forwarded() {
+    let mut world = World::new(Some(row(Some("user-1"), None)));
+    world.normalize_mcp = true;
+    let mut data = body(&[("object_permission", JsonData::Object(BTreeMap::new()))]);
+    world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            Some("hash"),
+        )
+        .await
+        .expect("the MCP normalization is written back");
+    assert!(world.state().search_saw_normalized);
+    let permission = data
+        .base
+        .base
+        .object_permission
+        .as_ref()
+        .and_then(Option::as_ref)
+        .expect("the normalized permission is stored in the request");
+    assert_eq!(
+        permission.mcp_servers.as_ref().and_then(Option::as_ref),
+        Some(&vec![String::from("srv-1")])
+    );
+}
+
+#[tokio::test]
+async fn changed_by_to_write() {
+    let mut world = World::new(Some(row(Some("user-1"), None)));
+    world.changed_by = Some(String::from("admin@example.com"));
+    world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            None,
+            Some("hash"),
+        )
+        .await
+        .expect("the header reaches the write");
+    assert_eq!(
+        queue_changed_by(&world.recorder),
+        Some(String::from("admin@example.com"))
+    );
+}
+
+#[tokio::test]
+async fn route_exception_shapes() {
+    let mut world = World::new(None);
+    world.master_key = Some(String::from("sk-master"));
+    world.master_error = Some(CaughtFailure::Http {
+        status: 418,
+        detail: crate::key_management::error::DetailValue::Text(String::from("teapot")),
+    });
+    let mut data = body(&[
+        (key("sk-master")),
+        ("new_master_key", text("sk-new-master")),
+    ]);
+    let error = world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            None,
+        )
+        .await
+        .expect_err("the master rotation failure surfaces");
+    assert_eq!(http(&error), (418, String::from("teapot")));
+    let mut world = World::new(None);
+    world.lookup_error = true;
+    let error = world
+        .run(&caller("user-1", None), None, Some("hash"))
+        .await
+        .expect_err("a row read failure surfaces");
+    let CaughtFailure::Failure { message, .. } = error else {
+        panic!("a plain exception is a Failure");
+    };
+    assert!(message.contains("row read failed"));
+}
+
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    let database = TestDatabase::start().await;
+    seed_stored(&database, "hash-due", "user-1").await;
+    let store = database.store();
+    let world = World::new(None);
+    let rows = super::postgres::PostgresKeyRows { store: &store };
+    let found = KeyRows::find(&rows, "hash-due")
+        .await
+        .expect("the pinned row reads")
+        .expect("the pinned row is there");
+    assert_eq!(found.user_id.as_deref(), Some("user-1"));
+    assert_eq!(
+        found.token.as_ref().map(|token| token.expose_secret()),
+        Some("hash-due")
+    );
+    assert!(
+        KeyRows::find(&rows, "hash-missing")
+            .await
+            .expect("the miss reads")
+            .is_none()
+    );
+    let response = super::flow::regenerate_key(
+        &EarlyDeps {
+            caller: &caller("user-1", None),
+            principal: &principal(false),
+            master: &world,
+            master_key: None,
+            has_database: true,
+        },
+        Some(&DatabaseDeps {
+            rows: &rows,
+            teams: &world.teams,
+            grants: &world,
+            effects: &world.recorder,
+            settings: &RotationSettings {
+                config: &world.config,
+                upperbounds: None,
+                policy: &world.policy,
+                randomness: &world.randomness,
+            },
+            time: &RotationTime {
+                now: world.now,
+                reset: &world.reset,
+                timezone: None,
+                database: &world.tz,
+            },
+            changed_by: None,
+        }),
+        Some("hash-due"),
+        None,
+    )
+    .await
+    .expect("the pinned row regenerates");
+    assert!(response.response.token_id.is_some());
+}
+
+async fn seed_stored(database: &TestDatabase, token: &str, user_id: &str) {
+    database
+        .client()
+        .await
+        .execute(
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "metadata")
+               VALUES ($1, $2, '{}'::jsonb)"#,
+            &[&token, &user_id],
+        )
+        .await
+        .expect("the stored key row seeds");
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    let database = TestDatabase::start().await;
+    seed_stored(&database, "hash-due", "user-1").await;
+    let store = database.store();
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let effects = crate::key_rotation_write::tests::fixtures::database::effects::DbEffects::new(
+        store,
+        instant(),
+    );
+    let mut effects = effects;
+    effects.failure =
+        Some(crate::key_rotation_write::tests::fixtures::database::effects::Failure::UpdateColumn);
+    let mut data = body(&[]);
+    let error = regenerate_key(
+        &EarlyDeps {
+            caller: &caller("user-1", None),
+            principal: &principal(false),
+            master: &world,
+            master_key: None,
+            has_database: true,
+        },
+        Some(&DatabaseDeps {
+            rows: &world,
+            teams: &world.teams,
+            grants: &world,
+            effects: &effects,
+            settings: &RotationSettings {
+                config: &world.config,
+                upperbounds: None,
+                policy: &world.policy,
+                randomness: &world.randomness,
+            },
+            time: &RotationTime {
+                now: world.now,
+                reset: &world.reset,
+                timezone: None,
+                database: &world.tz,
+            },
+            changed_by: None,
+        }),
+        Some("hash-due"),
+        data.as_mut(),
+    )
+    .await
+    .expect_err("the injected write failure surfaces");
+    assert!(matches!(error, CaughtFailure::Failure { .. }));
+    let row = database
+        .client()
+        .await
+        .query_opt(
+            r#"SELECT "token" FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#,
+            &[&"hash-due"],
+        )
+        .await
+        .expect("the stored row still reads")
+        .expect("the stored row is untouched");
+    let token: String = row.get(0);
+    assert_eq!(token, "hash-due");
+}
