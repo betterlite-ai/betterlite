@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::database_availability::chain::Chain;
@@ -66,7 +66,7 @@ impl IntoResponse for ModelInfoV2Error {
                 let body = DetailBody {
                     detail: detail.clone(),
                 };
-                (*status, Json(body)).into_response()
+                (*status, AxumJson(body)).into_response()
             }
             Self::DatabaseUnavailable => database_unavailable(),
             Self::Internal(_) => unhandled(&self),
@@ -99,7 +99,7 @@ fn unhandled(error: &ModelInfoV2Error) -> Response {
             error_type: INTERNAL_TYPE,
         },
     };
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+    (StatusCode::INTERNAL_SERVER_ERROR, AxumJson(body)).into_response()
 }
 
 // B1217's projection, whose status is the 503 constant.
