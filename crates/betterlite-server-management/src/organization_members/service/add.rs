@@ -62,7 +62,7 @@ async fn resolve_user(
             Err(error) => {
                 return Err(MemberError::EmailLookup {
                     email: email.clone(),
-                    source: error,
+                    source: Box::new(error),
                 });
             }
         },

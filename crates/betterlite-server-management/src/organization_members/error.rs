@@ -41,7 +41,7 @@ pub enum MemberError {
     EmailLookup {
         email: String,
         #[source]
-        source: MemberStoreError,
+        source: Box<MemberStoreError>,
     },
     #[error(
         "Unique user not found for user_email={0}. Potential duplicate OR non-existent user_email in LiteLLM_UserTable. Use 'user_id' instead."
@@ -54,7 +54,7 @@ pub enum MemberError {
         user_id: String,
         organization_id: String,
         #[source]
-        source: MemberStoreError,
+        source: Box<MemberStoreError>,
     },
     #[error("Member not found in organization for user_id={0}")]
     MemberMissing(String),
