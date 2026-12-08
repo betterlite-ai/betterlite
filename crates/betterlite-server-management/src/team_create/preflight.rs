@@ -147,14 +147,6 @@ pub fn check_admin_only(
     request: &NewTeamRequest,
     caller: &UserAPIKeyAuth,
 ) -> Result<(), TeamCreateError> {
-    enforce_estimates(request, caller)?;
-    enforce_batch_limit(request, caller)
-}
-
-fn enforce_estimates(
-    request: &NewTeamRequest,
-    caller: &UserAPIKeyAuth,
-) -> Result<(), TeamCreateError> {
     let estimate_fields = estimate_fields(request);
     let per_model = request
         .extra
@@ -181,6 +173,19 @@ fn enforce_estimates(
         caller,
         ManagementEntity::Team,
     )?;
+    let mut batch_fields = BTreeSet::new();
+    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
+        batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
+    }
+    enforce_batch_admin_only(
+        &BatchLimitRequest {
+            metadata: request.team.metadata.as_ref(),
+            model_fields_set: &batch_fields,
+        },
+        None,
+        caller,
+        ManagementEntity::Team,
+    )?;
     Ok(())
 }
 
@@ -202,24 +207,4 @@ fn estimate_fields(request: &NewTeamRequest) -> BTreeSet<OutputTokenEstimateFiel
         set.insert(OutputTokenEstimateField::EstimatePerModel);
     }
     set
-}
-
-fn enforce_batch_limit(
-    request: &NewTeamRequest,
-    caller: &UserAPIKeyAuth,
-) -> Result<(), TeamCreateError> {
-    let mut batch_fields = BTreeSet::new();
-    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
-        batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
-    }
-    enforce_batch_admin_only(
-        &BatchLimitRequest {
-            metadata: request.team.metadata.as_ref(),
-            model_fields_set: &batch_fields,
-        },
-        None,
-        caller,
-        ManagementEntity::Team,
-    )?;
-    Ok(())
 }
