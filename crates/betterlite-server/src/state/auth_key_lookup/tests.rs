@@ -80,11 +80,7 @@ fn application(state: &Arc<ServerState>) -> Router {
     )
 }
 
-async fn get(application: &Router, path: &str, token: &str) -> (StatusCode, String) {
-    let request = Request::get(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::empty())
-        .expect("the request builds");
+async fn send(application: &Router, request: Request<Body>) -> (StatusCode, String) {
     let response = application
         .clone()
         .oneshot(request)
@@ -98,6 +94,28 @@ async fn get(application: &Router, path: &str, token: &str) -> (StatusCode, Stri
         status,
         String::from_utf8(body.to_vec()).expect("the response body is UTF-8"),
     )
+}
+
+async fn get(application: &Router, path: &str, token: &str) -> (StatusCode, String) {
+    let request = Request::get(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("the request builds");
+    send(application, request).await
+}
+
+async fn post(
+    application: &Router,
+    path: &str,
+    token: &str,
+    payload: &str,
+) -> (StatusCode, String) {
+    let request = Request::post(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.to_owned()))
+        .expect("the request builds");
+    send(application, request).await
 }
 
 // the rows the login reads: the user row holds the role, its key row the hash of the token
@@ -215,6 +233,24 @@ async fn member_key_is_refused_an_admin_route() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"code\":\"401\""), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+// LiteLLM's internal-user branch allows every key-management route to a key whose owner role is internal_user (route_checks.py L329-L330).
+#[tokio::test]
+async fn member_key_generates_a_key() {
+    let fixture = database().await;
+    seed(&fixture, &[member_key()]).await;
+    let state = state_for(&config(Some(&fixture.options.url)));
+    let (status, body) = post(
+        &application(&state),
+        "/key/generate",
+        "sk-member-token",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"key\":\"sk-"), "{body}");
     fixture.close_async().await.expect("the fixture closes");
 }
 

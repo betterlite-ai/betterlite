@@ -9,13 +9,15 @@ deviations:
       classification LiteLLM also applies. Healing a dropped connection is the transport task's to wire.
     link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3788-L3810'
   - what: >-
-      The admin-only refusal prints the caller's role and user_id from the validated key's assembled token. A key
-      whose user row is missing, or whose row has no role, prints role=internal_user and the key's own masked
-      user_id, where LiteLLM reads the user row live and prints unknown for both.
+      The route policy decides with the role and user id the validated key carries, not with the owner row
+      LiteLLM reads at request time. A key whose user row is missing therefore passes the internal-user routes
+      LiteLLM would refuse it, its admin-only refusal prints role=internal_user and the key's own masked user_id
+      where LiteLLM prints unknown for both, and an org admin never passes the organization branch, since the
+      memberships only the row carries are not on the token.
     why: >-
       The route policy stage has no live user row: the AuthRoutePolicyRule extension that would carry one is not
-      populated yet, so the assembled token is the only identity the stage can read. When the user row exists and
-      has a role, the token carries that role and the two agree; wiring the row into the stage is that extension's
-      owner's to change.
-    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L248-L256'
+      populated yet, so the role the auth chain read from that row, stamped on the assembled token, is the only
+      identity the stage can use. When the row exists and has a role, the token carries that role and the two
+      agree; wiring the row into the stage is that extension's owner's to change.
+    link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2267-L2281'
 kept_bugs: []
