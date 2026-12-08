@@ -1,18 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use betterlite_auth::auth_invalidation::registry::MembershipInflight;
-use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_org_lookup::ports::{OrgCache, OrgStore};
-use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
-use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
-use betterlite_auth::auth_team_lookup::ports::{TeamCache, TeamStore};
-use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
-use betterlite_auth::membership_load::MembershipLookup;
-use betterlite_auth::membership_load::cache::MembershipCache;
-use betterlite_auth::membership_load::index::SharedMembershipIndex;
-use betterlite_auth::membership_load::load::MembershipLoad;
-use betterlite_auth::membership_load::rows::TeamMembershipRows;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::resource_rows::project::ProjectTable;
@@ -33,16 +20,12 @@ use betterlite_server_management::member_router_writes::fixtures::{
     TeamSpec, catalog, deployment, membership_row, organization_row, project_row, team,
 };
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
-use tokio_util::task::TaskTracker;
 
 use crate::auto_router_access::error::AutoRouterAccessError;
-use crate::auto_router_access::fixtures::wiring::{
-    MembershipRead, MembershipRowsFake, NoMembershipCache, NoOrgCache, NoPermissionStore,
-    NoPermissions, NoTeamCache, ObjectRead, OrgStoreFake, TeamRead, TeamStoreFake,
-};
 use crate::auto_router_access::{AutoRouterServices, authorize_member_auto_router_inference};
 
-use super::input::{FailureInput, Scenario};
+use super::input::Scenario;
+use super::lookups::world;
 use super::outcome::{ErrorView, Outcome};
 
 #[derive(Debug, thiserror::Error)]
@@ -55,18 +38,12 @@ pub enum ScenarioError {
     Deployment(#[from] InvalidDeployment),
 }
 
-struct Rows {
-    team: JsonData,
-    membership: Option<LiteLLMTeamMembership>,
-    organization: Option<String>,
-    project: Option<String>,
-    catalog: DeploymentCatalog,
-}
-
-struct World {
-    teams: TeamLookup,
-    memberships: MembershipLookup,
-    organizations: OrgLookup,
+pub(super) struct Rows {
+    pub(super) team: JsonData,
+    pub(super) membership: Option<LiteLLMTeamMembership>,
+    pub(super) organization: Option<String>,
+    pub(super) project: Option<String>,
+    pub(super) catalog: DeploymentCatalog,
 }
 
 // an allowed inference, the HTTPException a refusal becomes, or the internal error a read failure raises
@@ -126,70 +103,6 @@ fn load_rows(scenario: &Scenario) -> Result<Rows, ScenarioError> {
         project: project_json,
         catalog: catalog_of(scenario)?,
     })
-}
-
-fn world(scenario: &Scenario, rows: &Rows) -> World {
-    let teams = team_lookup(scenario, rows);
-    let memberships = membership_lookup(scenario, rows);
-    let organizations = organization_lookup(scenario, rows);
-    World {
-        teams,
-        memberships,
-        organizations,
-    }
-}
-
-fn team_lookup(scenario: &Scenario, rows: &Rows) -> TeamLookup {
-    let store: Arc<dyn TeamStore> = Arc::new(TeamStoreFake {
-        row: Some(rows.team.clone()),
-        read: team_read(scenario.failure),
-    });
-    let database = scenario.database.then(|| TeamDatabase {
-        store,
-        permission_reader: Arc::new(NoPermissionStore),
-        permission_writer: Arc::new(NoPermissionStore),
-    });
-    let cache: Arc<dyn TeamCache> = Arc::new(NoTeamCache);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::new(NoPermissions);
-    TeamLookup {
-        cache,
-        permission_cache,
-        database,
-        provisioner: None,
-        cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
-        in_memory_ttl: 60_i32,
-    }
-}
-
-fn membership_lookup(scenario: &Scenario, rows: &Rows) -> MembershipLookup {
-    let port: Arc<dyn TeamMembershipRows> = Arc::new(MembershipRowsFake {
-        row: rows.membership.clone(),
-        read: membership_read(scenario.failure),
-    });
-    let cache: Arc<dyn MembershipCache> = Arc::new(NoMembershipCache);
-    let index = Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
-        MembershipLoad,
-    >::default())));
-    MembershipLookup {
-        cache,
-        rows: scenario.database.then_some(port),
-        index,
-        tasks: TaskTracker::new(),
-    }
-}
-
-fn organization_lookup(scenario: &Scenario, rows: &Rows) -> OrgLookup {
-    let store: Arc<dyn OrgStore> = Arc::new(OrgStoreFake {
-        organization: rows.organization.clone(),
-        project: rows.project.clone(),
-        read: object_read(scenario.failure),
-    });
-    let cache: Arc<dyn OrgCache> = Arc::new(NoOrgCache);
-    OrgLookup {
-        store: scenario.database.then_some(store),
-        cache,
-        in_memory_ttl: 60.0_f64,
-    }
 }
 
 fn catalog_of(scenario: &Scenario) -> Result<DeploymentCatalog, ScenarioError> {
@@ -257,42 +170,6 @@ fn project_of(input: &ProjectInput) -> Result<ProjectTable, ScenarioError> {
         input.blocked,
         &input.models,
     )?)
-}
-
-const fn team_read(failure: FailureInput) -> TeamRead {
-    match failure {
-        FailureInput::TeamNotFound => TeamRead::NotFound,
-        FailureInput::TeamUnavailable => TeamRead::Unavailable,
-        FailureInput::None
-        | FailureInput::Membership
-        | FailureInput::Organization
-        | FailureInput::Project
-        | FailureInput::Pending => TeamRead::Found,
-    }
-}
-
-const fn membership_read(failure: FailureInput) -> MembershipRead {
-    match failure {
-        FailureInput::Membership => MembershipRead::Failed,
-        FailureInput::Pending => MembershipRead::Pending,
-        FailureInput::None
-        | FailureInput::TeamNotFound
-        | FailureInput::TeamUnavailable
-        | FailureInput::Organization
-        | FailureInput::Project => MembershipRead::Found,
-    }
-}
-
-const fn object_read(failure: FailureInput) -> ObjectRead {
-    match failure {
-        FailureInput::Organization => ObjectRead::Organization,
-        FailureInput::Project => ObjectRead::Project,
-        FailureInput::None
-        | FailureInput::TeamNotFound
-        | FailureInput::TeamUnavailable
-        | FailureInput::Membership
-        | FailureInput::Pending => ObjectRead::Found,
-    }
 }
 
 fn outcome_of(result: Result<(), AutoRouterAccessError>) -> Result<Outcome, ScenarioError> {
