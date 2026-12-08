@@ -5,8 +5,10 @@ use std::sync::Arc;
 use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use tracing::Level;
@@ -16,8 +18,9 @@ use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
 use crate::auth_backend_dispatch::ports::{
-    AccountEmail, BUDGETS_MISSING, LookupFailure, MappingOutcome, ModelFacts, PendingAutoRegister,
-    Ports, PortsError, RequestContext,
+    AccountEmail, AccountLookup, AgentIdentity, AuthBackend, BUDGETS_MISSING, ClaimsVerification,
+    JwtKeyMapping, LookupFailure, MappingOutcome, ModelFacts, ModelResolver, PendingAutoRegister,
+    Ports, PortsError, ProjectLookup, RequestContext, UserBudgets,
 };
 use crate::auth_backend_dispatch::settings::DispatchSettings;
 use crate::auth_backend_dispatch::standard::ADMIN_SENTINEL;
@@ -37,6 +40,8 @@ const ROUTE: &str = "/v1/chat/completions";
 const INFO_ROUTE: &str = "/team/list";
 const OTHER_ROUTE: &str = "/team/delete";
 const OPAQUE: &str = "opaque-token";
+const SCIM_REFUSAL: &str =
+    "User=user-1 has been deactivated via SCIM. Keys owned by this user cannot be used.";
 // {"alg":"none"} . {"iss":"idp.example","sub":"user-1"} . "sig"
 const IDP_JWT: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAuZXhhbXBsZSIsInN1YiI6InVzZXItMSJ9.c2ln";
 // {"alg":"none"} . {"iss":"other.example","sub":"user-1"} . "sig"
@@ -177,24 +182,42 @@ impl Parts {
     }
 
     fn ports(&self) -> Ports {
+        let backend: Arc<dyn AuthBackend> = Arc::<FakeBackend>::clone(&self.backend);
+        let mapping: Arc<dyn JwtKeyMapping> = Arc::<FakeMapping>::clone(&self.mapping);
+        let agents: Arc<dyn AgentIdentity> = Arc::<FakeAgents>::clone(&self.agents);
+        let verification: Arc<dyn ClaimsVerification> =
+            Arc::<FakeVerification>::clone(&self.verification);
+        let users: Arc<dyn AccountLookup> = Arc::<FakeUsers>::clone(&self.users);
+        let projects: Arc<dyn ProjectLookup> = Arc::<FakeProjects>::clone(&self.projects);
+        let models: Arc<dyn ModelResolver> = Arc::<FakeModels>::clone(&self.models);
+        let budgets: Arc<dyn UserBudgets> = Arc::<FakeBudgets>::clone(&self.budgets);
         Ports {
-            backend: Some(Arc::clone(&self.backend)),
-            mapping: Some(Arc::clone(&self.mapping)),
-            agents: Some(Arc::clone(&self.agents)),
-            verification: Some(Arc::clone(&self.verification)),
-            users: Some(Arc::clone(&self.users)),
-            projects: Some(Arc::clone(&self.projects)),
-            models: Some(Arc::clone(&self.models)),
-            budgets: Some(Arc::clone(&self.budgets)),
+            backend: Some(backend),
+            mapping: Some(mapping),
+            agents: Some(agents),
+            verification: Some(verification),
+            users: Some(users),
+            projects: Some(projects),
+            models: Some(models),
+            budgets: Some(budgets),
         }
     }
+}
+
+// the standard builder's backend answer, with the user row the auth path reads for SCIM state
+fn parts_with_user_object(user_object: LiteLLMUserTable) -> Parts {
+    let mut parts = Parts::new(token(&[("user_id", "user-1")]));
+    let mut backend = authenticated(token(&[("user_id", "user-1")]));
+    backend.user_object = Some(user_object);
+    parts.backend = Arc::new(FakeBackend::new(parts.order.clone(), backend));
+    parts
 }
 
 async fn run_dispatch(
     parts: &Parts,
     dispatch_settings: &DispatchSettings,
     database: bool,
-) -> Result<UserAPIKeyAuth, AuthFailure> {
+) -> Result<UserAPIKeyAuth, Box<AuthFailure>> {
     let fixture = Fixture::new();
     let outcome = dispatch_jwt(
         JwtDispatch {
@@ -264,37 +287,22 @@ fn oauth_nonjwt_llm_info_only() {
     );
 }
 
-#[test]
-fn jwt_override_route_boundary() {
+// the override claims its issuer on the LLM route and on the info route, and only there
+#[rstest]
+#[case::issuer_on_llm_route(IDP_JWT, ROUTE, SelectedValidator::Oauth2)]
+#[case::issuer_on_info_route(IDP_JWT, INFO_ROUTE, SelectedValidator::Oauth2)]
+#[case::other_issuer_on_llm_route(OTHER_JWT, ROUTE, SelectedValidator::Jwt)]
+#[case::issuer_on_other_route(IDP_JWT, OTHER_ROUTE, SelectedValidator::Jwt)]
+fn jwt_override_route_boundary(
+    #[case] token: &str,
+    #[case] route: &str,
+    #[case] expected: SelectedValidator,
+) {
     let dispatch = settings(true, false, false);
     let overrides = overrides_for("idp.example");
     assert_eq!(
-        selected(dispatch, Some(&secret(IDP_JWT)), ROUTE, Some(&overrides)),
-        SelectedValidator::Oauth2
-    );
-    assert_eq!(
-        selected(
-            dispatch,
-            Some(&secret(IDP_JWT)),
-            INFO_ROUTE,
-            Some(&overrides)
-        ),
-        SelectedValidator::Oauth2
-    );
-    // an inference route outside the override's match keeps the JWT validator
-    assert_eq!(
-        selected(dispatch, Some(&secret(OTHER_JWT)), ROUTE, Some(&overrides)),
-        SelectedValidator::Jwt
-    );
-    // so does an inference override on a route that is neither inference nor info
-    assert_eq!(
-        selected(
-            dispatch,
-            Some(&secret(IDP_JWT)),
-            OTHER_ROUTE,
-            Some(&overrides)
-        ),
-        SelectedValidator::Jwt
+        selected(dispatch, Some(&secret(token)), route, Some(&overrides)),
+        expected
     );
     // with no routing override configured the JWT path wins
     assert_eq!(
@@ -528,7 +536,7 @@ async fn managed_agent_mapping_403() {
         param,
         status_code,
         ..
-    } = error
+    } = *error
     else {
         panic!("a managed agent refuses the mapping with an HTTP auth_error");
     };
@@ -574,17 +582,13 @@ async fn pending_policy_before_create() {
 
 #[tokio::test]
 async fn scim_literal_false_401() {
-    let row = user(
+    let parts = parts_with_user_object(user(
         &serde_json::json!({
             "user_id": "user-1",
             "metadata": {"scim_active": false},
         })
         .to_string(),
-    );
-    let mut parts = Parts::new(token(&[("user_id", "user-1")]));
-    let mut backend = authenticated(token(&[("user_id", "user-1")]));
-    backend.user_object = Some(row);
-    parts.backend = Arc::new(FakeBackend::new(parts.order.clone(), backend));
+    ));
     let error = run_dispatch(&parts, &DispatchSettings::default(), false)
         .await
         .unwrap_err();
@@ -593,29 +597,22 @@ async fn scim_literal_false_401() {
         param,
         status_code,
         ..
-    } = error
+    } = *error
     else {
         panic!("an inactive SCIM user refuses the JWT with an HTTP auth_error");
     };
-    assert_eq!(
-        detail,
-        "User=user-1 has been deactivated via SCIM. Keys owned by this user cannot be used."
-    );
+    assert_eq!(detail, SCIM_REFUSAL);
     assert_eq!(param, None);
     assert_eq!(status_code, 401_u16);
 
     // the string "false" is not the literal False LiteLLM reads: the user stays active
-    let active_row = user(
+    let active_parts = parts_with_user_object(user(
         &serde_json::json!({
             "user_id": "user-1",
             "metadata": {"scim_active": "false"},
         })
         .to_string(),
-    );
-    let mut active_parts = Parts::new(token(&[("user_id", "user-1")]));
-    let mut active_backend = authenticated(token(&[("user_id", "user-1")]));
-    active_backend.user_object = Some(active_row);
-    active_parts.backend = Arc::new(FakeBackend::new(active_parts.order.clone(), active_backend));
+    ));
     let active_answer = run_dispatch(&active_parts, &DispatchSettings::default(), false)
         .await
         .unwrap();
@@ -801,8 +798,8 @@ async fn project_fields_before_budget() {
 #[tokio::test]
 async fn budget_port_missing_fails_closed() {
     let parts = Parts::new(token(&[("user_id", "user-1")]));
-    let mut ports = parts.ports();
-    ports.budgets = None;
+    let mut installed = parts.ports();
+    installed.budgets = None;
     let fixture = Fixture::new();
     let failure = dispatch_jwt(
         JwtDispatch {
@@ -810,13 +807,13 @@ async fn budget_port_missing_fails_closed() {
             request: fixture.request(),
             database: false,
         },
-        &ports,
+        &installed,
         &DispatchSettings::default(),
     )
     .await
     .err()
     .expect("a non-zero-cost model without a budget implementation is refused");
-    let AuthFailure::Proxy { exception, .. } = failure else {
+    let AuthFailure::Proxy { exception, .. } = *failure else {
         panic!("the missing budget implementation is a named server error");
     };
     assert_eq!(exception.message, BUDGETS_MISSING);

@@ -25,7 +25,7 @@ pub async fn dispatch_jwt(
     jwt: JwtDispatch<'_>,
     ports: &Ports,
     settings: &DispatchSettings,
-) -> Result<Outcome, AuthFailure> {
+) -> Result<Outcome, Box<AuthFailure>> {
     if settings.mapping_configured {
         let Some(verification) = ports.verification.as_deref() else {
             return Err(errors::missing(VERIFICATION_MISSING));
@@ -34,8 +34,9 @@ pub async fn dispatch_jwt(
         match mapping::resolve(&claims, ports).await? {
             MappingOutcome::Mapped(token) => {
                 let mapped = mapping::apply(*token, &claims);
-                let token = mapping::backfill_email(mapped, &claims, ports.users.as_deref()).await;
-                return Ok(Outcome::Authenticated(Box::new(token)));
+                let backfilled =
+                    mapping::backfill_email(mapped, &claims, ports.users.as_deref()).await;
+                return Ok(Outcome::Authenticated(Box::new(backfilled)));
             }
             MappingOutcome::Pending(pending) => {
                 let token = standard::authorize(jwt, Some(&pending), ports, settings).await?;

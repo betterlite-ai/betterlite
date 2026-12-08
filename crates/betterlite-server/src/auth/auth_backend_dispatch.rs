@@ -120,7 +120,7 @@ async fn jwt(
     body: &JsonObject,
     credential: Option<SecretString>,
 ) -> Result<AuthContext, StageFailure> {
-    let Some(credential) = credential else {
+    let Some(presented) = credential else {
         return Err(StageFailure::from(AuthenticationFailure::Missing));
     };
     let request_headers = safe_headers(Some(&parts.headers));
@@ -136,7 +136,7 @@ async fn jwt(
     let slot = &state.auth_backend_dispatch;
     let outcome = dispatch_jwt(
         JwtDispatch {
-            token: credential,
+            token: presented,
             request: stage_request,
             database: slot.database,
         },
@@ -144,12 +144,7 @@ async fn jwt(
         &slot.settings,
     )
     .await
-    .map_err(|failure| {
-        StageFailure::Credential(
-            CredentialStage::BackendDispatch,
-            Box::new(as_proxy_exception(&failure).exception().clone()),
-        )
-    })?;
+    .map_err(|failure| dispatch_failure(&failure))?;
     let Outcome::Authenticated(authenticated) = outcome;
     let peer_address = direct_peer(&parts.extensions);
     let principal_request = PrincipalRequest {
@@ -161,6 +156,14 @@ async fn jwt(
     Ok(AuthContext {
         principal: resolve_request_principal(&principal_request, &authenticated),
     })
+}
+
+// A dispatch failure is the same public auth_error answer as an unhandled backend error.
+fn dispatch_failure(failure: &AuthFailure) -> StageFailure {
+    StageFailure::Credential(
+        CredentialStage::BackendDispatch,
+        Box::new(as_proxy_exception(failure).exception().clone()),
+    )
 }
 
 fn direct_peer(extensions: &Extensions) -> Option<String> {

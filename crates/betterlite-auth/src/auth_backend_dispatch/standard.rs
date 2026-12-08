@@ -1,3 +1,5 @@
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+
 use crate::auth_errors::conversion::AuthFailure;
 use crate::central_auth_checks::stamps::copy_project;
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -20,7 +22,7 @@ pub async fn authorize(
     pending: Option<&PendingAutoRegister>,
     ports: &Ports,
     settings: &DispatchSettings,
-) -> Result<UserAPIKeyAuth, AuthFailure> {
+) -> Result<UserAPIKeyAuth, Box<AuthFailure>> {
     let Some(backend) = ports.backend.as_deref() else {
         return Err(errors::missing(BACKEND_MISSING));
     };
@@ -33,39 +35,81 @@ pub async fn authorize(
         user_object,
         is_proxy_admin,
     } = authenticated;
-    if let Some(user) = user_object.as_ref()
-        && user_scim_deactivated(user)
-    {
-        let user_id = token.view.token.user_id.as_deref().unwrap_or_default();
-        return Err(AuthFailure::Http {
-            detail: format!(
-                "User={user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
-            ),
-            param: None,
-            status_code: 401,
-            invalid_virtual_key: false,
-        });
-    }
+    ensure_not_scim_deactivated(&token, user_object.as_ref())?;
     if is_proxy_admin {
-        if let Some(pending) = pending {
-            remember_proxy_admin(ports, pending, settings.mapping_ttl).await?;
+        if let Some(record) = pending {
+            remember_proxy_admin(ports, record, settings.mapping_ttl).await?;
         }
         return Ok(token);
     }
+    apply_registration(
+        jwt.database,
+        pending,
+        ports,
+        &mut token,
+        user_object.as_ref(),
+    )
+    .await?;
+    enforce_budgets(ports, &jwt.request, &mut token).await?;
+    Ok(token)
+}
+
+// The user row the backend's auth_builder validated can be SCIM-deactivated, which refuses the key.
+fn ensure_not_scim_deactivated(
+    token: &UserAPIKeyAuth,
+    user_object: Option<&LiteLLMUserTable>,
+) -> Result<(), Box<AuthFailure>> {
+    let Some(user) = user_object else {
+        return Ok(());
+    };
+    if !user_scim_deactivated(user) {
+        return Ok(());
+    }
+    let user_id = token.view.token.user_id.as_deref().unwrap_or_default();
+    Err(Box::new(AuthFailure::Http {
+        detail: format!(
+            "User={user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
+        ),
+        param: None,
+        status_code: 401,
+        invalid_virtual_key: false,
+    }))
+}
+
+// A pending AUTO_REGISTER replaces the token with the key created from the identity auth_builder validated.
+async fn apply_registration(
+    database: bool,
+    pending: Option<&PendingAutoRegister>,
+    ports: &Ports,
+    token: &mut UserAPIKeyAuth,
+    user_object: Option<&LiteLLMUserTable>,
+) -> Result<(), Box<AuthFailure>> {
+    let Some(record) = pending else {
+        return Ok(());
+    };
+    if !database {
+        return Ok(());
+    }
     let jwt_claims = token.extra.jwt_claims.clone();
     let user_email = token.extra.user_email.clone();
-    if let Some(pending) = pending
-        && jwt.database
-        && let Some(mut registered) = register_after_policy(ports, pending, &token).await?
-    {
-        registered.extra.jwt_claims = jwt_claims;
-        registered.extra.user_email = user_email;
-        registered.extra.user_model_max_budget = user_object
-            .as_ref()
-            .and_then(|user| user.model_max_budget.0.clone());
-        token = registered;
-    }
-    let facts = resolve_model(ports, &jwt.request, token.view.token.team_id.as_deref()).await?;
+    let Some(mut registered) = register_after_policy(ports, record, token).await? else {
+        return Ok(());
+    };
+    registered.extra.jwt_claims = jwt_claims;
+    registered.extra.user_email = user_email;
+    registered.extra.user_model_max_budget =
+        user_object.and_then(|user| user.model_max_budget.0.clone());
+    *token = registered;
+    Ok(())
+}
+
+// The zero-cost skip, the project copy and the per-model budget check, in auth_builder's order.
+async fn enforce_budgets(
+    ports: &Ports,
+    request: &RequestContext<'_>,
+    token: &mut UserAPIKeyAuth,
+) -> Result<(), Box<AuthFailure>> {
+    let facts = resolve_model(ports, request, token.view.token.team_id.as_deref()).await?;
     if facts.zero_cost {
         tracing::info!(
             "Skipping all budget checks for zero-cost model: {}",
@@ -77,22 +121,22 @@ pub async fn authorize(
             return Err(errors::missing(PROJECTS_MISSING));
         };
         let project = projects.find(&project_id).await?;
-        copy_project(&mut token, project.as_ref());
+        copy_project(token, project.as_ref());
     }
     if !facts.zero_cost {
         let Some(budgets) = ports.budgets.as_deref() else {
             return Err(errors::missing(BUDGETS_MISSING));
         };
-        budgets.check(&token, &facts.budget_names).await?;
+        budgets.check(token, &facts.budget_names).await?;
     }
-    Ok(token)
+    Ok(())
 }
 
 async fn remember_proxy_admin(
     ports: &Ports,
     pending: &PendingAutoRegister,
     ttl: f64,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     let Some(mapping) = ports.mapping.as_deref() else {
         return Err(errors::missing(MAPPING_MISSING));
     };
@@ -106,7 +150,7 @@ async fn register_after_policy(
     ports: &Ports,
     pending: &PendingAutoRegister,
     token: &UserAPIKeyAuth,
-) -> Result<Option<UserAPIKeyAuth>, AuthFailure> {
+) -> Result<Option<UserAPIKeyAuth>, Box<AuthFailure>> {
     let Some(mapping) = ports.mapping.as_deref() else {
         return Err(errors::missing(MAPPING_MISSING));
     };
@@ -127,10 +171,10 @@ async fn resolve_model(
     ports: &Ports,
     request: &RequestContext<'_>,
     team_id: Option<&str>,
-) -> Result<ModelFacts, AuthFailure> {
+) -> Result<ModelFacts, Box<AuthFailure>> {
     let Some(models) = ports.models.as_deref() else {
         return Err(errors::missing(MODELS_MISSING));
     };
     let model = ModelRequest { request, team_id };
-    models.resolve(model).await
+    models.resolve(model).await.map_err(Box::new)
 }

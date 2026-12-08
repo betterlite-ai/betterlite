@@ -15,7 +15,7 @@ pub const MANAGED_AGENT_MAPPING: &str =
 pub async fn resolve(
     claims: &VerifiedClaims,
     ports: &Ports,
-) -> Result<MappingOutcome, AuthFailure> {
+) -> Result<MappingOutcome, Box<AuthFailure>> {
     let Some(agents) = ports.agents.as_deref() else {
         return Err(errors::missing(AGENTS_MISSING));
     };
@@ -25,12 +25,12 @@ pub async fn resolve(
         .map_err(errors::denied)?
         .is_some()
     {
-        return Err(AuthFailure::Http {
+        return Err(Box::new(AuthFailure::Http {
             detail: MANAGED_AGENT_MAPPING.to_owned(),
             param: None,
             status_code: 403,
             invalid_virtual_key: false,
-        });
+        }));
     }
     let Some(mapping) = ports.mapping.as_deref() else {
         return Err(errors::missing(MAPPING_MISSING));
@@ -67,14 +67,14 @@ pub async fn backfill_email(
     if claims.view().user_id(None).ok().flatten().as_deref() != Some(key_user_id.as_str()) {
         return token;
     }
-    let Some(users) = users else {
+    let Some(lookup) = users else {
         return token;
     };
     let query = AccountQuery {
         user_id: &key_user_id,
         user_email: &claim_email,
     };
-    match users.find(query).await {
+    match lookup.find(query).await {
         Ok(Some(email)) => token.extra.user_email = email.0,
         Ok(None) => {}
         Err(error) => tracing::debug!("{BACKFILL_SKIPPED}: {error}"),
