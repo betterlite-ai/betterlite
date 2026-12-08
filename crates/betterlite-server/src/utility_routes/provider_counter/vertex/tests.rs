@@ -77,10 +77,10 @@ async fn post_body(state: &Arc<ServerState>, path: &str, body: Body) -> (StatusC
         .expect("the test request builds");
     let answer = app.oneshot(request).await.expect("the route answers");
     let status = answer.status();
-    let body = to_bytes(answer.into_body(), usize::MAX)
+    let payload = to_bytes(answer.into_body(), usize::MAX)
         .await
         .expect("the answer body reads");
-    (status, body.to_vec())
+    (status, payload.to_vec())
 }
 
 fn answer_from(body: &[u8]) -> TokenCountResponse {
