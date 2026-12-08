@@ -347,7 +347,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
             obj(r#"{
                 "classifier_type": "llm",
                 "classifier_llm_config": {"model": "classifier-model"},
-                "tiers": {"SIMPLE": "gpt-4o-mini"},
+                "tiers": {"SIMPLE": "gpt-4o-mini"}
             }"#),
             None,
         ));
@@ -371,7 +371,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
             obj(r#"{
                 "classifier_type": "jev",
                 "jev_classifier_config": {},
-                "tiers": {"SIMPLE": "gpt-4o-mini"},
+                "tiers": {"SIMPLE": "gpt-4o-mini"}
             }"#),
             None,
         ));
@@ -394,7 +394,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
             obj(r#"{
                 "classifier_type": "jev",
                 "jev_classifier_config": {"deployment_name": "jev-deployment"},
-                "tiers": {"SIMPLE": "gpt-4o-mini"},
+                "tiers": {"SIMPLE": "gpt-4o-mini"}
             }"#),
             None,
         ));
@@ -419,7 +419,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
                 "semantic_keyword_matching": true,
                 "embedding_model": "embed-model",
                 "keyword_tier_rules": [{"keywords": ["fast"], "tier": "SIMPLE"}],
-                "tiers": {"SIMPLE": "gpt-4o-mini"},
+                "tiers": {"SIMPLE": "gpt-4o-mini"}
             }"#),
             None,
         ));
@@ -439,7 +439,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
             "my-router",
             obj(r#"{
                 "context_compaction": {"model": "compactor-model"},
-                "tiers": {"SIMPLE": "gpt-4o-mini"},
+                "tiers": {"SIMPLE": "gpt-4o-mini"}
             }"#),
             None,
         ));

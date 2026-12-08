@@ -157,7 +157,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(400, MODEL_FIELD),
@@ -167,7 +167,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": 7, "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(400, MODEL_FIELD),
@@ -177,7 +177,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": 7,
             "litellm_params": {"model": "auto_router/complexity_router", "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(400, NAME_FIELD),
@@ -187,7 +187,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "auto_router/complexity_router", "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": "x",
+            "model_info": "x"
         }"#),
     }),
     refusal(400, INFO_FIELD),
@@ -197,7 +197,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "auto_router/complexity_router", "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": {"team_id": 7},
+            "model_info": {"team_id": 7}
         }"#),
     }),
     refusal(400, INFO_TEAM_FIELD),
@@ -207,7 +207,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "auto_router/complexity_router", "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
-            "model_info": {"id": true},
+            "model_info": {"id": true}
         }"#),
     }),
     refusal(400, INFO_ID_FIELD),
@@ -217,7 +217,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "auto_router/complexity_router", "complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}, "complexity_router_default_model": 7},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(400, DEFAULT_MODEL_FIELD),
@@ -243,7 +243,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "gpt-4o"},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(403, NOT_COMPLEXITY),
@@ -253,7 +253,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
         deployment: obj(r#"{
             "model_name": "my-router",
             "litellm_params": {"model": "auto_router/complexity_router"},
-            "model_info": {"team_id": "team-1"},
+            "model_info": {"team_id": "team-1"}
         }"#),
     }),
     refusal(400, CONFIG_REQUIRED),
@@ -368,7 +368,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
             r#"{
             "classifier_type": "jev",
             "jev_classifier_config": {"api_key": "sk-secret"},
-            "tiers": {"SIMPLE": "gpt-4o-mini"},
+            "tiers": {"SIMPLE": "gpt-4o-mini"}
         }"#
         ),
         None,
@@ -382,7 +382,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
             r#"{
             "classifier_type": "jev",
             "jev_classifier_config": {"api_base": "https://example.invalid"},
-            "tiers": {"SIMPLE": "gpt-4o-mini"},
+            "tiers": {"SIMPLE": "gpt-4o-mini"}
         }"#
         ),
         None,
@@ -396,7 +396,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
             r#"{
             "classifier_type": "jev",
             "jev_classifier_config": {"deployment_name": "judge", "api_key": "sk-secret"},
-            "tiers": {"SIMPLE": "gpt-4o-mini"},
+            "tiers": {"SIMPLE": "gpt-4o-mini"}
         }"#
         ),
         None,
@@ -410,7 +410,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
             r#"{
             "classifier_type": "jev",
             "jev_classifier_config": {"deployment_name": " "},
-            "tiers": {"SIMPLE": "gpt-4o-mini"},
+            "tiers": {"SIMPLE": "gpt-4o-mini"}
         }"#
         ),
         None,
@@ -456,7 +456,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
             r#"{
             "semantic_keyword_matching": true,
             "keyword_tier_rules": [{"keywords": ["fast"], "tier": "SIMPLE"}],
-            "tiers": {"SIMPLE": "gpt-4o-mini"},
+            "tiers": {"SIMPLE": "gpt-4o-mini"}
         }"#
         ),
         None,
@@ -671,7 +671,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
     world(update_patch(obj(
         r#"{
         "litellm_params": {},
-        "model_info": {"team_id": "team-2"},
+        "model_info": {"team_id": "team-2"}
     }"#
     ))),
     refusal(403, OWNERSHIP)
@@ -680,7 +680,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
     world(update_patch(obj(
         r#"{
         "litellm_params": {},
-        "model_info": {"db_model": true},
+        "model_info": {"db_model": true}
     }"#
     ))),
     refusal(403, OWNERSHIP)
@@ -689,7 +689,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
     world(update_patch(obj(
         r#"{
         "litellm_params": {},
-        "model_info": {"id": "router-2"},
+        "model_info": {"id": "router-2"}
     }"#
     ))),
     refusal(403, OWNERSHIP)
@@ -698,7 +698,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
     world(update_patch(obj(
         r#"{
         "litellm_params": {},
-        "model_info": {"id": "router-1", "team_id": "team-1"},
+        "model_info": {"id": "router-1", "team_id": "team-1"}
     }"#
     ))),
     updated("my-router")
@@ -781,7 +781,7 @@ const PROJECT_CALLER: &str = r#"{"user_id": "user-1", "user_role": "internal_use
 #[case::update_with_a_config_patch(
     world(update_patch(obj(
         r#"{
-            "litellm_params": {"complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}},
+            "litellm_params": {"complexity_router_config": {"tiers": {"SIMPLE": "gpt-4o-mini"}}}
         }"#
     ),)),
     updated("my-router")
