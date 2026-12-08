@@ -24,17 +24,7 @@ pub async fn update_members(
         return Err(MemberError::OrganizationNotFound(organization_id.clone()));
     }
     let user_id = resolve_identity(store, &request.base).await?;
-    let found = store
-        .find_membership(&user_id, organization_id, false)
-        .await
-        .map_err(|error| MemberError::MembershipLookup {
-            user_id: user_id.clone(),
-            organization_id: organization_id.clone(),
-            source: error.to_string(),
-        })?;
-    let Some(existing) = found else {
-        return Err(MemberError::MemberMissing(user_id));
-    };
+    let existing = lookup_membership(store, &user_id, organization_id).await?;
     protect_global_admin(store, &user_id, context.caller).await?;
     if let Some(role) = request.role {
         store
@@ -62,6 +52,22 @@ pub async fn update_members(
         user_id,
         organization_id: organization_id.clone(),
     })
+}
+
+async fn lookup_membership(
+    store: &dyn OrganizationMemberStore,
+    user_id: &str,
+    organization_id: &str,
+) -> Result<OrganizationMembership, MemberError> {
+    let found = store
+        .find_membership(user_id, organization_id, false)
+        .await
+        .map_err(|error| MemberError::MembershipLookup {
+            user_id: user_id.to_owned(),
+            organization_id: organization_id.to_owned(),
+            source: error.to_string(),
+        })?;
+    found.ok_or_else(|| MemberError::MemberMissing(user_id.to_owned()))
 }
 
 async fn protect_global_admin(

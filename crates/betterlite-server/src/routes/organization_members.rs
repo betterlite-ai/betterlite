@@ -1,5 +1,6 @@
 mod engine;
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::Router;
@@ -7,7 +8,6 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::response::Response;
 use axum::routing::{delete, patch, post};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::OrganizationMembership;
@@ -36,6 +36,7 @@ use betterlite_server_spend::budget_api::caller::Caller;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
 use jiff::tz::TimeZoneDatabase;
+use serde::Serialize;
 
 use self::engine::{Engine, Prepared, RouteAccess, RouteBudget, decode, facts, prepare};
 use crate::app::spend::cli_writer_store;
@@ -136,29 +137,45 @@ async fn serve_delete(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
     }
 }
 
-async fn call_add(
-    engine: &Engine,
+// every member write goes through LiteLLM's management_endpoint_wrapper with no alert, span or cached key
+async fn wrapped<T, F>(
     prepared: &Prepared,
-    request: &OrganizationMemberAddRequest,
-) -> Result<AddedMembers, MemberError> {
-    let auth = management_auth(prepared)?;
-    let store = engine.store.as_deref().map(PostgresMemberStore::new);
-    let access = RouteAccess {
-        store: engine.store.as_deref(),
-    };
+    function_name: &'static str,
+    handler: F,
+) -> Result<T, MemberError>
+where
+    T: Serialize + Send + Sync,
+    F: Future<Output = Result<T, ManagementFailure<MemberError>>> + Send,
+{
+    let auth = default_management_auth(prepared.source_key.as_ref()).map_err(|error| {
+        tracing::error!(error = %error, "the organization member caller key cannot be read");
+        MemberError::AccessUnavailable
+    })?;
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
     let call = ManagementCall {
-        function_name: ADD_FUNCTION,
+        function_name,
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: prepared.source_key.as_ref(),
         parent_otel_span: None,
         http_request: None,
     };
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
+    Box::pin(management_endpoint_wrapper(call, deps, handler)).await
+}
+
+async fn call_add(
+    engine: &Engine,
+    prepared: &Prepared,
+    request: &OrganizationMemberAddRequest,
+) -> Result<AddedMembers, MemberError> {
+    let store = engine.store.as_deref().map(PostgresMemberStore::new);
+    let access = RouteAccess {
+        store: engine.store.as_deref(),
+    };
+    wrapped(prepared, ADD_FUNCTION, async move {
         let context = AddContext {
             store: store
                 .as_ref()
@@ -173,8 +190,8 @@ async fn call_add(
                 exception: facts(&error),
                 error,
             })
-    });
-    Box::pin(wrapped).await
+    })
+    .await
 }
 
 async fn call_update(
@@ -182,7 +199,6 @@ async fn call_update(
     prepared: &Prepared,
     request: &OrganizationMemberUpdateRequest, // ast-grep-ignore: no-long-names - the LiteLLM update request type name
 ) -> Result<OrganizationMembership, MemberError> {
-    let auth = management_auth(prepared)?;
     let caller = match Caller::from_principal(&prepared.principal) {
         Ok(caller) => caller,
         Err(error) => {
@@ -200,19 +216,7 @@ async fn call_update(
     let access = RouteAccess {
         store: engine.store.as_deref(),
     };
-    let body_settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
-    let call = ManagementCall {
-        function_name: UPDATE_FUNCTION,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: prepared.source_key.as_ref(),
-        parent_otel_span: None,
-        http_request: None,
-    };
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
+    wrapped(prepared, UPDATE_FUNCTION, async move {
         let context = UpdateContext {
             store: store
                 .as_ref()
@@ -227,8 +231,8 @@ async fn call_update(
                 exception: facts(&error),
                 error,
             })
-    });
-    Box::pin(wrapped).await
+    })
+    .await
 }
 
 // organization_member_delete has no management wrapper: it answers with the removed row
@@ -249,15 +253,4 @@ async fn call_delete(
         caller: &prepared.caller,
     };
     delete_members(&context, request).await
-}
-
-// the wrapper's alert and span read the caller's own key facts
-fn management_auth(prepared: &Prepared) -> Result<UserAPIKeyAuth, MemberError> {
-    match default_management_auth(prepared.source_key.as_ref()) {
-        Ok(auth) => Ok(auth),
-        Err(error) => {
-            tracing::error!(error = %error, "the organization member caller key cannot be read");
-            Err(MemberError::AccessUnavailable)
-        }
-    }
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::body::to_bytes;
+use axum::response::Response;
 use betterlite_config::sections::member_row_write::Settings as MemberRowWriteSettings;
 use betterlite_db::budget_permission_rows::{
     JsonData, LiteLLMBudgetTable, OrganizationMembership, Timestamp,
@@ -42,50 +43,9 @@ async fn run(input: &Input) -> Result<Value, Box<HelperError>> {
     let store = MemoryMemberStore::seeded(&input.seed, MemberFaults::default()).or_value_error()?;
     let tables: Option<&dyn OrganizationMemberStore> =
         if input.database { Some(&store) } else { None };
-    let caller = MemberCaller {
-        user_id: input.caller.user_id.clone(),
-        user_role: input.caller.user_role.clone(),
-        admin_view: matches!(
-            input.caller.user_role.as_deref(),
-            Some("proxy_admin" | "proxy_admin_viewer")
-        ),
-    };
-    let defaults = MemberDefaults {
-        settings: MemberRowWriteSettings::default(),
-        params: None,
-    };
+    let caller = caller_of(input);
     let request: Json = serde_json::from_value(input.request.clone())?;
-    let response = match input.endpoint {
-        Endpoint::Add => {
-            let parsed = OrganizationMemberAddRequest::from_value(&request).or_value_error()?;
-            let context = AddContext {
-                store: tables,
-                access: &store,
-                caller: &caller,
-                defaults: &defaults,
-            };
-            add_response(add_members(&context, &parsed).await)
-        }
-        Endpoint::Update => {
-            let parsed = OrganizationMemberUpdateRequest::from_value(&request).or_value_error()?;
-            let context = UpdateContext {
-                store: tables,
-                access: &store,
-                caller: &caller,
-                budget: &store,
-            };
-            update_response(update_members(&context, &parsed).await)
-        }
-        Endpoint::Delete => {
-            let parsed = OrganizationMemberDeleteRequest::from_value(&request).or_value_error()?;
-            let context = DeleteContext {
-                store: tables,
-                access: &store,
-                caller: &caller,
-            };
-            delete_response(delete_members(&context, &parsed).await)
-        }
-    };
+    let response = endpoint_response(input.endpoint, tables, &store, &caller, &request).await?;
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -97,6 +57,62 @@ async fn run(input: &Input) -> Result<Value, Box<HelperError>> {
         Value::Null
     };
     Ok(json!({ "status": status, "body": body, "state": state }))
+}
+
+fn caller_of(input: &Input) -> MemberCaller {
+    MemberCaller {
+        user_id: input.caller.user_id.clone(),
+        user_role: input.caller.user_role.clone(),
+        admin_view: matches!(
+            input.caller.user_role.as_deref(),
+            Some("proxy_admin" | "proxy_admin_viewer")
+        ),
+    }
+}
+
+async fn endpoint_response(
+    endpoint: Endpoint,
+    tables: Option<&dyn OrganizationMemberStore>,
+    store: &MemoryMemberStore,
+    caller: &MemberCaller,
+    request: &Json,
+) -> Result<Response, Box<HelperError>> {
+    let defaults = MemberDefaults {
+        settings: MemberRowWriteSettings::default(),
+        params: None,
+    };
+    let response = match endpoint {
+        Endpoint::Add => {
+            let parsed = OrganizationMemberAddRequest::from_value(request).or_value_error()?;
+            let context = AddContext {
+                store: tables,
+                access: store,
+                caller,
+                defaults: &defaults,
+            };
+            add_response(add_members(&context, &parsed).await)
+        }
+        Endpoint::Update => {
+            let parsed = OrganizationMemberUpdateRequest::from_value(request).or_value_error()?;
+            let context = UpdateContext {
+                store: tables,
+                access: store,
+                caller,
+                budget: store,
+            };
+            update_response(update_members(&context, &parsed).await)
+        }
+        Endpoint::Delete => {
+            let parsed = OrganizationMemberDeleteRequest::from_value(request).or_value_error()?;
+            let context = DeleteContext {
+                store: tables,
+                access: store,
+                caller,
+            };
+            delete_response(delete_members(&context, &parsed).await)
+        }
+    };
+    Ok(response)
 }
 
 fn state_of(store: &MemoryMemberStore) -> Value {
