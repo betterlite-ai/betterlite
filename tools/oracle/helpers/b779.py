@@ -57,8 +57,11 @@ async def scenario(data: Input) -> JsonValue:
     raw = data["data"]
     request = None if raw is None else REGENERATE.validate_python(raw)
     try:
-        await regenerate_key_fn(key=data["key"], data=request, user_api_key_dict=auth)
-    except ProxyException as failure:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
+        # the untyped decorator erases the signature, so the call is Any; the Any reaches no other expression
+        await regenerate_key_fn(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L755
+            key=data["key"], data=request, user_api_key_dict=auth
+        )
+    except ProxyException as failure:
         return error_view(failure)
     view: dict[str, JsonValue] = {"type": None, "param": None, "code": None}
     return view

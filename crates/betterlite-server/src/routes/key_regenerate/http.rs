@@ -182,14 +182,17 @@ fn request_from_body(body: &Bytes) -> Result<Option<RegenerateKeyRequest>, Box<R
     if trimmed.is_empty() || trimmed == b"null" {
         return Ok(None);
     }
-    let value =
-        decode_key_request(body).map_err(|error| Box::new(unprocessable(&error.to_string())))?;
+    let value = decode_key_request(body).map_err(|error| {
+        Box::new(
+            ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
+        )
+    })?;
     RegenerateKeyRequest::read(&value)
         .map(Some)
-        .map_err(|error| Box::new(unprocessable(&error.to_string())))
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn unprocessable(message: &str) -> Response {
-    ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, message.to_owned()).into_response()
+        .map_err(|error| {
+            Box::new(
+                ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+                    .into_response(),
+            )
+        })
 }
