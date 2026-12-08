@@ -65,7 +65,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let Some(router) = self.state.router.as_ref() else {
             return Ok(Vec::new());
         };
-        let listing = RouterListing { router };
+        let listing = RouterListing {
+            router: router.as_ref(),
+        };
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
         let context = ExpansionContext {
             providers: &NO_PROVIDERS,
@@ -89,11 +91,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let listing = self
-            .state
-            .router
-            .as_ref()
-            .map(|router| RouterListing { router });
+        let listing = self.state.router.as_ref().map(|router| RouterListing {
+            router: router.as_ref(),
+        });
         let access = RouteAccess { state: self.state };
         let sources = ListingSources {
             router: listing

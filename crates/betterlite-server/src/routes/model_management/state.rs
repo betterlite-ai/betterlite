@@ -19,7 +19,7 @@ use crate::utility_routes::listing::ListingFilters;
 
 // Everything the two model routes read, resolved once when the router is built.
 pub(crate) struct RouteState {
-    pub(crate) router: Option<ProxyRouter>,
+    pub(crate) router: Option<Arc<ProxyRouter>>,
     pub(crate) model_list_empty: bool,
     pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) public_model_groups: Option<Vec<String>>,
@@ -36,7 +36,7 @@ impl RouteState {
         let settings = &state.config.sections.model_management;
         let router = build_router(&state.config);
         let internal_to_public = router
-            .as_ref()
+            .as_deref()
             .map(internal_to_public_names)
             .unwrap_or_default();
         let filters = ListingFilters::new(
@@ -59,7 +59,7 @@ impl RouteState {
 }
 
 // load_config's Router.set_model_list: each config deployment as a row, with an id and without its api key.
-fn build_router(config: &Config) -> Option<ProxyRouter> {
+fn build_router(config: &Config) -> Option<Arc<ProxyRouter>> {
     let mut parts = RouterParts::from_config(config, false);
     for entry in &mut parts.entries {
         if !entry.model_info.contains_key("id") {
@@ -69,7 +69,7 @@ fn build_router(config: &Config) -> Option<ProxyRouter> {
         entry.litellm_params.shift_remove("api_key");
     }
     match ProxyRouter::build(parts) {
-        Ok(router) => Some(router),
+        Ok(router) => Some(Arc::new(router)),
         Err(error) => {
             tracing::error!(%error, "the model management routes could not build the router");
             None
