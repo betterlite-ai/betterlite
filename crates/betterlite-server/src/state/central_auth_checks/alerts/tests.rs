@@ -218,6 +218,27 @@ async fn common_alerts_forward_each_budget_kind() {
     assert!(kinds.contains(&BudgetAlertKind::TokenBudget));
     assert!(kinds.contains(&BudgetAlertKind::TeamBudget));
     assert!(kinds.contains(&BudgetAlertKind::ProjectBudget));
+    let user = calls
+        .iter()
+        .find(|(kind, _)| *kind == BudgetAlertKind::UserBudget)
+        .map(|(_, info)| info)
+        .expect("the user budget alert is forwarded");
+    assert_eq!(user.user_id.as_deref(), Some("user-1"));
+    assert_eq!(user.event_group, EntityType::User);
+    let key = calls
+        .iter()
+        .find(|(kind, _)| *kind == BudgetAlertKind::TokenBudget)
+        .map(|(_, info)| info)
+        .expect("the key budget alert is forwarded");
+    assert_eq!(key.event_group, EntityType::TeamMember);
+    assert_eq!(key.user_email.as_deref(), Some("user@example.com"));
+    let tenant = calls
+        .iter()
+        .find(|(kind, _)| *kind == BudgetAlertKind::ProjectBudget)
+        .map(|(_, info)| info)
+        .expect("the tenant budget alert is forwarded");
+    assert_eq!(tenant.organization_id.as_deref(), Some("org-1"));
+    assert_eq!(tenant.event_group, EntityType::Project);
     let team = calls
         .iter()
         .find(|(kind, _)| *kind == BudgetAlertKind::TeamBudget)
