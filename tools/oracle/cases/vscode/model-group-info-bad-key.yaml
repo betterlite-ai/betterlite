@@ -19,6 +19,7 @@ request:
     content-type: application/json
     authorization: Bearer example-key
     user-agent: betterlite-vscode/0.1.0
+  body: null
 database:
   seed: {}
 upstream: []

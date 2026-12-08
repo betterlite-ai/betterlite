@@ -31,6 +31,7 @@ request:
     content-type: application/json
     authorization: Bearer oracle-master
     user-agent: betterlite-vscode/0.1.0
+  body: null
 upstream: []
 compare:
   headers: [content-type]
