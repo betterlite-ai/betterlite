@@ -216,11 +216,11 @@ impl FakeEffects {
         operation: &str,
         models: Vec<JsonObject>,
         kept: Option<&Vec<String>>,
-    ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
+    ) -> Vec<JsonObject> {
         let listed = keep_names(models, kept);
         let joined = listed.iter().map(name_of_row).collect::<Vec<_>>().join(",");
         self.record(format!("{operation}|{joined}"));
-        Ok(listed)
+        listed
     }
 
     fn calls(&self) -> Vec<String> {
@@ -265,7 +265,7 @@ impl Effects for FakeEffects {
         models: Vec<JsonObject>,
         _caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        self.record_names("user_models_only", models, self.users_only_kept.as_ref())
+        Ok(self.record_names("user_models_only", models, self.users_only_kept.as_ref()))
     }
 
     async fn team_and_direct(
@@ -273,7 +273,7 @@ impl Effects for FakeEffects {
         models: Vec<JsonObject>,
         _caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        self.record_names("team_and_direct", models, None)
+        Ok(self.record_names("team_and_direct", models, None))
     }
 
     async fn enrich(
