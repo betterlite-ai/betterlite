@@ -1,0 +1,19 @@
+litellm_settings:
+  default_team_params:
+    models:
+      - gpt-4o
+    max_budget: 25.5
+    budget_duration: 30d
+    tpm_limit: 100
+    rpm_limit: 10
+    team_member_permissions:
+      - /key/generate
+    organization_id: org-1
+  default_team_settings:
+    - team_id: legacy-team
+      max_budget: 99
+    - team_id: second-team
+      team_alias: ignored
+  store_audit_logs: false
+general_settings:
+  disable_auto_add_proxy_admin_to_teams: true
