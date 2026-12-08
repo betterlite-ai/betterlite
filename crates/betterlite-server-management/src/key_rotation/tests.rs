@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod fixtures;
 mod postgres;
 
 use std::collections::BTreeMap;

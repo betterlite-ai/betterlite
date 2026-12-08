@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 pub(crate) mod doubles;
+mod fixtures;
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};

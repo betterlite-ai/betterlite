@@ -11,16 +11,16 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio_postgres::types::ToSql;
 
-use super::super::fixtures::{
-    DEPRECATED_TOKENS_SQL, INSERT_DEPRECATED_ROW_SQL, INSERT_ROTATING_KEY_SQL,
-    ROTATION_SCHEDULE_SQL,
-};
 use super::super::manager::KeyRotationManager;
 use super::super::ports::DueKeys as _;
 use super::super::ports::ExpiredDeprecatedRows as _;
 use super::super::ports::KeyRegenerator;
 use super::super::ports::RotationScheduleWrites as _;
 use super::super::postgres::PostgresRotationStore;
+use super::fixtures::{
+    DEPRECATED_TOKENS_SQL, INSERT_DEPRECATED_ROW_SQL, INSERT_ROTATING_KEY_SQL,
+    ROTATION_SCHEDULE_SQL,
+};
 use super::{Fake, default_fake, manager, now, rotation_settings};
 use crate::key_create_caller::CreateCaller;
 use crate::key_management::error::CaughtFailure;

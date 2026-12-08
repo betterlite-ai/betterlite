@@ -1,7 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
@@ -14,14 +13,12 @@ use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::key_policy_fields::AliasRule;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::encryption_scan::DbCipher;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::model::ModelRepository;
-use betterlite_db::team_rows::team::TeamFields;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -35,10 +32,10 @@ use betterlite_server_management::key_info::access_support::team_lookup;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_policy_fields::hooks::KeyHooks;
 use betterlite_server_management::key_regenerate::flow::regenerate_key;
-use betterlite_server_management::key_regenerate::grants::ServerResourceGrants;
-use betterlite_server_management::key_regenerate::ports::{
-    DatabaseDeps, EarlyDeps, GrantContext, ResourceGrants,
+use betterlite_server_management::key_regenerate::grants::{
+    NoResourceGrants, ServerResourceGrants,
 };
+use betterlite_server_management::key_regenerate::ports::{DatabaseDeps, EarlyDeps};
 use betterlite_server_management::key_regenerate::postgres::PostgresKeyRows;
 use betterlite_server_management::key_rotation_write::effects::SupervisedRotationEvents;
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
@@ -199,13 +196,24 @@ fn row_parts<'deps>(
 ) -> Parts<'deps> {
     let sections = &state.config.sections;
     let registry: Vec<&MCPServer> = Vec::new();
-    let mcp_rows = mcp_table_store(prisma);
+    let mcp_rows = McpTableStore::new(Some(prisma), redis_config_change_publisher(None)).ok();
+    let models = ModelRepository::new(
+        Some(prisma),
+        redis_config_change_publisher(None),
+        None,
+        stored_cipher(state),
+    );
+    let deployments = DeploymentSet::from_config(&state.config)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "the configured deployments could not be indexed for key regeneration");
+        })
+        .ok();
     Parts {
         store,
         auth,
         prisma,
-        models: model_repository(state, prisma),
-        deployments: deployment_set(state),
+        models,
+        deployments,
         registry,
         mcp_rows,
         alias_rule: sections.key_policy_fields.alias_rule(),
@@ -221,9 +229,19 @@ fn row_runtime<'deps>(
     cache: &'deps Arc<KeyCache>,
     prisma: PrismaClient<'deps>,
 ) -> Runtime<'deps> {
+    let deadline = state.config.sections.database_failures.deadline_seconds;
+    let tracker = Arc::new(DbLookupStallTracker {
+        clock: DatabaseClock,
+        last_hit: Mutex::new(None),
+    });
     Runtime {
         hooks: KeyHooks::default(),
-        jwt: jwt_mappings(state, store, tasks),
+        jwt: DatabaseJwtMappings {
+            reader: store.clone(),
+            default_deadline_seconds: deadline,
+            tracker,
+            tasks: tasks.clone(),
+        },
         archive_clock: SystemArchiveClock,
         publish: PublishTasks::default(),
         groups: PostgresKeyMembership {
@@ -276,50 +294,6 @@ fn row_effects<'deps>(
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn model_repository<'deps>(
-    state: &ServerState,
-    prisma: PrismaClient<'deps>,
-) -> ModelRepository<'deps> {
-    ModelRepository::new(
-        Some(prisma),
-        redis_config_change_publisher(None),
-        None,
-        stored_cipher(state),
-    )
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn deployment_set(state: &ServerState) -> Option<DeploymentSet> {
-    DeploymentSet::from_config(&state.config)
-        .inspect_err(|error| {
-            tracing::warn!(%error, "the configured deployments could not be indexed for key regeneration");
-        })
-        .ok()
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn mcp_table_store(prisma: PrismaClient<'_>) -> Option<McpTableStore<'_>> {
-    McpTableStore::new(Some(prisma), redis_config_change_publisher(None)).ok()
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn jwt_mappings(
-    state: &ServerState,
-    store: &PostgresStore,
-    tasks: &TaskTracker,
-) -> DatabaseJwtMappings {
-    DatabaseJwtMappings {
-        reader: store.clone(),
-        default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-        tracker: Arc::new(DbLookupStallTracker {
-            clock: DatabaseClock,
-            last_hit: Mutex::new(None),
-        }),
-        tasks: tasks.clone(),
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
 fn rotation_settings<'run>(
     state: &'run ServerState,
     randomness: &'run SystemRandom,
@@ -346,29 +320,6 @@ fn rotation_time<'run>(
         reset: &state.config.sections.budget_reset,
         timezone: None,
         database,
-    }
-}
-
-// The no-database path answers 500 before any grant runs, so the flow's grant port is never reached.
-struct NoResourceGrants;
-
-#[async_trait]
-impl ResourceGrants for NoResourceGrants {
-    async fn mcp_servers(
-        &self,
-        _permission: Option<&mut JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        Ok(())
-    }
-
-    async fn search_tools(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
-        Ok(())
-    }
-
-    async fn vector_stores(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
-        Ok(())
     }
 }
 

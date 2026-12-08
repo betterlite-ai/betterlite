@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::team_rows::team::TeamFields;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_base::key_fields::decode::TypedValue;
@@ -12,9 +11,8 @@ use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_regenerate::flow::regenerate_key;
-use betterlite_server_management::key_regenerate::ports::{
-    EarlyDeps, GrantContext, MasterKeyRotation, ResourceGrants,
-};
+use betterlite_server_management::key_regenerate::grants::NoResourceGrants;
+use betterlite_server_management::key_regenerate::ports::{EarlyDeps, MasterKeyRotation};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Value;
@@ -132,29 +130,6 @@ impl MasterKeyRotation for NoMasterRotation {
         _caller: &CreateCaller,
         _new_master_key: &SecretString,
     ) -> Result<(), CaughtFailure> {
-        Ok(())
-    }
-}
-
-// The no-database path answers before any grant runs, so this port is never reached either.
-struct NoResourceGrants;
-
-#[async_trait]
-impl ResourceGrants for NoResourceGrants {
-    async fn mcp_servers(
-        &self,
-        _permission: Option<&mut JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
-    ) -> Result<(), CaughtFailure> {
-        Ok(())
-    }
-
-    async fn search_tools(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
-        Ok(())
-    }
-
-    async fn vector_stores(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
         Ok(())
     }
 }

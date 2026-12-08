@@ -18,11 +18,11 @@ use deadpool_postgres::{Client, Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
+use super::fixtures::{DELETED_TABLE_SQL, DEPRECATED_TABLE_SQL, TOKEN_ALTERS_SQL};
 use crate::access_group_sync::key::KeyAccessGroupUpdate;
 use crate::key_archive::clock::ArchiveClock;
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
 use crate::key_patch_fields::Row;
-use crate::key_regenerate::fixtures::{DELETED_TABLE_SQL, DEPRECATED_TABLE_SQL, TOKEN_ALTERS_SQL};
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::RotationError;
 use crate::key_rotation_write::service::RotationTime;

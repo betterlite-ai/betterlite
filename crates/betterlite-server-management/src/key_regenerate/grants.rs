@@ -56,6 +56,29 @@ impl ResourceGrants for ServerResourceGrants<'_> {
     }
 }
 
+// The no-database path answers 500 before any grant runs, so this port is never reached.
+pub struct NoResourceGrants;
+
+#[async_trait]
+impl ResourceGrants for NoResourceGrants {
+    async fn mcp_servers(
+        &self,
+        _permission: Option<&mut JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        Ok(())
+    }
+
+    async fn search_tools(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
+        Ok(())
+    }
+
+    async fn vector_stores(&self, _grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
+        Ok(())
+    }
+}
+
 fn denial_failure(denial: &Denial) -> CaughtFailure {
     CaughtFailure::Http {
         status: Denial::STATUS_CODE,
