@@ -99,19 +99,13 @@ impl DetailLogger {
         })
     }
 
-    fn record(
-        &self,
-        path: &'static str,
-        event: &LoggerEvent,
-        call: Option<&Arc<SuccessCall>>,
-    ) -> Result<(), LoggerError> {
+    fn record(&self, path: &'static str, event: &LoggerEvent, call: Option<&Arc<SuccessCall>>) {
         self.calls.lock().unwrap().push(Recorded {
             path,
             messages: event.payload.messages.clone(),
             response: event.payload.response.clone(),
             call: call.map(Arc::clone),
         });
-        Ok(())
     }
 
     fn calls(&self) -> Vec<Recorded> {
@@ -130,11 +124,13 @@ impl CallbackLogger for DetailLogger {
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.record("async_log_success_event", &event, None)
+        self.record("async_log_success_event", &event, None);
+        Ok(())
     }
 
     async fn async_log_stream_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        self.record("async_log_stream_event", &event, None)
+        self.record("async_log_stream_event", &event, None);
+        Ok(())
     }
 
     async fn async_log_success_call(
@@ -142,7 +138,8 @@ impl CallbackLogger for DetailLogger {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.record("async_log_success_call", &event, Some(&call))
+        self.record("async_log_success_call", &event, Some(&call));
+        Ok(())
     }
 }
 

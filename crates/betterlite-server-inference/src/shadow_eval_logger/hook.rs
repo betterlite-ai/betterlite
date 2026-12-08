@@ -146,77 +146,79 @@ fn router_model_name(routing_decision: &IndexMap<String, Json>) -> Option<&str> 
     }
 }
 
-impl ShadowEvalLogger {
-    // steps 4 to 7: the job read with its refill reset, the valves and dice roll, the sample and the control values
-    pub(super) async fn sample(
-        &self,
-        event: &LoggerEvent,
-        call: &SuccessCall,
-        gated: &Gated,
-    ) -> Option<Sample> {
-        let jobs = self.eligible(event, gated).await;
-        if jobs.is_empty() {
-            return None;
-        }
-        self.judgeable(event, call, gated, jobs).await
+// steps 4 to 7: the job read with its refill reset, the valves and dice roll, the sample and the control values
+pub(super) async fn sample(
+    logger: &ShadowEvalLogger,
+    event: &LoggerEvent,
+    call: &SuccessCall,
+    gated: &Gated,
+) -> Option<Sample> {
+    let jobs = eligible(logger, event, gated).await;
+    if jobs.is_empty() {
+        return None;
     }
+    judgeable(logger, event, call, gated, jobs).await
+}
 
-    async fn eligible(&self, event: &LoggerEvent, gated: &Gated) -> Vec<ActiveShadowEvalJob> {
-        let now = self.clock.now();
-        let loaded = self.jobs.read_jobs(now).await;
-        if loaded.refilled {
-            lock(&self.admission).job_starts.clear();
-        }
-        let candidate_jobs = candidates(&loaded.jobs, &targets(&event.payload.metadata));
-        let starts = lock(&self.admission).job_starts.clone();
-        let aliases = self.router.model_group_aliases();
-        let metadata = Json::Object(gated.request_metadata.clone());
-        let routing_decision = decision(&metadata);
-        let request = RequestAdmission {
-            routed_by: router_model_name(&routing_decision),
-            model_group: event.payload.model_group.as_deref().unwrap_or(""),
-            request_id: &event.payload.id,
-        };
-        let sampled = sampled_jobs(&candidate_jobs, &request, &starts, &aliases, now);
-        for job_id in &sampled.not_sampled {
-            self.funnel.record(job_id, FunnelStage::NotSampled);
-        }
-        sampled.eligible.into_iter().cloned().collect()
+async fn eligible(
+    logger: &ShadowEvalLogger,
+    event: &LoggerEvent,
+    gated: &Gated,
+) -> Vec<ActiveShadowEvalJob> {
+    let now = logger.clock.now();
+    let loaded = logger.jobs.read_jobs(now).await;
+    if loaded.refilled {
+        lock(&logger.admission).job_starts.clear();
     }
+    let candidate_jobs = candidates(&loaded.jobs, &targets(&event.payload.metadata));
+    let starts = lock(&logger.admission).job_starts.clone();
+    let aliases = logger.router.model_group_aliases();
+    let metadata = Json::Object(gated.request_metadata.clone());
+    let routing_decision = decision(&metadata);
+    let request = RequestAdmission {
+        routed_by: router_model_name(&routing_decision),
+        model_group: event.payload.model_group.as_deref().unwrap_or(""),
+        request_id: &event.payload.id,
+    };
+    let sampled = sampled_jobs(&candidate_jobs, &request, &starts, &aliases, now);
+    for job_id in &sampled.not_sampled {
+        logger.funnel.record(job_id, FunnelStage::NotSampled);
+    }
+    sampled.eligible.into_iter().cloned().collect()
+}
 
-    async fn judgeable(
-        &self,
-        event: &LoggerEvent,
-        call: &SuccessCall,
-        gated: &Gated,
-        jobs: Vec<ActiveShadowEvalJob>,
-    ) -> Option<Sample> {
-        let Some((messages, shadow_params, real_text)) = judgeable_sample(
-            gated.ops,
-            &gated.sample_kwargs,
-            &event.payload.model_parameters,
-            &call.response,
-        )
-        .await
-        else {
-            for job in &jobs {
-                self.funnel.record(&job.id, FunnelStage::Unjudgeable);
-            }
-            return None;
-        };
-        let metadata = Json::Object(gated.request_metadata.clone());
-        Some(Sample {
-            jobs,
-            messages: messages.into_iter().map(Json::Object).collect(),
-            shadow_params,
-            real_text,
-            control_tier: routed_tier(&metadata),
-            real_cost: event.payload.response_cost,
-            real_classifier_cost: classifier_cost(&metadata),
-            real_cache_hit: event.payload.cache_hit == Some(true),
-            real_model: event.payload.model.clone(),
-            request_id: event.payload.id.clone(),
-            parent_metadata: gated.request_metadata.clone(),
-        })
-    }
+async fn judgeable(
+    logger: &ShadowEvalLogger,
+    event: &LoggerEvent,
+    call: &SuccessCall,
+    gated: &Gated,
+    jobs: Vec<ActiveShadowEvalJob>,
+) -> Option<Sample> {
+    let Some((messages, shadow_params, real_text)) = judgeable_sample(
+        gated.ops,
+        &gated.sample_kwargs,
+        &event.payload.model_parameters,
+        &call.response,
+    )
+    .await
+    else {
+        for job in &jobs {
+            logger.funnel.record(&job.id, FunnelStage::Unjudgeable);
+        }
+        return None;
+    };
+    let metadata = Json::Object(gated.request_metadata.clone());
+    Some(Sample {
+        jobs,
+        messages: messages.into_iter().map(Json::Object).collect(),
+        shadow_params,
+        real_text,
+        control_tier: routed_tier(&metadata),
+        real_cost: event.payload.response_cost,
+        real_classifier_cost: classifier_cost(&metadata),
+        real_cache_hit: event.payload.cache_hit == Some(true),
+        real_model: event.payload.model.clone(),
+        request_id: event.payload.id.clone(),
+        parent_metadata: gated.request_metadata.clone(),
+    })
 }

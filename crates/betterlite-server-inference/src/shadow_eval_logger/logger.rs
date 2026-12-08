@@ -64,7 +64,7 @@ impl ShadowEvalLogger {
         let Some(gated) = hook::gated(event, call)? else {
             return Ok(());
         };
-        let Some(sample) = self.sample(event, call, &gated).await else {
+        let Some(sample) = hook::sample(self, event, call, &gated).await else {
             return Ok(());
         };
         self.start(sample);

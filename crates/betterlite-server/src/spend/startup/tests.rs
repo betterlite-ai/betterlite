@@ -202,12 +202,12 @@ impl ShadowEvaluation for NoEvaluation {
     async fn evaluate(&self, _call: ShadowEvaluationCall) {}
 }
 
-fn shadow_eval() -> Option<ShadowEvalStartup> {
-    Some(ShadowEvalStartup {
+fn shadow_eval() -> ShadowEvalStartup {
+    ShadowEvalStartup {
         router: Arc::new(NoShadowRouter),
         funnel: Arc::new(NoFunnel),
         evaluation: Arc::new(NoEvaluation),
-    })
+    }
 }
 
 fn parts() -> SpendTrackerParts {
@@ -412,7 +412,7 @@ async fn with_shadow_ports_and_a_database_the_shadow_logger_registers() {
         Some(database()),
         Some(parts()),
         &environment(),
-        shadow_eval(),
+        Some(shadow_eval()),
     )
     .await;
     assert!(handle.is_none());
@@ -438,7 +438,7 @@ async fn with_shadow_ports_but_no_database_nothing_registers() {
         None,
         Some(parts()),
         &environment(),
-        shadow_eval(),
+        Some(shadow_eval()),
     )
     .await;
     assert!(handle.is_none());
@@ -473,7 +473,7 @@ async fn without_parts_the_shadow_logger_still_registers() {
         Some(database()),
         None,
         &environment(),
-        shadow_eval(),
+        Some(shadow_eval()),
     )
     .await;
     assert!(handle.is_none());

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::io::Error as IoError;
 use std::sync::Arc;
 
 use betterlite_db::shadow_tables::rows::{
@@ -279,7 +280,7 @@ fn the_wall_clock_reads_the_current_time() {
 struct FakeShadowTables;
 
 impl ShadowTables for FakeShadowTables {
-    type Error = std::io::Error;
+    type Error = IoError;
 
     fn find_active_jobs(
         &self,
