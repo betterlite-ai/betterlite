@@ -7,7 +7,7 @@ config: |
   model_list:
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
-env: {}
+env: {ORACLE_CASE_GROUP: seeded-virtual-key-internal-user-admin-route}
 request:
   method: GET
   path: /auto_router/shadow_eval

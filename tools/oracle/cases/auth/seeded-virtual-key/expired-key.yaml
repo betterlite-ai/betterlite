@@ -7,7 +7,7 @@ config: |
   model_list:
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
-env: {}
+env: {ORACLE_CASE_GROUP: seeded-virtual-key-expired-key}
 request:
   method: GET
   path: /v1/models
