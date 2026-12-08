@@ -134,9 +134,18 @@ async def _handle(
     provider: Provider,
     model_name: str | None,
     params: dict[str, JsonValue] | None,
-    model_info: dict[str, JsonValue] | None,
+    info: dict[str, JsonValue] | None,
 ) -> BatchCostUsageResult:
-    return await batch_utils._handle_completed_batch(batch, provider, model_name, params, model_info)  # type: ignore[arg-type]  # noqa: SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/batch_utils.py#L98-L161
+    return await batch_utils._handle_completed_batch(batch, provider, model_name, params, info)  # type: ignore[arg-type]  # noqa: SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/batch_utils.py#L98-L161
+
+
+def _payload(result: JsonValue, calls: list[FileCall], *, final: bool) -> JsonValue:
+    body: dict[str, JsonValue] = {
+        "final": final,
+        "result": result,
+        "fetches": JSON.validate_python(calls),
+    }
+    return JSON.validate_python(body)
 
 
 def run(input_value: Input) -> JsonValue:
@@ -152,7 +161,7 @@ def run(input_value: Input) -> JsonValue:
     ]
     files_main.afile_content = ScriptedFiles(contents, calls).afile_content
     if not batch_cost_is_final(batch):
-        return JSON.validate_python({"final": False, "result": None, "fetches": calls})
+        return _payload(None, calls, final=False)
     result = asyncio.run(
         _handle(
             batch,
@@ -162,4 +171,4 @@ def run(input_value: Input) -> JsonValue:
             input_value.get("model_info"),
         )
     )
-    return JSON.validate_python({"final": True, "result": _result_value(result), "fetches": calls})
+    return _payload(_result_value(result), calls, final=True)
