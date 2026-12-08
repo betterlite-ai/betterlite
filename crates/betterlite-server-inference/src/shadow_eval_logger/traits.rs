@@ -58,7 +58,7 @@ pub trait SamplingClock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
 }
 
-// the production clock; tests inject a fixed one and the oracle helper the unix epoch
+// the production clock; tests inject a fixed one, and the oracle adapter reads this real clock with its cases pinning ends_at to 2000 or 2999
 pub struct WallClock;
 
 impl SamplingClock for WallClock {

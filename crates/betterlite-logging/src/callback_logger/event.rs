@@ -14,7 +14,8 @@ pub struct GuardrailRequestSnapshot {
 }
 
 // LiteLLM's kwargs["model_call_details"] and response_obj for the async success callback, apart from LoggerEvent
-#[derive(Clone, Debug)]
+// no Debug: call_details carries the resolved provider api_key, as LoggingState's hand-written Debug knows
+#[derive(Clone)]
 pub struct SuccessCall {
     pub call_details: IndexMap<String, Json>,
     pub response: Json,
