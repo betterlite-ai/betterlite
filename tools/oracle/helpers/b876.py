@@ -23,7 +23,7 @@ from litellm.proxy.auth.auth_utils import hash_token
 from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_bearer_token
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.utils import PrismaClient, ProxyLogging
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 from starlette.datastructures import URL, Headers
 from starlette.exceptions import WebSocketException
 from starlette.types import Scope
@@ -95,10 +95,6 @@ class Socket:
         self.close_code = code
 
 
-async def seed(cache: UserApiKeyCache, key: str, value: object, model_type: type[BaseModel]) -> None:
-    await cache.async_set_cache(key=key, value=value, model_type=model_type, ttl=600)
-
-
 def allowed(result: UserAPIKeyAuth) -> JsonValue:
     view = JSON_OBJECT.validate_json(result.model_dump_json())
     return {
@@ -134,10 +130,10 @@ def denied(error: ProxyException) -> JsonValue:
 
 
 def context_error(error: BaseException) -> ProxyException:
-    context = error.__context__
-    if not isinstance(context, ProxyException):
-        raise ValueError("the rejected request carries no ProxyException")
-    return context
+    match error.__context__:
+        case ProxyException() as proxy:
+            return proxy
+    raise ValueError("the rejected request carries no ProxyException")
 
 
 async def observe(scenario: Scenario) -> JsonValue:
@@ -163,27 +159,46 @@ async def observe(scenario: Scenario) -> JsonValue:
     presented = scenario["presented"]
     token = scenario["token"]
     if token is not None:
-        await seed(cache, hash_token(presented), token, UserAPIKeyAuth)
+        await cache.async_set_cache(
+            key=hash_token(presented), value=token, model_type=UserAPIKeyAuth, ttl=600
+        )
     end_user = scenario["end_user"]
     if end_user is not None:
-        await seed(cache, f"end_user_id:{end_user['user_id']}", end_user, LiteLLM_EndUserTable)
+        await cache.async_set_cache(
+            key=f"end_user_id:{end_user['user_id']}",
+            value=end_user,
+            model_type=LiteLLM_EndUserTable,
+            ttl=600,
+        )
     default_budget = scenario["default_budget"]
     budget_id = scenario["max_end_user_budget_id"]
     if default_budget is not None and budget_id is not None:
-        await seed(cache, f"default_end_user_budget:{budget_id}", default_budget, LiteLLM_BudgetTable)
+        await cache.async_set_cache(
+            key=f"default_end_user_budget:{budget_id}",
+            value=default_budget,
+            model_type=LiteLLM_BudgetTable,
+            ttl=600,
+        )
     team = scenario["team"]
     if team is not None:
-        await seed(cache, f"team_id:{team['team_id']}", team, LiteLLM_TeamTableCachedObj)
+        await cache.async_set_cache(
+            key=f"team_id:{team['team_id']}",
+            value=team,
+            model_type=LiteLLM_TeamTableCachedObj,
+            ttl=600,
+        )
     user = scenario["user"]
     if user is not None:
-        await seed(cache, user["user_id"], user, LiteLLM_UserTable)
+        await cache.async_set_cache(
+            key=user["user_id"], value=user, model_type=LiteLLM_UserTable, ttl=600
+        )
     membership = scenario["membership"]
     if membership is not None:
-        await seed(
-            cache,
-            f"team_membership:{membership['user_id']}:{membership['team_id']}",
-            membership,
-            LiteLLM_TeamMembership,
+        await cache.async_set_cache(
+            key=f"team_membership:{membership['user_id']}:{membership['team_id']}",
+            value=membership,
+            model_type=LiteLLM_TeamMembership,
+            ttl=600,
         )
     blob_token = scenario["blob_token"]
     # LiteLLM never decrypts a blob for an sk- key, so that scenario's blob exists only for the Rust port
