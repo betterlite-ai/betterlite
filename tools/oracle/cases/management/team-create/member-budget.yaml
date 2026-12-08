@@ -1,0 +1,39 @@
+# A team_member_budget creates the member budget row and stores its id in the team metadata.
+name: team-create-member-budget
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: member-budget-team
+    team_member_budget: 5
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /spend
+      absolute_tolerance: 0
+      why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+  ignore:
+    - pointer: /team_id
+      why: both sides mint a fresh uuid for the created team
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+    - pointer: /metadata/team_member_budget_id
+      why: the member budget row gets a fresh uuid on each side
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

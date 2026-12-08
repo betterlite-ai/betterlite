@@ -1,0 +1,23 @@
+# Without a database the route answers No db connected before reading any other input.
+name: team-create-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        The 500, internal_server_error type, null param and code "500" match; LiteLLM stringifies its
+        dict detail into the message where betterlite passes the text.

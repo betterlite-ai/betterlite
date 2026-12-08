@@ -1,0 +1,49 @@
+# With no master key and no LITELLM_SALT_KEY the callback encryption fails, and the source stores
+# the original values: both callback_vars slots and the ordinary metadata come back unchanged.
+name: team-create-callback-storage
+config: |
+  general_settings:
+    master_key: null
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: callback-team
+    metadata:
+      owner: ops
+      logging:
+        - callback_name: langfuse
+          callback_type: success
+          callback_vars:
+            langfuse_host: https://lf.example
+            langfuse_secret_key: sk-lf-1
+      callback_settings:
+        callback_vars:
+          langfuse_public_key: pk-lf-1
+          langfuse_host: https://lf2.example
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /spend
+      absolute_tolerance: 0
+      why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+  ignore:
+    - pointer: /team_id
+      why: both sides mint a fresh uuid for the created team
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

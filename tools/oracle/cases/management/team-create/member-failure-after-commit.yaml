@@ -1,0 +1,36 @@
+# A member email shared by two users fails the member add after the team committed, and the route
+# answers 500 without undoing the team; postgres_failure_effects asserts the surviving row.
+name: team-create-member-failure-after-commit
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: member-failure-team
+    members_with_roles:
+      - {user_email: dup@example.com, role: user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        The 500, internal_server_error type, null param and code "500" match; both wrap the duplicate-email
+        failure in their member-add error, and LiteLLM prints the member model where betterlite prints
+        the email.
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+      - {user_id: dup-user-one, user_email: dup@example.com}
+      - {user_id: dup-user-two, user_email: dup@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
