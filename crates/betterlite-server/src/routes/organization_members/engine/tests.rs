@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_server_management::organization_members::error::MemberError;
 use betterlite_server_management::organization_members::service::{

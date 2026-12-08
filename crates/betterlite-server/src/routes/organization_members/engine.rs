@@ -2,12 +2,22 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::response::IntoResponse as _;
+use axum::extract::Extension;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_models::decisions::Json as JsonValue;
+use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::caller_identity::caller_identity;
+use betterlite_server_base::error_body::{AuthenticationFailure, authentication_error};
 use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_base::management_guards::caller::caller_has_admin_view;
+use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::organization_members::error::MemberError;
+use betterlite_server_management::organization_members::response::{internal_error, unprocessable};
 use betterlite_server_management::organization_members::service::{
     BudgetWriteMode, MemberAccess, MemberAccessError, MemberBudgetWrite, MemberCaller,
     MemberDefaults,
@@ -31,6 +41,48 @@ pub(crate) struct Engine {
     pub(crate) defaults: MemberDefaults,
     pub(crate) reset: BudgetResetSettings,
     pub(crate) database: TimeZoneDatabase,
+}
+
+pub(crate) struct Prepared {
+    pub(crate) source_key: Option<UserAPIKeyAuth>,
+    pub(crate) principal: Principal,
+    pub(crate) caller: MemberCaller,
+}
+
+pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared, Response> {
+    let Some(Extension(context)) = caller else {
+        return Err(authentication_error(&AuthenticationFailure::Missing));
+    };
+    let principal = context.principal;
+    let identity = match caller_identity(&principal) {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::error!(error = %error, "the organization member caller cannot be read");
+            return Err(internal_error());
+        }
+    };
+    let member = MemberCaller {
+        user_id: identity.user_id,
+        user_role: identity.user_role,
+        admin_view: caller_has_admin_view(&principal),
+    };
+    let source_key = principal.source_key.0.clone();
+    Ok(Prepared {
+        source_key,
+        principal,
+        caller: member,
+    })
+}
+
+pub(crate) fn decode<T>(
+    body: &[u8],
+    parse: fn(&JsonValue) -> Result<T, MemberContractError>,
+) -> Result<T, Response> {
+    let value = match serde_json::from_slice::<JsonValue>(body) {
+        Ok(value) => value,
+        Err(error) => return Err(unprocessable(&MemberContractError::from(error))),
+    };
+    parse(&value).map_err(|error| unprocessable(&error))
 }
 
 // B826's _verify_org_access over the store the handler already checked
@@ -143,5 +195,4 @@ pub(crate) fn facts(error: &MemberError) -> ExceptionFacts {
     failure_facts(class_name, error.to_string(), Some(status))
 }
 
-#[cfg(test)]
 mod tests;
