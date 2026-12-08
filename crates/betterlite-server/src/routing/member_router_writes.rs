@@ -10,7 +10,6 @@ use betterlite_server_management::member_router_writes::{
 };
 use betterlite_server_management::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 
-#[cfg(test)]
 mod tests;
 
 // B834 wires the key, the SQL port, the shared admission, the catalog and the cipher the policy needs

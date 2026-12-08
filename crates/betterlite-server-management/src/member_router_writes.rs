@@ -19,7 +19,6 @@ pub mod dependencies;
 pub mod error;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
-#[cfg(test)]
 mod tests;
 mod write;
 
