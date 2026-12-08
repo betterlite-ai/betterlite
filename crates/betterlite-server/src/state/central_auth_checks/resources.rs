@@ -19,7 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use tokio_util::task::TaskTracker;
 
-use super::read_context::read_context;
+use super::read_context::{read_context, session_fault};
 
 // B749's vector store check over one fresh object-permission row read; without a store it skips as LiteLLM's prisma_client None does
 pub(super) struct ObjectPermissions {
@@ -27,7 +27,6 @@ pub(super) struct ObjectPermissions {
     pub(super) deadline_seconds: f64,
     pub(super) tasks: TaskTracker,
 }
-
 #[async_trait]
 impl ResourceGrantPort for ObjectPermissions {
     async fn check_vector_stores(
@@ -42,7 +41,7 @@ impl ResourceGrantPort for ObjectPermissions {
         let session = store.session().await.map_err(|error| {
             VectorStoreCheckError::Lookup(VectorStoreLookupFailure {
                 source: Box::new(AuthReadError::<RowError>::Lookup(DbLookupError::Database(
-                    error,
+                    session_fault(&error),
                 ))),
             })
         })?;
@@ -69,7 +68,6 @@ fn database_body(body: &JsonObject) -> BTreeMap<String, JsonData> {
         .map(|(key, value)| (key.clone(), json_data(value)))
         .collect()
 }
-
 fn json_data(value: &Json) -> JsonData {
     match value {
         Json::Null => JsonData::Null,

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -10,9 +11,8 @@ use betterlite_auth::auth_prefetch::rows::CachedProject;
 use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
 use betterlite_auth::auth_tag_budgets::registry::{RegistryKind, load_registry};
 use betterlite_auth::auth_tag_budgets::rows::{BudgetRows, ModelAccessGroupBudgetRow};
-use betterlite_auth::auth_team_lookup::lookup::{
-    TeamLookup, TeamLookupError, TeamRequest, TeamSource,
-};
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
@@ -38,7 +38,6 @@ pub(super) struct GrantReads {
     pub(super) cache: Arc<dyn TagBudgetCache>,
     pub(super) groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>>,
 }
-
 #[async_trait]
 impl GrantSources for GrantReads {
     async fn team_object(
@@ -111,7 +110,6 @@ impl GrantSources for GrantReads {
 pub(super) struct TeamOrganizations {
     pub(super) lookup: Arc<TeamLookup>,
 }
-
 #[async_trait]
 impl TeamOrganizationPort for TeamOrganizations {
     async fn team_organization_id(
@@ -135,7 +133,6 @@ impl TeamOrganizationPort for TeamOrganizations {
 pub(super) struct RouterServing {
     pub(super) views: Arc<Mutex<Option<Arc<RouterViews>>>>,
 }
-
 #[async_trait]
 impl ServingGroups for RouterServing {
     async fn groups_for(
@@ -156,7 +153,7 @@ impl ServingGroups for RouterServing {
         let groups = queries
             .access_groups
             .get_model_access_groups(&queries.lookup, Some(model), None, team_id)
-            .map_err(|error| ServingFailure::from(Box::new(error)))?;
+            .map_err(|error| ServingFailure::from(Box::<dyn Error + Send + Sync>::from(error)))?;
         Ok(groups.into_keys().collect())
     }
 }

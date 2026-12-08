@@ -24,7 +24,7 @@ use crate::state::shared::Shared;
 mod alerts;
 mod budget_rows;
 mod build;
-mod collaborators;
+pub mod collaborators;
 mod default_budget;
 mod end_users;
 pub(crate) mod fetches;
@@ -47,7 +47,7 @@ pub struct CentralPorts {
     // the rule common_checks and the key model check carry, over the member rows source; without a store its memberships stay unset
     pub member_checks: Arc<TeamBudgetRule>,
     // every request-independent collaborator common_checks reads, built once over the shared rows and caches
-    pub(crate) collaborators: Arc<CheckCollaborators>,
+    pub collaborators: Arc<CheckCollaborators>,
 }
 
 #[derive(Default)]

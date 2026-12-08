@@ -20,7 +20,6 @@ pub(super) struct RouterDeployments {
     views: Arc<Mutex<Option<Arc<RouterViews>>>>,
     model_group_alias: IndexMap<String, ModelGroupAlias>,
 }
-
 impl RouterDeployments {
     #[must_use]
     pub(super) fn new(
@@ -60,7 +59,6 @@ impl RouterDeployments {
         view
     }
 }
-
 impl fmt::Debug for RouterDeployments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RouterDeployments")
@@ -68,7 +66,6 @@ impl fmt::Debug for RouterDeployments {
             .finish_non_exhaustive()
     }
 }
-
 impl ModelAccessView for RouterDeployments {
     fn access_groups(&self, model: &str, team_id: Option<&str>) -> BTreeMap<String, Vec<String>> {
         self.view().access_groups(model, team_id)
@@ -90,7 +87,6 @@ impl ModelAccessView for RouterDeployments {
 // can_key_call_model's provider inference over the bundled catalog, the same adapter B10249's key model rule carries
 #[derive(Debug)]
 pub(super) struct BundledProvider(pub(super) Arc<ModelCatalog>);
-
 impl ProviderInference for BundledProvider {
     fn identify(&self, model: &str) -> Option<IdentifiedModel> {
         CatalogProviderInference {
@@ -99,7 +95,6 @@ impl ProviderInference for BundledProvider {
         .identify(model)
     }
 }
-
 pub(super) fn text(info: &JsonObject, field: &str) -> Option<String> {
     match info.get(field) {
         Some(Json::Text(value)) => Some(value.clone()),

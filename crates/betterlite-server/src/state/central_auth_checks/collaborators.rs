@@ -44,7 +44,7 @@ use super::resources::ObjectPermissions;
 use super::spend::{CentralSpend, EndUserBudgets};
 
 // the rule common_checks carries, with every collaborator built once over the shared rows, caches and cells
-pub(crate) struct CheckCollaborators {
+pub struct CheckCollaborators {
     pub(crate) pricing: Arc<dyn PricingCatalog>,
     pub(crate) view: Arc<dyn ModelAccessView>,
     pub(crate) provider: Arc<dyn ProviderInference>,
@@ -60,7 +60,6 @@ pub(crate) struct CheckCollaborators {
     pub(crate) user_alerts: Arc<dyn UserAlertSink>,
     pub(crate) tenant_alerts: Arc<dyn TenantAlertSink>,
     pub(crate) global_model_aliases: BTreeMap<String, String>,
-    pub(crate) model_group_alias: IndexMap<String, ModelGroupAlias>,
     pub(crate) teams: Arc<TeamBudgetRule>,
 }
 
@@ -78,16 +77,13 @@ pub(super) struct Parts<'build> {
     pub(super) deadline_seconds: f64,
     pub(super) tasks: &'build TaskTracker,
 }
-
 struct RouterParts {
     pricing: Arc<dyn PricingCatalog>,
     view: Arc<dyn ModelAccessView>,
     provider: Arc<dyn ProviderInference>,
     serving: Arc<dyn ServingGroups>,
     global_model_aliases: BTreeMap<String, String>,
-    model_group_alias: IndexMap<String, ModelGroupAlias>,
 }
-
 struct ReadParts {
     tags: Arc<dyn BudgetRows<TagTable>>,
     groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>>,
@@ -97,14 +93,12 @@ struct ReadParts {
     end_user_budget: Arc<dyn EndUserBudgetPort>,
     spend: Arc<dyn SpendReader>,
 }
-
 struct AlertParts {
     user: Arc<dyn UserAlertSink>,
     tenant: Arc<dyn TenantAlertSink>,
     member: Arc<dyn BudgetAlertSink>,
     team: Arc<dyn TeamAlertSink>,
 }
-
 pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
     let views = Arc::clone(&parts.slot.router);
     let catalog = &parts.state.shared.bundled_catalog;
@@ -113,12 +107,11 @@ pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
         pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),
         view: Arc::new(RouterDeployments::new(
             Arc::clone(&views),
-            model_group_alias.clone(),
+            model_group_alias,
         )),
         provider: Arc::new(BundledProvider(Arc::clone(catalog))),
         serving: Arc::new(RouterServing { views }),
         global_model_aliases: parts.state.config.sections.pre_call.model_alias_map.clone(),
-        model_group_alias,
     };
     let reads = read_parts(&parts);
     let alerts = alert_parts(&parts);
@@ -139,11 +132,9 @@ pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
         user_alerts: alerts.user,
         tenant_alerts: alerts.tenant,
         global_model_aliases: router.global_model_aliases,
-        model_group_alias: router.model_group_alias,
         teams,
     })
 }
-
 fn read_parts(parts: &Parts<'_>) -> ReadParts {
     let (tags, groups) =
         budget_rows::sources(parts.store.cloned(), parts.deadline_seconds, parts.tasks);
@@ -173,20 +164,18 @@ fn read_parts(parts: &Parts<'_>) -> ReadParts {
         groups,
     }
 }
-
 fn alert_parts(parts: &Parts<'_>) -> AlertParts {
     let alerts = Arc::new(CommonAlerts {
         alerts: Arc::clone(&parts.slot.alerts),
         tasks: parts.tasks.clone(),
     });
     AlertParts {
-        user: Arc::clone(&alerts),
-        tenant: Arc::clone(&alerts),
-        member: Arc::clone(&alerts),
+        user: Arc::<CommonAlerts>::clone(&alerts),
+        tenant: Arc::<CommonAlerts>::clone(&alerts),
+        member: Arc::<CommonAlerts>::clone(&alerts),
         team: alerts,
     }
 }
-
 fn teams(
     parts: &Parts<'_>,
     router: &RouterParts,
@@ -211,7 +200,6 @@ fn teams(
         clock: Utc::now,
     })
 }
-
 fn durations() -> Arc<dyn DurationParser + Send + Sync> {
     Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),

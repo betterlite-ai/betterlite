@@ -21,7 +21,6 @@ pub(super) struct RouterPricing {
     views: Arc<Mutex<Option<Arc<RouterViews>>>>,
     cost_entries: BTreeMap<String, JsonObject>,
 }
-
 impl RouterPricing {
     #[must_use]
     pub(super) fn new(views: Arc<Mutex<Option<Arc<RouterViews>>>>, catalog: &ModelCatalog) -> Self {
@@ -31,7 +30,6 @@ impl RouterPricing {
         }
     }
 }
-
 impl fmt::Debug for RouterPricing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RouterPricing")
@@ -39,7 +37,6 @@ impl fmt::Debug for RouterPricing {
             .finish_non_exhaustive()
     }
 }
-
 impl PricingCatalog for RouterPricing {
     fn model_group_info(&self, model: &str) -> Result<Option<ModelGroupCosts>, PricingError> {
         let Some(router) = self

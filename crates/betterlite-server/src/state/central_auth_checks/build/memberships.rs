@@ -25,7 +25,7 @@ pub(super) fn lookup(
     store.map(|writer| -> Arc<dyn MembershipSource> {
         let inflight = MembershipInflight::<MembershipLoad>::default();
         Arc::new(MembershipLookup {
-            cache: Arc::clone(cache),
+            cache: Arc::<GatewayCache>::clone(cache),
             rows: Some(Arc::new(DatabaseTeamMembership {
                 writer: Arc::clone(writer),
                 reader: Arc::clone(writer),

@@ -14,11 +14,11 @@ use betterlite_auth::auth_tag_budgets::rows::{
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_failures::gate::SystemClock;
 use betterlite_db::managed_resource_rows::tag::TagTable;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::DbError as SessionFault;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
-use super::read_context::read_context;
+use super::read_context::{read_context, session_fault};
 
 type DbClient = deadpool_postgres::Client;
 
@@ -30,7 +30,6 @@ pub(super) struct StoreRows<Table> {
     deadline_seconds: f64,
     tasks: TaskTracker,
 }
-
 impl<Table: Clone> StoreRows<Table> {
     #[must_use]
     pub(super) fn new(
@@ -58,10 +57,11 @@ impl<Table: Clone> StoreRows<Table> {
         let Some(store) = self.store.as_ref() else {
             return Err(no_database());
         };
-        let session = store
-            .session()
-            .await
-            .map_err(|error| failing(AuthReadError::Lookup(DbLookupError::Database(error))))?;
+        let session = store.session().await.map_err(|error| {
+            failing(AuthReadError::Lookup(DbLookupError::Database(
+                session_fault(&error),
+            )))
+        })?;
         Ok(open_grant_rows(
             Arc::new(session),
             self.table.clone(),
@@ -70,7 +70,6 @@ impl<Table: Clone> StoreRows<Table> {
         ))
     }
 }
-
 #[async_trait]
 impl BudgetRows<TagTable> for StoreRows<TagBudgetTable> {
     async fn by_names(&self, names: Vec<String>) -> Result<Vec<TagTable>, TagBudgetRowsFailure> {
@@ -83,7 +82,6 @@ impl BudgetRows<TagTable> for StoreRows<TagBudgetTable> {
         rows.registry_rows(take).await
     }
 }
-
 #[async_trait]
 impl BudgetRows<ModelAccessGroupBudgetRow> for StoreRows<ModelAccessGroupBudgetTable> {
     async fn by_names(
@@ -102,7 +100,6 @@ impl BudgetRows<ModelAccessGroupBudgetRow> for StoreRows<ModelAccessGroupBudgetT
         rows.registry_rows(take).await
     }
 }
-
 #[must_use]
 pub(super) fn sources(
     store: Option<Arc<PostgresStore>>,
@@ -128,15 +125,13 @@ pub(super) fn sources(
     ));
     (tags, groups)
 }
-
 fn failing(source: AuthReadError<RowError>) -> TagBudgetRowsFailure {
     TagBudgetRowsFailure {
         source: Box::new(source),
     }
 }
-
 fn no_database() -> TagBudgetRowsFailure {
     failing(AuthReadError::Lookup(DbLookupError::Database(
-        DbError::NoDbConnected,
+        session_fault(&SessionFault::NoDbConnected),
     )))
 }

@@ -19,7 +19,6 @@ use crate::shadow_evaluation::pipeline::JobSpendReader;
 pub(super) struct CentralSpend {
     pub(super) budget: Arc<Mutex<Option<Arc<BudgetServices>>>>,
 }
-
 #[async_trait]
 impl SpendReader for CentralSpend {
     async fn read_spend(&self, query: &SpendQuery<'_>) -> Result<Decimal, SpendReadError> {
@@ -36,7 +35,6 @@ impl SpendReader for CentralSpend {
 pub(super) struct EndUserBudgets {
     pub(super) budget: Arc<Mutex<Option<Arc<BudgetServices>>>>,
 }
-
 #[async_trait]
 impl EndUserBudgetPort for EndUserBudgets {
     async fn check_budget(
