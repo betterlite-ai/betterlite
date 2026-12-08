@@ -28,6 +28,13 @@ pub struct DeletedMembership {
     pub litellm_budget_table: Option<LiteLLMBudgetTable>,
 }
 
+// the two nullable membership columns organization_member_update writes, each in its own statement
+#[derive(Clone, Copy)]
+pub enum MembershipField {
+    Role,
+    Budget,
+}
+
 #[async_trait]
 pub trait OrganizationMemberStore: Send + Sync {
     async fn organization_exists(&self, organization_id: &str) -> Result<bool, MemberStoreError>;
@@ -63,18 +70,12 @@ pub trait OrganizationMemberStore: Send + Sync {
 
     async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError>;
 
-    async fn update_role(
+    async fn update_membership(
         &self,
         user_id: &str,
         organization_id: &str,
-        role: &str,
-    ) -> Result<(), MemberStoreError>;
-
-    async fn update_budget_id(
-        &self,
-        user_id: &str,
-        organization_id: &str,
-        budget_id: &str,
+        field: MembershipField,
+        value: &str,
     ) -> Result<(), MemberStoreError>;
 
     async fn delete_membership(

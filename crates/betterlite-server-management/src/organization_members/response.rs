@@ -4,7 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_db::budget_permission_rows::{
-    JsonData, LiteLLMBudgetTable, OrganizationMembership, ProjectedUserEmail, Timestamp,
+    JsonData, OrganizationMembership, ProjectedUserEmail, Timestamp,
 };
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
@@ -82,25 +82,6 @@ struct InternalBody {
     error: InternalMessage,
 }
 
-impl From<&LiteLLMBudgetTable> for BudgetTableResponse {
-    fn from(budget: &LiteLLMBudgetTable) -> Self {
-        Self {
-            budget_id: budget.budget_id.clone(),
-            soft_budget: budget.soft_budget,
-            max_budget: budget.max_budget,
-            max_parallel_requests: budget.max_parallel_requests,
-            tpm_limit: budget.tpm_limit,
-            rpm_limit: budget.rpm_limit,
-            tpd_limit: budget.tpd_limit,
-            model_max_budget: budget.model_max_budget.clone(),
-            budget_duration: budget.budget_duration.clone(),
-            allowed_models: budget.allowed_models.clone(),
-            temp_budget_increase: budget.temp_budget_increase,
-            temp_budget_expiry: budget.temp_budget_expiry,
-        }
-    }
-}
-
 impl From<&OrganizationMembership> for MembershipResponse {
     fn from(row: &OrganizationMembership) -> Self {
         Self {
@@ -112,10 +93,22 @@ impl From<&OrganizationMembership> for MembershipResponse {
             created_at: row.created_at,
             updated_at: row.updated_at,
             user: row.user.clone(),
-            litellm_budget_table: row
-                .litellm_budget_table
-                .as_ref()
-                .map(BudgetTableResponse::from),
+            litellm_budget_table: row.litellm_budget_table.as_ref().map(|budget| {
+                BudgetTableResponse {
+                    budget_id: budget.budget_id.clone(),
+                    soft_budget: budget.soft_budget,
+                    max_budget: budget.max_budget,
+                    max_parallel_requests: budget.max_parallel_requests,
+                    tpm_limit: budget.tpm_limit,
+                    rpm_limit: budget.rpm_limit,
+                    tpd_limit: budget.tpd_limit,
+                    model_max_budget: budget.model_max_budget.clone(),
+                    budget_duration: budget.budget_duration.clone(),
+                    allowed_models: budget.allowed_models.clone(),
+                    temp_budget_increase: budget.temp_budget_increase,
+                    temp_budget_expiry: budget.temp_budget_expiry,
+                }
+            }),
             user_email: row.user_email.clone(),
         }
     }
@@ -152,35 +145,25 @@ fn auth_envelope(status: StatusCode, message: String) -> Response {
 }
 
 fn add_failure(error: MemberError) -> Response {
-    match error {
-        MemberError::AccessDenied => {
-            auth_envelope(StatusCode::FORBIDDEN, NO_ACCESS_DETAIL.to_owned())
-        }
-        MemberError::OrganizationNotFound(organization_id) => auth_envelope(
+    if let MemberError::AccessDenied = error {
+        return auth_envelope(StatusCode::FORBIDDEN, NO_ACCESS_DETAIL.to_owned());
+    }
+    if let MemberError::OrganizationNotFound(organization_id) = error {
+        return auth_envelope(
             StatusCode::NOT_FOUND,
             format!("Organization not found for organization_id={organization_id}"),
-        ),
-        MemberError::DatabaseNotConnected => auth_envelope(
+        );
+    }
+    if let MemberError::DatabaseNotConnected = error {
+        return auth_envelope(
             StatusCode::INTERNAL_SERVER_ERROR,
             String::from("No db connected"),
-        ),
-        other @ (MemberError::AccessUnavailable
-        | MemberError::MultipleEmailUsers
-        | MemberError::EmailLookup { .. }
-        | MemberError::EmailUserMissing(_)
-        | MemberError::MembershipLookup { .. }
-        | MemberError::MemberMissing(_)
-        | MemberError::FinalMemberMissing { .. }
-        | MemberError::GlobalAdminProtected
-        | MemberError::UserObjectMissing { .. }
-        | MemberError::UserMissing { .. }
-        | MemberError::Defaults(_)
-        | MemberError::Storage(_)
-        | MemberError::Budget(_)) => auth_envelope(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Authentication Error, {other}"),
-        ),
+        );
     }
+    auth_envelope(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("Authentication Error, {error}"),
+    )
 }
 
 pub fn add_response(result: Result<AddedMembers, MemberError>) -> Response {

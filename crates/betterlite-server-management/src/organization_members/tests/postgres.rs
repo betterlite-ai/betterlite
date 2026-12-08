@@ -193,12 +193,11 @@ async fn delete(
     request: &OrganizationMemberDeleteRequest,
     caller: &MemberCaller,
 ) -> Result<DeletedMembership, MemberError> {
-    let table_store = PostgresMemberStore::new(database.store.as_ref());
-    let access = AllowAccess;
+    let tables = PostgresMemberStore::new(database.store.as_ref());
     let context = DeleteContext {
-        store: Some(&table_store),
-        access: &access,
         caller,
+        access: &AllowAccess,
+        store: Some(&tables),
     };
     delete_members(&context, request).await
 }

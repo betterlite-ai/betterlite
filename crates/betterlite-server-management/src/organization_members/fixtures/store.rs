@@ -7,9 +7,32 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use rust_decimal::Decimal;
 
 use crate::organization_members::error::MemberStoreError;
-use crate::organization_members::store::{DeletedMembership, OrganizationMemberStore};
+use crate::organization_members::store::{
+    DeletedMembership, MembershipField, OrganizationMemberStore,
+};
 
-use super::memory::{MemoryMemberStore, lock};
+use super::memory::{MemoryMemberStore, Tables, lock};
+
+// the one membership row a port call names, if the fixture has it
+fn membership_index(tables: &Tables, user_id: &str, organization_id: &str) -> Option<usize> {
+    tables
+        .memberships
+        .iter()
+        .position(|row| row.user_id == user_id && row.organization_id == organization_id)
+}
+
+// the row a write names, or the failure the database answers when its statement changes nothing
+fn membership_mut<'tables>(
+    tables: &'tables mut Tables,
+    user_id: &str,
+    organization_id: &str,
+) -> Result<&'tables mut OrganizationMembership, MemberStoreError> {
+    tables
+        .memberships
+        .iter_mut()
+        .find(|row| row.user_id == user_id && row.organization_id == organization_id)
+        .ok_or(MemberStoreError::MissingRow)
+}
 
 #[async_trait]
 impl OrganizationMemberStore for MemoryMemberStore {
@@ -41,12 +64,13 @@ impl OrganizationMemberStore for MemoryMemberStore {
             return Err(MemberStoreError::Unavailable);
         }
         let tables = lock(&self.tables);
-        Ok(tables
-            .users
-            .iter()
-            .filter(|user| user.user_email.as_deref() == Some(email))
-            .cloned()
-            .collect())
+        let mut rows = Vec::new();
+        for user in &tables.users {
+            if user.user_email.as_deref() == Some(email) {
+                rows.push(user.clone());
+            }
+        }
+        Ok(rows)
     }
 
     async fn insert_user(
@@ -80,11 +104,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
         role: &str,
     ) -> Result<OrganizationMembership, MemberStoreError> {
         let mut tables = lock(&self.tables);
-        if tables
-            .memberships
-            .iter()
-            .any(|row| row.user_id == user_id && row.organization_id == organization_id)
-        {
+        if membership_index(&tables, user_id, organization_id).is_some() {
             return Err(MemberStoreError::Duplicate);
         }
         let row = OrganizationMembership {
@@ -138,47 +158,23 @@ impl OrganizationMemberStore for MemoryMemberStore {
 
     async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError> {
         let tables = lock(&self.tables);
-        Ok(tables
-            .users
-            .iter()
-            .find(|user| user.user_id == user_id)
-            .and_then(|user| user.user_role.clone()))
+        let role = tables.users.iter().find(|user| user.user_id == user_id);
+        Ok(role.and_then(|user| user.user_role.clone()))
     }
 
-    async fn update_role(
+    async fn update_membership(
         &self,
         user_id: &str,
         organization_id: &str,
-        role: &str,
+        field: MembershipField,
+        value: &str,
     ) -> Result<(), MemberStoreError> {
         let mut tables = lock(&self.tables);
-        let Some(row) = tables
-            .memberships
-            .iter_mut()
-            .find(|row| row.user_id == user_id && row.organization_id == organization_id)
-        else {
-            return Err(MemberStoreError::MissingRow);
-        };
-        row.user_role = Some(role.to_owned());
-        row.updated_at = self.updated_at;
-        Ok(())
-    }
-
-    async fn update_budget_id(
-        &self,
-        user_id: &str,
-        organization_id: &str,
-        budget_id: &str,
-    ) -> Result<(), MemberStoreError> {
-        let mut tables = lock(&self.tables);
-        let Some(row) = tables
-            .memberships
-            .iter_mut()
-            .find(|row| row.user_id == user_id && row.organization_id == organization_id)
-        else {
-            return Err(MemberStoreError::MissingRow);
-        };
-        row.budget_id = Some(budget_id.to_owned());
+        let row = membership_mut(&mut tables, user_id, organization_id)?;
+        match field {
+            MembershipField::Role => row.user_role = Some(value.to_owned()),
+            MembershipField::Budget => row.budget_id = Some(value.to_owned()),
+        }
         row.updated_at = self.updated_at;
         Ok(())
     }
@@ -189,11 +185,7 @@ impl OrganizationMemberStore for MemoryMemberStore {
         organization_id: &str,
     ) -> Result<Option<DeletedMembership>, MemberStoreError> {
         let mut tables = lock(&self.tables);
-        let Some(position) = tables
-            .memberships
-            .iter()
-            .position(|row| row.user_id == user_id && row.organization_id == organization_id)
-        else {
+        let Some(position) = membership_index(&tables, user_id, organization_id) else {
             return Ok(None);
         };
         let removed = tables.memberships.remove(position);

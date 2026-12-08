@@ -8,7 +8,7 @@ use crate::organization_members::service::{
     BudgetWriteMode, MemberBudgetWrite, MemberCaller, UpdateContext, resolve_identity,
     verify_access,
 };
-use crate::organization_members::store::OrganizationMemberStore;
+use crate::organization_members::store::{MembershipField, OrganizationMemberStore};
 
 // organization_member_update: access, org, membership, the global-admin guard, then role and budget
 pub async fn update_members(
@@ -38,7 +38,12 @@ pub async fn update_members(
     protect_global_admin(store, &user_id, context.caller).await?;
     if let Some(role) = request.role {
         store
-            .update_role(&user_id, organization_id, &role.to_string())
+            .update_membership(
+                &user_id,
+                organization_id,
+                MembershipField::Role,
+                &role.to_string(),
+            )
             .await?;
     }
     if let Some(max_budget) = request.max_budget_in_organization {
@@ -97,7 +102,12 @@ async fn write_budget(
     target.budget.write(mode, &budget_id, max_budget).await?;
     target
         .store
-        .update_budget_id(target.user_id, target.organization_id, &budget_id)
+        .update_membership(
+            target.user_id,
+            target.organization_id,
+            MembershipField::Budget,
+            &budget_id,
+        )
         .await?;
     Ok(())
 }
