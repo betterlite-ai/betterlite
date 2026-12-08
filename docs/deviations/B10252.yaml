@@ -1,0 +1,6 @@
+task: B10252
+deviations:
+  - what: "The token counter route never passes litellm_params.vertex_count_tokens_location, so a vertex_ai partner model counts in the deployment's location even when a config sets the key; LiteLLM reads vertex_count_tokens_location before vertex_location and vertex_ai_location."
+    why: "ConfigLoader rejects the key as unsupported and no section reads it, the gap docs/deviations/B1332.yaml records, so the route has only the deployment pin to hand B1330's PartnerCountOptions."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/common_utils.py#L1261-L1266
+kept_bugs: []
