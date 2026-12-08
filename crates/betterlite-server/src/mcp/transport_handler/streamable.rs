@@ -2,6 +2,7 @@ mod flow;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
@@ -196,7 +197,7 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
             .await;
         let diagnostics = debug_headers
             .as_ref()
-            .map(|_headers| MCPAuthDiagnostics::default());
+            .map(|_headers| Arc::new(Mutex::new(MCPAuthDiagnostics::default())));
         let flow = Flow {
             transport: self,
             parts,

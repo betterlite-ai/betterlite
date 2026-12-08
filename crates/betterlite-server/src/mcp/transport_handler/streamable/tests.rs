@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use futures_util::stream;
 use secrecy::ExposeSecret as _;
@@ -135,6 +137,23 @@ async fn the_path_servers_replace_the_admitted_servers() {
             .iter()
             .any(|event| event == "server_by_name:header-server"),
         "{recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_scoped_endpoint_names_the_server_and_carries_its_instructions() {
+    let mut ports = support::TestPorts::new();
+    ports.servers = vec![support::server("team-one")];
+    ports.instructions = Some("team-one instructions".to_owned());
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let response = support::send(&router, support::post("/mcp/team-one", INITIALIZE_BODY)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = support::body_text(response).await;
+    assert!(body.contains(r#""name":"team-one""#), "{body}");
+    assert!(
+        body.contains(r#""instructions":"team-one instructions""#),
+        "{body}"
     );
 }
 
@@ -343,6 +362,43 @@ async fn the_debug_headers_reach_the_response() {
     );
     assert!(support::header(&response, "x-mcp-debug-inbound-auth").is_some());
     assert!(support::header(&response, "x-mcp-debug-oauth2-token").is_some());
+    let _body = support::body_text(response).await;
+}
+
+#[tokio::test]
+async fn a_recorded_resolution_reaches_the_response_header() {
+    let ports = support::TestPorts::new();
+    let transport = support::transport(ports);
+    let mut request = support::post("/mcp/", INITIALIZE_BODY);
+    request
+        .headers_mut()
+        .insert("x-litellm-mcp-debug", HeaderValue::from_static("true"));
+    let (request_parts, body) = request.into_parts();
+    let mut admitted = support::admitted(DEFAULT_API_KEY);
+    admitted.raw_headers = vec![("x-litellm-mcp-debug".to_owned(), "true".to_owned())];
+    let prepared = transport
+        .prepare(
+            request_parts,
+            body,
+            admitted,
+            info("/mcp/"),
+            SpecVersion::ALL.to_vec(),
+        )
+        .await
+        .expect("the request is prepared");
+    let Prepared::Flow(flow, replayed) = prepared else {
+        panic!("the request reaches the transport");
+    };
+    let diagnostics = Arc::clone(flow.diagnostics.as_ref().expect("the debug diagnostics"));
+    diagnostics
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record("team-one", AuthResolution::StaticToken);
+    let response = flow.serve(replayed).await.expect("the request is served");
+    assert_eq!(
+        support::header(&response, "x-mcp-debug-auth-resolution").as_deref(),
+        Some("static-token")
+    );
     let _body = support::body_text(response).await;
 }
 

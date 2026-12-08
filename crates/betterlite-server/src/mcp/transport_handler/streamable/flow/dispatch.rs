@@ -27,10 +27,9 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
     ) -> Result<Response<Body>, McpHttpError> {
         let stateful = session_id.is_some() || is_initialize;
         let registry = Arc::clone(&self.transport.registry);
-        let guard = match session_id.as_deref() {
-            Some(id) if stateful => registry.begin_request(id),
-            _ => RequestGuard::default(),
-        };
+        let guard = session_id
+            .as_deref()
+            .map_or_else(RequestGuard::default, |id| registry.begin_request(id));
         let mut finish = FinishGuard {
             registry: Arc::clone(&registry),
             guard,

@@ -1,5 +1,7 @@
 mod dispatch;
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
 use axum::http::{Extensions, Method, Request, Response};
@@ -46,7 +48,7 @@ pub(super) struct Flow<'transport, Ports: TransportPorts> {
     pub(super) admitted: Admitted,
     pub(super) scoped: Scoped,
     pub(super) debug_headers: Option<Vec<(String, String)>>,
-    pub(super) diagnostics: Option<MCPAuthDiagnostics>,
+    pub(super) diagnostics: Option<Arc<Mutex<MCPAuthDiagnostics>>>,
     pub(super) configured: Vec<SpecVersion>,
 }
 
@@ -132,7 +134,8 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
     ) -> GatewayServer<Ports::Operations> {
         let mut request_scope = Extensions::new();
         if let Some(diagnostics) = &self.diagnostics {
-            request_scope.insert(diagnostics.clone());
+            // the scope keeps the same handle the response renders, so a recording reaches both
+            request_scope.insert(Arc::clone(diagnostics));
         }
         let context = McpContext {
             request_scope,
@@ -189,16 +192,21 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
         let Some(debug_headers) = self.debug_headers.as_ref() else {
             return response;
         };
-        let diagnostics = if self.parts.method == Method::POST {
-            self.diagnostics.as_ref()
-        } else {
-            None
+        let headers = {
+            let held = if self.parts.method == Method::POST {
+                self.diagnostics
+                    .as_ref()
+                    .map(|diagnostics| diagnostics.lock().unwrap_or_else(PoisonError::into_inner))
+            } else {
+                None
+            };
+            let send = DebugSendHeaders {
+                debug_headers: debug_headers.clone(),
+                diagnostics: held.as_deref(),
+            };
+            send.headers()
         };
-        let send = DebugSendHeaders {
-            debug_headers: debug_headers.clone(),
-            diagnostics,
-        };
-        apply_headers(&mut response, &send.headers());
+        apply_headers(&mut response, &headers);
         response
     }
 }
