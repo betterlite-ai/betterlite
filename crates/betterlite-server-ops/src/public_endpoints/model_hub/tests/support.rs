@@ -113,8 +113,10 @@ pub(crate) fn state(
     groups: Option<Vec<String>>,
     checks: Option<Health>,
 ) -> ModelHubState {
-    let catalog_port: Option<Arc<dyn ModelGroupCatalog>> = catalog.map(|source| Arc::new(source));
-    let health_port: Option<Arc<dyn HealthSnapshots>> = checks.map(|source| Arc::new(source));
+    let catalog_port: Option<Arc<dyn ModelGroupCatalog>> =
+        catalog.map(|source| -> Arc<dyn ModelGroupCatalog> { Arc::new(source) });
+    let health_port: Option<Arc<dyn HealthSnapshots>> =
+        checks.map(|source| -> Arc<dyn HealthSnapshots> { Arc::new(source) });
     ModelHubState {
         catalog: catalog_port,
         public_model_groups: Arc::new(Groups { groups }),

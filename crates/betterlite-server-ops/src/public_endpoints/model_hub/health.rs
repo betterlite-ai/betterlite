@@ -137,7 +137,10 @@ async fn enrich(
     let names: Vec<String> = rows.iter().map(|row| row.model_group.clone()).collect();
     let snapshots = snapshot_map(&health.latest_for_models(&names).await);
     rows.into_iter()
-        .map(|row| with_health(row, snapshots.get(&row.model_group)))
+        .map(|row| {
+            let row_snapshot = snapshots.get(&row.model_group);
+            with_health(row, row_snapshot)
+        })
         .collect()
 }
 

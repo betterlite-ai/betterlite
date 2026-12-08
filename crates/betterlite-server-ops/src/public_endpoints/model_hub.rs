@@ -84,7 +84,9 @@ async fn legacy_model_hub(State(state): State<ModelHubState>) -> Response {
         }
         Err(error) => {
             tracing::error!(%error, "the legacy public model hub failed");
-            problem_response(&internal_problem(LIST_FAILURE_DETAIL))
+            problem_response(&hub_problem(HubProblem::Internal {
+                detail: LIST_FAILURE_DETAIL,
+            }))
         }
     }
 }

@@ -132,8 +132,10 @@ fn state(
     groups: Option<Vec<String>>,
     checks: Option<Health>,
 ) -> ModelHubState {
-    let catalog_port: Option<Arc<dyn ModelGroupCatalog>> = catalog.map(|source| Arc::new(source));
-    let health_port: Option<Arc<dyn HealthSnapshots>> = checks.map(|source| Arc::new(source));
+    let catalog_port: Option<Arc<dyn ModelGroupCatalog>> =
+        catalog.map(|source| -> Arc<dyn ModelGroupCatalog> { Arc::new(source) });
+    let health_port: Option<Arc<dyn HealthSnapshots>> =
+        checks.map(|source| -> Arc<dyn HealthSnapshots> { Arc::new(source) });
     ModelHubState {
         catalog: catalog_port,
         public_model_groups: Arc::new(Groups { groups }),
@@ -182,7 +184,10 @@ fn content_type(response: &Response) -> String {
         .to_owned()
 }
 
-fn decoded<T: DeserializeOwned>(text: &str) -> T {
+fn decoded<T>(text: &str) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(text).expect("the body is the expected JSON")
 }
 
@@ -287,7 +292,7 @@ fn published_rows_reports_a_catalog_failure() {
 fn cells_carry_every_filterable_field() {
     let info = ModelGroupInfo {
         providers: names(&["openai", "azure"]),
-        max_input_tokens: Some(rust_decimal::Decimal::new(128000, 0)),
+        max_input_tokens: Some(rust_decimal::Decimal::new(128_000, 0)),
         input_cost_per_token: Some(rust_decimal::Decimal::new(5, 6)),
         rpm: Some(100),
         capabilities: BTreeSet::from([Capability::Vision]),
@@ -317,7 +322,7 @@ fn cells_carry_every_filterable_field() {
     );
     assert_eq!(
         record.get("max_input_tokens"),
-        Some(&Cell::Money(rust_decimal::Decimal::new(128000, 0)))
+        Some(&Cell::Money(rust_decimal::Decimal::new(128_000, 0)))
     );
     assert_eq!(record.get("rpm"), Some(&Cell::Int(100)));
     assert_eq!(record.get("tpm"), Some(&Cell::Null));
