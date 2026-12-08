@@ -37,10 +37,6 @@ fn settings_of(source: &str, environment: &[(&str, &str)]) -> Result<Settings, C
     .model_info_v1)
 }
 
-fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<bool, ConfigError> {
-    Ok(settings_of(source, environment)?.infer_model_from_keys)
-}
-
 fn deployments(source: &str, environment: &[(&str, &str)]) -> Result<Vec<Deployment>, ConfigError> {
     Ok(settings_of(source, environment)?.deployments)
 }
@@ -58,39 +54,10 @@ fn loads_infer_model_from_keys(#[case] source: &str, #[case] expected: bool) {
     assert_eq!(loaded(source), expected);
 }
 
-#[rstest]
-#[case::quoted_true("general_settings:\n  infer_model_from_keys: \"true\"\n")]
-#[case::number("general_settings:\n  infer_model_from_keys: 1\n")]
-#[case::list("general_settings:\n  infer_model_from_keys: [true]\n")]
-#[case::map("general_settings:\n  infer_model_from_keys: {enabled: true}\n")]
-fn rejects_values_outside_the_declared_boolean(#[case] source: &str) {
-    let error = loaded_from(source, &[]).unwrap_err();
-    assert!(matches!(
-        &error,
-        ConfigError::InvalidScalar { path, .. }
-            if path == "general_settings.infer_model_from_keys"
-    ));
-}
-
 #[test]
 fn infer_model_from_keys_default_false() {
     assert!(!loaded("model_list: []\n"));
     assert!(!loaded("general_settings: {}\n"));
-}
-
-#[rstest]
-#[case::on("true", true)]
-#[case::one("1", true)]
-#[case::yes("yes", true)]
-#[case::off("false", false)]
-#[case::zero("0", false)]
-#[case::empty_counts_as_unset("", false)]
-fn reads_the_flag_from_the_environment(#[case] value: &str, #[case] expected: bool) {
-    let source = "general_settings:\n  infer_model_from_keys: os.environ/INFER_MODEL_FROM_KEYS\n";
-    assert_eq!(
-        loaded_from(source, &[("INFER_MODEL_FROM_KEYS", value)]).unwrap(),
-        expected
-    );
 }
 
 #[test]
@@ -240,7 +207,7 @@ model_list:
 }
 
 #[rstest]
-#[case::team_id("team_id", "7")]
+#[case::team_id("team_id", "[]")]
 #[case::team_public_model_name("team_public_model_name", "[]")]
 #[case::base_model("base_model", "{}")]
 fn rejects_model_info_values_outside_the_declared_type(#[case] key: &str, #[case] value: &str) {

@@ -7,8 +7,6 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
 
-const INFER_MODEL_FROM_KEYS_PATH: &str = "general_settings.infer_model_from_keys";
-
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -17,15 +15,18 @@ pub struct Raw {
     model_list: Vec<RawDeployment>,
 }
 
+// the flag B759 reads, parsed by the same field type model_management declares
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    infer_model_from_keys: Option<RawFlag>,
+    infer_model_from_keys: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawDeployment {
-    litellm_params: Option<RawParams>,
-    model_info: Option<RawInfo>,
+    #[serde(default)]
+    litellm_params: RawParams,
+    #[serde(default)]
+    model_info: RawInfo,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -75,8 +76,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let setting = self.general_settings.infer_model_from_keys;
-        let infer = bool_of(setting, INFER_MODEL_FROM_KEYS_PATH, lookup)?.unwrap_or(false);
+        let infer = self.general_settings.infer_model_from_keys.unwrap_or(false);
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             deployments.push(deployment.resolve(index, lookup)?);
@@ -94,12 +94,10 @@ impl RawDeployment {
     where
         L: EnvironmentLookup,
     {
-        let declared = self
-            .litellm_params
-            .and_then(|params| params.litellm_credential_name);
+        let declared = self.litellm_params.litellm_credential_name;
         let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
         let litellm_credential_name = resolve_text(declared, &path, lookup)?;
-        let info = self.model_info.unwrap_or_default();
+        let info = self.model_info;
         let base = format!("model_list.{index}.model_info");
         let public = info.team_public_model_name;
         Ok(Deployment {
