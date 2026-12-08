@@ -1,4 +1,5 @@
 use crate::auth_errors::conversion::AuthFailure;
+use crate::jwt_claims::identity::IdentityClaims as _;
 use crate::resolved_key::auth::{ApiKeySecret, UserAPIKeyAuth};
 
 use super::claims::VerifiedClaims;
@@ -40,13 +41,10 @@ pub async fn resolve(
 // api_key = valid_token.token or "" and valid_token.jwt_claims = jwt_claims, then the caller falls through.
 #[must_use]
 pub fn apply(mut token: UserAPIKeyAuth, claims: &VerifiedClaims) -> UserAPIKeyAuth {
-    token.extra.api_key = mapped_api_key(&token);
-    token.extra.jwt_claims = Some(claims.payload());
+    token.extra.api_key = ApiKeySecret(token.view.token.token.clone());
+    token.extra.jwt_claims =
+        Some(serde_json::from_value(claims.claims.json.clone()).unwrap_or_default());
     token
-}
-
-fn mapped_api_key(token: &UserAPIKeyAuth) -> ApiKeySecret {
-    ApiKeySecret(token.view.token.token.clone())
 }
 
 const BACKFILL_SKIPPED: &str = "JWT mapped-key user_email backfill skipped";
@@ -63,10 +61,10 @@ pub async fn backfill_email(
     if token.extra.user_email.is_some() {
         return token;
     }
-    let Some(claim_email) = claims.user_email() else {
+    let Some(claim_email) = claims.view().user_email(None).ok().flatten() else {
         return token;
     };
-    if claims.user_id().as_deref() != Some(key_user_id.as_str()) {
+    if claims.view().user_id(None).ok().flatten().as_deref() != Some(key_user_id.as_str()) {
         return token;
     }
     let Some(users) = users else {

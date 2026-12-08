@@ -1,7 +1,3 @@
-use betterlite_config::sections::jwt_settings::records::RoutingOverride;
-use secrecy::{ExposeSecret as _, SecretString};
-
-use crate::auth_headers::mode::{SelectedValidator, select_mode};
 use crate::dev_auth_mode::AuthModeFlags;
 
 const DEFAULT_MAPPING_TTL_SECONDS: f64 = 300.0;
@@ -30,16 +26,5 @@ impl DispatchSettings {
         self.flags.enable_jwt_auth.0
             || self.flags.enable_oauth2_auth.0
             || self.flags.enable_oauth2_proxy_auth.0
-    }
-
-    #[must_use]
-    pub fn select(
-        &self,
-        token: Option<&SecretString>,
-        route: &str,
-        overrides: Option<&[RoutingOverride]>,
-    ) -> SelectedValidator {
-        let presented = token.map_or("", |credential| credential.expose_secret());
-        select_mode(presented, route, self.flags, overrides)
     }
 }

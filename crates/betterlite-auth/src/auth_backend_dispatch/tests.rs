@@ -8,6 +8,7 @@ use betterlite_db::identity_rows::Payload;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 use tracing::Level;
 
 use crate::agent_policy::ManagedAgentContext;
@@ -21,7 +22,7 @@ use crate::auth_backend_dispatch::ports::{
 use crate::auth_backend_dispatch::settings::DispatchSettings;
 use crate::auth_backend_dispatch::standard::ADMIN_SENTINEL;
 use crate::auth_errors::conversion::{AuthFailure, as_proxy_exception};
-use crate::auth_headers::mode::SelectedValidator;
+use crate::auth_headers::mode::{SelectedValidator, select_mode};
 use crate::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
@@ -36,12 +37,11 @@ const ROUTE: &str = "/v1/chat/completions";
 const INFO_ROUTE: &str = "/team/list";
 const OTHER_ROUTE: &str = "/team/delete";
 const OPAQUE: &str = "opaque-token";
-// {"alg":"none"} . {"iss":"https://idp.example","sub":"user-1"} . "sig"
-const IDP_JWT: &str =
-    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwic3ViIjoidXNlci0xIn0.c2ln";
-// {"alg":"none"} . {"iss":"https://other.example","sub":"user-1"} . "sig"
+// {"alg":"none"} . {"iss":"idp.example","sub":"user-1"} . "sig"
+const IDP_JWT: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAuZXhhbXBsZSIsInN1YiI6InVzZXItMSJ9.c2ln";
+// {"alg":"none"} . {"iss":"other.example","sub":"user-1"} . "sig"
 const OTHER_JWT: &str =
-    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL290aGVyLmV4YW1wbGUiLCJzdWIiOiJ1c2VyLTEifQ.c2ln";
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJvdGhlci5leGFtcGxlIiwic3ViIjoidXNlci0xIn0.c2ln";
 
 fn switches(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
     AuthModeFlags {
@@ -54,16 +54,32 @@ fn switches(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
 fn settings(jwt: bool, oauth2: bool, proxy: bool) -> DispatchSettings {
     DispatchSettings {
         flags: switches(jwt, oauth2, proxy),
-        ..DispatchSettings::default()
+        mapping_configured: false,
+        mapping_ttl: 300.0,
     }
 }
 
 fn mapping_settings(ttl: f64) -> DispatchSettings {
     DispatchSettings {
+        flags: AuthModeFlags::default(),
         mapping_configured: true,
         mapping_ttl: ttl,
-        ..DispatchSettings::default()
     }
+}
+
+// the selection reads the flags and the routing overrides for a presented credential
+fn selected(
+    settings: DispatchSettings,
+    token: Option<&SecretString>,
+    route: &str,
+    overrides: Option<&[RoutingOverride]>,
+) -> SelectedValidator {
+    let presented = token.map_or("", |credential| credential.expose_secret());
+    select_mode(presented, route, settings.flags, overrides)
+}
+
+fn payload(verified: &VerifiedClaims) -> Payload {
+    serde_json::from_value(verified.claims.json.clone()).unwrap_or_default()
 }
 
 fn overrides_for(issuer: &str) -> Vec<RoutingOverride> {
@@ -222,25 +238,25 @@ fn exempt_agent() -> ManagedAgentContext {
 fn oauth_nonjwt_llm_info_only() {
     let dispatch = settings(false, true, false);
     assert_eq!(
-        dispatch.select(Some(&secret(OPAQUE)), ROUTE, None),
+        selected(dispatch, Some(&secret(OPAQUE)), ROUTE, None),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        dispatch.select(Some(&secret(OPAQUE)), INFO_ROUTE, None),
+        selected(dispatch, Some(&secret(OPAQUE)), INFO_ROUTE, None),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        dispatch.select(Some(&secret(OPAQUE)), OTHER_ROUTE, None),
+        selected(dispatch, Some(&secret(OPAQUE)), OTHER_ROUTE, None),
         SelectedValidator::Key
     );
     // without the JWT switch a JWT-shaped token is just another non-JWT input
     assert_eq!(
-        dispatch.select(Some(&secret(IDP_JWT)), ROUTE, None),
+        selected(dispatch, Some(&secret(IDP_JWT)), ROUTE, None),
         SelectedValidator::Oauth2
     );
     // the global OAuth branch opens on an LLM route even when no credential was presented
     assert_eq!(
-        dispatch.select(None, ROUTE, None),
+        selected(dispatch, None, ROUTE, None),
         SelectedValidator::Oauth2
     );
 }
@@ -248,33 +264,48 @@ fn oauth_nonjwt_llm_info_only() {
 #[test]
 fn jwt_override_route_boundary() {
     let dispatch = settings(true, false, false);
-    let overrides = overrides_for("https://idp.example");
+    let overrides = overrides_for("idp.example");
     assert_eq!(
-        dispatch.select(Some(&secret(IDP_JWT)), ROUTE, Some(&overrides)),
+        selected(dispatch, Some(&secret(IDP_JWT)), ROUTE, Some(&overrides)),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        dispatch.select(Some(&secret(IDP_JWT)), INFO_ROUTE, Some(&overrides)),
+        selected(
+            dispatch,
+            Some(&secret(IDP_JWT)),
+            INFO_ROUTE,
+            Some(&overrides)
+        ),
         SelectedValidator::Oauth2
     );
     // an inference route outside the override's match keeps the JWT validator
     assert_eq!(
-        dispatch.select(Some(&secret(OTHER_JWT)), ROUTE, Some(&overrides)),
+        selected(dispatch, Some(&secret(OTHER_JWT)), ROUTE, Some(&overrides)),
         SelectedValidator::Jwt
     );
     // so does an inference override on a route that is neither inference nor info
     assert_eq!(
-        dispatch.select(Some(&secret(IDP_JWT)), OTHER_ROUTE, Some(&overrides)),
+        selected(
+            dispatch,
+            Some(&secret(IDP_JWT)),
+            OTHER_ROUTE,
+            Some(&overrides)
+        ),
         SelectedValidator::Jwt
     );
     // with no routing override configured the JWT path wins
     assert_eq!(
-        dispatch.select(Some(&secret(IDP_JWT)), ROUTE, None),
+        selected(dispatch, Some(&secret(IDP_JWT)), ROUTE, None),
         SelectedValidator::Jwt
     );
     // the override is only consulted with the JWT switch on, as LiteLLM computes is_jwt
     assert_eq!(
-        settings(false, false, false).select(Some(&secret(IDP_JWT)), ROUTE, Some(&overrides)),
+        selected(
+            settings(false, false, false),
+            Some(&secret(IDP_JWT)),
+            ROUTE,
+            Some(&overrides)
+        ),
         SelectedValidator::Key
     );
 }
@@ -284,26 +315,31 @@ fn oauth_before_proxy_before_jwt() {
     let all = settings(true, true, true);
     // a non-JWT credential on an inference route introspects before the proxy sees it
     assert_eq!(
-        all.select(Some(&secret(OPAQUE)), ROUTE, None),
+        selected(all, Some(&secret(OPAQUE)), ROUTE, None),
         SelectedValidator::Oauth2
     );
     // a JWT the override did not claim reaches the proxy before the JWT validator
     assert_eq!(
-        all.select(Some(&secret(IDP_JWT)), ROUTE, None),
+        selected(all, Some(&secret(IDP_JWT)), ROUTE, None),
         SelectedValidator::Oauth2Proxy
     );
     // the proxy branch does not depend on the route kind
     assert_eq!(
-        all.select(Some(&secret(OPAQUE)), OTHER_ROUTE, None),
+        selected(all, Some(&secret(OPAQUE)), OTHER_ROUTE, None),
         SelectedValidator::Oauth2Proxy
     );
     assert_eq!(
-        all.select(Some(&secret(IDP_JWT)), OTHER_ROUTE, None),
+        selected(all, Some(&secret(IDP_JWT)), OTHER_ROUTE, None),
         SelectedValidator::Oauth2Proxy
     );
     // without the proxy the same JWT token reaches the JWT validator
     assert_eq!(
-        settings(true, true, false).select(Some(&secret(IDP_JWT)), ROUTE, None),
+        selected(
+            settings(true, true, false),
+            Some(&secret(IDP_JWT)),
+            ROUTE,
+            None
+        ),
         SelectedValidator::Jwt
     );
 }
@@ -312,20 +348,23 @@ fn oauth_before_proxy_before_jwt() {
 fn nonjwt_fallthrough() {
     let dispatch = settings(true, false, false);
     assert_eq!(
-        dispatch.select(Some(&secret(OPAQUE)), ROUTE, None),
+        selected(dispatch, Some(&secret(OPAQUE)), ROUTE, None),
         SelectedValidator::Key
     );
     assert_eq!(
-        dispatch.select(Some(&secret(OPAQUE)), OTHER_ROUTE, None),
+        selected(dispatch, Some(&secret(OPAQUE)), OTHER_ROUTE, None),
         SelectedValidator::Key
     );
-    assert_eq!(dispatch.select(None, ROUTE, None), SelectedValidator::Key);
+    assert_eq!(
+        selected(dispatch, None, ROUTE, None),
+        SelectedValidator::Key
+    );
 }
 
 #[tokio::test]
 async fn mapped_key_claims_and_empty_token() {
     let verified = claims("{\"sub\":\"user-1\"}");
-    let expected_claims: Payload = verified.payload();
+    let expected_claims: Payload = payload(&verified);
     let original = token(&[("api_key", "sk-mapped"), ("user_id", "user-1")]);
     let expected_token = original
         .view
@@ -596,7 +635,7 @@ async fn registration_none_keeps_identity() {
 #[tokio::test]
 async fn registration_keeps_user_budget() {
     let verified = claims("{\"sub\":\"user-1\"}");
-    let expected_claims: Payload = verified.payload();
+    let expected_claims: Payload = payload(&verified);
     let mut backend_token = token(&[("user_id", "user-1"), ("team_id", "team-1")]);
     backend_token.extra.user_email = Some("jwt@example.com".to_owned());
     backend_token.extra.jwt_claims = Some(expected_claims.clone());

@@ -11,8 +11,8 @@ use crate::state::shared::Shared;
 
 // The switches, the mapping settings and the installed ports this stage reads, pinned before the first request.
 pub struct Slot {
-    settings: DispatchSettings,
-    routing_overrides: Option<Vec<RoutingOverride>>,
+    pub(crate) settings: DispatchSettings,
+    pub(crate) routing_overrides: Option<Vec<RoutingOverride>>,
     pub(crate) database: bool,
     // B8646 builds StoreAgentIdentity from AgentServices and hands it to this slot.
     agent_identity: Option<Arc<dyn AgentIdentity>>,
@@ -65,16 +65,6 @@ impl Slot {
             ports.agents = self.agent_identity.clone();
         }
         ports
-    }
-
-    #[must_use]
-    pub const fn settings(&self) -> &DispatchSettings {
-        &self.settings
-    }
-
-    #[must_use]
-    pub fn routing_overrides(&self) -> Option<&[RoutingOverride]> {
-        self.routing_overrides.as_deref()
     }
 }
 

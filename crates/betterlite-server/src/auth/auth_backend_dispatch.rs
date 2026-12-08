@@ -9,7 +9,7 @@ use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_reque
 use betterlite_auth::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use betterlite_auth::auth_backend_dispatch::ports::RequestContext;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
-use betterlite_auth::auth_headers::mode::SelectedValidator;
+use betterlite_auth::auth_headers::mode::{SelectedValidator, select_mode};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, TeamIdentity,
 };
@@ -45,13 +45,21 @@ pub(crate) async fn run(
     extensions: &Extensions,
 ) -> Result<Option<AuthContext>, StageFailure> {
     let slot = &state.auth_backend_dispatch;
-    let dispatch = *slot.settings();
+    let dispatch = slot.settings;
     if !dispatch.any_enabled() {
         return Ok(None);
     }
     let route = decoded_route_path(path).unwrap_or_else(|| path.to_owned());
     let token = extract_key(headers);
-    let selected = dispatch.select(token.as_ref(), &route, slot.routing_overrides());
+    let presented = token
+        .as_ref()
+        .map_or("", |credential| credential.expose_secret());
+    let selected = select_mode(
+        presented,
+        &route,
+        dispatch.flags,
+        slot.routing_overrides.as_deref(),
+    );
     match selected {
         SelectedValidator::Key => Ok(None),
         SelectedValidator::Oauth2 => oauth2(state, headers, token).await.map(Some),
@@ -135,10 +143,15 @@ async fn jwt(
             database: slot.database,
         },
         &slot.ports(),
-        slot.settings(),
+        &slot.settings,
     )
     .await
-    .map_err(rejected)?;
+    .map_err(|failure| {
+        StageFailure::Credential(
+            CredentialStage::BackendDispatch,
+            Box::new(as_proxy_exception(&failure).exception().clone()),
+        )
+    })?;
     let Outcome::Authenticated(authenticated) = outcome;
     let peer_address = direct_peer(extensions);
     let principal_request = PrincipalRequest {
@@ -163,14 +176,12 @@ fn value_error<E>(error: &E) -> StageFailure
 where
     E: Display,
 {
-    rejected(AuthFailure::Other {
+    let exception = as_proxy_exception(&AuthFailure::Other {
         message: error.to_string(),
         param: None,
     })
-}
-
-fn rejected(failure: AuthFailure) -> StageFailure {
-    let exception = as_proxy_exception(&failure).exception().clone();
+    .exception()
+    .clone();
     StageFailure::Credential(CredentialStage::BackendDispatch, Box::new(exception))
 }
 

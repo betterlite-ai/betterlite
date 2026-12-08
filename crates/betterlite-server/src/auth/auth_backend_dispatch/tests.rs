@@ -27,9 +27,8 @@ use crate::routes::tests::state_for;
 const ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 const OPAQUE: &str = "opaque-token";
-// {"alg":"none"} . {"iss":"https://idp.example","sub":"user-1"} . "sig"
-const IDP_JWT: &str =
-    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwic3ViIjoidXNlci0xIn0.c2ln";
+// {"alg":"none"} . {"iss":"idp.example","sub":"user-1"} . "sig"
+const IDP_JWT: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpZHAuZXhhbXBsZSIsInN1YiI6InVzZXItMSJ9.c2ln";
 
 fn config(text: &str) -> Config {
     ConfigLoader {

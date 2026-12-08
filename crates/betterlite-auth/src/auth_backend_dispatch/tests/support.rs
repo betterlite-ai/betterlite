@@ -53,12 +53,14 @@ pub(super) fn claims(text: &str) -> VerifiedClaims {
 
 // The claim names LiteLLM reads user_id and user_email through when an operator configures them.
 pub(super) fn identity_claims(text: &str) -> VerifiedClaims {
-    let settings = JwtAuthSettings {
-        user_id_jwt_field: Some("sub".to_owned()),
-        user_email_jwt_field: Some("email".to_owned()),
-        ..JwtAuthSettings::default()
-    };
+    let mut settings = JwtAuthSettings::default();
+    identity_field_names(&mut settings);
     claims_with(text, settings)
+}
+
+fn identity_field_names(settings: &mut JwtAuthSettings) {
+    settings.user_id_jwt_field = Some("sub".to_owned());
+    settings.user_email_jwt_field = Some("email".to_owned());
 }
 
 fn claims_with(text: &str, settings: JwtAuthSettings) -> VerifiedClaims {
