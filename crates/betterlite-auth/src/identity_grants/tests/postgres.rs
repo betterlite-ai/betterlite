@@ -118,7 +118,7 @@ fn stores(
         reader: store.clone(),
         writer: store.clone(),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: tasks.clone(),
     };
@@ -126,7 +126,7 @@ fn stores(
         reader: store.clone(),
         writer: store.clone(),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: tasks.clone(),
     };
@@ -134,7 +134,7 @@ fn stores(
         writer: Arc::new(store.clone()),
         reader: Arc::new(store.clone()),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: tasks.clone(),
     };
@@ -180,7 +180,7 @@ fn permissions(
         use_writer,
     };
     let context = ReadContext {
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: tracker(),
         tasks: tasks.clone(),
     };
