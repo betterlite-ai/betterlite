@@ -327,28 +327,27 @@ impl UserTableActions for FakeUsers {
     async fn create_many(&self, _payloads: &[UserCreateData]) -> Result<(), BulkWriteError> {
         self.log.push("create_many".to_owned());
         let failure = *lock(&self.create_many_failure);
-        let Some(make_failure) = failure else {
-            return Ok(());
-        };
-        Err(make_failure())
+        if let Some(make_failure) = failure {
+            return Err(make_failure());
+        }
+        Ok(())
     }
 
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
         self.log.push(format!("create:{}", payload.user_id));
-        let failure = lock(&self.create_failures).get(&payload.user_id).copied();
-        let Some(make_failure) = failure else {
-            return Ok(());
-        };
-        Err(make_failure())
+        if let Some(make_failure) = lock(&self.create_failures).get(&payload.user_id) {
+            return Err(make_failure());
+        }
+        Ok(())
     }
 
     async fn find_user_ids(&self, user_ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
         self.log.push(format!("find:{}", user_ids.len()));
         let failure = *lock(&self.readback_failure);
-        let Some(make_failure) = failure else {
-            return Ok(lock(&self.landed).clone());
-        };
-        Err(make_failure())
+        if let Some(make_failure) = failure {
+            return Err(make_failure());
+        }
+        Ok(lock(&self.landed).clone())
     }
 
     async fn update_teams(&self, user_id: &str, teams: &TeamsData) -> Result<(), BulkWriteError> {
