@@ -12,6 +12,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::tag_writes::decode::decode_tag_request;
 use betterlite_server_management::tag_writes::error::TagWriteError;
@@ -21,6 +22,7 @@ use betterlite_server_management::tag_writes::ports::{
 use betterlite_server_management::tag_writes::records::TagRecord;
 use betterlite_server_spend::budget_api::caller::Caller;
 use betterlite_server_spend::budget_api::values::BudgetResetClock;
+use betterlite_server_spend::member_budget_patch::error::MemberBudgetError;
 use betterlite_server_spend::member_budget_patch::ports::BudgetTable as _;
 use chrono::{NaiveDateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -298,12 +300,18 @@ fn a_bare_model_name_reaches_a_wildcard_deployment() {
 async fn the_budget_table_answers_an_access_error_without_a_database() {
     let table = TagBudgetTable::new(None);
     let find_error = table.find_unique("tag-budget").await.unwrap_err();
-    assert!(format!("{find_error:?}").contains("NoDbConnected"));
+    assert!(matches!(
+        &find_error,
+        MemberBudgetError::Access(DbError::NoDbConnected)
+    ));
     let update_error = table
         .update("tag-budget", BTreeMap::new())
         .await
         .unwrap_err();
-    assert!(format!("{update_error:?}").contains("NoDbConnected"));
+    assert!(matches!(
+        &update_error,
+        MemberBudgetError::Access(DbError::NoDbConnected)
+    ));
 }
 
 // A caller carrying max_budget asks the handoff to create a budget row, which needs the database.
