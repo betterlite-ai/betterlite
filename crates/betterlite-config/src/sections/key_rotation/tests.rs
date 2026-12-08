@@ -121,7 +121,7 @@ fn invalid_lock_ttl_stops_startup(#[case] value: &'static str) {
 }
 
 #[rstest]
-#[case::default(&[], 600)]
+#[case::default("", 600)]
 #[case::below_floor("100", 300)]
 #[case::zero("0", 300)]
 #[case::negative("-5", 300)]
@@ -141,7 +141,7 @@ fn lock_ttl_floor(#[case] value: &str, #[case] expected: i64) {
 }
 
 #[rstest]
-#[case::unset(&[], None)]
+#[case::unset(None, None)]
 #[case::empty("", None)]
 #[case::text("2d", Some("2d"))]
 #[case::spaces_are_a_value(" ", Some(" "))]
