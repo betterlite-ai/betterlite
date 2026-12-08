@@ -136,6 +136,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || check_route_access(route, management_routes::ORG_ADMIN_ONLY_ROUTES)
         || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH

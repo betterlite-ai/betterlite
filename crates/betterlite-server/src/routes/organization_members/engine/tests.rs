@@ -9,7 +9,17 @@ use betterlite_server_spend::budget_api::caller::Caller;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
+use crate::auth::route_match::admit;
+use crate::routes::organization_members::{ADD_PATH, DELETE_PATH, UPDATE_PATH};
+
 use super::{RouteAccess, RouteBudget, budget_request, facts};
+
+#[test]
+fn organization_member_paths_pass_the_route_gate() {
+    admit(ADD_PATH, "POST").unwrap();
+    admit(UPDATE_PATH, "PATCH").unwrap();
+    admit(DELETE_PATH, "DELETE").unwrap();
+}
 
 fn budget_caller() -> Caller {
     Caller {
