@@ -1,13 +1,13 @@
 id: B10260
 milestone: R2 bug fixes
 title: The proxy router answers litellm.get_model_info with supported_openai_params for /model/info and the group info
-status: todo
+status: done
 depends_on: [B10259, B8598, B849, B2225, B175]
 file: tasks/B10260-router-model-info.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3854

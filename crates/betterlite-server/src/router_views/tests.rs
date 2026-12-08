@@ -150,7 +150,7 @@ fn view_model_group_info_aggregates_every_row() {
     assert_eq!(max_input_tokens(&info), Some(128_000.0_f64));
 }
 
-// A provider the cost map knows but a model it does not: the group still resolves, with no listed parameters.
+// A provider the cost map knows but a model it does not: the group still resolves, with the openai parameter list.
 const UNCATALOGED_CONFIG: &str = "
 model_list:
   - model_name: uncataloged
@@ -159,7 +159,7 @@ model_list:
 ";
 
 #[test]
-fn view_group_info_reports_no_supported_params_without_a_catalog_entry() {
+fn view_group_info_lists_the_openai_parameters_without_a_catalog_entry() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -171,10 +171,13 @@ fn view_group_info_reports_no_supported_params_without_a_catalog_entry() {
         .cached_model_group_info("uncataloged")
         .expect("the group info read succeeds")
         .expect("the group resolves");
-    assert_eq!(
-        info.get("supported_openai_params"),
-        Some(&Json::List(Vec::new()))
-    );
+    let params = match info.get("supported_openai_params") {
+        Some(Json::List(names)) => names.clone(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
+        | None => Vec::new(),
+    };
+    assert!(params.contains(&Json::Text("frequency_penalty".to_owned())));
+    assert!(params.contains(&Json::Text("reasoning_effort".to_owned())));
 }
 
 #[test]
