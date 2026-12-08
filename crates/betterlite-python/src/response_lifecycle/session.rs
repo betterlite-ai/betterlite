@@ -74,6 +74,7 @@ pub(crate) struct LifecycleCore {
     pub(crate) sink: SilentSink,
 }
 
+// The type's one inherent impl: multiple_inherent_impl keeps the ports' resolution logic free in ports.rs.
 impl LifecycleCore {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, SessionError> {

@@ -53,39 +53,36 @@ impl compact_http::ClientSource for LifecycleCore {
     }
 }
 
-impl LifecycleCore {
-    fn resolution_context(&self) -> ResolutionContext<'_> {
-        ResolutionContext {
-            catalog: &self.catalog,
-            known_model_names: &self.known_model_names,
-            custom_providers: &self.custom_providers,
-            environment: &self.environment,
-            registry: self.registry.clone(),
+// LiteLLM's OpenAI branch reads litellm.api_key and litellm.api_base after the call's own values.
+#[cfg_attr(test, mutants::skip)]
+fn resolve_with_globals(
+    core: &LifecycleCore,
+    request: &ResolutionRequest<'_>,
+) -> Result<ResolvedModel, ResolutionError> {
+    let mut resolved = resolve(
+        request,
+        &ResolutionContext {
+            catalog: &core.catalog,
+            known_model_names: &core.known_model_names,
+            custom_providers: &core.custom_providers,
+            environment: &core.environment,
+            registry: core.registry.clone(),
             policies: ProviderPolicies::default(),
-            globals: self.globals.clone(),
+            globals: core.globals.clone(),
+        },
+    )?;
+    if matches!(
+        resolved.provider,
+        ProviderIdentity::Known(ProviderId::Openai)
+    ) {
+        if request.api_key.is_none() && resolved.api_key.is_none() {
+            resolved.api_key.clone_from(&core.globals.api_key);
+        }
+        if request.api_base.is_none() && resolved.api_base.is_none() {
+            resolved.api_base.clone_from(&core.globals.api_base);
         }
     }
-
-    // LiteLLM's OpenAI branch reads litellm.api_key and litellm.api_base after the call's own values.
-    #[cfg_attr(test, mutants::skip)]
-    fn resolve_with_globals(
-        &self,
-        request: &ResolutionRequest<'_>,
-    ) -> Result<ResolvedModel, ResolutionError> {
-        let mut resolved = resolve(request, &self.resolution_context())?;
-        if matches!(
-            resolved.provider,
-            ProviderIdentity::Known(ProviderId::Openai)
-        ) {
-            if request.api_key.is_none() && resolved.api_key.is_none() {
-                resolved.api_key.clone_from(&self.globals.api_key);
-            }
-            if request.api_base.is_none() && resolved.api_base.is_none() {
-                resolved.api_base.clone_from(&self.globals.api_base);
-            }
-        }
-        Ok(resolved)
-    }
+    Ok(resolved)
 }
 
 impl ModelResolver for LifecycleCore {
@@ -93,7 +90,7 @@ impl ModelResolver for LifecycleCore {
         &self,
         request: &ResolutionRequest<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
-        self.resolve_with_globals(request)
+        resolve_with_globals(self, request)
     }
 }
 
