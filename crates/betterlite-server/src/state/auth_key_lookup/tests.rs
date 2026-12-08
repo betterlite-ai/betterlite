@@ -131,9 +131,9 @@ async fn seed(fixture: &PostgresFixture, keys: &[SeedKey<'_>]) {
         let hashed = hash_token(key.token);
         // expires is timestamp(3) without a time zone, so the moment is a plain timestamp literal
         let statement = if key.expired {
-            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","expires") VALUES ($1,$2,$3,TIMESTAMP '2020-01-01 00:00:00')"#
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models","expires") VALUES ($1,$2,$3,'{}',TIMESTAMP '2020-01-01 00:00:00')"#
         } else {
-            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked") VALUES ($1,$2,$3)"#
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token","user_id","blocked","models") VALUES ($1,$2,$3,'{}')"#
         };
         let key_params: &[&(dyn ToSql + Sync)] = &[&hashed, &key.user_id, &key.blocked];
         client
