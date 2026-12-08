@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
-use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 use crate::model_effective_fields::error::{ModelFieldError, Refusal};
@@ -9,7 +8,8 @@ use crate::model_ptu_pricing::error::PtuPricingError;
 use crate::model_write_fields::error::{Detail, ModelWriteError};
 
 // add_new_model's gate details and the one it raises after a swallowed write failure.
-pub const DB_NOT_CONNECTED: &str = CommonProxyErrors::DbNotConnectedError.as_str();
+pub const DB_NOT_CONNECTED: &str =
+    "No DB Connected. Here's how to do it - https://docs.litellm.ai/docs/proxy/virtual_keys";
 pub const STORAGE_DISABLED: &str =
     "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
 pub const WRITE_FAILED: &str =

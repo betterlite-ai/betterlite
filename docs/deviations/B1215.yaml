@@ -1,5 +1,8 @@
 task: B1215
 deviations:
+  - what: The no-database, storage-disabled and failed-write 500s answer their detail dict's text alone ("No DB Connected. Here's how to do it - https://docs.litellm.ai/docs/proxy/virtual_keys", "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.", "Failed to add model to db. Check your server logs for more details."); LiteLLM passes each detail dict through add_new_model's outer catch, whose message is Python's dict repr, while status, type, param and code match.
+    why: Python dict repr is not part of the declared contract, as docs/compatibility.md says; model_create::tests::database_gate, the_store_gate_runs_after_auth_and_checks and a_failed_write_answers_the_db_error prove the string messages and the rest of the envelope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2405-L2411
   - what: A successful create answers created_at and updated_at as null; LiteLLM answers the Prisma row its insert returned, including the database-default timestamps.
     why: betterlite's plain model insert returns the values it wrote and does not read the row back, so only a later read can supply the database defaults. The HTTP success oracle case ignores exactly /created_at and /updated_at.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1523-L1525
