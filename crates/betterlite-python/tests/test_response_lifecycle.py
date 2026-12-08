@@ -229,6 +229,18 @@ def call_litellm_list(url: str) -> ResultOrCoroutine:
     )
 
 
+def call_list_defaults(url: str) -> ResultOrCoroutine:
+    return list_input_items(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_litellm_list_defaults(url: str) -> ResultOrCoroutine:
+    return LITELLM.list_input_items(
+        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
 def call_cancel(url: str) -> ResultOrCoroutine:
     return cancel_responses(
         RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
@@ -345,6 +357,18 @@ def test_list_matches_litellm() -> None:
     assert ours == reference
     assert split_url(ours_call["path"]) == split_url(reference_call["path"])
     assert split_url(ours_call["path"]) == (LIST_PATH, EXPECTED_QUERY)
+
+
+def test_list_defaults() -> None:
+    with ResponsesServer() as server:
+        ours, ours_call = recorded(server, call_list_defaults)
+        reference, reference_call = recorded(server, call_litellm_list_defaults)
+    assert ours == reference
+    assert split_url(ours_call["path"]) == split_url(reference_call["path"])
+    assert split_url(ours_call["path"]) == (
+        LIST_PATH,
+        {"limit": ["20"], "order": ["desc"]},
+    )
 
 
 def test_cancel_matches_litellm() -> None:
