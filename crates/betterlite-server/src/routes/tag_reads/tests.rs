@@ -5,6 +5,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -41,6 +42,9 @@ use super::TagReadState;
 use super::daily::DatabaseTagDailyActivity;
 use super::http;
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::route_match;
+use crate::routes;
+use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Default)]
 struct Store {
@@ -244,6 +248,27 @@ async fn reads_answer_500_without_a_database() {
         &*body_of(info_response).await,
         br#"{"detail":"Database not connected"}"#
     );
+}
+
+// tag_management_endpoints registers /tag/info and no admitted route table carries it
+#[test]
+fn tag_info_is_admitted() {
+    route_match::admit("/tag/info", "POST").unwrap();
+}
+
+#[tokio::test]
+async fn tag_info_passes_the_route_match_stage() {
+    let router = routes::router(
+        state_for(&empty_config()),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = router
+        .oneshot(request(Method::POST, "/tag/info", None, Body::empty()))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

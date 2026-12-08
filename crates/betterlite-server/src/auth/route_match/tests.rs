@@ -113,27 +113,6 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
     admit(path, method).unwrap();
 }
 
-// tag_management_endpoints registers /tag/info and no admitted route table carries it
-#[test]
-fn tag_info_is_admitted() {
-    admit("/tag/info", "POST").unwrap();
-}
-
-#[tokio::test]
-async fn tag_info_passes_the_route_match_stage() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let request = Request::builder()
-        .method("POST")
-        .uri("/tag/info")
-        .body(Body::empty())
-        .unwrap();
-    let response = production_router(Arc::clone(&calls))
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]
