@@ -20,9 +20,9 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
-use betterlite_postgres_fixture::seed::FixtureSeed;
+use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_management::organization_activity::DailyActivityFailure;
 use betterlite_server_management::tag_reads::error::TagReadError;
 use betterlite_server_management::tag_reads::ports::{
@@ -372,10 +372,9 @@ async fn daily_activity_reads_the_tag_table() {
     let url = Environment::parse_from(["tag-read-tests"])
         .url
         .map(SecretString::from);
-    let fixture = PostgresFixture::provision_with_name_generator(
+    let fixture = PostgresFixture::provision_with_statements(
         url.as_ref(),
-        &FixtureSeed::default(),
-        &mut RandomDatabaseName,
+        catalog_statements(&PACKAGED_CATALOGS).expect("the migration text"),
     )
     .resolve()
     .await
