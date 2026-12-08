@@ -65,20 +65,25 @@ fn seeded_setup() -> ScenarioSetup {
         users: vec![UserRow {
             user_id: "user-a".to_owned(),
             user_email: Some("user-a@example.com".to_owned()),
+            models: Vec::new(),
         }],
         teams: vec![TeamRow {
             team_id: "team-a".to_owned(),
             team_alias: None,
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         }],
         memberships: vec![Membership {
             user_id: "user-a".to_owned(),
             team_id: "team-a".to_owned(),
+            budget_id: None,
         }],
         budgets: vec![BudgetRow {
             budget_id: "budget-a".to_owned(),
             user_id: "user-a".to_owned(),
             max_budget: None,
             soft_budget: None,
+            allowed_models: Vec::new(),
         }],
         jwt_mappings: vec![JwtMapping {
             subject: "subject-a".to_owned(),
@@ -91,6 +96,10 @@ fn seeded_setup() -> ScenarioSetup {
             role: Some(CallerRole::InternalUser),
             blocked: None,
             expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         }],
         managed_files,
         managed_objects,

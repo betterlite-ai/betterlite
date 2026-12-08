@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -15,6 +14,10 @@ use crate::error::FixtureError;
 use crate::finops::FinOpsSeed;
 use crate::scim::ScimSeed;
 use crate::search_tools::SearchSeed;
+use crate::seed_sql::validate_grants;
+
+// the remaining stored rows sit in seed_sql beside the statements that write them, and this module re-exports them
+pub use crate::seed_sql::{AccessGroupRow, BudgetRow, Membership, ProjectRow, TeamRow, UserRow};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +40,10 @@ pub struct FixtureSeed {
     #[serde(default)]
     pub budgets: Vec<BudgetRow>,
     #[serde(default)]
+    pub projects: Vec<ProjectRow>,
+    #[serde(default)]
+    pub access_groups: Vec<AccessGroupRow>,
+    #[serde(default)]
     pub jwt_mappings: Vec<JwtMapping>,
     #[serde(default)]
     pub daily_usage: Option<Vec<DailyUsageRow>>,
@@ -54,14 +61,6 @@ pub struct FixtureSeed {
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UserRow {
-    pub user_id: String,
-    #[serde(default)]
-    pub user_email: Option<String>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyRow {
@@ -75,6 +74,14 @@ pub struct KeyRow {
     pub blocked: Option<bool>,
     #[serde(default)]
     pub expires: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub allowed_routes: Vec<String>,
+    #[serde(default)]
+    pub access_group_ids: Vec<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 impl PartialEq for KeyRow {
@@ -89,36 +96,14 @@ impl PartialEq for KeyRow {
             && self.role == other.role
             && self.blocked == other.blocked
             && self.expires == other.expires
+            && self.models == other.models
+            && self.allowed_routes == other.allowed_routes
+            && self.access_group_ids == other.access_group_ids
+            && self.project_id == other.project_id
     }
 }
 
 impl Eq for KeyRow {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TeamRow {
-    pub team_id: String,
-    #[serde(default)]
-    pub team_alias: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Membership {
-    pub user_id: String,
-    pub team_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BudgetRow {
-    pub budget_id: String,
-    pub user_id: String,
-    #[serde(default)]
-    pub max_budget: Option<Decimal>,
-    #[serde(default)]
-    pub soft_budget: Option<Decimal>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,18 +144,7 @@ impl FixtureSeed {
         if !self.jwt_mappings.is_empty() {
             return Err(FixtureError::UnsupportedJwtMappings);
         }
-        unique(self.users.iter().map(|row| row.user_id.as_str()), "user")?;
-        unique(self.keys.iter().map(|row| row.token.expose_secret()), "key")?;
-        unique(self.teams.iter().map(|row| row.team_id.as_str()), "team")?;
-        unique_memberships(&self.memberships)?;
-        unique(
-            self.budgets.iter().map(|row| row.budget_id.as_str()),
-            "budget",
-        )?;
-        unique(
-            self.jwt_mappings.iter().map(|row| row.subject.as_str()),
-            "JWT mapping",
-        )?;
+        self.validate_identities()?;
         let mut roles = BTreeMap::new();
         for key in &self.keys {
             if let Some(role) = key.role
@@ -182,18 +156,48 @@ impl FixtureSeed {
                 });
             }
         }
-        let users = self
-            .users
-            .iter()
-            .map(|row| row.user_id.as_str())
-            .collect::<BTreeSet<_>>();
-        let teams = self
-            .teams
-            .iter()
-            .map(|row| row.team_id.as_str())
-            .collect::<BTreeSet<_>>();
+        let users: BTreeSet<&str> = self.users.iter().map(|row| row.user_id.as_str()).collect();
+        let teams: BTreeSet<&str> = self.teams.iter().map(|row| row.team_id.as_str()).collect();
         validate_references(&users, &teams, self)?;
+        validate_grants(self)?;
         self.validate_extensions()
+    }
+
+    fn validate_identities(&self) -> Result<(), FixtureError> {
+        unique(self.users.iter().map(|row| row.user_id.as_str()), "user")?;
+        unique(self.keys.iter().map(|row| row.token.expose_secret()), "key")?;
+        unique(self.teams.iter().map(|row| row.team_id.as_str()), "team")?;
+        unique(
+            self.memberships
+                .iter()
+                .map(|row| (row.user_id.as_str(), row.team_id.as_str())),
+            "membership",
+        )?;
+        unique(
+            self.budgets.iter().map(|row| row.budget_id.as_str()),
+            "budget",
+        )?;
+        unique(
+            self.projects.iter().map(|row| row.project_id.as_str()),
+            "project",
+        )?;
+        unique(
+            self.access_groups
+                .iter()
+                .map(|row| row.access_group_id.as_str()),
+            "access group",
+        )?;
+        unique(
+            self.access_groups
+                .iter()
+                .map(|row| row.access_group_name.as_str()),
+            "access group name",
+        )?;
+        unique(
+            self.jwt_mappings.iter().map(|row| row.subject.as_str()),
+            "JWT mapping",
+        )?;
+        Ok(())
     }
 
     fn validate_extensions(&self) -> Result<(), FixtureError> {
@@ -268,27 +272,15 @@ fn ensure_reference(
     Ok(())
 }
 
-fn unique<'item, I>(values: I, kind: &'static str) -> Result<(), FixtureError>
+fn unique<T, I>(values: I, kind: &'static str) -> Result<(), FixtureError>
 where
-    I: Iterator<Item = &'item str>,
+    T: Ord,
+    I: IntoIterator<Item = T>,
 {
     let mut seen = BTreeSet::new();
-    for (index, value) in values.enumerate() {
+    for (index, value) in values.into_iter().enumerate() {
         if !seen.insert(value) {
             return Err(FixtureError::DuplicateIdentity { kind, index });
-        }
-    }
-    Ok(())
-}
-
-fn unique_memberships(memberships: &[Membership]) -> Result<(), FixtureError> {
-    let mut seen = BTreeSet::new();
-    for (index, membership) in memberships.iter().enumerate() {
-        if !seen.insert((membership.user_id.as_str(), membership.team_id.as_str())) {
-            return Err(FixtureError::DuplicateIdentity {
-                kind: "membership",
-                index,
-            });
         }
     }
     Ok(())

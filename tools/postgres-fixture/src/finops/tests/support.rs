@@ -25,10 +25,12 @@ fn fixture_users() -> Vec<UserRow> {
         UserRow {
             user_id: "alice".to_owned(),
             user_email: None,
+            models: Vec::new(),
         },
         UserRow {
             user_id: "bob".to_owned(),
             user_email: None,
+            models: Vec::new(),
         },
     ]
 }
@@ -42,6 +44,10 @@ fn fixture_keys() -> Vec<KeyRow> {
             role: Some(CallerRole::ProxyAdmin),
             blocked: None,
             expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         },
         KeyRow {
             token: secret("sk-second-red"),
@@ -50,6 +56,10 @@ fn fixture_keys() -> Vec<KeyRow> {
             role: None,
             blocked: None,
             expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         },
         KeyRow {
             token: secret("sk-bob-token"),
@@ -58,6 +68,10 @@ fn fixture_keys() -> Vec<KeyRow> {
             role: None,
             blocked: None,
             expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         },
         KeyRow {
             token: secret("sk-teamless-token"),
@@ -66,6 +80,10 @@ fn fixture_keys() -> Vec<KeyRow> {
             role: None,
             blocked: None,
             expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         },
     ]
 }
@@ -75,10 +93,14 @@ fn fixture_teams() -> Vec<TeamRow> {
         TeamRow {
             team_id: "team-red".to_owned(),
             team_alias: Some("Red Team".to_owned()),
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         },
         TeamRow {
             team_id: "team-blue".to_owned(),
             team_alias: Some("Blue Team".to_owned()),
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         },
     ]
 }
@@ -89,6 +111,7 @@ fn fixture_budgets() -> Vec<BudgetRow> {
         user_id: "alice".to_owned(),
         max_budget: Some(Decimal::new(1000, 2)),
         soft_budget: None,
+        allowed_models: Vec::new(),
     }]
 }
 
