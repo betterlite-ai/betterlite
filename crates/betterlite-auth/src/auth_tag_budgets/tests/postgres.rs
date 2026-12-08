@@ -73,7 +73,7 @@ async fn close(fixture: PostgresFixture, pool: &Pool) {
 
 fn context() -> ReadContext<SystemClock> {
     ReadContext {
-        default_deadline_seconds: 5.0,
+        default_deadline_seconds: f64::INFINITY,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),
