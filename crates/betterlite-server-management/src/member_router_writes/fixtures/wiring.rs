@@ -25,12 +25,14 @@ use rust_decimal::Decimal;
 use super::super::dependencies::DependencyObjectRows;
 use super::super::error::ObjectReadError;
 
-pub struct NoSpend;
+pub struct NoSpend {
+    pub spend: Decimal,
+}
 
 #[async_trait]
 impl SpendReader for NoSpend {
     async fn read_spend(&self, _query: &SpendQuery<'_>) -> Result<Decimal, SpendReadError> {
-        Ok(Decimal::ZERO)
+        Ok(self.spend)
     }
 }
 
@@ -67,7 +69,9 @@ impl MembershipSource for NoMemberships {
     }
 }
 
-static NO_SPEND: NoSpend = NoSpend;
+static NO_SPEND: NoSpend = NoSpend {
+    spend: Decimal::ZERO,
+};
 static NO_DEFAULTS: NoDefaults = NoDefaults;
 static NO_DURATIONS: NoDurations = NoDurations;
 static NO_MEMBERSHIPS: NoMemberships = NoMemberships;

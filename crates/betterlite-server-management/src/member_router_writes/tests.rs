@@ -15,6 +15,12 @@ use super::dependencies::{MemberCatalog, MemberRouterServices, authorize_router_
 use super::fixtures::wiring::{admission, keyless_cipher, model_context};
 use super::fixtures::{TeamSpec, caller, catalog, team};
 
+mod refusals;
+mod scenarios;
+mod support;
+mod unit;
+mod validation;
+
 fn blocked_table() -> LiteLLMTeamTable {
     team(&TeamSpec {
         team_id: "team-1",

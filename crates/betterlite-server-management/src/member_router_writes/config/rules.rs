@@ -175,7 +175,6 @@ fn collect_jev(fields: &JsonObject) -> Result<JevFields, MemberRouterError> {
                     "deployment_name" => collected.deployment = value,
                     "api_key" => collected.api_key = value,
                     "api_base" => collected.api_base = value,
-                    "model" | "instructions" => {}
                     _ => {}
                 }
             }
