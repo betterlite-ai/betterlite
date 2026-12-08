@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use self::access::ManagedFileContent;
 use self::error::BatchCostFinalizeError;
-use self::fetch::{count_error_file_failed_requests, fetch_output_file_content};
+use self::fetch::{count_error_file_failures, fetch_output_file_content};
 use self::providers::{BatchCostProviders, uses_native_vertex_output};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::batch_output_usage::decode::DecodedBatchLine;
@@ -128,13 +128,13 @@ where
             return Ok(BatchCostFinalizeResult::Pending);
         }
         if input.batch.output_file_id.is_none() {
-            let failed_requests = count_error_file_failed_requests(&self.files, input).await;
+            let failed_requests = count_error_file_failures(&self.files, input).await;
             return Ok(BatchCostFinalizeResult::Final(Box::new(
                 BatchCostUsage::empty(failed_requests),
             )));
         }
         let content = fetch_output_file_content(&self.files, input).await?;
-        let error_failed_requests = count_error_file_failed_requests(&self.files, input).await;
+        let error_failed_requests = count_error_file_failures(&self.files, input).await;
         let entries = output_entries(&content, &self.limits)?;
         let native_vertex = uses_native_vertex_output(
             input.provider,

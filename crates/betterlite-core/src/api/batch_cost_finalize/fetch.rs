@@ -1,3 +1,5 @@
+use betterlite_models::model_registration::JsonObject;
+
 use crate::api::batch_cost_finalize::BatchCostFinalizeInput;
 use crate::api::batch_cost_finalize::access::{
     FileContentCall, ManagedFileContent, file_access_credentials, provider_output_file_id,
@@ -11,7 +13,8 @@ const PYTHON_STRIP_BYTES: [u8; 6] = [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c];
 pub(super) async fn fetch_managed_file_content<Files>(
     files: &Files,
     file_id: &str,
-    input: &BatchCostFinalizeInput,
+    custom_llm_provider: &str,
+    litellm_params: &JsonObject,
 ) -> Result<Vec<u8>, BatchCostFinalizeError<Files::Error>>
 where
     Files: ManagedFileContent,
@@ -19,8 +22,8 @@ where
     let resolved = provider_output_file_id(file_id);
     let call = FileContentCall {
         file_id: resolved.clone(),
-        custom_llm_provider: input.provider.slug().to_owned(),
-        credentials: file_access_credentials(&input.litellm_params),
+        custom_llm_provider: custom_llm_provider.to_owned(),
+        credentials: file_access_credentials(litellm_params),
     };
     files
         .content(&call)
@@ -44,11 +47,11 @@ where
         .output_file_id
         .as_deref()
         .ok_or(BatchCostFinalizeError::MissingOutputFile)?;
-    fetch_managed_file_content(files, file_id, input).await
+    fetch_managed_file_content(files, file_id, input.provider.slug(), &input.litellm_params).await
 }
 
 // count_error_file_failed_requests: a failed or missing error file must not abort cost tracking, it reports no failures instead
-pub(super) async fn count_error_file_failed_requests<Files>(
+pub(super) async fn count_error_file_failures<Files>(
     files: &Files,
     input: &BatchCostFinalizeInput,
 ) -> usize
@@ -58,7 +61,14 @@ where
     let Some(error_file_id) = input.batch.error_file_id.as_deref() else {
         return 0;
     };
-    match fetch_managed_file_content(files, error_file_id, input).await {
+    let fetched = fetch_managed_file_content(
+        files,
+        error_file_id,
+        input.provider.slug(),
+        &input.litellm_params,
+    )
+    .await;
+    match fetched {
         Ok(content) => count_lines(&content),
         Err(error) => {
             tracing::debug!(
