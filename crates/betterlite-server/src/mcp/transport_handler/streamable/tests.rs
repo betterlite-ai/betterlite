@@ -145,6 +145,7 @@ async fn the_path_servers_replace_the_admitted_servers() {
 async fn the_scoped_endpoint_names_the_server_and_carries_its_instructions() {
     let mut ports = support::TestPorts::new();
     ports.servers = vec![support::server("team-one")];
+    ports.allowed = vec![support::server("team-one")];
     ports.instructions = Some("team-one instructions".to_owned());
     let transport = support::transport(ports);
     let router = support::router(&transport);
