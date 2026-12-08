@@ -66,7 +66,8 @@ where
     };
     let grant = authorize(request, caller, dependencies).await?;
     check_fields(request, caller, dependencies.checks, writer.cipher)?;
-    let priced = priced_deployment(request, &grant, dependencies.attribution).await?;
+    let member_auto_router = matches!(grant, ModelWriteGrant::MemberRouter(_));
+    let priced = priced_deployment(request, member_auto_router, dependencies.attribution).await?;
     if !dependencies.store_model_in_db {
         return Err(CreateFailure::http(500, STORAGE_DISABLED.to_owned()));
     }
@@ -141,17 +142,14 @@ fn check_fields(
 }
 
 // The server-derived pricing strip, the member marker, the PTU refusals and _ptu_priced_deployment.
-async fn priced_deployment<G>(
+async fn priced_deployment(
     request: &CreateModelRequest,
-    grant: &ModelWriteGrant<G>,
+    member_auto_router: bool,
     attribution: &dyn PtuAttribution,
-) -> Result<DeploymentSpec, CreateFailure>
-where
-    G: Sync,
-{
+) -> Result<DeploymentSpec, CreateFailure> {
     let deployment = &request.deployment;
     let mut model_info = without_server_derived_pricing(&deployment.model_info);
-    if matches!(grant, ModelWriteGrant::MemberRouter(_)) {
+    if member_auto_router {
         model_info.insert("member_auto_router".to_owned(), Json::Bool(true));
     }
     check_ptu_fields_allowed(&model_info, attribution)
