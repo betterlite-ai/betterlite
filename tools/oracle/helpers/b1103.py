@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Final, TypedDict, cast
+from typing import Final, TypeAlias, TypedDict, cast
 from urllib.parse import urlsplit
 
 import litellm
@@ -62,8 +62,10 @@ class UnavailableQueryRequest(Request):
         raise KeyError("query_params")
 
 
-JSON: Final = TypeAdapter(JsonValue)
-METADATA: Final = TypeAdapter(dict[str, JsonValue])
+PolicyConfig: TypeAlias = dict[str, object]
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+METADATA: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+POLICIES: Final[TypeAdapter[dict[str, PolicyConfig]]] = TypeAdapter(dict[str, object])
 TEXT_LIST: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
 INTAKE: Final = cast(Callable[[dict[str, JsonValue], Request, UserAPIKeyAuth, proxy_server.ProxyConfig, dict[str, JsonValue] | None, str | None], Awaitable[dict[str, JsonValue]]], litellm_pre_call_utils.add_litellm_data_to_request)  # noqa: E501  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2000
@@ -102,7 +104,7 @@ def apply_module_settings(
 def install_policies(policies: dict[str, dict[str, JsonValue]]) -> None:
     registry = get_policy_registry()
     registry.clear()
-    registry.load_policies(policies)
+    registry.load_policies(POLICIES.validate_python(policies))
     get_attachment_registry().clear()
 
 
@@ -110,10 +112,12 @@ def install_policies(policies: dict[str, dict[str, JsonValue]]) -> None:
 def sort_set_lists(slot: dict[str, JsonValue]) -> None:
     guardrails = slot.get("guardrails")
     if guardrails is not None:
-        slot["guardrails"] = JSON.validate_python(sorted(TEXT_LIST.validate_python(guardrails)))
+        names: list[str] = sorted(TEXT_LIST.validate_python(guardrails))
+        slot["guardrails"] = JSON.validate_python(names)
     applied = slot.get("applied_policies")
     if applied is not None:
-        slot["applied_policies"] = JSON.validate_python(sorted(TEXT_LIST.validate_python(applied)))
+        applied_names: list[str] = sorted(TEXT_LIST.validate_python(applied))
+        slot["applied_policies"] = JSON.validate_python(applied_names)
 
 
 def scope_for(spec: RequestSpec) -> Scope:
