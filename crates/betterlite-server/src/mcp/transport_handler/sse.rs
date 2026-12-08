@@ -63,7 +63,7 @@ pub(super) async fn serve_sse<Ports: TransportPorts>(
     let allowlist = transport.ports.client_allowlist();
     reject_disallowed_client(allowlist.as_ref(), &parts.headers, Some(&scope.auth))?;
     parts.headers.remove(TOOLSET_ID_HEADER);
-    challenge_sse(transport, &parts, &facts, &gated.admitted, &scope).await?;
+    challenge_sse(transport, parts, &facts, &gated.admitted, &scope).await?;
     let session = SseSession {
         auth: SessionAuth::new(auth_fields(&sse_auth_inputs(&gated.admitted, &scope))),
         owner: owner_fingerprint(
