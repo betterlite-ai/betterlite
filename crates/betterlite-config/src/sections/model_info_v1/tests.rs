@@ -169,28 +169,97 @@ model_list:
     assert_eq!(rows[2], Deployment::default());
 }
 
-// LiteLLM resolves os.environ references in litellm_params only, so model_info text stays as written
+// _check_for_os_environ_vars resolves every os.environ reference in the config before the Router is built
 #[test]
-fn model_info_text_keeps_an_environment_reference() {
+fn model_info_text_reads_the_environment() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info:
+      team_id: os.environ/TEAM
+      team_public_model_name: os.environ/PUBLIC
+      base_model: os.environ/BASE
+";
+    let environment = [
+        ("TEAM", "team-a"),
+        ("PUBLIC", "public-a"),
+        ("BASE", "gpt-4o"),
+    ];
+    let rows = deployments(source, &environment).unwrap();
+    assert_eq!(rows[0].team_id.as_deref(), Some("team-a"));
+    assert_eq!(rows[0].team_public_model_name.as_deref(), Some("public-a"));
+    assert_eq!(rows[0].base_model.as_deref(), Some("gpt-4o"));
+}
+
+#[test]
+fn model_info_text_missing_from_the_environment_fails() {
     let source = "
 model_list:
   - model_name: first
     model_info: {team_id: os.environ/TEAM}
 ";
-    let rows = deployments(source, &[("TEAM", "team-a")]).unwrap();
-    assert_eq!(rows[0].team_id.as_deref(), Some("os.environ/TEAM"));
+    let error = deployments(source, &[]).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::MissingEnvironment { variable, path }
+            if variable == "TEAM" && path == "model_list.0.model_info.team_id"
+    ));
+}
+
+#[rstest]
+#[case::true_value("true", Some(true))]
+#[case::yes("yes", Some(true))]
+#[case::off("off", Some(false))]
+#[case::empty_counts_as_unset("", None)]
+fn model_info_discoverable_reads_the_environment(
+    #[case] value: &str,
+    #[case] expected: Option<bool>,
+) {
+    let source = "
+model_list:
+  - model_name: first
+    model_info: {discoverable: os.environ/DISCOVERABLE}
+";
+    let rows = deployments(source, &[("DISCOVERABLE", value)]).unwrap();
+    assert_eq!(rows[0].discoverable, expected);
+}
+
+#[test]
+fn model_info_discoverable_missing_from_the_environment_fails() {
+    let source = "
+model_list:
+  - model_name: first
+    model_info: {discoverable: os.environ/DISCOVERABLE}
+";
+    let error = deployments(source, &[]).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::MissingEnvironment { variable, path }
+            if variable == "DISCOVERABLE" && path == "model_list.0.model_info.discoverable"
+    ));
 }
 
 #[rstest]
 #[case::team_id("team_id", "7")]
 #[case::team_public_model_name("team_public_model_name", "[]")]
-#[case::discoverable("discoverable", "\"yes\"")]
 #[case::base_model("base_model", "{}")]
 fn rejects_model_info_values_outside_the_declared_type(#[case] key: &str, #[case] value: &str) {
     let source =
         format!("model_list:\n  - model_name: first\n    model_info: {{{key}: {value}}}\n");
     let error = deployments(&source, &[]).unwrap_err();
     assert!(matches!(&error, ConfigError::Yaml { .. }));
+}
+
+// discoverable takes a YAML bool or an os.environ/ reference, so a plain string is a scalar the field can't hold
+#[test]
+fn rejects_a_plain_string_discoverable() {
+    let source = "model_list:\n  - model_name: first\n    model_info: {discoverable: \"yes\"}\n";
+    let error = deployments(source, &[]).unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigError::InvalidScalar { path, .. }
+            if path == "model_list.0.model_info.discoverable"
+    ));
 }
 
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do

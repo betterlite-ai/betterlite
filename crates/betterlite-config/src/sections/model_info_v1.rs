@@ -19,7 +19,7 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    infer_model_from_keys: Option<RawSetting>,
+    infer_model_from_keys: Option<RawFlag>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -38,13 +38,13 @@ struct RawParams {
 struct RawInfo {
     team_id: Option<String>,
     team_public_model_name: Option<String>,
-    discoverable: Option<bool>,
+    discoverable: Option<RawFlag>,
     base_model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum RawSetting {
+enum RawFlag {
     Boolean(bool),
     Text(String),
     Other(IgnoredAny),
@@ -75,7 +75,8 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let infer = infer_model_from_keys(self.general_settings.infer_model_from_keys, lookup)?;
+        let setting = self.general_settings.infer_model_from_keys;
+        let infer = bool_of(setting, INFER_MODEL_FROM_KEYS_PATH, lookup)?.unwrap_or(false);
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             deployments.push(deployment.resolve(index, lookup)?);
@@ -88,7 +89,7 @@ impl Section for Raw {
 }
 
 impl RawDeployment {
-    // set_model_list resolves every os.environ reference in litellm_params, this one included
+    // LiteLLM resolves every os.environ reference in the config before the Router is built, model_list included
     fn resolve<L>(self, index: usize, lookup: &L) -> Result<Deployment, ConfigError>
     where
         L: EnvironmentLookup,
@@ -96,46 +97,59 @@ impl RawDeployment {
         let declared = self
             .litellm_params
             .and_then(|params| params.litellm_credential_name);
-        let litellm_credential_name = match declared {
-            Some(name) => {
-                let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
-                Some(resolve_string(name, &path, lookup)?)
-            }
-            None => None,
-        };
+        let path = format!("model_list.{index}.litellm_params.litellm_credential_name");
+        let litellm_credential_name = resolve_text(declared, &path, lookup)?;
         let info = self.model_info.unwrap_or_default();
+        let base = format!("model_list.{index}.model_info");
+        let public = info.team_public_model_name;
         Ok(Deployment {
             litellm_credential_name,
-            team_id: info.team_id,
-            team_public_model_name: info.team_public_model_name,
-            discoverable: info.discoverable,
-            base_model: info.base_model,
+            team_id: resolve_text(info.team_id, &format!("{base}.team_id"), lookup)?,
+            team_public_model_name: resolve_text(
+                public,
+                &format!("{base}.team_public_model_name"),
+                lookup,
+            )?,
+            discoverable: match info.discoverable {
+                Some(setting) => bool_of(setting, &format!("{base}.discoverable"), lookup)?,
+                None => None,
+            },
+            base_model: resolve_text(info.base_model, &format!("{base}.base_model"), lookup)?,
         })
     }
 }
 
-// LiteLLM reads the setting with `if infer_model_from_keys:`, so only the YAML boolean true turns it on; an os.environ/ reference is read as the flag it names and any other scalar is rejected.
-fn infer_model_from_keys<L>(value: Option<RawSetting>, lookup: &L) -> Result<bool, ConfigError>
+fn resolve_text(
+    value: Option<String>,
+    path: &str,
+    lookup: &dyn EnvironmentLookup,
+) -> Result<Option<String>, ConfigError> {
+    let Some(text) = value else {
+        return Ok(None);
+    };
+    Ok(Some(resolve_string(text, path, lookup)?))
+}
+
+// A YAML boolean is used as given, an os.environ/ reference is read as the flag it names, and an empty value counts as unset.
+fn bool_of<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<Option<bool>, ConfigError>
 where
     L: EnvironmentLookup,
 {
-    let Some(setting) = value else {
-        return Ok(false);
-    };
-    match setting {
-        RawSetting::Boolean(enabled) => Ok(enabled),
-        RawSetting::Text(text) => {
+    match value {
+        None => Ok(None),
+        Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
+        Some(RawFlag::Text(text)) => {
             let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
                 return Err(ConfigError::InvalidScalar {
-                    path: INFER_MODEL_FROM_KEYS_PATH.to_owned(),
+                    path: path.to_owned(),
                     value: false,
                 });
             };
-            let resolved = resolve_string(text, INFER_MODEL_FROM_KEYS_PATH, lookup)?;
-            Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
+            let resolved = resolve_string(text, path, lookup)?;
+            Ok(betterlite_env::flag(&name, &resolved)?)
         }
-        RawSetting::Other(_) => Err(ConfigError::InvalidScalar {
-            path: INFER_MODEL_FROM_KEYS_PATH.to_owned(),
+        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
             value: false,
         }),
     }

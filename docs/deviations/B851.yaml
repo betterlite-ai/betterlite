@@ -1,8 +1,9 @@
 task: B851
 deviations:
   - what: >-
-      A litellm_credential_name that names an unset environment variable fails the config load,
-      while LiteLLM resolves it to None and lists the deployment with no credential name.
+      A litellm_credential_name or a model_info team_id, team_public_model_name, base_model or
+      discoverable that names an unset environment variable fails the config load, while LiteLLM
+      resolves it to None and keeps loading.
     why: >-
       One shared reader resolves every os.environ reference in betterlite's config layer and
       rejects a missing variable by name; keeping that rule here avoids a reference that
