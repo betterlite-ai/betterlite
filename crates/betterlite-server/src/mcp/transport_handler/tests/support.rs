@@ -297,12 +297,31 @@ impl TransportPorts for TestPorts {
             .get(SERVERS_HEADER)
             .and_then(|value| value.to_str().ok())
             .map(server_names);
+        let oauth2_headers = request
+            .parts
+            .headers
+            .get("x-test-oauth2")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| BTreeMap::from([("authorization".to_owned(), value.to_owned())]))
+            .unwrap_or_default();
+        let mcp_server_auth_headers = request
+            .parts
+            .headers
+            .get("x-test-server-auth")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                BTreeMap::from([(
+                    "team-one".to_owned(),
+                    BTreeMap::from([("authorization".to_owned(), value.to_owned())]),
+                )])
+            })
+            .unwrap_or_default();
         Ok(Admitted {
             auth: auth(api_key),
             mcp_auth_header: None,
             mcp_servers: servers,
-            mcp_server_auth_headers: BTreeMap::new(),
-            oauth2_headers: BTreeMap::new(),
+            mcp_server_auth_headers,
+            oauth2_headers,
             raw_headers: raw_headers(&request.parts.headers),
         })
     }

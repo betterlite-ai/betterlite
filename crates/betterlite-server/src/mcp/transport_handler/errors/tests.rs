@@ -59,6 +59,31 @@ async fn an_upstream_auth_error_becomes_the_litellm_http_exception() {
 }
 
 #[tokio::test]
+async fn an_upstream_401_challenge_names_the_original_path() {
+    let failure = Failure::UpstreamAuth(UpstreamAuthError {
+        status_code: 401,
+        www_authenticate: None,
+        server_name: "test-server".to_owned(),
+    });
+    let error = failure_result(
+        failure,
+        "https://proxy.test",
+        Some("/test-server/mcp"),
+        "/rewritten",
+    )
+    .expect_err("an upstream 401 is re-raised");
+    assert_eq!(error.status, 401);
+    assert_eq!(
+        error.headers,
+        vec![(
+            "www-authenticate".to_owned(),
+            "Bearer resource_metadata=\"https://proxy.test/.well-known/oauth-protected-resource/test-server/mcp\""
+                .to_owned(),
+        )]
+    );
+}
+
+#[tokio::test]
 async fn an_upstream_forbidden_names_the_original_path() {
     let failure = Failure::UpstreamAuth(UpstreamAuthError {
         status_code: 403,

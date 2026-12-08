@@ -9,6 +9,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
+use secrecy::ExposeSecret as _;
 use tokio::time::timeout;
 
 use super::{Prepared, RequestInfo};
@@ -334,6 +335,49 @@ async fn an_initialize_registers_the_owner_and_the_client_info() {
     let session = report.sessions.first().expect("the session in the report");
     assert_eq!(session.client_name.as_deref(), Some("test-client"));
     assert_eq!(session.client_version.as_deref(), Some("1.0"));
+}
+
+#[tokio::test]
+async fn the_session_auth_carries_the_admitted_caller() {
+    let ports = support::TestPorts::new();
+    let transport = support::transport(ports);
+    let router = support::router(&transport);
+    let mut request = support::post("/mcp/", INITIALIZE_BODY);
+    request
+        .headers_mut()
+        .insert("x-test-oauth2", HeaderValue::from_static("Bearer oauth"));
+    request.headers_mut().insert(
+        "x-test-server-auth",
+        HeaderValue::from_static("Bearer server"),
+    );
+    let response = support::send(&router, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = support::header(&response, "mcp-session-id").expect("the session id");
+    let _body = support::body_text(response).await;
+    let stored = transport
+        .registry()
+        .session_auth(&id)
+        .expect("the stored session auth")
+        .snapshot();
+    assert!(stored.user_api_key_auth.is_some());
+    assert_eq!(stored.client_ip.as_deref(), Some(TEST_IP));
+    let oauth2 = stored.oauth2_headers.expect("the oauth2 headers");
+    assert_eq!(
+        oauth2
+            .get("authorization")
+            .map(|value| value.expose_secret().as_str()),
+        Some("Bearer oauth")
+    );
+    let server = stored
+        .mcp_server_auth_headers
+        .get("team-one")
+        .expect("the server auth headers");
+    assert_eq!(
+        server
+            .get("authorization")
+            .map(|value| value.expose_secret().as_str()),
+        Some("Bearer server")
+    );
 }
 
 #[tokio::test]
