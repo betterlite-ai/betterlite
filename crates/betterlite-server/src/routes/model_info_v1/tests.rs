@@ -455,6 +455,44 @@ async fn scope_returns_rows_without_a_database() {
     assert_eq!(row_names(&scoped), vec!["first"]);
 }
 
+// LiteLLM's by-id branch enriches the row and only adds the scope fields afterwards, so the nulls
+// the enrichment filled in survive the database step.
+#[tokio::test]
+async fn scope_keeps_the_enriched_nulls_in_the_answer() {
+    let state = state_of(CONFIG);
+    let mut world = World::new(&state);
+    world.store = Some(Arc::new(PostgresStore { pool: None }));
+    let mut row = deployment(
+        "alpha",
+        &[("model", "openai/gpt-4o")],
+        &[("id", "id-alpha")],
+    );
+    let Some(Json::Object(info)) = row.get_mut("model_info") else {
+        panic!("the fixture row carries model_info");
+    };
+    info.insert("annotation_cost_per_page".to_owned(), Json::Null);
+    let scoped = world
+        .scope(vec![row], &caller_without_grants(), false)
+        .await
+        .expect("scoped");
+    let info = object_field(&scoped[0], "model_info").expect("model_info object");
+    assert_eq!(info.get("annotation_cost_per_page"), Some(&Json::Null));
+    assert_eq!(info.get("direct_access"), Some(&Json::Bool(false)));
+}
+
+// The nulls the scope re-dumps are the row's own; a build that replaces one keeps the built value.
+#[test]
+fn spec_of_row_keeps_a_generated_id_over_a_null_one() {
+    let mut row = deployment("alpha", &[("model", "openai/gpt-4o")], &[]);
+    let Some(Json::Object(info)) = row.get_mut("model_info") else {
+        panic!("the fixture row carries model_info");
+    };
+    info.insert("id".to_owned(), Json::Null);
+    let dumped = spec_of_row(&row).expect("spec").to_json();
+    let info = object_field(&dumped, "model_info").expect("model_info object");
+    assert_eq!(info.get("id"), Some(&Json::Text(String::new())));
+}
+
 #[tokio::test]
 async fn byok_scope_drops_foreign_teams() {
     let state = state_of(CONFIG);

@@ -108,9 +108,15 @@ pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoE
             extra.insert(key.clone(), value.clone());
         }
     }
-    DeploymentSpec::new(name, params, info, extra, String::new).map_err(|error| {
-        ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-    })
+    let mut spec =
+        DeploymentSpec::new(name, params, info.clone(), extra, String::new).map_err(|error| {
+            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        })?;
+    // DeploymentSpec::new leaves nulls out of its dump, and an enriched model_info keeps them in the answer.
+    for (key, value) in info.iter().filter(|(_, value)| matches!(value, Json::Null)) {
+        spec.model_info.entry(key.clone()).or_insert(Json::Null);
+    }
+    Ok(spec)
 }
 
 #[async_trait]
