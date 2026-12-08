@@ -15,10 +15,8 @@ use betterlite_mcp::gateway_token::support::SigningSetup;
 use betterlite_mcp::session_credentials::resolve_session_signing_keys;
 use secrecy::SecretString;
 
-use crate::api::request_form::{
-    URLENCODED_FORM_CONTENT_TYPES, last_value, read_form, validation_body,
-};
 use crate::mcp::oauth_routes::text_response;
+use crate::request_form::{URLENCODED_FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 
 pub(crate) const TOKEN_PATH: &str = "/token";
 pub(crate) const NAMED_TOKEN_PATH: &str = "/{mcp_server_name}/token";

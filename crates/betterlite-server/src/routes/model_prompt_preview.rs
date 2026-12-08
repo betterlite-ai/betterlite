@@ -19,9 +19,9 @@ use serde::Deserialize as _;
 use serde::Serialize;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
-use crate::search_tool_routes::body::decode_body;
 use crate::state::ServerState;
 use crate::tracing_routes::router::{ValidationBody, ValidationIssue};
+use betterlite_server_base::json_body::decode_body;
 
 const PATH: &str = "/auto_router/classifier/default_prompt";
 const CONTEXT_WINDOW_SIZE: &str = "context_window_size";

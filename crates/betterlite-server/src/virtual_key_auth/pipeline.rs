@@ -18,6 +18,9 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use std::sync::Arc;
+
+use super::lifecycle::{DispatchedCall, dispatched_request};
+
 pub(super) struct Finish {
     pub(super) state: Arc<ServerState>,
     pub(super) parts: Parts,
@@ -63,26 +66,18 @@ pub(super) async fn finish(
         .await);
     }
     if let Some(context) = answer.context.take() {
-        return Ok(dispatched_request(
-            answer.parts,
-            answer.bytes,
-            answer.token,
+        return Box::pin(dispatched_request(DispatchedCall {
+            state: answer.state,
+            parts: answer.parts,
+            bytes: answer.bytes,
+            token: answer.token,
             context,
-        ));
+            master: answer.master,
+            failure_response: answer.failure_response,
+        }))
+        .await;
     }
     Box::pin(finish_stages(answer, scope)).await
-}
-
-fn dispatched_request(
-    parts: Parts,
-    bytes: Bytes,
-    token: UserAPIKeyAuth,
-    context: AuthContext,
-) -> Request<Body> {
-    let mut request = Request::from_parts(parts, Body::from(bytes));
-    request.extensions_mut().insert(context);
-    request.extensions_mut().insert(token);
-    request
 }
 
 async fn reject_parse_failure(
@@ -122,17 +117,18 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         failure_response,
         ..
     } = answer;
-    let request = staged_request(&state, parts, bytes, &token, master.as_ref());
-    let (mut staged, authenticated, body) =
-        Box::pin(run_stages(request, master.as_ref(), failure_response)).await?;
+    let request = staged_request(&state, parts, bytes.clone(), &token, master.as_ref());
+    let (mut staged, authenticated, body) = Box::pin(run_stages(
+        request,
+        master.as_ref(),
+        failure_response,
+        &token,
+        &bytes,
+    ))
+    .await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
-        staged.extensions_mut().insert(applied);
-        if let Some(identity) = authenticated {
-            staged.extensions_mut().insert(identity);
-        }
-        lifecycle::restore(&mut staged, rewritten);
-        return Ok(staged);
+        return Ok(recovered_staged(staged, applied, authenticated, rewritten));
     }
     drop(scope);
     let output = FinalizedStages {
@@ -146,6 +142,20 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         received,
     };
     Box::pin(finalize_stages(&state, output, failure_response)).await
+}
+
+fn recovered_staged(
+    mut staged: Request<Body>,
+    applied: UserAPIKeyAuth,
+    authenticated: Option<AuthContext>,
+    rewritten: Option<Bytes>,
+) -> Request<Body> {
+    staged.extensions_mut().insert(applied);
+    if let Some(identity) = authenticated {
+        staged.extensions_mut().insert(identity);
+    }
+    lifecycle::restore(&mut staged, rewritten);
+    staged
 }
 
 fn staged_request(
@@ -246,10 +256,12 @@ async fn run_stages(
     request: Request<Body>,
     master: Option<&SecretString>,
     failure_response: fn(&StageFailure) -> Response,
+    token: &UserAPIKeyAuth,
+    bytes: &Bytes,
 ) -> Result<(Request<Body>, Option<AuthContext>, Option<Bytes>), Denied> {
     let placeholder = SecretString::from(String::new());
     let secret = master.unwrap_or(&placeholder);
-    let prepared = match rewrite::prepare(request, secret, failure_response).await {
+    let mut prepared = match rewrite::prepare(request, secret, failure_response).await {
         Ok(prepared) => prepared,
         Err(response) => {
             return Err(Denied {
@@ -258,6 +270,8 @@ async fn run_stages(
             });
         }
     };
+    // the admission rule goes in after prepare so the Markers it reads exist; the stage loop then runs it
+    lifecycle::install_admission(&mut prepared, master, token, bytes, failure_response).await?;
     match Box::pin(auth_stage_loop::run_stages(
         prepared,
         secret,

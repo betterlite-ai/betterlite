@@ -1,6 +1,6 @@
 use super::BatchListRouteState;
 use super::response::{body_failure, validation_failure};
-use crate::api::request_body::decode_request_body;
+use crate::request_body::decode_request_body;
 use axum::body::to_bytes;
 use axum::extract::Request;
 use axum::http::HeaderMap;

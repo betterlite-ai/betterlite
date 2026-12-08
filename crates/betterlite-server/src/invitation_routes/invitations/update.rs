@@ -10,8 +10,8 @@ use serde::Deserialize;
 use super::super::state::InvitationRouteState;
 use super::super::{Caller, InvitationRouteError};
 use super::RouteResult;
-use crate::search_tool_routes::body::decode_body;
 use crate::user_invitation::InvitationRecord;
+use betterlite_server_base::json_body::decode_body;
 
 #[derive(Deserialize)]
 struct AcceptInvitation {

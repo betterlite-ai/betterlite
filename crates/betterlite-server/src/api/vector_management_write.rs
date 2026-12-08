@@ -37,7 +37,7 @@ use crate::api::vector_management_boundaries::error::VectorManagementError;
 use crate::api::vector_management_boundaries::rows::VectorStoreRows;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::auth::auth_identity::AuthContext;
-use crate::search_tool_routes::body::decode_body;
+use betterlite_server_base::json_body::decode_body;
 
 pub const NEW_PATH: &str = "/vector_store/new";
 pub const DELETE_PATH: &str = "/vector_store/delete";

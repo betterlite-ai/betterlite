@@ -19,7 +19,7 @@ use crate::auto_router_read_api::query::{
 use crate::auto_router_read_api::service::{benchmarks_for, session_for};
 use crate::auto_router_read_api::store::AutoRouterReadStore;
 use crate::auto_router_read_api::{BENCHMARKS_PATH, SESSION_PATH, VIEW_ACTION};
-use crate::plugin_routes::routes::caller_identity;
+use crate::caller_identity::caller_identity;
 use crate::routing::auto_router_read_api::{ConfiguredRouter, configured_deployments};
 use crate::shadow_eval_lifecycle::access::require_admin;
 use crate::shadow_eval_validation::access::AdminRole;

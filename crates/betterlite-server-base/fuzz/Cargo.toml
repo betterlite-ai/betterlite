@@ -11,7 +11,8 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 [dependencies]
-betterlite-server-base = { path = ".." }
+betterlite-core = { path = "../../betterlite-core" }
+betterlite-server-base = { path = "..", features = ["testing"] }
 libfuzzer-sys = "0.4.9"
 
 [[bin]]
@@ -31,6 +32,20 @@ bench = false
 [[bin]]
 name = "key_fields"
 path = "fuzz_targets/key_fields.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_body"
+path = "fuzz_targets/request_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_form"
+path = "fuzz_targets/request_form.rs"
 test = false
 doc = false
 bench = false

@@ -8,9 +8,9 @@ use chrono::Utc;
 
 use super::reply::token_reply_response;
 use super::{required_form, signing_setup};
-use crate::api::request_form::last_value;
 use crate::mcp::oauth_root::{JwtSigner, RootState};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
+use crate::request_form::last_value;
 
 // The form parse and FastAPI's required fields, then B4676's revocation.
 #[rustfmt::skip]

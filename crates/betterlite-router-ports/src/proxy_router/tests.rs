@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod construction;
+mod model_info;
 
 use std::collections::BTreeMap;
 use std::error::Error as StdError;

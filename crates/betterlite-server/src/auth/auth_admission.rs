@@ -23,6 +23,8 @@ use crate::auth::request_body_safety::request_object;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 
+pub(crate) mod install;
+pub(crate) mod names;
 pub mod rule;
 mod tests;
 
@@ -93,7 +95,7 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
         registry: &rule.registry,
         names: &*rule.names,
         resolve_model: resolver,
-        managed: &*rule.managed,
+        managed: rule.managed.as_deref(),
         checks: &*rule.checks,
         end_users: &*rule.end_users,
         handler: &handler,
