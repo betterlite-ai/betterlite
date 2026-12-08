@@ -1,0 +1,208 @@
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership};
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use rust_decimal::Decimal;
+
+use crate::organization_members::error::MemberStoreError;
+use crate::organization_members::store::{DeletedMembership, OrganizationMemberStore};
+
+use super::{MemoryMemberStore, lock};
+
+#[async_trait]
+impl OrganizationMemberStore for MemoryMemberStore {
+    async fn organization_exists(&self, organization_id: &str) -> Result<bool, MemberStoreError> {
+        let tables = lock(&self.tables);
+        Ok(tables
+            .organizations
+            .iter()
+            .any(|known| known == organization_id))
+    }
+
+    async fn find_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<LiteLLMUserTable>, MemberStoreError> {
+        let tables = lock(&self.tables);
+        Ok(tables
+            .users
+            .iter()
+            .find(|user| user.user_id == user_id)
+            .cloned())
+    }
+
+    async fn find_users_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Vec<LiteLLMUserTable>, MemberStoreError> {
+        if self.faults.email_lookup_error {
+            return Err(MemberStoreError::Unavailable);
+        }
+        let tables = lock(&self.tables);
+        Ok(tables
+            .users
+            .iter()
+            .filter(|user| user.user_email.as_deref() == Some(email))
+            .cloned()
+            .collect())
+    }
+
+    async fn insert_user(
+        &self,
+        fields: &BTreeMap<String, JsonData>,
+    ) -> Result<Option<LiteLLMUserTable>, MemberStoreError> {
+        if self.faults.insert_returns_none {
+            return Ok(None);
+        }
+        let document = serde_json::to_value(JsonData::Object(fields.clone()))
+            .map_err(MemberStoreError::Row)?;
+        let user: LiteLLMUserTable =
+            serde_json::from_value(document).map_err(MemberStoreError::Row)?;
+        let mut tables = lock(&self.tables);
+        // insert_data upserts: an existing row is returned unchanged
+        if let Some(existing) = tables.users.iter().find(|row| row.user_id == user.user_id) {
+            return Ok(Some(existing.clone()));
+        }
+        tables.users.push(user.clone());
+        Ok(Some(user))
+    }
+
+    async fn create_membership(
+        &self,
+        organization_id: &str,
+        user_id: &str,
+        role: &str,
+    ) -> Result<OrganizationMembership, MemberStoreError> {
+        let mut tables = lock(&self.tables);
+        if tables
+            .memberships
+            .iter()
+            .any(|row| row.user_id == user_id && row.organization_id == organization_id)
+        {
+            return Err(MemberStoreError::Duplicate);
+        }
+        let row = OrganizationMembership {
+            user_id: user_id.to_owned(),
+            organization_id: organization_id.to_owned(),
+            user_role: Some(role.to_owned()),
+            spend: Decimal::ZERO,
+            budget_id: None,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            user: None,
+            litellm_budget_table: None,
+            user_email: None,
+        };
+        tables.memberships.push(row.clone());
+        Ok(row)
+    }
+
+    async fn find_membership(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+        with_budget: bool,
+    ) -> Result<Option<OrganizationMembership>, MemberStoreError> {
+        if self.faults.membership_lookup_error {
+            return Err(MemberStoreError::Unavailable);
+        }
+        if self.faults.final_read_missing && with_budget {
+            return Ok(None);
+        }
+        let tables = lock(&self.tables);
+        let Some(row) = tables
+            .memberships
+            .iter()
+            .find(|row| row.user_id == user_id && row.organization_id == organization_id)
+        else {
+            return Ok(None);
+        };
+        let mut found = row.clone();
+        if with_budget {
+            found.litellm_budget_table = found.budget_id.as_deref().and_then(|budget_id| {
+                tables
+                    .budgets
+                    .iter()
+                    .find(|budget| budget.budget_id.as_deref() == Some(budget_id))
+                    .cloned()
+            });
+        }
+        Ok(Some(found))
+    }
+
+    async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError> {
+        let tables = lock(&self.tables);
+        Ok(tables
+            .users
+            .iter()
+            .find(|user| user.user_id == user_id)
+            .and_then(|user| user.user_role.clone()))
+    }
+
+    async fn update_role(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+        role: &str,
+    ) -> Result<(), MemberStoreError> {
+        let mut tables = lock(&self.tables);
+        let Some(row) = tables
+            .memberships
+            .iter_mut()
+            .find(|row| row.user_id == user_id && row.organization_id == organization_id)
+        else {
+            return Err(MemberStoreError::MissingRow);
+        };
+        row.user_role = Some(role.to_owned());
+        row.updated_at = self.updated_at;
+        Ok(())
+    }
+
+    async fn update_budget_id(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+        budget_id: &str,
+    ) -> Result<(), MemberStoreError> {
+        let mut tables = lock(&self.tables);
+        let Some(row) = tables
+            .memberships
+            .iter_mut()
+            .find(|row| row.user_id == user_id && row.organization_id == organization_id)
+        else {
+            return Err(MemberStoreError::MissingRow);
+        };
+        row.budget_id = Some(budget_id.to_owned());
+        row.updated_at = self.updated_at;
+        Ok(())
+    }
+
+    async fn delete_membership(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+    ) -> Result<Option<DeletedMembership>, MemberStoreError> {
+        let mut tables = lock(&self.tables);
+        let Some(position) = tables
+            .memberships
+            .iter()
+            .position(|row| row.user_id == user_id && row.organization_id == organization_id)
+        else {
+            return Ok(None);
+        };
+        let removed = tables.memberships.remove(position);
+        Ok(Some(DeletedMembership {
+            user_id: removed.user_id,
+            organization_id: removed.organization_id,
+            user_role: removed.user_role,
+            spend: removed.spend,
+            budget_id: removed.budget_id,
+            created_at: removed.created_at,
+            updated_at: removed.updated_at,
+            user: None,
+            organization: None,
+            litellm_budget_table: None,
+        }))
+    }
+}
