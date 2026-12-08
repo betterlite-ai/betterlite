@@ -379,45 +379,28 @@ fn create_budget(
 fn patch_values(patch: &TeamMemberBudgetPatch) -> BTreeMap<String, JsonData> {
     let supplied = &patch.supplied_fields;
     let mut values = BTreeMap::new();
-    insert_field(
-        &mut values,
-        supplied,
-        "max_budget_in_team",
-        "max_budget",
-        patch.max_budget_in_team.map(amount_value),
-    );
-    insert_field(
-        &mut values,
-        supplied,
-        "tpm_limit",
-        "tpm_limit",
-        patch
-            .tpm_limit
-            .map(|limit| JsonData::Number(Number::from(limit))),
-    );
-    insert_field(
-        &mut values,
-        supplied,
-        "rpm_limit",
-        "rpm_limit",
-        patch
-            .rpm_limit
-            .map(|limit| JsonData::Number(Number::from(limit))),
-    );
-    insert_field(
-        &mut values,
-        supplied,
-        "budget_duration",
-        "budget_duration",
-        patch.budget_duration.clone().map(JsonData::String),
-    );
-    insert_field(
-        &mut values,
-        supplied,
-        "allowed_models",
-        "allowed_models",
-        patch.allowed_models.as_deref().map(models_value),
-    );
+    let fields = [
+        (
+            "max_budget_in_team",
+            "max_budget",
+            patch.max_budget_in_team.map(amount_value),
+        ),
+        ("tpm_limit", "tpm_limit", patch.tpm_limit.map(integer_value)),
+        ("rpm_limit", "rpm_limit", patch.rpm_limit.map(integer_value)),
+        (
+            "budget_duration",
+            "budget_duration",
+            patch.budget_duration.clone().map(JsonData::String),
+        ),
+        (
+            "allowed_models",
+            "allowed_models",
+            patch.allowed_models.as_deref().map(models_value),
+        ),
+    ];
+    for (patch_field, column, value) in fields {
+        insert_field(&mut values, supplied, patch_field, column, value);
+    }
     values
 }
 
@@ -435,6 +418,10 @@ fn insert_field(
 
 fn models_value(models: &[String]) -> JsonData {
     JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
+}
+
+fn integer_value(limit: i64) -> JsonData {
+    JsonData::Number(Number::from(limit))
 }
 
 fn amount_value(amount: Amount) -> JsonData {
