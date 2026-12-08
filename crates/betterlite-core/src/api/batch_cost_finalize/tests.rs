@@ -203,6 +203,12 @@ async fn completed_batch_cost() {
 )]
 #[case::an_empty_error_file_counts_nothing(Some("file-error"), Some(""), 0, 2)]
 #[case::an_unreadable_error_file_counts_nothing(Some("file-error"), None, 0, 2)]
+#[case::a_non_json_line_without_a_trailing_newline_counts_one(
+    Some("file-error"),
+    Some("not json"),
+    1,
+    2
+)]
 #[tokio::test]
 async fn error_file_request_count(
     #[case] error_file_id: Option<&str>,
