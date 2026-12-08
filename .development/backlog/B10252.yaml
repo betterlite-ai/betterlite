@@ -1,13 +1,13 @@
 id: B10252
 milestone: M3 providers
 title: The token counter route counts vertex_ai, and ProviderPricing prices Vertex and Gemini
-status: todo
+status: done
 depends_on: [B031, B1330, B1319, B8598]
 file: tasks/B10252-vertex-counter-google-pricing.yaml
 covers: []
 parent: B031
 split_from: B031
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3869
