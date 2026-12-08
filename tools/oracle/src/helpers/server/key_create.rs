@@ -12,11 +12,11 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::key_create::caller::CreateCaller;
 use betterlite_server::key_create::service::{CreateRun, create_key};
 use betterlite_server::key_create::settings::CreateSettings;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::request::GenerateKeyRequest;
+use betterlite_server_management::key_create_caller::CreateCaller;
 use chrono::Utc;
 use harness::{Fixture, MINIMUM_CUSTOM_KEY_LENGTH, NoEvents};
 use jiff::tz::TimeZoneDatabase;

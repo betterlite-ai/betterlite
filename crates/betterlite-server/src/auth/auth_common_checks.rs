@@ -17,11 +17,11 @@ use indexmap::IndexMap;
 use self::rule::{CommonChecksRule, CommonChecksStageInput};
 use self::wiring::{run_checks, stage_failure, store_token};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
-use crate::auth::auth_key_lookup::key_headers::headers_json;
 use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
 use crate::auth::request_body_safety::request_object;
 use crate::auth::{query_json, resolver_for};
 use crate::error_body::AuthenticationFailure;
+use crate::key_headers::headers_json;
 use crate::state::ServerState;
 
 pub(crate) mod ports;

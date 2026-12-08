@@ -32,11 +32,11 @@ use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
 use crate::auth::auth_context_sources::rewrite::{Markers, RawBodyAvailable, RewriteRule};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
-use crate::auth::auth_key_lookup::key_headers::headers_json;
 use crate::auth::central_auth_checks::gate::ProductionGate;
 use crate::auth::central_auth_checks::policy::ProductionPolicy;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
 use crate::auth::query_json;
+use crate::key_headers::headers_json;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 

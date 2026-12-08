@@ -3,11 +3,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_management::team_member_resets::error::ResetError;
 use serde::Serialize;
-
-use crate::error_handlers::request::failure_facts;
 
 // What a handler can fail with before the route renders it: the reset's own errors and the management default auth, which the wrapper builds before the handler body runs.
 #[derive(Debug, thiserror::Error)]

@@ -2,7 +2,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_error::proxy_exception::ProxyException;
 // ast-grep-ignore: no-long-names
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
@@ -79,29 +78,4 @@ pub struct ValidationIssue {
 pub enum LocationPart {
     Field(String),
     Index(usize),
-}
-
-// StandardLoggingPayloadSetup.get_error_information for an exception that is not a ProxyException
-#[must_use]
-pub fn failure_facts(class_name: &str, message: String, status: Option<u16>) -> ExceptionFacts {
-    ExceptionFacts {
-        class_name: class_name.to_owned(),
-        class: None,
-        message: Some(message),
-        code: None,
-        status_code: status,
-        response_status_code: status,
-        llm_provider: None,
-        category: None,
-        rate_limit_type: None,
-        budget_entity_type: None,
-        budget_entity_id: None,
-        budget_limit: None,
-        budget_spend: None,
-        proxy_type: None,
-        headers: None,
-        response_headers: None,
-        litellm_response_headers: None,
-        traceback_lines: Vec::new(),
-    }
 }

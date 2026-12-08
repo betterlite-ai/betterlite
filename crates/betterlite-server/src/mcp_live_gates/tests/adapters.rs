@@ -1,9 +1,10 @@
-use super::super::super::{
-    AdmissionGates as _, AdmissionRequest, GateFailure,
-    tests::{key, request},
-};
-use super::super::{LiveAdmissionGates, mapping::GateRejection};
+use super::super::LiveAdmissionGates;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksRule;
+use crate::mcp::live_admission::gate_rejection::GateRejection;
+use crate::mcp::live_admission::{
+    AdmissionGates as _, AdmissionRequest, GateFailure,
+    testing::{key, request},
+};
 use crate::state::{
     auth_request_policy::Slot as PolicySlot, central_auth_checks::Slot as CommonSlot,
     request_body_safety::Slot as SafetySlot, virtual_key_routes::Slot as RouteSlot,
@@ -168,7 +169,7 @@ impl SkipBudgetChecks for Checks {
 }
 fn rule(checks: &Arc<Checks>) -> CentralAuthChecksRule {
     CentralAuthChecksRule {
-        auth: key(r#"{"user_id":"stale"}"#),
+        auth: key(r#"{"user_id":"stale"}"#).unwrap(),
         force_virtual_key_checks: CheckSwitch(true),
         custom_auth_configured: CheckSwitch(false),
         no_auth_dev_mode: CheckSwitch(false),
@@ -276,7 +277,7 @@ async fn production_gates(#[case] reject: bool) {
             .insert("reject", HeaderValue::from_static("true"));
     }
     gates.pre_db_read_checks(&input).await.unwrap();
-    let auth = key(r#"{"user_id":"live","allowed_routes":["/mcp"]}"#);
+    let auth = key(r#"{"user_id":"live","allowed_routes":["/mcp"]}"#).unwrap();
     gates.route_allowed(&auth, &input).unwrap();
     let outcome = gates.common_checks(&auth, &input).await;
     if reject {

@@ -8,7 +8,7 @@ use http::{HeaderName, HeaderValue};
 use serde::Serialize;
 
 use crate::api::vector_file_resolution::error::VectorFileResolutionError;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 
 // HTTPException's plain detail envelope
 #[derive(Serialize)]
