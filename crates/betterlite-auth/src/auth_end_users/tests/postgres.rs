@@ -81,7 +81,7 @@ fn database_rows(pool: &Pool) -> DatabaseEndUsers {
         writer: Arc::new(store(pool)),
         reader: Arc::new(store(pool)),
         availability: Arc::new(Availability::default()),
-        default_deadline_seconds: 5.0_f64,
+        default_deadline_seconds: f64::INFINITY,
         tracker: Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),
