@@ -9,6 +9,7 @@ from litellm.proxy.management_helpers import bulk_team_member_budgets
 from litellm.types.proxy.management_endpoints.team_endpoints import TeamMemberBudgetPatch
 from pydantic import JsonValue
 
+
 class MemberDict(TypedDict):
     user_id: NotRequired[str]
     user_email: NotRequired[str]
