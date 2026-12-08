@@ -24,7 +24,7 @@ pub(super) const SELECT_MEMBERSHIP_SPEND: &str =
     r#"SELECT "spend" FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1 AND "team_id" = $2"#;
 pub(super) const SELECT_MEMBERSHIP_TOTAL_SPEND: &str =
     r#"SELECT "total_spend" FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1 AND "team_id" = $2"#;
-pub(super) const SELECT_PRIMARY_KEY_COLUMNS: &str = r#"SELECT k.column_name::text FROM information_schema.key_column_usage k JOIN information_schema.table_constraints c ON c.constraint_name = k.constraint_name AND c.table_schema = k.table_schema AND c.table_name = k.table_name WHERE c.table_name = 'LiteLLM_TeamMembership' AND c.constraint_type = 'PRIMARY KEY' ORDER BY k.ordinal_position"#;
+pub(super) const SELECT_PRIMARY_KEY_COLUMNS: &str = "SELECT k.column_name::text FROM information_schema.key_column_usage k JOIN information_schema.table_constraints c ON c.constraint_name = k.constraint_name AND c.table_schema = k.table_schema AND c.table_name = k.table_name WHERE c.table_name = 'LiteLLM_TeamMembership' AND c.constraint_type = 'PRIMARY KEY' ORDER BY k.ordinal_position";
 
 pub(super) fn money(text: &str) -> Decimal {
     text.parse::<Decimal>().expect("the test amount")

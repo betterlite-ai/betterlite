@@ -12,7 +12,7 @@ use crate::member_row_write::error::MemberRowWriteError;
 // LiteLLM's _user_table, _team_membership_table and _append_team_id_if_absent over one connection at a time.
 #[async_trait]
 pub trait MemberTableWrites: Send + Sync {
-    fn session<'session>(&'session self) -> Option<&'session DbSession<'session>>;
+    fn session(&self) -> Option<&DbSession<'_>>;
 
     async fn upsert_user(
         &self,

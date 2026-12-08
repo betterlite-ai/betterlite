@@ -9,29 +9,18 @@ use tokio_postgres::types::ToSql;
 
 use crate::member_row_write::error::MemberRowWriteError;
 
-pub(super) enum UserParam {
-    Text(Option<String>),
-    Array(Option<Vec<String>>),
-    Money(Option<f64>),
-    Json(Option<String>),
+pub(super) struct UserParam {
+    pub(super) value: Box<dyn ToSql + Send + Sync>,
+    pub(super) json: bool,
 }
 
 impl UserParam {
-    pub(super) fn bind(&self) -> &(dyn ToSql + Sync) {
-        match self {
-            Self::Text(value) => value,
-            Self::Array(value) => value,
-            Self::Money(value) => value,
-            Self::Json(value) => value,
-        }
-    }
-
     // jsonify_object leaves a text value, so a JSON column's marker casts the text back to jsonb
     fn placeholder(&self, index: usize) -> String {
-        match self {
-            Self::Text(_) | Self::Array(_) | Self::Money(_) => format!("${index}"),
-            Self::Json(_) => format!("${index}::text::jsonb"),
+        if self.json {
+            return format!("${index}::text::jsonb");
         }
+        format!("${index}")
     }
 }
 
@@ -157,9 +146,15 @@ const fn nullable(value: &JsonData) -> Option<&JsonData> {
 
 fn text_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
     let Some(present) = nullable(value) else {
-        return Ok(UserParam::Text(None));
+        return Ok(UserParam {
+            value: Box::new(Option::<String>::None),
+            json: false,
+        });
     };
-    Ok(UserParam::Text(Some(text_value(name, present)?)))
+    Ok(UserParam {
+        value: Box::new(Some(text_value(name, present)?)),
+        json: false,
+    })
 }
 
 fn text_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
@@ -171,9 +166,15 @@ fn text_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWrite
 
 fn array_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
     let Some(present) = nullable(value) else {
-        return Ok(UserParam::Array(None));
+        return Ok(UserParam {
+            value: Box::new(Option::<Vec<String>>::None),
+            json: false,
+        });
     };
-    Ok(UserParam::Array(Some(array_value(name, present)?)))
+    Ok(UserParam {
+        value: Box::new(Some(array_value(name, present)?)),
+        json: false,
+    })
 }
 
 fn array_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
@@ -185,10 +186,16 @@ fn array_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWrit
 
 fn money_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
     let Some(present) = nullable(value) else {
-        return Ok(UserParam::Money(None));
+        return Ok(UserParam {
+            value: Box::new(Option::<f64>::None),
+            json: false,
+        });
     };
     let amount = money_value(name, present)?;
-    Ok(UserParam::Money(Some(money_float(amount, name)?)))
+    Ok(UserParam {
+        value: Box::new(Some(money_float(amount, name)?)),
+        json: false,
+    })
 }
 
 fn money_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
@@ -200,9 +207,15 @@ fn money_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWrit
 
 fn json_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
     let Some(present) = nullable(value) else {
-        return Ok(UserParam::Json(None));
+        return Ok(UserParam {
+            value: Box::new(Option::<String>::None),
+            json: true,
+        });
     };
-    Ok(UserParam::Json(Some(text_value(name, present)?)))
+    Ok(UserParam {
+        value: Box::new(Some(text_value(name, present)?)),
+        json: true,
+    })
 }
 
 fn text_value(name: &str, value: &JsonData) -> Result<String, MemberRowWriteError> {

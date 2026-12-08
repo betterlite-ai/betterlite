@@ -122,7 +122,7 @@ impl<'store> PostgresMemberTables<'store> {
 
 #[async_trait]
 impl MemberTableWrites for PostgresMemberTables<'_> {
-    fn session<'session>(&'session self) -> Option<&'session DbSession<'session>> {
+    fn session(&self) -> Option<&DbSession<'_>> {
         None
     }
 

@@ -70,7 +70,7 @@ async fn defaults_missing_null_and_zero() {
     .await
     .expect("the global defaults");
     let missing_create = written_user(&recorded_calls(&missing));
-    assert_eq!(number(&missing_create, "max_budget"), Some(100.0));
+    assert_eq!(number(&missing_create, "max_budget"), Some(100.0_f64));
     assert_eq!(
         string(&missing_create, "budget_duration").as_deref(),
         Some("30d")
@@ -79,7 +79,7 @@ async fn defaults_missing_null_and_zero() {
     assert_eq!(missing_row.max_budget, Some(money("100")));
     assert_eq!(missing_row.budget_duration.as_deref(), Some("30d"));
 
-    let zero_params = params(vec![("max_budget", JsonData::Number(Number::from(0)))]);
+    let zero_params = params(vec![("max_budget", JsonData::Number(Number::from(0_i32)))]);
     let zero = FakeTables::default();
     let zero_request = request(member(Some("u-zero"), None), "team");
     add_new_member(
@@ -92,7 +92,7 @@ async fn defaults_missing_null_and_zero() {
     .await
     .expect("the zero budget");
     let zero_create = written_user(&recorded_calls(&zero));
-    assert_eq!(number(&zero_create, "max_budget"), Some(0.0));
+    assert_eq!(number(&zero_create, "max_budget"), Some(0.0_f64));
     let zero_row = table_user(&zero, "u-zero").expect("the stored row");
     assert_eq!(zero_row.max_budget, Some(Decimal::ZERO));
 }
@@ -413,7 +413,8 @@ async fn email_none_zero_one_many_rows() {
         vec!["team".to_owned()],
         "a created user starts with the team"
     );
-    assert!(Uuid::parse_str(&zero_result.user.user_id).is_ok());
+    let generated = Uuid::parse_str(&zero_result.user.user_id).expect("the generated user id");
+    assert_eq!(generated.to_string(), zero_result.user.user_id);
     let zero_calls = recorded_calls(&zero_tables);
     assert!(matches!(
         zero_calls.first(),
@@ -534,10 +535,10 @@ async fn transaction_create_jsonifies() {
     metadata.insert("source".to_owned(), JsonData::String("sso".to_owned()));
     create.insert("metadata".to_owned(), JsonData::Object(metadata));
     let mut model_spend = BTreeMap::new();
-    model_spend.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(5)));
+    model_spend.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(5_i32)));
     create.insert("model_spend".to_owned(), JsonData::Object(model_spend));
     let mut model_max_budget = BTreeMap::new();
-    model_max_budget.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(2)));
+    model_max_budget.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(2_i32)));
     create.insert(
         "model_max_budget".to_owned(),
         JsonData::Object(model_max_budget),
@@ -557,12 +558,12 @@ async fn transaction_create_jsonifies() {
     let spend = user.model_spend.0.expect("the model spend payload");
     assert_eq!(
         spend.0.get("gpt-4o"),
-        Some(&JsonData::Number(Number::from(5)))
+        Some(&JsonData::Number(Number::from(5_i32)))
     );
     let limits = user.model_max_budget.0.expect("the model limit payload");
     assert_eq!(
         limits.0.get("gpt-4o"),
-        Some(&JsonData::Number(Number::from(2)))
+        Some(&JsonData::Number(Number::from(2_i32)))
     );
     transaction.commit().await.expect("the commit");
     harness.close().await;

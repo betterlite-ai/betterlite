@@ -1,3 +1,4 @@
+use std::io::Error;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection}
 use super::lock;
 
 // one _resolve_member_budget_id call, as add_new_member made it
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BudgetCall {
     pub max_budget_in_team: Option<Amount>,
     pub allowed_models: Option<Vec<String>>,
@@ -65,8 +66,8 @@ impl MemberBudgetSelection for FakeBudget {
         let Some(message) = &self.failure else {
             return Ok(self.budget_id.clone());
         };
-        Err(MemberRowWriteError::Budget(Box::new(
-            std::io::Error::other(message.clone()),
-        )))
+        Err(MemberRowWriteError::Budget(Box::new(Error::other(
+            message.clone(),
+        ))))
     }
 }

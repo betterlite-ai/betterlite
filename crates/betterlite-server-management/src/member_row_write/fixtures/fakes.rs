@@ -14,7 +14,7 @@ use crate::member_row_write::ports::MemberTableWrites;
 use super::lock;
 
 // every table action add_new_member can issue, in the order it issued them
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     UpsertUser(BTreeMap<String, JsonData>),
     CreateUser(BTreeMap<String, JsonData>),
@@ -72,13 +72,14 @@ impl FakeTables {
         }
         let row = row_from(create, &user_id);
         users.insert(user_id, row.clone());
+        drop(users);
         Some(row)
     }
 }
 
 #[async_trait]
 impl MemberTableWrites for FakeTables {
-    fn session<'session>(&'session self) -> Option<&'session DbSession<'session>> {
+    fn session(&self) -> Option<&DbSession<'_>> {
         None
     }
 
@@ -125,6 +126,7 @@ impl MemberTableWrites for FakeTables {
         {
             row.teams.push(team_id.to_owned());
         }
+        drop(users);
         Ok(())
     }
 
@@ -149,6 +151,7 @@ impl MemberTableWrites for FakeTables {
             litellm_budget_table: None,
         };
         memberships.push(row.clone());
+        drop(memberships);
         Ok(row)
     }
 }

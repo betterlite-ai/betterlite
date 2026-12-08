@@ -14,14 +14,14 @@ use tokio_postgres::types::ToSql;
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::MemberTableWrites;
 use crate::member_row_write::rows::{APPEND_SQL, EMAIL_SQL, MEMBERSHIP_SQL};
-use crate::member_row_write::user_create::{UserParam, user_insert};
+use crate::member_row_write::user_create::user_insert;
 
 // _user_table, _team_membership_table and _find_users_by_email when the caller supplied its transaction.
 pub struct TransactionMemberTables<'transaction, 'client> {
     pub(super) session: &'transaction DbSession<'client>,
 }
 
-impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
+impl TransactionMemberTables<'_, '_> {
     async fn insert_user(
         &self,
         create: &BTreeMap<String, JsonData>,
@@ -37,8 +37,10 @@ impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
             columns.join(", "),
             insert.placeholders().join(", ")
         );
-        let parameters: Vec<&(dyn ToSql + Sync)> =
-            insert.parameters.iter().map(UserParam::bind).collect();
+        let mut parameters: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(insert.parameters.len());
+        for parameter in &insert.parameters {
+            parameters.push(parameter.value.as_ref());
+        }
         let found = self
             .session
             .query_opt(&sql, &parameters)
@@ -76,7 +78,7 @@ impl<'transaction, 'client> TransactionMemberTables<'transaction, 'client> {
 
 #[async_trait]
 impl MemberTableWrites for TransactionMemberTables<'_, '_> {
-    fn session<'session>(&'session self) -> Option<&'session DbSession<'session>> {
+    fn session(&self) -> Option<&DbSession<'_>> {
         Some(self.session)
     }
 
