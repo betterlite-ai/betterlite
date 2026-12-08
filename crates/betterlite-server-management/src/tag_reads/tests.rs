@@ -574,6 +574,16 @@ async fn list_rejects_the_dates_python_would_not_parse(#[case] start: &str, #[ca
     assert!(error.to_string().contains("Invalid date format"));
 }
 
+// CPython's %d takes a leading space; the documented YYYY-MM-DD form gives only digits, so betterlite rejects it.
+#[tokio::test]
+async fn list_rejects_a_day_with_a_leading_space() {
+    let query = decode_tag_list_query(b"start_date=2026-01-%205&end_date=2026-01-01");
+    let error = list_tags(&FakeTagStore::default(), &admin_caller(), query)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Invalid date format"));
+}
+
 #[rstest]
 #[case(None, false, false)]
 #[case(Some(UserRole::ProxyAdmin), false, false)]
