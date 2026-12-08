@@ -1,0 +1,35 @@
+name: public-name-and-user-model
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: model_name_team-a_internal
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-team-a, team_id: team-a, team_public_model_name: public-model}
+    - model_name: other
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-other}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # a config.yaml run has no user_model row, and the team row is shown under its public name
+  - request:
+      method: GET
+      path: /v2/model/info
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # model= matches the public name too
+  - request:
+      method: GET
+      path: /v2/model/info?model=public-model
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

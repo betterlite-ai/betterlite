@@ -1,0 +1,53 @@
+name: sort-order-validation-conditional
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # an invalid order is a 400 only when sortBy is present
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=model_name&sortOrder=bogus
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=bogus&sortOrder=bogus
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?sortOrder=bogus
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # desc is case-insensitive, and an empty sortOrder sorts ascending
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=model_name&sortOrder=DESC
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?sortBy=model_name&sortOrder=
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,30 @@
+task: B850
+deviations:
+  - what: >-
+      The per-request config load is a no-op until B8379's config reload and database overlay reach
+      this router.
+    why: >-
+      LiteLLM awaits proxy_config.get_config() on every call, which can reload the config and rebuild
+      the router; betterlite loads its config at startup and the reload and database overlay are
+      owned by B8379, so this route answers from the snapshot its router was built from.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15408
+  - what: >-
+      A config load that cannot reach the database answers 503 with the no_db_connection error body,
+      where LiteLLM's get_config exception reaches its generic 500 handler.
+    why: >-
+      The config overlay port keeps B1217's projection, so a database that is down reports the same
+      no_db_connection type and code as the other database-backed routes instead of an opaque 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6014
+  - what: >-
+      A proxy started without a config file has no user_model row appended to this listing.
+    why: >-
+      betterlite always starts from a config file, so the user_model global LiteLLM fills in for the
+      no-config.yaml case (issue #2061) has no counterpart here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15423
+  - what: >-
+      Agent model rows are not appended before the final info filters and the response translation.
+    why: >-
+      B4784 owns adding agent_model_infos after the sort; until it lands this route lists the router
+      deployments and the stored deployments only, as it did before agent rows existed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15506
+kept_bugs: []
