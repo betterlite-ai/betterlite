@@ -93,8 +93,8 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER test_capture_team_insert AFTER INSERT ON "LiteLLM_TeamTable" FOR EACH ROW EXECUTE FUNCTION test_capture_team_insert();"#;
 
 const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
-const INSERT_ACCESS_GROUP: &str = r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "assigned_team_ids") VALUES ($1, $2, ARRAY[$3]::TEXT[])"#;
-const SELECT_ACCESS_GROUP: &str =
+pub(super) const INSERT_ACCESS_GROUP: &str = r#"INSERT INTO "LiteLLM_AccessGroupTable" ("access_group_id", "access_group_name", "assigned_team_ids") VALUES ($1, $2, ARRAY[$3]::TEXT[])"#;
+pub(super) const SELECT_ACCESS_GROUP: &str =
     r#"SELECT "assigned_team_ids" FROM "LiteLLM_AccessGroupTable" WHERE "access_group_id" = $1"#;
 const SELECT_TEAM_JSON: &str =
     r#"SELECT row_to_json(t)::text FROM "LiteLLM_TeamTable" t WHERE t."team_id" = $1"#;
@@ -104,8 +104,7 @@ const SELECT_ALIAS_CREATED: &str =
 const SELECT_ALIAS_UPDATED: &str =
     r#"SELECT "updated_by" FROM "LiteLLM_ModelTable" WHERE "id" = $1"#;
 const SELECT_MODEL_ID: &str = r#"SELECT "model_id" FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
-const SELECT_PERMISSION: &str =
-    r#"SELECT "mcp_servers"::text FROM "LiteLLM_ObjectPermissionTable" WHERE "object_permission_id" = $1"#;
+const SELECT_PERMISSION: &str = r#"SELECT "mcp_servers"::text FROM "LiteLLM_ObjectPermissionTable" WHERE "object_permission_id" = $1"#;
 const SELECT_ROUTER: &str =
     r#"SELECT "router_settings"::text FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
 const SELECT_METADATA: &str =
@@ -118,11 +117,12 @@ const SELECT_SNAPSHOT: &str =
     r#"SELECT "members_with_roles" FROM test_team_insert_snapshot WHERE "team_id" = $1"#;
 const SELECT_ROSTER: &str =
     r#"SELECT "members_with_roles"::text FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
-const COUNT_ALIASES: &str = r#"SELECT count(*) FROM "LiteLLM_ModelTable""#;
-const COUNT_PERMISSIONS: &str = r#"SELECT count(*) FROM "LiteLLM_ObjectPermissionTable""#;
+pub(super) const COUNT_ALIASES: &str = r#"SELECT count(*) FROM "LiteLLM_ModelTable""#;
+pub(super) const COUNT_PERMISSIONS: &str =
+    r#"SELECT count(*) FROM "LiteLLM_ObjectPermissionTable""#;
 const COUNT_AUDIT: &str = r#"SELECT count(*) FROM "LiteLLM_AuditLogTable""#;
 
-const NO_PARAMETERS: &[&(dyn ToSql + Sync)] = &[];
+pub(super) const NO_PARAMETERS: &[&(dyn ToSql + Sync)] = &[];
 
 #[derive(Parser)]
 struct Environment {
@@ -130,7 +130,7 @@ struct Environment {
     url: Option<String>,
 }
 
-struct Database {
+pub(super) struct Database {
     fixture: PostgresFixture,
     pool: Pool,
     store: PostgresStore,
@@ -179,7 +179,7 @@ impl Database {
         self.pool.get().await.expect("a pooled connection")
     }
 
-    async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
+    pub(super) async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
         let client = self.client().await;
         client.execute(sql, params).await.expect("the statement");
     }
@@ -196,14 +196,14 @@ impl Database {
             .map(|row| row.get(0))
     }
 
-    async fn one<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> T
+    pub(super) async fn one<T>(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> T
     where
         T: for<'row> FromSql<'row>,
     {
         self.optional(sql, params).await.expect("a row")
     }
 
-    async fn team_text(&self, team_id: &str) -> Option<String> {
+    pub(super) async fn team_text(&self, team_id: &str) -> Option<String> {
         self.optional(SELECT_TEAM_JSON, &[&team_id]).await
     }
 
@@ -216,7 +216,7 @@ impl Database {
         fields
     }
 
-    async fn fail_at(&self, stage: &str) {
+    pub(super) async fn fail_at(&self, stage: &str) {
         self.exec(INSERT_FAILURE, &[&stage]).await;
     }
 
@@ -238,14 +238,14 @@ fn decoded_json(stored: String) -> JsonData {
     }
 }
 
-struct Fakes {
+pub(super) struct Fakes {
     budget: FakeBudget,
     audit: Arc<dyn TeamCreateAudit>,
     writes: FakeBudgetWrites,
 }
 
 impl Fakes {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             budget: FakeBudget::resolving(None),
             audit: Arc::new(FakeAudit::default()),
@@ -253,7 +253,7 @@ impl Fakes {
         }
     }
 
-    fn with_budget(mut self, budget: FakeBudget) -> Self {
+    pub(super) fn with_budget(mut self, budget: FakeBudget) -> Self {
         self.budget = budget;
         self
     }
@@ -263,7 +263,7 @@ impl Fakes {
         self
     }
 
-    fn with_writes(mut self, writes: FakeBudgetWrites) -> Self {
+    pub(super) fn with_writes(mut self, writes: FakeBudgetWrites) -> Self {
         self.writes = writes;
         self
     }
@@ -276,7 +276,7 @@ struct Case<'a> {
     fakes: &'a Fakes,
 }
 
-fn case<'a>(
+pub(super) fn case<'a>(
     request: &'a NewTeamRequest,
     caller: &'a UserAPIKeyAuth,
     cipher: &'a dyn CallbackVarsCipher,
@@ -290,8 +290,8 @@ fn case<'a>(
     }
 }
 
-struct Fixture {
-    database: Database,
+pub(super) struct Fixture {
+    pub(super) database: Database,
     cache: Arc<RecordingCache>,
     team_limits: TeamLimitSettings,
     legacy: LegacyDefaults,
@@ -301,7 +301,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn open() -> Self {
+    pub(super) async fn open() -> Self {
         Self {
             database: Database::open().await,
             cache: Arc::new(RecordingCache::with_user(None)),
@@ -313,7 +313,7 @@ impl Fixture {
         }
     }
 
-    fn backend(&self, fakes: &Fakes) -> PostgresTeamCreate<'_> {
+    pub(super) fn backend(&self, fakes: &Fakes) -> PostgresTeamCreate<'_> {
         PostgresTeamCreate {
             store: &self.database.store,
             cache: None,
@@ -325,12 +325,15 @@ impl Fixture {
         }
     }
 
-    async fn run_case(&self, case: &Case<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
+    pub(super) async fn run_case(
+        &self,
+        case: &Case<'_>,
+    ) -> Result<LiteLLMTeamTable, TeamCreateError> {
         let backend = self.backend(case.fakes);
         self.run_backend(&backend, case).await
     }
 
-    async fn run_backend(
+    pub(super) async fn run_backend(
         &self,
         backend: &dyn TeamCreateBackend,
         case: &Case<'_>,
@@ -374,19 +377,17 @@ impl Fixture {
         .await
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.database.close().await;
     }
 }
 
 fn proxy_admin_principal() -> Principal {
     static PRINCIPAL: OnceLock<Principal> = OnceLock::new();
-    PRINCIPAL
-        .get_or_init(|| principal(true))
-        .clone()
+    PRINCIPAL.get_or_init(|| principal(true)).clone()
 }
 
-struct FailingCacheBackend<'a>(PostgresTeamCreate<'a>);
+pub(super) struct FailingCacheBackend<'a>(pub(super) PostgresTeamCreate<'a>);
 
 #[async_trait]
 impl TeamCreateBackend for FailingCacheBackend<'_> {
@@ -436,10 +437,7 @@ impl TeamCreateBackend for FailingCacheBackend<'_> {
         self.0.insert_team(fields).await
     }
 
-    async fn invalidate_access_groups(
-        &self,
-        _groups: &[String],
-    ) -> Result<(), TeamCreateError> {
+    async fn invalidate_access_groups(&self, _groups: &[String]) -> Result<(), TeamCreateError> {
         Err(TeamCreateError::failure(String::from(
             "injected cache eviction failure",
         )))
@@ -458,8 +456,8 @@ impl TeamCreateBackend for FailingCacheBackend<'_> {
     }
 }
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
+// the task's postgres-tests check selects team_create::tests::postgres_pinned_rows, so the wrapper lives in tests.rs
+pub(super) async fn pinned_rows() {
     alias_actor_and_json().await;
     object_permission().await;
     member_budget().await;
@@ -708,10 +706,7 @@ async fn team_access_groups_same_transaction() {
     let fixture = Fixture::open().await;
     fixture
         .database
-        .exec(
-            INSERT_ACCESS_GROUP,
-            &[&"ag-1", &"group-one", &"group-team"],
-        )
+        .exec(INSERT_ACCESS_GROUP, &[&"ag-1", &"group-one", &"group-team"])
         .await;
     let team = request(r#"{"team_id":"group-team"}"#);
     let caller = admin();
@@ -721,10 +716,7 @@ async fn team_access_groups_same_transaction() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .expect("the create");
-    let groups: Vec<String> = fixture
-        .database
-        .one(SELECT_ACCESS_GROUP, &[&"ag-1"])
-        .await;
+    let groups: Vec<String> = fixture.database.one(SELECT_ACCESS_GROUP, &[&"ag-1"]).await;
     assert!(
         groups.is_empty(),
         "the reconcile detached the team in the same commit"
@@ -750,10 +742,7 @@ async fn empty_roster_then_members() {
         .one(SELECT_SNAPSHOT, &[&"roster-team"])
         .await;
     assert_eq!(decoded_json(snapshot), JsonData::Array(Vec::new()));
-    let roster: String = fixture
-        .database
-        .one(SELECT_ROSTER, &[&"roster-team"])
-        .await;
+    let roster: String = fixture.database.one(SELECT_ROSTER, &[&"roster-team"]).await;
     let JsonData::Array(members) = decoded_json(roster) else {
         panic!("the roster is an array");
     };
@@ -882,10 +871,7 @@ impl AuditLogRepository for UnavailableRepository {
         false
     }
 
-    async fn insert_audit_log(
-        &self,
-        _record: &AuditLogRecord,
-    ) -> Result<(), AuditRepositoryError> {
+    async fn insert_audit_log(&self, _record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
         Err(AuditRepositoryError::Unavailable)
     }
 }
@@ -911,162 +897,4 @@ impl AuditTaskSpawner for DroppingSpawner {
     fn spawn(&self, task: AuditCallbackFuture) {
         drop(task);
     }
-}
-
-#[tokio::test]
-async fn postgres_failure_effects() {
-    failure_after_alias().await;
-    after_permission().await;
-    after_member_budget().await;
-    access_group_rollback().await;
-    cache_failure_after_commit().await;
-    member_failure_after_commit().await;
-    audit_async_failure().await;
-}
-
-async fn failure_after_alias() {
-    let fixture = Fixture::open().await;
-    let team = request(
-        r#"{"team_id":"alias-failure","model_aliases":{"gpt-4":"deployment-a"},"object_permission":{"mcp_servers":["srv-a"]}}"#,
-    );
-    let caller = admin();
-    let fakes = Fakes::new();
-    let crypto = cipher();
-    fixture.database.fail_at("team").await;
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect_err("the insert fails");
-    let alias_count: i64 = fixture.database.one(COUNT_ALIASES, NO_PARAMETERS).await;
-    assert_eq!(alias_count, 1, "the alias row is left behind");
-    assert!(fixture.database.team_text("alias-failure").await.is_none());
-    fixture.close().await;
-}
-
-async fn after_permission() {
-    let fixture = Fixture::open().await;
-    let team = request(
-        r#"{"team_id":"permission-failure","object_permission":{"mcp_servers":["srv-a"]},"team_member_budget":5}"#,
-    );
-    let caller = admin();
-    let fakes = Fakes::new().with_writes(FakeBudgetWrites::rejecting(
-        "the budget write was rejected",
-    ));
-    let crypto = cipher();
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect_err("the budget write fails");
-    let permissions: i64 = fixture
-        .database
-        .one(COUNT_PERMISSIONS, NO_PARAMETERS)
-        .await;
-    assert_eq!(permissions, 1, "the permission row is left behind");
-    assert!(fixture
-        .database
-        .team_text("permission-failure")
-        .await
-        .is_none());
-    fixture.close().await;
-}
-
-async fn after_member_budget() {
-    let fixture = Fixture::open().await;
-    let team = request(r#"{"team_id":"budget-failure","team_member_budget":5}"#);
-    let caller = admin();
-    let fakes = Fakes::new();
-    let crypto = cipher();
-    fixture.database.fail_at("team").await;
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect_err("the team insert fails");
-    let writes = fakes.writes.requests.lock().unwrap();
-    assert_eq!(
-        writes.len(),
-        1,
-        "the budget row write happened before the team insert"
-    );
-    assert!(fixture.database.team_text("budget-failure").await.is_none());
-    fixture.close().await;
-}
-
-async fn access_group_rollback() {
-    let fixture = Fixture::open().await;
-    fixture
-        .database
-        .exec(
-            INSERT_ACCESS_GROUP,
-            &[&"ag-rollback", &"group-rollback", &"rollback-team"],
-        )
-        .await;
-    let team = request(r#"{"team_id":"rollback-team"}"#);
-    let caller = admin();
-    let fakes = Fakes::new();
-    let crypto = cipher();
-    fixture.database.fail_at("access_group").await;
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect_err("the reconcile fails");
-    assert!(fixture.database.team_text("rollback-team").await.is_none());
-    let groups: Vec<String> = fixture
-        .database
-        .one(SELECT_ACCESS_GROUP, &[&"ag-rollback"])
-        .await;
-    assert_eq!(groups, vec![String::from("rollback-team")]);
-    fixture.close().await;
-}
-
-async fn cache_failure_after_commit() {
-    let fixture = Fixture::open().await;
-    let team = request(r#"{"team_id":"cache-team"}"#);
-    let caller = admin();
-    let fakes = Fakes::new();
-    let crypto = cipher();
-    let case = case(&team, &caller, &crypto, &fakes);
-    let backend = FailingCacheBackend(fixture.backend(&fakes));
-    let error = fixture
-        .run_backend(&backend, &case)
-        .await
-        .expect_err("the cache eviction fails");
-    assert_eq!(error.status(), 500);
-    assert!(
-        fixture.database.team_text("cache-team").await.is_some(),
-        "the committed team stays"
-    );
-    fixture.close().await;
-}
-
-async fn member_failure_after_commit() {
-    let fixture = Fixture::open().await;
-    let team = request(
-        r#"{"team_id":"member-failure","members_with_roles":[{"user_id":"u1","role":"user"}]}"#,
-    );
-    let caller = admin();
-    let fakes = Fakes::new().with_budget(FakeBudget::failing("injected member budget failure"));
-    let crypto = cipher();
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect_err("the member add fails");
-    assert!(
-        fixture.database.team_text("member-failure").await.is_some(),
-        "the committed team stays"
-    );
-    fixture.close().await;
-}
-
-async fn audit_async_failure() {
-    let fixture = Fixture::open().await;
-    let team = request(r#"{"team_id":"audit-failure"}"#);
-    let caller = admin();
-    let fakes = Fakes::new();
-    let crypto = cipher();
-    fixture
-        .run_case(&case(&team, &caller, &crypto, &fakes))
-        .await
-        .expect("the create does not wait for the audit delivery");
-    assert!(fixture.database.team_text("audit-failure").await.is_some());
-    fixture.close().await;
 }

@@ -68,7 +68,9 @@ async fn each_negative_or_nonfinite_budget() {
         let (status, detail) = http_failure(&error);
         assert_eq!(status, 400, "{field} is refused");
         assert!(
-            detail.contains(&format!("{field} must be a non-negative finite number. Received: -1.0")),
+            detail.contains(&format!(
+                "{field} must be a non-negative finite number. Received: -1.0"
+            )),
             "{field}: {detail}"
         );
     }
@@ -114,9 +116,18 @@ async fn soft_budget_equal_or_above() {
             .unwrap_err();
         let (status, detail) = http_failure(&error);
         assert_eq!(status, 400);
-        assert!(detail.contains("must be strictly lower than max_budget"), "{detail}");
-        assert!(detail.contains(&format!("soft_budget ({soft}.0)")), "{detail}");
-        assert!(detail.contains(&format!("max_budget ({maximum}.0)")), "{detail}");
+        assert!(
+            detail.contains("must be strictly lower than max_budget"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(&format!("soft_budget ({soft}.0)")),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(&format!("max_budget ({maximum}.0)")),
+            "{detail}"
+        );
     }
 }
 
@@ -166,10 +177,7 @@ async fn model_budget_guard() {
         .unwrap_err();
     let (status, detail) = http_failure(&error);
     assert_eq!(status, 400);
-    assert!(
-        detail.contains("requires a budget_duration"),
-        "{detail}"
-    );
+    assert!(detail.contains("requires a budget_duration"), "{detail}");
 }
 
 #[tokio::test]
@@ -177,7 +185,12 @@ async fn output_estimates_admin_only() {
     let environment = standard();
     let team = request(r#"{"default_estimated_output_tokens":100}"#);
     let error = environment
-        .run(&team, &ordinary("creator"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .unwrap_err();
     let (status, _) = http_failure(&error);
@@ -189,7 +202,12 @@ async fn batch_limit_admin_only() {
     let environment = standard();
     let team = request(r#"{"metadata":{"batch_enqueued_token_limit":100}}"#);
     let error = environment
-        .run(&team, &ordinary("creator"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .unwrap_err();
     let (status, _) = http_failure(&error);
@@ -222,7 +240,10 @@ async fn reserved_team_id() {
         .unwrap_err();
     let (status, detail) = http_failure(&error);
     assert_eq!(status, 400);
-    assert!(detail.contains("reserved for LiteLLM UI dashboard sessions"), "{detail}");
+    assert!(
+        detail.contains("reserved for LiteLLM UI dashboard sessions"),
+        "{detail}"
+    );
 }
 
 #[tokio::test]
@@ -253,10 +274,7 @@ async fn duplicate_alias_allowed() {
             .expect("no duplicate alias guard");
     }
     assert_eq!(
-        environment
-            .backend
-            .inserted_team()
-            .get("team_alias"),
+        environment.backend.inserted_team().get("team_alias"),
         Some(&JsonData::String(String::from("shared-alias")))
     );
 }
@@ -289,7 +307,10 @@ async fn org_ceiling() {
         .unwrap_err();
     let (status, detail) = http_failure(&error);
     assert_eq!(status, 400);
-    assert!(detail.contains("Organization budget ceiling reached"), "{detail}");
+    assert!(
+        detail.contains("Organization budget ceiling reached"),
+        "{detail}"
+    );
     assert_eq!(*environment.backend.org_checks.lock().unwrap(), 1);
 }
 
@@ -301,7 +322,12 @@ async fn standalone_user_ceiling() {
     ))));
     let team = request(r#"{"max_budget":20}"#);
     let error = environment
-        .run(&team, &ordinary("caller"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("caller"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .unwrap_err();
     let (status, detail) = http_failure(&error);
@@ -320,7 +346,12 @@ async fn org_skips_user_ceiling() {
     ))));
     let team = request(r#"{"organization_id":"org-1","max_budget":20}"#);
     environment
-        .run(&team, &ordinary("caller"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("caller"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .expect("an organization team skips the user ceiling");
     assert_eq!(environment.cache.read_count(), 0);
@@ -331,16 +362,18 @@ async fn creator_membership() {
     let environment = standard();
     let team = request(r#"{"team_alias":"with-creator"}"#);
     environment
-        .run(&team, &ordinary("creator"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .expect("a standalone team");
     let roster = environment.backend.added_roster();
     assert_eq!(roster.len(), 1);
     assert_eq!(roster[0].base.user_id.as_deref(), Some("creator"));
-    assert_eq!(
-        roster[0].role,
-        MemberRole::Admin
-    );
+    assert_eq!(roster[0].role, MemberRole::Admin);
     let inserted = environment.backend.inserted_team();
     assert_eq!(
         inserted.get("members_with_roles"),
@@ -355,16 +388,18 @@ async fn creator_already_present() {
         r#"{"members_with_roles":[{"user_id":"creator","role":"user"}],"team_alias":"with-creator"}"#,
     );
     environment
-        .run(&team, &ordinary("creator"), &principal(false), &super::support::cipher())
+        .run(
+            &team,
+            &ordinary("creator"),
+            &principal(false),
+            &super::support::cipher(),
+        )
         .await
         .expect("a standalone team");
     let roster = environment.backend.added_roster();
     assert_eq!(roster.len(), 1);
     assert_eq!(roster[0].base.user_id.as_deref(), Some("creator"));
-    assert_eq!(
-        roster[0].role,
-        MemberRole::User
-    );
+    assert_eq!(roster[0].role, MemberRole::User);
 }
 
 #[tokio::test]
@@ -388,7 +423,12 @@ async fn metadata_guardrails() {
         let environment = standard();
         let team = request(body);
         let error = environment
-            .run(&team, &ordinary("creator"), &principal(false), &super::support::cipher())
+            .run(
+                &team,
+                &ordinary("creator"),
+                &principal(false),
+                &super::support::cipher(),
+            )
             .await
             .unwrap_err();
         let (status, detail) = http_failure(&error);
@@ -410,7 +450,9 @@ impl TeamMetadataValidator for RejectingValidator {
         _payload: &TeamMetadataValidationPayload,
         _timeout: ValidationTimeout,
     ) -> Result<JsonData, ValidatorFailure> {
-        Ok(json(r#"{"valid":false,"error_message":"blocked metadata"}"#))
+        Ok(json(
+            r#"{"valid":false,"error_message":"blocked metadata"}"#,
+        ))
     }
 }
 

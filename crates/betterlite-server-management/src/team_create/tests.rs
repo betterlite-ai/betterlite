@@ -2,5 +2,17 @@
 
 mod native;
 mod postgres;
+mod postgres_failures;
 mod preflight;
 mod support;
+
+// the task's postgres-tests check selects these two paths at team_create::tests::<name>
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    postgres::pinned_rows().await;
+}
+
+#[tokio::test]
+async fn postgres_failure_effects() {
+    postgres_failures::failure_effects().await;
+}

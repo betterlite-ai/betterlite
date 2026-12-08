@@ -24,9 +24,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_secrets::secret_codec::{
-    Algorithm, CipherSettings, OsNonces, StoredCipher,
-};
+use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -36,8 +34,8 @@ use tokio_util::task::TaskTracker;
 
 use crate::member_request_contracts::callbacks::TeamCallbackMetadata;
 use crate::proxy_request_contracts::budget::BudgetNewRequest;
-use crate::team_callbacks::cipher::{CallbackVarsCipher, CipherError};
 use crate::team_callback_policy::error::TeamCallbackError;
+use crate::team_callbacks::cipher::{CallbackVarsCipher, CipherError};
 use crate::team_fields::validation::TeamMetadataValidatorRegistry;
 use crate::team_member_budgets::error::{BudgetWriteError, TeamMemberBudgetError};
 use crate::team_member_budgets::ports::{BudgetIdGenerator, MemberBudgetWrites};
@@ -45,9 +43,7 @@ use crate::team_parent_limits::request::TeamLimitRequest;
 use crate::team_request_contracts::create::NewTeamRequest;
 
 use super::super::error::TeamCreateError;
-use super::super::ports::{
-    InsertedTeam, TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend,
-};
+use super::super::ports::{InsertedTeam, TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
 use super::super::service::{TeamCreateCall, TeamCreatePorts, TeamCreateSettings};
 
 pub const KEY: &str = "team-create-tests-key";
@@ -72,7 +68,9 @@ pub fn admin() -> UserAPIKeyAuth {
 }
 
 pub fn ordinary(user_id: &str) -> UserAPIKeyAuth {
-    caller(&format!(r#"{{"user_id":"{user_id}","user_role":"internal_user"}}"#))
+    caller(&format!(
+        r#"{{"user_id":"{user_id}","user_role":"internal_user"}}"#
+    ))
 }
 
 pub fn principal(admin_access: bool) -> Principal {
@@ -205,10 +203,7 @@ impl TeamCreateBackend for FakeBackend {
         })
     }
 
-    async fn invalidate_access_groups(
-        &self,
-        _groups: &[String],
-    ) -> Result<(), TeamCreateError> {
+    async fn invalidate_access_groups(&self, _groups: &[String]) -> Result<(), TeamCreateError> {
         Ok(())
     }
 
@@ -294,10 +289,7 @@ impl FakeBudgetWrites {
 
 #[async_trait]
 impl MemberBudgetWrites for FakeBudgetWrites {
-    async fn new_budget(
-        &self,
-        request: BudgetNewRequest,
-    ) -> Result<String, TeamMemberBudgetError> {
+    async fn new_budget(&self, request: BudgetNewRequest) -> Result<String, TeamMemberBudgetError> {
         self.requests.lock().unwrap().push(request);
         match &self.rejection {
             Some(detail) => Err(TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
@@ -424,9 +416,7 @@ impl Environment {
             budget_reset: BudgetResetSettings::default(),
             metadata_validators: TeamMetadataValidatorRegistry::default(),
             metadata_settings: TeamFieldsSettings::default(),
-            now: "2026-01-02T03:04:05Z"
-                .parse()
-                .expect("a fixed instant"),
+            now: "2026-01-02T03:04:05Z".parse().expect("a fixed instant"),
             zones: TimeZoneDatabase::from_env(),
         }
     }
