@@ -42,22 +42,18 @@ impl Helper for Op {
                 connected,
                 team_id,
                 member,
-            } => validation_result(
-                *connected,
-                team_id.as_deref(),
-                member.as_ref().map(|value| OneOrMany::One(value.clone())),
-            ),
+            } => {
+                let one = member.clone().map(OneOrMany::One);
+                validation_result(*connected, team_id.as_deref(), one.as_ref())
+            }
             Input::CallValidationMany {
                 connected,
                 team_id,
                 members,
-            } => validation_result(
-                *connected,
-                team_id.as_deref(),
-                members
-                    .as_ref()
-                    .map(|values| OneOrMany::Many(values.clone())),
-            ),
+            } => {
+                let many = members.clone().map(OneOrMany::Many);
+                validation_result(*connected, team_id.as_deref(), many.as_ref())
+            }
             Input::DuplicateCheckOne {
                 member,
                 existing_members,
@@ -73,9 +69,9 @@ impl Helper for Op {
 fn validation_result(
     connected: bool,
     team_id: Option<&str>,
-    member: Option<OneOrMany<Member>>,
+    member: Option<&OneOrMany<Member>>,
 ) -> HelperResult {
-    team_call_validation_checks(connected, team_id, member.as_ref())
+    team_call_validation_checks(connected, team_id, member)
         .map(|()| json!({"validated": true}))
         .map_err(|error| helper_error(&error))
 }

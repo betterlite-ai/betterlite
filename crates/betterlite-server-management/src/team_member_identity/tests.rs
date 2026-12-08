@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::iter;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -354,35 +355,18 @@ async fn admin_scope_bypass() {
     );
     let unavailable = support::teams(&["team-2"]);
     let proxy_admin = support::team_caller(Some("admin-user"), Some(UserRole::ProxyAdmin));
-    support::permissions(
-        &support::access(None),
-        &team,
-        &request,
-        &proxy_admin,
-        Some(&unavailable),
-    )
-    .await
-    .unwrap();
     let team_admin = support::team_caller(Some("team-admin"), None);
-    support::permissions(
-        &support::access(None),
-        &team,
-        &request,
-        &team_admin,
-        Some(&unavailable),
-    )
-    .await
-    .unwrap();
     let org_admin = support::team_caller(Some("org-admin"), None);
-    support::permissions(
-        &support::access(Some(("org-admin", "org-1"))),
-        &team,
-        &request,
-        &org_admin,
-        Some(&unavailable),
-    )
-    .await
-    .unwrap();
+    let admins = [
+        (support::access(None), proxy_admin),
+        (support::access(None), team_admin),
+        (support::access(Some(("org-admin", "org-1"))), org_admin),
+    ];
+    for (access, caller) in admins {
+        support::permissions(&access, &team, &request, &caller, Some(&unavailable))
+            .await
+            .unwrap();
+    }
 }
 
 #[test]
@@ -505,7 +489,7 @@ async fn new_users_before_team_audit() {
         support::user_row("u2", "u2@example.com"),
         support::user_row("u3", "u3@example.com"),
     ];
-    let existing: BTreeSet<String> = ["u1".to_owned()].into_iter().collect();
+    let existing: BTreeSet<String> = iter::once("u1".to_owned()).collect();
     let first = support::member(Some("u1"), Some("u1@example.com"), MemberRole::Admin);
     let second = support::member(Some("u2"), Some("u2@example.com"), MemberRole::User);
     let third = support::member(Some("u3"), Some("u3@example.com"), MemberRole::User);
