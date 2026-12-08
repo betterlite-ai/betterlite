@@ -9,10 +9,10 @@ use betterlite_mcp::oauth_identity_binding::port_types::{
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::mcp::outbound_credentials::authz_code_refresher::ports::{
+use betterlite_server_mcp::mcp::outbound_credentials::authz_code_refresher::ports::{
     CredentialPersist, EpochClock, PersistRequest, ServerLookup, TokenEndpointPost,
 };
-use betterlite_server::mcp::outbound_credentials::{OAuthToken, TokenStoreUnavailable};
+use betterlite_server_mcp::mcp::outbound_credentials::{OAuthToken, TokenStoreUnavailable};
 use chrono::DateTime;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};

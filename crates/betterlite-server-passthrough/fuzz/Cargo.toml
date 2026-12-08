@@ -12,12 +12,27 @@ workspace = true
 cargo-fuzz = true
 [dependencies]
 axum.workspace = true
+betterlite-core = { path = "../../betterlite-core" }
 betterlite-server-passthrough = { path = "..", features = ["testing"] }
 libfuzzer-sys = "0.4.9"
 
 [[bin]]
 name = "message_start_field"
 path = "fuzz_targets/message_start_field.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passthrough_frames"
+path = "fuzz_targets/passthrough_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passthrough_request_data"
+path = "fuzz_targets/passthrough_request_data.rs"
 test = false
 doc = false
 bench = false

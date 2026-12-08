@@ -4,10 +4,10 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::transport_checks::peek::{
+use betterlite_server_mcp::mcp::transport_checks::peek::{
     has_top_level_method, initialize_client_info, is_initialize_request,
 };
-use betterlite_server::mcp::transport_checks::routing::{
+use betterlite_server_mcp::mcp::transport_checks::routing::{
     forwarded_authorization, owner_fingerprint, servers_in_path,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};

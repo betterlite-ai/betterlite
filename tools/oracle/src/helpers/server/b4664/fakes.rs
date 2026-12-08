@@ -6,22 +6,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_mcp::sso_assertions::assertion::SsoIdentityAssertion;
 use betterlite_mcp::sso_assertions::read::{AssertionStoreUnavailable, SsoAssertionStore};
-use betterlite_server::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::client_config::{
+use betterlite_server_mcp::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::client_config::{
     SsoClientConfig, SsoClientSource, sso_client_config,
 };
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::failure::{
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::failure::{
     RefreshFailure, RefreshFailureKind,
 };
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::refresher::{
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::refresher::{
     AssertionAccess, AssertionRefresher,
 };
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::store::{
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::store::{
     CoordinatorFactory, DEFAULT_EXPIRY_SKEW, RefreshingAssertionStore, RenewalCoordinator,
     RenewalUnavailable,
 };
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::transport::RefreshTransport;
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::transport::RefreshTransport;
+use betterlite_server_mcp::mcp::outbound_credentials::{
     RefreshCoordinator, RefreshStep, TokenKey, WallClock,
 };
 use chrono::{DateTime, Utc};

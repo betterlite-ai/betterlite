@@ -4,7 +4,7 @@ mod support;
 mod tests;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::outbound_credentials::sso_assertion_refresher::client_config::sso_client_config;
+use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::client_config::sso_client_config;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::{Value, json};

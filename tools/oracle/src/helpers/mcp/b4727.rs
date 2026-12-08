@@ -2,7 +2,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::api::mcp_rest_tools::enrich::enrich_tools;
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

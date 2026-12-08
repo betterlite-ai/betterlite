@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::CacheValue;
-use betterlite_server::mcp::outbound_credentials::dual_cache::AsyncCache;
-use betterlite_server::mcp::outbound_credentials::v2_store::{CredentialPayload, CredentialReader};
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::dual_cache::AsyncCache;
+use betterlite_server_mcp::mcp::outbound_credentials::v2_store::{
+    CredentialPayload, CredentialReader,
+};
+use betterlite_server_mcp::mcp::outbound_credentials::{
     OAuthToken, OAuthTokenStore, TokenRefresher, TokenStoreUnavailable, WallClock,
 };
 use chrono::{DateTime, Utc};

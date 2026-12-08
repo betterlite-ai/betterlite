@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use self::support::*;
 use super::WebSocketRelayError;
-use crate::passthrough::EndpointType;
 use crate::passthrough::websocket::WebSocketState;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 mod support;
 

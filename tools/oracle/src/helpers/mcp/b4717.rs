@@ -9,23 +9,23 @@ use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::admin_credential_view::CredentialViewError;
-use betterlite_server::mcp::management_visibility::redact_mcp_credentials_list;
-use betterlite_server::mcp::management_visibility::user_is_full_admin;
+use betterlite_server_mcp::mcp::admin_credential_view::CredentialViewError;
+use betterlite_server_mcp::mcp::management_visibility::redact_mcp_credentials_list;
+use betterlite_server_mcp::mcp::management_visibility::user_is_full_admin;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::resolve_credential_target_user_id as target_user_id;
+use betterlite_server_mcp::mcp::management_visibility::resolve_credential_target_user_id as target_user_id;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::has_non_admin_config_credentials as has_config_credentials;
+use betterlite_server_mcp::mcp::management_visibility::has_non_admin_config_credentials as has_config_credentials;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::inherit_credentials_from_existing_server as inherit_credentials;
+use betterlite_server_mcp::mcp::management_visibility::inherit_credentials_from_existing_server as inherit_credentials;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::sanitize_mcp_server_for_non_admin as non_admin;
+use betterlite_server_mcp::mcp::management_visibility::sanitize_mcp_server_for_non_admin as non_admin;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::sanitize_mcp_server_for_virtual_key as virtual_key;
+use betterlite_server_mcp::mcp::management_visibility::sanitize_mcp_server_for_virtual_key as virtual_key;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin as non_admin_list;
+use betterlite_server_mcp::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin as non_admin_list;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::management_visibility::sanitize_mcp_server_list_for_virtual_key as virtual_key_list;
+use betterlite_server_mcp::mcp::management_visibility::sanitize_mcp_server_list_for_virtual_key as virtual_key_list;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
