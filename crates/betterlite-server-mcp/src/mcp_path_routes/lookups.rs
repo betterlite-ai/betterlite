@@ -41,6 +41,7 @@ pub async fn resolve_csv_tokens(
         if token.is_empty() || !tokens.insert(token.to_owned()) {
             continue;
         }
+        // ast-grep-ignore: no-long-names - LiteLLM's constant name keeps the cap findable
         if tokens.len() >= DEFAULT_MCP_NAMESPACE_CSV_MAX_TOKENS {
             break;
         }
@@ -68,6 +69,7 @@ pub async fn is_access_group_cached(name: &str, lookups: &dyn McpPathLookups) ->
     let ttl_secs = if exists {
         lookups.management_object_ttl()
     } else {
+        // ast-grep-ignore: no-long-names - LiteLLM's constant name keeps the negative TTL findable
         DEFAULT_MCP_ACCESS_GROUP_NEGATIVE_CACHE_TTL
     };
     lookups.store_access_group(&key, exists, ttl_secs).await;

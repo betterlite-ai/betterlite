@@ -197,8 +197,8 @@ struct FakeLookups {
     client_ip: Option<String>,
 }
 
-impl FakeLookups {
-    fn new() -> Self {
+impl Default for FakeLookups {
+    fn default() -> Self {
         Self {
             servers: BTreeMap::new(),
             database: true,
@@ -211,7 +211,9 @@ impl FakeLookups {
             client_ip: None,
         }
     }
+}
 
+impl FakeLookups {
     fn with_server(mut self, name: &str) -> Self {
         self.servers.insert(name.to_owned(), None);
         self
@@ -359,13 +361,12 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        Self {
-            handler: FakeHandler::answering(HandlerAnswer::Answer {
-                status: 200,
-                body: "ok",
-            }),
-            lookups: FakeLookups::new(),
-        }
+        let handler = FakeHandler::answering(HandlerAnswer::Answer {
+            status: 200,
+            body: "ok",
+        });
+        let lookups = FakeLookups::default();
+        Self { handler, lookups }
     }
 
     fn with_server(mut self, name: &str) -> Self {
@@ -813,7 +814,7 @@ async fn csv_tokens_are_trimmed_deduped_and_filtered(
     #[case] segment: &str,
     #[case] expected: &[&str],
 ) {
-    let lookups = FakeLookups::new().with_servers(&["a", "b"]);
+    let lookups = FakeLookups::default().with_servers(&["a", "b"]);
     let resolved = resolve_csv_tokens(segment, None, &lookups).await;
     let wanted: Vec<String> = expected.iter().map(|name| String::from(*name)).collect();
     assert_eq!(resolved, wanted);
@@ -821,7 +822,7 @@ async fn csv_tokens_are_trimmed_deduped_and_filtered(
 
 #[tokio::test]
 async fn csv_dedup_is_case_sensitive() {
-    let lookups = FakeLookups::new().with_servers(&["MyGroup", "mygroup"]);
+    let lookups = FakeLookups::default().with_servers(&["MyGroup", "mygroup"]);
     let resolved = resolve_csv_tokens("MyGroup,mygroup,MyGroup", None, &lookups).await;
     assert_eq!(
         resolved,
@@ -831,7 +832,7 @@ async fn csv_dedup_is_case_sensitive() {
 
 #[tokio::test]
 async fn empty_csv_pieces_are_not_looked_up() {
-    let lookups = FakeLookups::new();
+    let lookups = FakeLookups::default();
     let resolved = resolve_csv_tokens(",,", None, &lookups).await;
     assert!(resolved.is_empty());
     assert!(lookups.server_calls().is_empty());
@@ -841,7 +842,7 @@ async fn empty_csv_pieces_are_not_looked_up() {
 #[tokio::test]
 async fn csv_keeps_at_most_sixteen_tokens() {
     let names: Vec<String> = (0_u32..20).map(|number| format!("s{number}")).collect();
-    let lookups = FakeLookups::new().with_named_servers(&names);
+    let lookups = FakeLookups::default().with_named_servers(&names);
     let resolved = resolve_csv_tokens(&names.join(","), None, &lookups).await;
     assert_eq!(
         resolved,
@@ -855,7 +856,7 @@ async fn csv_keeps_at_most_sixteen_tokens() {
 
 #[tokio::test]
 async fn csv_cap_counts_tokens_after_dedup() {
-    let lookups = FakeLookups::new().with_servers(&["a", "b"]);
+    let lookups = FakeLookups::default().with_servers(&["a", "b"]);
     let segment = format!("{},b", ["a"; 17].join(","));
     let resolved = resolve_csv_tokens(&segment, None, &lookups).await;
     assert_eq!(resolved, vec![String::from("a"), String::from("b")]);
@@ -863,7 +864,7 @@ async fn csv_cap_counts_tokens_after_dedup() {
 
 #[tokio::test]
 async fn csv_keeps_access_groups_in_input_order() {
-    let lookups = FakeLookups::new()
+    let lookups = FakeLookups::default()
         .with_server("alpha")
         .with_access_group("team");
     let resolved = resolve_csv_tokens("team,alpha", None, &lookups).await;
@@ -876,7 +877,7 @@ async fn csv_keeps_access_groups_in_input_order() {
 
 #[tokio::test]
 async fn csv_server_lookup_receives_the_client_ip() {
-    let lookups = FakeLookups::new().with_private_server("remote", "203.0.113.7");
+    let lookups = FakeLookups::default().with_private_server("remote", "203.0.113.7");
     let resolved = resolve_csv_tokens("remote", Some("203.0.113.7"), &lookups).await;
     assert_eq!(resolved, vec![String::from("remote")]);
     assert_eq!(
@@ -887,7 +888,7 @@ async fn csv_server_lookup_receives_the_client_ip() {
 
 #[tokio::test]
 async fn a_known_access_group_is_cached_with_the_management_ttl() {
-    let lookups = FakeLookups::new()
+    let lookups = FakeLookups::default()
         .with_access_group("team")
         .with_management_ttl(123.0);
     assert!(is_access_group_cached("team", &lookups).await);
@@ -906,7 +907,7 @@ async fn a_known_access_group_is_cached_with_the_management_ttl() {
 
 #[tokio::test]
 async fn an_unknown_access_group_is_cached_with_the_negative_ttl() {
-    let lookups = FakeLookups::new().with_management_ttl(123.0);
+    let lookups = FakeLookups::default().with_management_ttl(123.0);
     assert!(!is_access_group_cached("ghost", &lookups).await);
     assert_eq!(
         lookups.stores(),
@@ -923,7 +924,7 @@ async fn an_unknown_access_group_is_cached_with_the_negative_ttl() {
 #[case::cached_negative(false, true)]
 #[tokio::test]
 async fn a_cached_access_group_answer_is_trusted(#[case] cached: bool, #[case] group_exists: bool) {
-    let mut lookups = FakeLookups::new();
+    let mut lookups = FakeLookups::default();
     if group_exists {
         lookups.access_groups.insert(String::from("team"));
     }

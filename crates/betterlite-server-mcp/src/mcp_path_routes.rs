@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{MatchedPath, Path, State};
 use axum::http::{Request, Response};
 use axum::routing::{MethodFilter, on};
 
@@ -44,37 +44,25 @@ pub fn routes(state: McpPathRoutesState) -> Router {
         .or(MethodFilter::OPTIONS)
         .or(MethodFilter::HEAD);
     Router::new()
-        .route(MCP_PROXY_PATH, on(methods, proxy_mcp))
-        .route(MCP_PATH, on(methods, aggregate_mcp))
+        .route(MCP_PROXY_PATH, on(methods, fixed_mcp))
+        .route(MCP_PATH, on(methods, fixed_mcp))
         .route(TOOLSET_MCP_PATH, on(methods, toolset_mcp))
         .route(NAMED_MCP_PATH, on(methods, named_mcp))
         .with_state(state)
 }
 
-// proxy_mcp_route: the proxy mode scope and the rewritten /mcp path, with the original path kept
-async fn proxy_mcp(
+// proxy_mcp_route and aggregate_mcp_route: both rewrite to /mcp and keep the original path
+async fn fixed_mcp(
     State(state): State<McpPathRoutesState>,
+    matched: MatchedPath,
     request: Request<Body>,
 ) -> Response<Body> {
+    let scope = if matched.as_str() == MCP_PROXY_PATH {
+        McpForwardScope::Proxy
+    } else {
+        McpForwardScope::None
+    };
     let original_path = request.uri().path().to_owned();
-    let scope = McpForwardScope::Proxy;
-    relay_mcp_response(
-        state.handler.as_ref(),
-        request,
-        MCP_PATH,
-        Some(&original_path),
-        scope,
-    )
-    .await
-}
-
-// aggregate_mcp_route: the bare /mcp spelling, so the mount's prefix never answers 307
-async fn aggregate_mcp(
-    State(state): State<McpPathRoutesState>,
-    request: Request<Body>,
-) -> Response<Body> {
-    let original_path = request.uri().path().to_owned();
-    let scope = McpForwardScope::None;
     relay_mcp_response(
         state.handler.as_ref(),
         request,
