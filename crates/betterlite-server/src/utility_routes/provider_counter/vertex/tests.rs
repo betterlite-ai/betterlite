@@ -53,12 +53,17 @@ fn request_body(model: &str) -> Body {
 }
 
 async fn post_counter(state: &Arc<ServerState>, model: &str) -> (StatusCode, Vec<u8>) {
-    post_body(state, request_body(model)).await
+    post_body(
+        state,
+        "/utils/token_counter?call_endpoint=true",
+        request_body(model),
+    )
+    .await
 }
 
-async fn post_body(state: &Arc<ServerState>, body: Body) -> (StatusCode, Vec<u8>) {
+async fn post_body(state: &Arc<ServerState>, path: &str, body: Body) -> (StatusCode, Vec<u8>) {
     let app = routes().with_state(Arc::clone(state));
-    let request = Request::post("/utils/token_counter?call_endpoint=true")
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .body(body)
         .expect("the test request builds");
@@ -242,7 +247,7 @@ async fn supplied_contents_skip_the_message_conversion() {
             "HTTP/1.1 200 OK",
             r#"{"totalTokens":3}"#
         ),
-        post_body(&state, body)
+        post_body(&state, "/utils/token_counter?call_endpoint=true", body)
     );
     let (line, _head, sent) = served;
     assert_eq!(line, count_url("us-central1"));
@@ -308,6 +313,23 @@ async fn a_partner_model_counts_against_its_publisher_endpoint() {
     assert_eq!(answer.total_tokens, 11);
     assert_eq!(answer.tokenizer_type, "vertex_ai_partner_models");
     assert_eq!(answer.model_used, "claude-3-5-sonnet-v2@20241022");
+}
+
+// without call_endpoint the route never reaches the Vertex count API and counts locally
+#[tokio::test]
+async fn a_vertex_deployment_counts_locally_without_call_endpoint() {
+    let (_listener, _acceptor, address) = tls_server().await;
+    let state = vertex_state(address);
+    let (status, body) = post_body(
+        &state,
+        "/utils/token_counter",
+        request_body("gemini-2.5-flash"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let answer = answer_from(&body);
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+    assert!(answer.total_tokens > 0);
 }
 
 #[tokio::test]
