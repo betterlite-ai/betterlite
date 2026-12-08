@@ -156,7 +156,7 @@ async fn run(
     };
     let caller = match caller_of(context) {
         Ok(caller) => caller,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let ports = Ports::new(state, &database);
     match ports.create(state, &caller, request).await {
@@ -171,23 +171,23 @@ async fn run(
 
 // default_management_auth and TeamCaller::try_from both answer LiteLLM's 400 Authentication Error, before any storage is touched.
 #[cfg_attr(test, mutants::skip)]
-fn caller_of(context: &AuthContext) -> Result<TeamCaller, Response> {
+fn caller_of(context: &AuthContext) -> Result<TeamCaller, Box<Response>> {
     let source_auth = context.principal.source_key.0.clone();
     let management = match default_management_auth(source_auth.as_ref()) {
         Ok(auth) => auth,
         Err(error) => {
-            return Err(failure(&CreateFailure::http(
+            return Err(Box::new(failure(&CreateFailure::http(
                 400,
                 format!("Authentication Error, {error}"),
-            )));
+            ))));
         }
     };
     match TeamCaller::try_from(&management) {
         Ok(caller) => Ok(caller),
-        Err(error) => Err(failure(&CreateFailure::http(
+        Err(error) => Err(Box::new(failure(&CreateFailure::http(
             400,
             format!("Authentication Error, {error}"),
-        ))),
+        )))),
     }
 }
 

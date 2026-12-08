@@ -23,10 +23,10 @@ use betterlite_server_management::team_models::store::PostgresTeamModels;
 use super::{ModelCreateState, RouteChecks, UnwiredModelCache, codec};
 
 // The stores and checks one /model/new call reads; every borrow outlives the request's own locals.
-pub(super) struct Ports<'a> {
-    table: PostgresModelTable<'a>,
-    repository: ModelRepository<'a>,
-    team_store: PostgresTeamModels<'a>,
+pub(super) struct Ports<'db> {
+    table: PostgresModelTable<'db>,
+    repository: ModelRepository<'db>,
+    team_store: PostgresTeamModels<'db>,
     team_rows: WriterTeamRows,
     cache: UnwiredModelCache,
     checks: RouteChecks,
@@ -34,9 +34,9 @@ pub(super) struct Ports<'a> {
     writer_cipher: DbCipher,
 }
 
-impl<'a> Ports<'a> {
+impl<'db> Ports<'db> {
     #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(state: &'a ModelCreateState, database: &'a Arc<PostgresStore>) -> Self {
+    pub(super) fn new(state: &'db ModelCreateState, database: &'db Arc<PostgresStore>) -> Self {
         let client = PrismaClient {
             writer: database.as_ref(),
             reader: database.as_ref(),
