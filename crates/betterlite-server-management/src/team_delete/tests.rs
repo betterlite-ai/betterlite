@@ -233,6 +233,17 @@ async fn read_error_is_404() {
 }
 
 #[tokio::test]
+async fn stage_failure_stops_before_archive() {
+    let mut failing = spec(&["team-one"]);
+    failing.teams = vec![team("team-one", "alias-one", "[]")];
+    failing.fail_at = Some(Stage::Archive);
+    let outcome = run(&failing).await.unwrap();
+    assert_eq!(errors(&outcome), ("Internal Server Error", 500));
+    assert!(outcome.archives.is_empty());
+    assert!(outcome.deleted.is_empty());
+}
+
+#[tokio::test]
 async fn delete_scope_matrix() {
     let seed = |caller: CallerSpec| Spec {
         teams: vec![object(
