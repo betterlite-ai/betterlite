@@ -10,7 +10,7 @@ use betterlite_vertex::endpoint_target::error::EndpointTargetError;
 use super::base::{BaseTargetError, LOCATION_REQUIRED_DETAIL};
 use super::deps::{RelayError, StoreAccessError};
 use crate::app::pass_through::configured::answers::exception_response;
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::passthrough_route_helpers::body::{BodyReadError, read_failure};
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response::detail;

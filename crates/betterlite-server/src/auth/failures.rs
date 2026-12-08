@@ -13,7 +13,7 @@ use std::mem::discriminant;
 
 use crate::auth::auth_identity::credential_stages::CredentialStage;
 use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response};
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 
 pub(crate) enum StageFailure {

@@ -15,11 +15,14 @@ use std::error::Error;
 use std::future::Future;
 
 pub mod envelope_match;
+pub mod gate_rejection;
 pub mod key_reload;
-pub mod live_gates;
 pub mod live_policy;
 pub mod live_store;
 pub mod owner_scim;
+#[cfg(any(test, feature = "testing"))]
+#[path = "live_admission/tests/testing.rs"]
+pub mod testing;
 mod tests;
 
 pub const INVALID_CREDENTIAL_DETAIL: &str = "Invalid or expired credential";

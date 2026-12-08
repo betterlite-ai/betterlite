@@ -17,7 +17,6 @@ use super::deps::{KeyCache, KeyDeleteState};
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
-use crate::error_handlers::request::failure_facts;
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::wrapper::{
@@ -26,6 +25,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::proxy_request_contracts::key::KeyRequest;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use betterlite_server_management::key_delete::caller::DeleteCaller;
 use betterlite_server_management::key_delete::error::KeyDeleteError;

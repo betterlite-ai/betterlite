@@ -19,7 +19,6 @@ use betterlite_server_management::team_state::metadata::metadata_schema as read_
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::error_handlers::request::failure_facts;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::eviction::ManagementCacheEviction;
 use crate::management_effects::wrapper::{
@@ -29,6 +28,7 @@ use crate::management_effects::wrapper::{
 use crate::management_payload::alerts::ManagementAlertTransport;
 use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::state::ServerState;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use self::live::LiveDeps;
 

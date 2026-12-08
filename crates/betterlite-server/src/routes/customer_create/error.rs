@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
-use crate::auth::auth_resource_grants::denial_response;
+use crate::error_body::denial_response;
 
 use super::state::CustomerRouteState;
 

@@ -1,17 +1,13 @@
 #![cfg(test)]
 
+use super::testing::key;
 use super::{
     AdmissionGates, AdmissionRequest, AdmittedKeyStore, GateFailure, KeyReadFailure, LiveAdmission,
     LiveAdmissionSettings,
 };
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_faults::{DbError, ErrorType};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use http::{HeaderMap, Method};
-use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::io::Error;
 use std::sync::{Mutex, PoisonError};
@@ -114,15 +110,11 @@ impl AdmissionGates for Gates {
         ready(self.check(key, GateStep::Common))
     }
 }
-pub(super) fn key(fields: &str) -> UserAPIKeyAuth {
-    let input: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
-    UserAPIKeyAuth::construct(AuthInput::Dict(input)).unwrap()
-}
 pub(super) fn live() -> LiveAdmission<Store, Gates> {
     LiveAdmission {
         store: Store {
             database: true,
-            key: key(r#"{"user_id":"owner"}"#),
+            key: key(r#"{"user_id":"owner"}"#).unwrap(),
             failure: None,
             owner: Ok(None),
             calls: Mutex::new(Vec::new()),
@@ -132,25 +124,5 @@ pub(super) fn live() -> LiveAdmission<Store, Gates> {
             master_key: None,
             admin_name: "default_user_id".to_owned(),
         },
-    }
-}
-pub(super) fn request() -> AdmissionRequest {
-    AdmissionRequest {
-        route: "/mcp".to_owned(),
-        method: Method::POST,
-        headers: HeaderMap::new(),
-        client_ip: None,
-        body: Bytes::new(),
-    }
-}
-
-pub(super) fn fault(kind: ErrorType, cause: Option<Box<DbError>>) -> DbError {
-    DbError {
-        error_type: kind,
-        message: "fault".to_owned(),
-        code: None,
-        meta_code: None,
-        traceback_modules: Vec::new(),
-        cause,
     }
 }

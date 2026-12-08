@@ -16,10 +16,10 @@ use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 
 use super::auth_common_checks::rule::CommonChecksRule;
 use super::auth_identity::StageFailure;
-use super::auth_key_lookup::key_headers::headers_json;
 use super::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve, skip_checks};
 use super::{query_json, resolver_for};
 use crate::auth::request_body_safety::request_object;
+use crate::key_headers::headers_json;
 use crate::state::ServerState;
 use crate::state::budget_admission_handoff::Slot;
 

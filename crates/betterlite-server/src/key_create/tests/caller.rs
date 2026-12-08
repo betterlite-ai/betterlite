@@ -6,8 +6,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use secrecy::SecretString;
 
-use crate::key_create::caller::CreateCaller;
 use crate::key_create::tests::support::caller_with_role;
+use crate::key_create_caller::CreateCaller;
 
 fn test_auth(fields: &[(&str, JsonData)]) -> UserAPIKeyAuth {
     let map: BTreeMap<String, JsonData> = fields

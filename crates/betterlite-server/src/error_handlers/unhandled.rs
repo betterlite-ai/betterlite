@@ -20,7 +20,8 @@ use crate::request_error_span::close_error_span;
 use crate::tracing_routes::otlp::otlp_error_response;
 
 use super::handlers::proxy_exception_response;
-use super::request::{ErrorRequest, ProxyFailure, failure_facts};
+use super::request::{ErrorRequest, ProxyFailure};
+use betterlite_logging::logging_metadata::exception::failure_facts;
 
 const MAX_CHAIN_LINKS: usize = 20;
 const STATUS_SERVER_ERROR: u16 = 500;

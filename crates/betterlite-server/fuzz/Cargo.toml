@@ -32,13 +32,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "key_header"
-path = "fuzz_targets/key_header.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ocr_json_body"
 path = "fuzz_targets/ocr_json_body.rs"
 test = false
@@ -321,6 +314,13 @@ bench = false
 [[bin]]
 name = "sso_refresh_response"
 path = "fuzz_targets/sso_refresh_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capture_query"
+path = "fuzz_targets/capture_query.rs"
 test = false
 doc = false
 bench = false

@@ -36,6 +36,7 @@ pub mod key_access;
 pub mod key_archive;
 pub mod key_block;
 pub mod key_bulk_update;
+pub mod key_create_caller;
 pub mod key_delegation;
 pub mod key_delete;
 pub mod key_event_sinks;

@@ -1,7 +1,8 @@
 #![cfg(test)]
 use super::super::{
     AdmissionRejection, GateFailure, INVALID_CREDENTIAL_DETAIL,
-    tests::{key, live, request},
+    testing::{key, request},
+    tests::live,
 };
 use super::map_gate_failure;
 use rstest::rstest;
@@ -16,7 +17,7 @@ async fn policy_order(#[case] route: bool, #[case] common: bool, #[case] order: 
     let mut admission = live();
     admission.gates.fail_route = route;
     admission.gates.fail_common = common;
-    let mut admitted = key(r#"{"budget_reservation":{"id":"stale"}}"#);
+    let mut admitted = key(r#"{"budget_reservation":{"id":"stale"}}"#).unwrap();
     assert!(format!("{admitted:?}").contains("budget_reservation: Some"));
     let result = admission
         .enforce_live_policy(&mut admitted, &request())

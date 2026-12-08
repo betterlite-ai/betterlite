@@ -1,0 +1,22 @@
+kind: helper
+name: team-member-add-roster-merge-seed
+call:
+  b10141:
+    request:
+      team_id: team-1
+      member:
+        - user_email: seed@example.com
+          role: user
+        - user_id: seed-existing
+          role: admin
+    team:
+      team_id: team-1
+      members_with_roles:
+        - user_id: seed-existing
+          user_email: seed-existing@example.com
+          role: user
+    updated_users:
+      - user_id: seed-user
+        user_email: seed@example.com
+env: {}
+compare: {ignore: []}
