@@ -113,7 +113,7 @@ pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoE
             ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         })?;
     // DeploymentSpec::new leaves nulls out of its dump, and an enriched model_info keeps them in the answer.
-    for (key, value) in info.iter().filter(|(_, value)| matches!(value, Json::Null)) {
+    for (key, _) in info.iter().filter(|(_, value)| matches!(value, Json::Null)) {
         spec.model_info.entry(key.clone()).or_insert(Json::Null);
     }
     Ok(spec)

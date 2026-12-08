@@ -474,9 +474,12 @@ async fn scope_keeps_the_enriched_nulls_in_the_answer() {
         .scope(vec![row], &caller_without_grants(), false)
         .await
         .expect("scoped");
-    let info = object_field(&scoped[0], "model_info").expect("model_info object");
-    assert_eq!(info.get("annotation_cost_per_page"), Some(&Json::Null));
-    assert_eq!(info.get("direct_access"), Some(&Json::Bool(false)));
+    let answer_info = object_field(&scoped[0], "model_info").expect("model_info object");
+    assert_eq!(
+        answer_info.get("annotation_cost_per_page"),
+        Some(&Json::Null)
+    );
+    assert_eq!(answer_info.get("direct_access"), Some(&Json::Bool(false)));
 }
 
 // The nulls the scope re-dumps are the row's own; a build that replaces one keeps the built value.
@@ -488,8 +491,8 @@ fn spec_of_row_keeps_a_generated_id_over_a_null_one() {
     };
     info.insert("id".to_owned(), Json::Null);
     let dumped = spec_of_row(&row).expect("spec").to_json();
-    let info = object_field(&dumped, "model_info").expect("model_info object");
-    assert_eq!(info.get("id"), Some(&Json::Text(String::new())));
+    let dumped_info = object_field(&dumped, "model_info").expect("model_info object");
+    assert_eq!(dumped_info.get("id"), Some(&Json::Text(String::new())));
 }
 
 #[tokio::test]
