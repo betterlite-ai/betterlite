@@ -110,13 +110,7 @@ impl Pg {
             .unwrap();
         let mut found = Vec::with_capacity(rows.len());
         for row in rows {
-            found.push((
-                row.get(0),
-                row.get(1),
-                row.get(2),
-                row.get(3),
-                row.get(4),
-            ));
+            found.push((row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)));
         }
         found
     }
@@ -173,9 +167,10 @@ impl super::super::ports::MappingWrite for PgMappingWrite {
         &self,
         mapping: NewMapping<'_>,
     ) -> Result<(), super::super::ports::MappingWriteError> {
-        let client = self.pool.get().await.map_err(|error| {
-            super::super::ports::MappingWriteError::message(error.to_string())
-        })?;
+        let client =
+            self.pool.get().await.map_err(|error| {
+                super::super::ports::MappingWriteError::message(error.to_string())
+            })?;
         client
             .execute(
                 r#"INSERT INTO "LiteLLM_JWTKeyMapping"
@@ -202,9 +197,10 @@ impl super::super::ports::MappingWrite for PgMappingWrite {
         &self,
         token_hash: &str,
     ) -> Result<(), super::super::ports::MappingWriteError> {
-        let client = self.pool.get().await.map_err(|error| {
-            super::super::ports::MappingWriteError::message(error.to_string())
-        })?;
+        let client =
+            self.pool.get().await.map_err(|error| {
+                super::super::ports::MappingWriteError::message(error.to_string())
+            })?;
         client
             .execute(
                 r#"DELETE FROM "LiteLLM_VerificationToken" WHERE token = $1"#,
@@ -212,9 +208,7 @@ impl super::super::ports::MappingWrite for PgMappingWrite {
             )
             .await
             .map(|_count| ())
-            .map_err(|error| {
-                super::super::ports::MappingWriteError::message(error.to_string())
-            })
+            .map_err(|error| super::super::ports::MappingWriteError::message(error.to_string()))
     }
 }
 

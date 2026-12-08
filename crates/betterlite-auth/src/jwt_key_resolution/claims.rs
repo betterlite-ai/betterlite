@@ -17,7 +17,9 @@ pub fn claim_value(claims: &Document, field: &str) -> Result<Option<Document>, A
         Ok(Some(found)) if !found.json.is_null() => Ok(Some(found)),
         Ok(Some(_) | None) => Ok(None),
         Err(source) => Err(AuthFailure::Other {
-            message: format!("the JWT claim path {field:?} is outside the dot-path limits: {source}"),
+            message: format!(
+                "the JWT claim path {field:?} is outside the dot-path limits: {source}"
+            ),
             param: None,
         }),
     }

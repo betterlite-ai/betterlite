@@ -7,8 +7,8 @@ use super::{assert_http, cache_key, resolve_with};
 use crate::auth_errors::conversion::AuthFailure;
 
 use super::support::{
-    FilteringSource, TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs,
-    events, exposed, key, key_creator, lookup_deps, mapping_row, pending, recorded,
+    TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs, events, exposed,
+    filtering_source, key, key_creator, lookup_deps, mapping_row, pending, recorded,
     registration_deps, settings,
 };
 
@@ -17,11 +17,14 @@ async fn auto_register_after_policy() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(&events, Vec::new());
+    let source = filtering_source(&events, Vec::new());
     let plaintext = "sk-generated";
     let generated = hash_token(plaintext);
-    let identity =
-        TestIdentity::with_key(&events, &generated, key(&generated, Some("stale-org"), None));
+    let identity = TestIdentity::with_key(
+        &events,
+        &generated,
+        key(&generated, Some("stale-org"), None),
+    );
     let lookup = lookup_deps(&settings, Some(&source), &cache, &identity);
     let answer = resolve_with(r#"{"role":"admin"}"#, &lookup).await.unwrap();
     let Resolution::Pending(pending) = answer else {
@@ -29,7 +32,14 @@ async fn auto_register_after_policy() {
     };
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
     let validated = RegistrationIdentity {
         team_id: Some("team-1".to_owned()),
         user_id: Some("user-1".to_owned()),
@@ -68,23 +78,30 @@ async fn registration_race() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(
+    let source = filtering_source(
         &events,
-        vec![(mapping_row("https://idp", "role", "admin", "hash-winner"), true)],
+        vec![(
+            mapping_row("https://idp", "role", "admin", "hash-winner"),
+            true,
+        )],
     );
     let identity = TestIdentity::with_key(&events, "hash-winner", key("hash-winner", None, None));
     let keys = key_creator(&events, "sk-orphan");
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
     let registered =
         auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
             .await
             .unwrap();
-    assert_eq!(
-        exposed(registered.view.token.token.as_ref()),
-        "hash-winner"
-    );
+    assert_eq!(exposed(registered.view.token.token.as_ref()), "hash-winner");
     assert_eq!(
         recorded(&events),
         vec![
@@ -103,13 +120,20 @@ async fn registration_write_order() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(&events, Vec::new());
+    let source = filtering_source(&events, Vec::new());
     let plaintext = "sk-order";
     let generated = hash_token(plaintext);
     let identity = TestIdentity::with_key(&events, &generated, key(&generated, None, None));
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
     assert!(
         auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
             .await
@@ -132,22 +156,29 @@ async fn orphan_delete_warns() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(
+    let source = filtering_source(
         &events,
-        vec![(mapping_row("https://idp", "role", "admin", "hash-winner"), true)],
+        vec![(
+            mapping_row("https://idp", "role", "admin", "hash-winner"),
+            true,
+        )],
     );
     let identity = TestIdentity::with_key(&events, "hash-winner", key("hash-winner", None, None));
     let keys = key_creator(&events, "sk-orphan");
     let mappings = TestMappingWrite::with_delete_failure(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
     let registered =
         auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
             .await
             .unwrap();
-    assert_eq!(
-        exposed(registered.view.token.token.as_ref()),
-        "hash-winner"
-    );
+    assert_eq!(exposed(registered.view.token.token.as_ref()), "hash-winner");
     assert_eq!(
         logs.warnings(),
         vec![
@@ -161,15 +192,23 @@ async fn winner_disappeared() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(&events, Vec::new());
+    let source = filtering_source(&events, Vec::new());
     let identity = TestIdentity::new(&events);
     let keys = key_creator(&events, "sk-orphan");
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
-    let failure = auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
-        .await
-        .unwrap_err();
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
+    let failure =
+        auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
+            .await
+            .unwrap_err();
     assert_http(
         failure,
         503,
@@ -191,15 +230,23 @@ async fn mapping_insert_failed_leaves_the_key() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::new(&events);
-    let source = FilteringSource::new(&events, Vec::new());
+    let source = filtering_source(&events, Vec::new());
     let identity = TestIdentity::new(&events);
     let keys = key_creator(&events, "sk-orphan");
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::failing_create(&events, "insert failed");
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
-    let failure = auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
-        .await
-        .unwrap_err();
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
+    let failure =
+        auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
+            .await
+            .unwrap_err();
     assert!(
         matches!(&failure, AuthFailure::Other { message, param: None } if message.as_str() == "insert failed")
     );
@@ -217,15 +264,23 @@ async fn cache_write_failed_leaves_both_rows() {
     let events = events();
     let settings = settings(AutoRegister, Some("role"));
     let cache = TestCache::with_set_failure(&events);
-    let source = FilteringSource::new(&events, Vec::new());
+    let source = filtering_source(&events, Vec::new());
     let identity = TestIdentity::new(&events);
     let keys = key_creator(&events, "sk-orphan");
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::new(&events);
-    let register = registration_deps(&settings, Some(&source), &cache, &identity, &keys, &mappings);
-    let failure = auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
-        .await
-        .unwrap_err();
+    let register = registration_deps(
+        &settings,
+        Some(&source),
+        &cache,
+        &identity,
+        &keys,
+        &mappings,
+    );
+    let failure =
+        auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
+            .await
+            .unwrap_err();
     assert_eq!(failure, cache_failure());
     assert_eq!(
         recorded(&events),

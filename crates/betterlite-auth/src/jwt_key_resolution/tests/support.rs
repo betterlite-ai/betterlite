@@ -10,8 +10,8 @@ use betterlite_config::sections::jwt_settings::records::{
     IssuerConfig, UnregisteredClientBehavior,
 };
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_paths::paths::Document;
 use secrecy::{ExposeSecret as _, SecretString};
 use tracing::Subscriber;
@@ -91,13 +91,15 @@ pub(super) fn settings(
     behavior: UnregisteredClientBehavior,
     claim_field: Option<&str>,
 ) -> Settings {
-    let mut settings = Settings::default();
-    settings.virtual_keys = VirtualKeyFields {
-        virtual_key_claim_field: claim_field.map(str::to_owned),
-        virtual_key_mapping_cache_ttl: 300.0_f64,
-        unregistered_client: behavior,
-    };
-    settings
+    Settings {
+        virtual_keys: VirtualKeyFields {
+            virtual_key_claim_field: claim_field.map(str::to_owned),
+            virtual_key_mapping_cache_ttl: 300.0_f64,
+            unregistered_client: behavior,
+        },
+        // ast-grep-ignore: no-default-struct-update - only the virtual-key group matters to these tests
+        ..Settings::default()
+    }
 }
 
 pub(super) fn issuer(
@@ -121,7 +123,11 @@ pub(super) fn issuer(
     }
 }
 
-pub(super) fn key(token_hash: &str, org_id: Option<&str>, end_user_id: Option<&str>) -> UserAPIKeyAuth {
+pub(super) fn key(
+    token_hash: &str,
+    org_id: Option<&str>,
+    end_user_id: Option<&str>,
+) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     fields.insert("token".to_owned(), JsonData::String(token_hash.to_owned()));
     if let Some(org_id) = org_id {
@@ -252,66 +258,44 @@ impl MappingCache for TestCache {
     }
 }
 
-pub(super) struct FilteringSource {
-    pub(super) events: Events,
-    rows: Vec<(JwtMappingRow, bool)>,
-}
-
-impl FilteringSource {
-    pub(super) fn new(events: &Events, rows: Vec<(JwtMappingRow, bool)>) -> Self {
-        Self {
-            events: Arc::clone(events),
-            rows,
-        }
-    }
-}
-
-#[async_trait]
-impl JwtMappingSource for FilteringSource {
-    async fn find_active_mapping(
-        &self,
-        filter: &JwtMappingFilter,
-    ) -> Result<Option<JwtMappingRow>, JwtError> {
-        lock(&self.events).push(format!(
-            "mapping find {} {} issuer={} active={}",
-            filter.claim_name, filter.claim_value, filter.issuer, filter.active
-        ));
-        Ok(self
-            .rows
-            .iter()
-            .find(|(row, active)| {
-                *active == filter.active
-                    && row.jwt_issuer == filter.issuer
-                    && row.jwt_claim_name == filter.claim_name
-                    && row.jwt_claim_value == filter.claim_value
-            })
-            .map(|(row, _)| row.clone()))
-    }
-
-    async fn mappings_for_tokens(
-        &self,
-        _hashed_tokens: &[String],
-    ) -> Result<Vec<JwtMappingRow>, JwtError> {
-        Ok(Vec::new())
-    }
+// one scripted mapping source: matching rows, a fixed answer sequence, or a read failure
+enum Answers {
+    Rows(Vec<(JwtMappingRow, bool)>),
+    Sequence(VecDeque<Option<String>>),
+    Failure,
 }
 
 pub(super) struct ScriptedSource {
     pub(super) events: Events,
-    responses: Mutex<VecDeque<Option<String>>>,
+    answers: Mutex<Answers>,
 }
 
-impl ScriptedSource {
-    pub(super) fn new(events: &Events, responses: Vec<Option<&str>>) -> Self {
-        Self {
-            events: Arc::clone(events),
-            responses: Mutex::new(
-                responses
-                    .into_iter()
-                    .map(|response| response.map(str::to_owned))
-                    .collect(),
-            ),
-        }
+pub(super) fn filtering_source(
+    events: &Events,
+    rows: Vec<(JwtMappingRow, bool)>,
+) -> ScriptedSource {
+    ScriptedSource {
+        events: Arc::clone(events),
+        answers: Mutex::new(Answers::Rows(rows)),
+    }
+}
+
+pub(super) fn scripted_source(events: &Events, responses: Vec<Option<&str>>) -> ScriptedSource {
+    ScriptedSource {
+        events: Arc::clone(events),
+        answers: Mutex::new(Answers::Sequence(
+            responses
+                .into_iter()
+                .map(|response| response.map(str::to_owned))
+                .collect(),
+        )),
+    }
+}
+
+pub(super) fn failing_source(events: &Events) -> ScriptedSource {
+    ScriptedSource {
+        events: Arc::clone(events),
+        answers: Mutex::new(Answers::Failure),
     }
 }
 
@@ -325,40 +309,29 @@ impl JwtMappingSource for ScriptedSource {
             "mapping find {} {} issuer={} active={}",
             filter.claim_name, filter.claim_value, filter.issuer, filter.active
         ));
-        let response = lock(&self.responses).pop_front().flatten();
-        Ok(response.map(|token| {
-            mapping_row(
-                &filter.issuer,
-                &filter.claim_name,
-                &filter.claim_value,
-                &token,
-            )
-        }))
-    }
-
-    async fn mappings_for_tokens(
-        &self,
-        _hashed_tokens: &[String],
-    ) -> Result<Vec<JwtMappingRow>, JwtError> {
-        Ok(Vec::new())
-    }
-}
-
-pub(super) struct FailingSource {
-    pub(super) events: Events,
-}
-
-#[async_trait]
-impl JwtMappingSource for FailingSource {
-    async fn find_active_mapping(
-        &self,
-        filter: &JwtMappingFilter,
-    ) -> Result<Option<JwtMappingRow>, JwtError> {
-        lock(&self.events).push(format!(
-            "mapping find {} {} issuer={} active={}",
-            filter.claim_name, filter.claim_value, filter.issuer, filter.active
-        ));
-        Err(read_failure())
+        match &mut *lock(&self.answers) {
+            Answers::Rows(rows) => Ok(rows
+                .iter()
+                .find(|(row, active)| {
+                    *active == filter.active
+                        && row.jwt_issuer == filter.issuer
+                        && row.jwt_claim_name == filter.claim_name
+                        && row.jwt_claim_value == filter.claim_value
+                })
+                .map(|(row, _)| row.clone())),
+            Answers::Sequence(responses) => {
+                let response = responses.pop_front().flatten();
+                Ok(response.map(|token| {
+                    mapping_row(
+                        &filter.issuer,
+                        &filter.claim_name,
+                        &filter.claim_value,
+                        &token,
+                    )
+                }))
+            }
+            Answers::Failure => Err(read_failure()),
+        }
     }
 
     async fn mappings_for_tokens(

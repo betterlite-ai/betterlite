@@ -2,7 +2,11 @@ use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_settings::records::UnregisteredClientBehavior;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_paths::paths::Document;
+use serde_json::Value;
 
+use super::claims::claim_value;
+use super::pending::{ADMIN_SENTINEL, NO_MAPPING_SENTINEL, PendingAutoRegister};
+use super::ports::{LookupDependencies, Resolution};
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_lookup::jwt::{
     JwtError, JwtMappingSource, get_jwt_key_mapping_object, jwt_key_mapping_cache_key,
@@ -10,30 +14,18 @@ use crate::auth_key_lookup::jwt::{
 use crate::auth_read::table::AuthReadError;
 use crate::jwt_verification::normalize::LITELLM_JWT_ISSUER_CLAIM;
 
-use super::claims::claim_value;
-use super::pending::{ADMIN_SENTINEL, NO_MAPPING_SENTINEL, PendingAutoRegister};
-use super::ports::{LookupDependencies, Resolution};
-use super::stringify::python_str;
-
-const MISSING_CLAIM_STATUS: u16 = 403;
-const NO_MAPPING_STATUS: u16 = 403;
-const NO_DATABASE_STATUS: u16 = 500;
-const MANAGED_AGENT_STATUS: u16 = 403;
-
 struct Policy {
     field: String,
     issuer: Option<String>,
     behavior: UnregisteredClientBehavior,
 }
-
-struct MappingLookup<'query> {
-    field: &'query str,
-    value: &'query str,
-    issuer: Option<&'query str>,
-    cache_key: &'query str,
+// whether the no-match policy answers a sentinel already in the cache or a miss this request just found
+#[derive(Clone, Copy)]
+enum Miss {
+    Cached,
+    Fresh,
 }
-
-// _resolve_jwt_to_virtual_key: the issuer-scoped claim is mapped to an active virtual key, or the configured policy answers.
+// _resolve_jwt_to_virtual_key: the issuer-scoped claim maps to an active virtual key, or the configured policy answers.
 pub async fn resolve_jwt_to_virtual_key(
     claims: &Document,
     deps: &LookupDependencies<'_>,
@@ -48,25 +40,30 @@ pub async fn resolve_jwt_to_virtual_key(
         );
         return missing_claim(&policy);
     };
-    let claim_text = python_str(&value);
+    // str(claim_value) for the scalars LiteLLM promises; arrays and objects take standard JSON text instead of repr
+    let claim_text = match &value.json {
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => String::from(if *flag { "True" } else { "False" }),
+        Value::Number(number) => number.to_string(),
+        Value::Null | Value::Array(_) | Value::Object(_) => value.json.to_string(),
+    };
     let cache_key = jwt_key_mapping_cache_key(&policy.field, &claim_text, policy.issuer.as_deref());
     let cached = deps.cache.get(&cache_key).await;
-    let cached_text = cached.as_deref();
-    if cached_text == Some(ADMIN_SENTINEL) {
-        if policy.behavior == UnregisteredClientBehavior::AutoRegister {
-            return Ok(Resolution::Fallback);
+    match cached.as_deref() {
+        Some(ADMIN_SENTINEL) => {
+            // the sentinel only steers AUTO_REGISTER; every other policy looks the claim up again
+            if policy.behavior == UnregisteredClientBehavior::AutoRegister {
+                return Ok(Resolution::Fallback);
+            }
+            fresh(&policy, &claim_text, &cache_key, deps).await
         }
-        return fresh(&policy, &claim_text, &cache_key, deps).await;
+        Some(NO_MAPPING_SENTINEL) => {
+            no_match(&policy, &claim_text, &cache_key, Miss::Cached, deps).await
+        }
+        Some(token_hash) => resolve_identity(token_hash, deps).await,
+        None => fresh(&policy, &claim_text, &cache_key, deps).await,
     }
-    if cached_text == Some(NO_MAPPING_SENTINEL) {
-        return cached_miss(&policy, &claim_text, &cache_key, deps).await;
-    }
-    if let Some(token_hash) = cached_text {
-        return resolve_identity(token_hash, deps).await;
-    }
-    fresh(&policy, &claim_text, &cache_key, deps).await
 }
-
 // get_virtual_key_claim_field: a policy with no claim field configured never maps anything.
 fn policy(claims: &Document, settings: &Settings) -> Option<Policy> {
     let issuer = claims
@@ -80,7 +77,6 @@ fn policy(claims: &Document, settings: &Settings) -> Option<Policy> {
         behavior: settings.client_behavior(issuer),
     })
 }
-
 // A missing claim is an unmapped client: REJECT and AUTO_REGISTER deny it, FALLBACK falls through to team auth.
 fn missing_claim(policy: &Policy) -> Result<Resolution, AuthFailure> {
     if matches!(
@@ -88,7 +84,7 @@ fn missing_claim(policy: &Policy) -> Result<Resolution, AuthFailure> {
         UnregisteredClientBehavior::Reject | UnregisteredClientBehavior::AutoRegister
     ) {
         return Err(http_failure(
-            MISSING_CLAIM_STATUS,
+            403,
             format!(
                 "JWT Key Mapping: Required claim '{}' is missing from the JWT. Access denied.",
                 policy.field
@@ -97,101 +93,87 @@ fn missing_claim(policy: &Policy) -> Result<Resolution, AuthFailure> {
     }
     Ok(Resolution::Fallback)
 }
-
-// The cache already holds this claim's miss: REJECT denies it, AUTO_REGISTER evicts and defers, FALLBACK proceeds.
-async fn cached_miss(
+// The no-match policy: REJECT caches a fresh miss and denies, AUTO_REGISTER evicts a cached one
+// and defers, FALLBACK caches a fresh miss and lets team auth run.
+async fn no_match(
     policy: &Policy,
     claim_text: &str,
     cache_key: &str,
+    miss: Miss,
     deps: &LookupDependencies<'_>,
 ) -> Result<Resolution, AuthFailure> {
-    match policy.behavior {
-        UnregisteredClientBehavior::Reject => Err(no_mapping_denial(policy, claim_text)),
-        UnregisteredClientBehavior::AutoRegister => {
-            if deps.source.is_none() {
-                return Err(no_database_denial());
-            }
-            deps.cache.delete(cache_key).await?;
-            Ok(pending_resolution(policy, claim_text, cache_key))
-        }
-        UnregisteredClientBehavior::FallbackTeamMapping => Ok(Resolution::Fallback),
-    }
-}
-
-// No cache entry: the issuer-scoped row wins, then the global row, and the no-match policy answers otherwise.
-async fn fresh(
-    policy: &Policy,
-    claim_text: &str,
-    cache_key: &str,
-    deps: &LookupDependencies<'_>,
-) -> Result<Resolution, AuthFailure> {
-    let token_hash = match deps.source {
-        Some(source) => {
-            let query = MappingLookup {
-                field: &policy.field,
-                value: claim_text,
-                issuer: policy.issuer.as_deref(),
-                cache_key,
-            };
-            lookup_jwt_mapping_token_hash(&query, source, deps).await?
-        }
-        None => None,
-    };
-    if let Some(mapped) = token_hash {
-        return resolve_identity(&mapped, deps).await;
-    }
     match policy.behavior {
         UnregisteredClientBehavior::Reject => {
-            cache_miss(cache_key, deps).await?;
+            if matches!(miss, Miss::Fresh) {
+                cache_miss(cache_key, deps).await?;
+            }
             Err(no_mapping_denial(policy, claim_text))
         }
         UnregisteredClientBehavior::AutoRegister => {
             if deps.source.is_none() {
                 return Err(no_database_denial());
             }
+            if matches!(miss, Miss::Cached) {
+                deps.cache.delete(cache_key).await?;
+            }
             Ok(pending_resolution(policy, claim_text, cache_key))
         }
         UnregisteredClientBehavior::FallbackTeamMapping => {
-            cache_miss(cache_key, deps).await?;
+            if matches!(miss, Miss::Fresh) {
+                cache_miss(cache_key, deps).await?;
+            }
             Ok(Resolution::Fallback)
         }
     }
 }
-
-// _lookup_jwt_mapping_token_hash: each tier is cached under its own key, so a global hit never lands under an issuer.
+// No cache entry: the issuer-scoped row wins, then the global row, and the no-match policy answers the rest.
+async fn fresh(
+    policy: &Policy,
+    claim_text: &str,
+    cache_key: &str,
+    deps: &LookupDependencies<'_>,
+) -> Result<Resolution, AuthFailure> {
+    let Some(source) = deps.source else {
+        return no_match(policy, claim_text, cache_key, Miss::Fresh, deps).await;
+    };
+    match lookup_jwt_mapping_token_hash(policy, claim_text, cache_key, source, deps).await? {
+        Some(mapped) => resolve_identity(&mapped, deps).await,
+        None => no_match(policy, claim_text, cache_key, Miss::Fresh, deps).await,
+    }
+}
+// _lookup_jwt_mapping_token_hash: each tier caches under its own key, so a global hit never lands under an issuer.
 async fn lookup_jwt_mapping_token_hash(
-    query: &MappingLookup<'_>,
+    policy: &Policy,
+    claim_text: &str,
+    cache_key: &str,
     source: &dyn JwtMappingSource,
     deps: &LookupDependencies<'_>,
 ) -> Result<Option<String>, AuthFailure> {
-    let scoped = get_jwt_key_mapping_object(query.field, query.value, query.issuer, source)
-        .await
-        .map_err(mapping_failure)?;
+    let ttl = deps.settings.virtual_keys.virtual_key_mapping_cache_ttl;
+    let scoped =
+        get_jwt_key_mapping_object(&policy.field, claim_text, policy.issuer.as_deref(), source)
+            .await
+            .map_err(mapping_failure)?;
     if let Some(token) = scoped {
-        deps.cache
-            .set(query.cache_key, &token, mapping_ttl(deps))
-            .await?;
+        deps.cache.set(cache_key, &token, ttl).await?;
         return Ok(Some(token));
     }
-    if query.issuer.is_none() {
+    if policy.issuer.is_none() {
         return Ok(None);
     }
-    let global_key = jwt_key_mapping_cache_key(query.field, query.value, None);
+    let global_key = jwt_key_mapping_cache_key(&policy.field, claim_text, None);
     let cached_global = deps.cache.get(&global_key).await;
     if let Some(token) = cached_global.filter(|value| value != NO_MAPPING_SENTINEL) {
         return Ok(Some(token));
     }
-    let global = get_jwt_key_mapping_object(query.field, query.value, None, source)
+    let global = get_jwt_key_mapping_object(&policy.field, claim_text, None, source)
         .await
         .map_err(mapping_failure)?;
     if let Some(token) = &global {
-        deps.cache
-            .set(&global_key, token, mapping_ttl(deps))
-            .await?;
+        deps.cache.set(&global_key, token, ttl).await?;
     }
     Ok(global)
 }
-
 // B870 resolves and validates the mapped key; a missing or revoked key fails here rather than being bypassed.
 async fn resolve_identity(
     token_hash: &str,
@@ -202,13 +184,15 @@ async fn resolve_identity(
         .await
         .map(|key| Resolution::Key(Box::new(key)))
 }
-
 async fn cache_miss(cache_key: &str, deps: &LookupDependencies<'_>) -> Result<(), AuthFailure> {
     deps.cache
-        .set(cache_key, NO_MAPPING_SENTINEL, mapping_ttl(deps))
+        .set(
+            cache_key,
+            NO_MAPPING_SENTINEL,
+            deps.settings.virtual_keys.virtual_key_mapping_cache_ttl,
+        )
         .await
 }
-
 fn pending_resolution(policy: &Policy, claim_text: &str, cache_key: &str) -> Resolution {
     Resolution::Pending(Box::new(PendingAutoRegister {
         claim_field: policy.field.clone(),
@@ -217,37 +201,29 @@ fn pending_resolution(policy: &Policy, claim_text: &str, cache_key: &str) -> Res
         jwt_issuer: policy.issuer.clone(),
     }))
 }
-
-fn mapping_ttl(deps: &LookupDependencies<'_>) -> f64 {
-    deps.settings.virtual_keys.virtual_key_mapping_cache_ttl
-}
-
 fn no_mapping_denial(policy: &Policy, claim_text: &str) -> AuthFailure {
     http_failure(
-        NO_MAPPING_STATUS,
+        403,
         format!(
             "JWT Key Mapping: No registered mapping for {}='{claim_text}'. Access denied.",
             policy.field
         ),
     )
 }
-
 fn no_database_denial() -> AuthFailure {
     http_failure(
-        NO_DATABASE_STATUS,
+        500,
         "JWT Key Mapping: AUTO_REGISTER requires a database connection. Configure a database or change unregistered_jwt_client_behavior.".to_owned(),
     )
 }
-
 // The caller resolves a managed agent from the JWT before mapping it; a mapped key would bypass that agent's policy.
 #[must_use]
 pub fn managed_agent_denial() -> AuthFailure {
     http_failure(
-        MANAGED_AGENT_STATUS,
+        403,
         "Managed agents require direct JWT authentication without virtual-key mapping".to_owned(),
     )
 }
-
 fn http_failure(status_code: u16, detail: String) -> AuthFailure {
     AuthFailure::Http {
         detail,
@@ -256,7 +232,6 @@ fn http_failure(status_code: u16, detail: String) -> AuthFailure {
         invalid_virtual_key: false,
     }
 }
-
 // A database failure keeps B757's 503-when-unavailable mapping; every other read failure is an ordinary auth error.
 pub fn mapping_failure(error: JwtError) -> AuthFailure {
     let database = match &error {

@@ -1,19 +1,35 @@
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_paths::paths::Document;
 use secrecy::ExposeSecret as _;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_lookup::jwt::get_jwt_key_mapping_object;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-use super::lookup::mapping_failure;
+use super::lookup::{mapping_failure, resolve_jwt_to_virtual_key};
 use super::pending::PendingAutoRegister;
 use super::ports::{
-    AutoRegisterDependencies, MappingWriteError, NewKey, NewMapping, RegistrationIdentity,
+    AutoRegisterDependencies, LookupDependencies, MappingWriteError, NewKey, NewMapping,
+    RegistrationIdentity, Resolution,
 };
 
+// The caller's two steps: map the claim, then register it once auth_builder validated the identity.
+pub async fn resolve_or_register(
+    claims: &Document,
+    lookup: &LookupDependencies<'_>,
+    registration: &AutoRegisterDependencies<'_>,
+    identity: &RegistrationIdentity,
+) -> Result<Option<Box<UserAPIKeyAuth>>, AuthFailure> {
+    match resolve_jwt_to_virtual_key(claims, lookup).await? {
+        Resolution::Key(key) => Ok(Some(key)),
+        Resolution::Fallback => Ok(None),
+        Resolution::Pending(pending) => auto_register_jwt_mapping(&pending, identity, registration)
+            .await
+            .map(Some),
+    }
+}
 const CREATOR: &str = "auto_register";
 const RACE_LOST_STATUS: u16 = 503;
-
 // _auto_register_jwt_mapping: persist the key, then its mapping, then cache the hash before resolving the new identity.
 pub async fn auto_register_jwt_mapping(
     pending: &PendingAutoRegister,
@@ -42,12 +58,18 @@ pub async fn auto_register_jwt_mapping(
     };
     let winner_hash = match deps.mappings.create(mapping).await {
         Ok(()) => token_hash,
-        Err(error) if error.is_unique_conflict() => race_winner(pending, &token_hash, deps).await?,
-        Err(error) => return Err(mapping_write_failure(error)),
+        Err(error) => {
+            // LiteLLM reads str(e).lower() for "unique" or "p2002" to tell the race conflict apart
+            let lowered = error.message.to_lowercase();
+            if lowered.contains("unique") || lowered.contains("p2002") {
+                race_winner(pending, &token_hash, deps).await?
+            } else {
+                return Err(mapping_write_failure(error));
+            }
+        }
     };
     finish(pending, identity, &winner_hash, deps).await
 }
-
 // A concurrent request won the unique constraint: delete this request's orphan, then continue with the winner.
 async fn race_winner(
     pending: &PendingAutoRegister,
@@ -81,7 +103,6 @@ async fn race_winner(
         None => Err(race_lost()),
     }
 }
-
 // The winner's mapping vanished before the re-fetch; answering with team auth would be less restrictive than configured.
 fn race_lost() -> AuthFailure {
     AuthFailure::Http {
@@ -91,7 +112,6 @@ fn race_lost() -> AuthFailure {
         invalid_virtual_key: false,
     }
 }
-
 // The hash is cached for the configured TTL, and only then is the new key resolved and stamped with the validated identity.
 async fn finish(
     pending: &PendingAutoRegister,
@@ -117,7 +137,6 @@ async fn finish(
     key.extra.api_key.0 = key.view.token.token.clone();
     Ok(Box::new(key))
 }
-
 // A non-race failure leaves the key that was already persisted; a database failure keeps B757's 401/503 mapping.
 fn mapping_write_failure(error: MappingWriteError) -> AuthFailure {
     let MappingWriteError { message, database } = error;
