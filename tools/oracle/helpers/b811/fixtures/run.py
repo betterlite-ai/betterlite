@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Mapping
 from datetime import datetime
+from http import HTTPStatus
 from typing import Final, TypedDict
 
 from fastapi import APIRouter, FastAPI
@@ -78,7 +79,7 @@ def normalize_text(text: str) -> JsonValue:
 
 
 def error_text(response: Response) -> str:
-    if response.status_code == 200:
+    if response.status_code == HTTPStatus.OK:
         return ""
     body = BODY.validate_json(response.text)
     match body["detail"]:
@@ -111,7 +112,7 @@ async def answer(router: APIRouter, spec: Spec) -> Outcome:
         await asyncio.sleep(0)
     deleted_teams = (
         DELETE_RESULT.validate_json(response.text)["deleted_teams"]
-        if response.status_code == 200
+        if response.status_code == HTTPStatus.OK
         else []
     )
     return {

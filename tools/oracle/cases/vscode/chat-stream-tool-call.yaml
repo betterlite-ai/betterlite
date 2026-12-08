@@ -1,0 +1,62 @@
+name: vscode-chat-stream-tool-call
+config: |
+  model_list:
+    - model_name: oracle-model
+      litellm_params:
+        model: openai/oracle-model
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    user-agent: betterlite-vscode/0.1.0
+  body:
+    model: oracle-model
+    messages:
+      - role: user
+        content:
+          - {type: text, text: Read a.ts.}
+    stream: true
+    stream_options: {include_usage: true}
+    tools:
+      - type: function
+        function:
+          name: read_file
+          description: Read a file from the workspace
+          parameters:
+            type: object
+            properties:
+              path: {type: string}
+            required: [path]
+    tool_choice: required
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_oracle_1","type":"function","function":{"name":"read_file"}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"path\":"}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"\"a.ts\"}"}}]},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}}}'
+      - '[DONE]'
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-api-base]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: LiteLLM generates a stream id for each gateway process}
+    - {pointer: /0/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /1/id, why: LiteLLM repeats its generated stream id}
+    - {pointer: /1/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /2/id, why: LiteLLM repeats its generated stream id}
+    - {pointer: /2/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /3/id, why: LiteLLM repeats its generated stream id}
+    - {pointer: /3/created, why: LiteLLM timestamps stream chunks}
+    - {pointer: /4/id, why: LiteLLM repeats its generated stream id}
+    - {pointer: /4/created, why: LiteLLM timestamps stream chunks}
