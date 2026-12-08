@@ -8,7 +8,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::caller_identity;
@@ -31,7 +31,6 @@ use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
-use crate::error_handlers::request::failure_facts;
 use crate::organization_create::access::{DatabaseUserLookup, OrgAccessError, verify_org_access};
 use crate::organization_create::caller::OrgCaller;
 
