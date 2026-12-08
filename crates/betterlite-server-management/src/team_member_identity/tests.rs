@@ -162,8 +162,8 @@ async fn scalar_admin_without_license() {
     );
 }
 
-#[tokio::test]
-async fn batch_admin_without_license() {
+#[test]
+fn batch_admin_without_license() {
     let members = OneOrMany::Many(vec![
         support::member(Some("u1"), None, MemberRole::Admin),
         support::member(Some("u2"), None, MemberRole::User),
