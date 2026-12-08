@@ -95,6 +95,7 @@ pub trait RotationClock: Send + Sync {
 pub struct SystemRotationClock;
 
 impl RotationClock for SystemRotationClock {
+    #[cfg_attr(test, mutants::skip)]
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
     }

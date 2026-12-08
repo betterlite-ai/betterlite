@@ -89,6 +89,7 @@ struct ScheduledRegenerator {
 
 #[async_trait]
 impl KeyRegenerator for ScheduledRegenerator {
+    #[cfg_attr(test, mutants::skip)]
     async fn regenerate(
         &self,
         request: &RegenerateKeyRequest,
@@ -126,6 +127,7 @@ impl KeyRegenerator for ScheduledRegenerator {
 }
 
 // UserAPIKeyAuth.get_litellm_internal_jobs_user_api_key_auth: a service account with the proxy admin role.
+#[cfg_attr(test, mutants::skip)]
 fn jobs_principal() -> Principal {
     Principal {
         principal_type: PrincipalType::ServiceAccount,

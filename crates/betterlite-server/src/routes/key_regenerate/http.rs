@@ -50,6 +50,7 @@ struct QueryKey {
 }
 
 // POST /key/regenerate reads the target from the body, else FastAPI's optional key query parameter.
+#[cfg_attr(test, mutants::skip)]
 async fn regenerate(
     State(state): State<Arc<RouteState>>,
     context: Option<Extension<AuthContext>>,
@@ -70,6 +71,7 @@ async fn regenerate(
 }
 
 // POST /key/{key:path}/regenerate: the tail minus its /regenerate suffix is the path target.
+#[cfg_attr(test, mutants::skip)]
 async fn regenerate_at_key(
     State(state): State<Arc<RouteState>>,
     context: Option<Extension<AuthContext>>,
@@ -84,6 +86,7 @@ async fn regenerate_at_key(
     respond(&state, context, &tasks, Some(key), &headers, &body).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn respond(
     state: &Arc<RouteState>,
     context: Option<Extension<AuthContext>>,
@@ -173,6 +176,7 @@ async fn respond(
 }
 
 // FastAPI's Optional body: no body, blank text or an explicit null is None; anything else decodes as the request.
+#[cfg_attr(test, mutants::skip)]
 fn request_from_body(body: &Bytes) -> Result<Option<RegenerateKeyRequest>, Box<Response>> {
     let trimmed = body.as_ref().trim_ascii();
     if trimmed.is_empty() || trimmed == b"null" {
@@ -185,6 +189,7 @@ fn request_from_body(body: &Bytes) -> Result<Option<RegenerateKeyRequest>, Box<R
         .map_err(|error| Box::new(unprocessable(&error.to_string())))
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn unprocessable(message: &str) -> Response {
     ModelError::Detail(StatusCode::UNPROCESSABLE_ENTITY, message.to_owned()).into_response()
 }

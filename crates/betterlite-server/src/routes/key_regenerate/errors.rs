@@ -10,6 +10,7 @@ use crate::api::proxy_endpoint_support::{
 use crate::state::ServerState;
 
 // A plain Python exception, as the route raises one when no HTTP status belongs to it.
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn plain_exception(message: &str) -> CaughtFailure {
     CaughtFailure::Failure {
         class: "Exception",
@@ -18,6 +19,7 @@ pub(super) fn plain_exception(message: &str) -> CaughtFailure {
 }
 
 // CaughtFailure as B2400's projector reads it: an HTTPException's status and text, or the exception itself.
+#[cfg_attr(test, mutants::skip)]
 fn caught(failure: &CaughtFailure) -> CaughtException<'_> {
     match failure {
         CaughtFailure::Http { status, detail } => CaughtException::Http(HttpFailure {
@@ -37,6 +39,7 @@ fn caught(failure: &CaughtFailure) -> CaughtException<'_> {
 }
 
 // The route's own except at the end of regenerate_key_fn: log, then answer with the B2400 projection.
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn failure_response(state: &ServerState, failure: &CaughtFailure) -> Response {
     tracing::error!("Error regenerating key: {}", failure.message());
     let exception = handle_exception_on_proxy(

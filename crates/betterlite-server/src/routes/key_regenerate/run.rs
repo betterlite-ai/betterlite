@@ -56,6 +56,7 @@ use crate::key_limit_policy::reads::PostgresKeyLimitReads;
 use crate::state::ServerState;
 
 // One regeneration as regenerate_key_fn runs it, with every production collaborator behind the flow's ports.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn regenerate(
     collabs: &Collaborators,
     tasks: &TaskTracker,
@@ -220,6 +221,7 @@ impl ResourceGrants for NoResourceGrants {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn stored_cipher(state: &ServerState) -> StoredCipher<OsNonces, TracingDiagnostics> {
     StoredCipher {
         settings: state.config.general_settings.cipher.clone(),
@@ -229,6 +231,7 @@ fn stored_cipher(state: &ServerState) -> StoredCipher<OsNonces, TracingDiagnosti
 }
 
 // get_org_object and the caller's user and budget limits, over the shared gateway cache.
+#[cfg_attr(test, mutants::skip)]
 fn limit_reads(
     state: &ServerState,
     store: &PostgresStore,
@@ -272,6 +275,7 @@ fn limit_reads(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn timestamp() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

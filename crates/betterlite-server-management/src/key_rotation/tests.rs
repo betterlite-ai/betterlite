@@ -767,6 +767,15 @@ async fn shutdown_drains_rotation() {
     handle.await.expect("the rotation task ends cleanly");
 }
 
+// the guard is a positive interval: zero (and the negative register already refuses) schedules no task
+#[tokio::test]
+async fn zero_interval_not_spawned() {
+    let tasks = TaskTracker::new();
+    let shutdown = CancellationToken::new();
+    let spawned = spawn_rotation(|| async {}, 0, &tasks, &shutdown);
+    assert!(spawned.is_none(), "a zero interval schedules nothing");
+}
+
 #[tokio::test]
 async fn rotation_log_redaction() {
     let mut named = rotating("secret-hash-named", Some("30d"), 0);

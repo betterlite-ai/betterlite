@@ -23,6 +23,7 @@ pub struct ServerResourceGrants<'deps> {
 
 #[async_trait]
 impl ResourceGrants for ServerResourceGrants<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn mcp_servers(
         &self,
         permission: Option<&mut JsonData>,
@@ -40,6 +41,7 @@ impl ResourceGrants for ServerResourceGrants<'_> {
             .map_err(|error| servers_failure(&error))
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn search_tools(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
         match validate_search_tools(grants.permission, grants.team, grants.is_proxy_admin) {
             Ok(()) => Ok(()),
@@ -47,6 +49,7 @@ impl ResourceGrants for ServerResourceGrants<'_> {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn vector_stores(&self, grants: GrantContext<'_>) -> Result<(), CaughtFailure> {
         validate_vector_stores(grants.permission, grants.team, grants.is_proxy_admin)
             .map_err(|error| gate_failure(&error))

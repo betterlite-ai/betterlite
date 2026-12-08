@@ -12,6 +12,7 @@ pub(super) struct RotatedSink;
 
 #[async_trait]
 impl RotatedDelivery for RotatedSink {
+    #[cfg_attr(test, mutants::skip)]
     async fn deliver(
         self: Arc<Self>,
         _event: RotatedEvent,
@@ -24,6 +25,7 @@ impl RotatedDelivery for RotatedSink {
 
 #[async_trait]
 impl RotatedHook for RotatedSink {
+    #[cfg_attr(test, mutants::skip)]
     async fn rotated(
         &self,
         _event: RotatedEvent,

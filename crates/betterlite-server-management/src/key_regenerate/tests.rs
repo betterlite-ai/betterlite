@@ -330,6 +330,28 @@ async fn missing_db_500() {
     );
 }
 
+// the missing database answers before the master branch, so a master target still gets the 500 and no rotation
+#[tokio::test]
+async fn missing_db_before_master_branch() {
+    let mut world = World::new(None);
+    world.has_database = false;
+    world.master_key = Some(String::from("sk-master"));
+    let mut data = body(&[key("sk-master"), ("new_master_key", text("sk-new-master"))]);
+    let error = world
+        .run(
+            &caller("admin", Some(UserRole::ProxyAdmin)),
+            Some(&mut data),
+            None,
+        )
+        .await
+        .expect_err("a proxy without a database refuses before rotating the master key");
+    assert_eq!(
+        http(&error),
+        (500, String::from("DB not connected. prisma_client is None"))
+    );
+    assert_eq!(world.state().master_calls, 0);
+}
+
 #[tokio::test]
 async fn missing_master_replacement_400() {
     let mut world = World::new(None);
@@ -446,6 +468,18 @@ async fn allowed_owner_or_team_admin() {
         .run(&caller("team-admin", None), None, Some("hash"))
         .await
         .expect("a team admin regenerates a team key");
+}
+
+// get_litellm_internal_jobs_user_api_key_auth is not the owner and not an admin, yet can_modify lets it through
+#[tokio::test]
+async fn internal_job_regenerates_another_users_key() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let mut internal = caller("system", None);
+    internal.api_key = Some(SecretString::from("litellm_internal_jobs"));
+    world
+        .run(&internal, None, Some("hash"))
+        .await
+        .expect("the internal jobs caller regenerates another user's key");
 }
 
 async fn seed_team(

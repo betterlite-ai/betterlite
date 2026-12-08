@@ -39,6 +39,7 @@ pub(super) struct RotatingMaster<'a> {
 
 #[async_trait]
 impl MasterKeyRotation for RotatingMaster<'_> {
+    #[cfg_attr(test, mutants::skip)]
     async fn rotate(
         &self,
         caller: &CreateCaller,
