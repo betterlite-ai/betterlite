@@ -18,18 +18,25 @@ pub(super) struct DefaultBudgets {
     pub(super) max_end_user_budget_id: Option<String>,
 }
 
+impl DefaultBudgets {
+    fn lookup(
+        &self,
+    ) -> DefaultBudgetLookup<'_, DatabaseEndUsers, AuthCache<DualCache<LocalMemoryOps>>> {
+        DefaultBudgetLookup {
+            rows: self.rows.as_deref(),
+            cache: self.cache.as_ref(),
+            max_end_user_budget_id: self.max_end_user_budget_id.as_deref(),
+        }
+    }
+}
+
 #[async_trait]
 impl KeyDefaultBudgetSource for DefaultBudgets {
     async fn key_default_budget(
         &self,
         key_end_user_budget_id: &str,
     ) -> Result<Option<LiteLLMBudgetTable>, PayloadError> {
-        let lookup = DefaultBudgetLookup {
-            rows: self.rows.as_deref(),
-            cache: self.cache.as_ref(),
-            max_end_user_budget_id: self.max_end_user_budget_id.as_deref(),
-        };
-        lookup
+        self.lookup()
             .default_end_user_budget(Some(key_end_user_budget_id))
             .await
     }
@@ -41,11 +48,6 @@ impl DefaultBudgetSource for DefaultBudgets {
         &self,
         budget_id: &str,
     ) -> Result<Option<LiteLLMBudgetTable>, MemberBudgetError> {
-        let lookup = DefaultBudgetLookup {
-            rows: self.rows.as_deref(),
-            cache: self.cache.as_ref(),
-            max_end_user_budget_id: self.max_end_user_budget_id.as_deref(),
-        };
-        lookup.team_member_default_budget(budget_id).await
+        self.lookup().team_member_default_budget(budget_id).await
     }
 }

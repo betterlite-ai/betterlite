@@ -104,33 +104,29 @@ impl BudgetRows<ModelAccessGroupBudgetRow> for StoreRows<ModelAccessGroupBudgetT
 }
 
 #[must_use]
-pub(super) fn tags(
+pub(super) fn sources(
     store: Option<Arc<PostgresStore>>,
     deadline_seconds: f64,
     tasks: &TaskTracker,
-) -> Arc<dyn BudgetRows<TagTable>> {
-    Arc::new(StoreRows::new(
-        store,
+) -> (
+    Arc<dyn BudgetRows<TagTable>>,
+    Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>>,
+) {
+    let tags: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreRows::new(
+        store.clone(),
         TagBudgetTable,
         AuthReadAdapter::Tag,
         deadline_seconds,
         tasks,
-    ))
-}
-
-#[must_use]
-pub(super) fn groups(
-    store: Option<Arc<PostgresStore>>,
-    deadline_seconds: f64,
-    tasks: &TaskTracker,
-) -> Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> {
-    Arc::new(StoreRows::new(
+    ));
+    let groups: Arc<dyn BudgetRows<ModelAccessGroupBudgetRow>> = Arc::new(StoreRows::new(
         store,
         ModelAccessGroupBudgetTable,
         AuthReadAdapter::ModelAccessGroupBudget,
         deadline_seconds,
         tasks,
-    ))
+    ));
+    (tags, groups)
 }
 
 fn failing(source: AuthReadError<RowError>) -> TagBudgetRowsFailure {
