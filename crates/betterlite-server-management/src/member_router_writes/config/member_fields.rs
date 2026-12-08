@@ -15,12 +15,6 @@ fn whole_at_least(value: &Json, minimum: f64) -> bool {
     number(value)
         .is_some_and(|parsed| parsed.is_finite() && parsed.fract() == 0.0_f64 && parsed >= minimum)
 }
-fn positive_number(value: &Json) -> bool {
-    number(value).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64)
-}
-fn one_of(value: &Json, accepted: &[&str]) -> bool {
-    matches!(value, Json::Text(text) if accepted.contains(&text.as_str()))
-}
 
 // the base model's own field constraints for the five nested settings, in its field order
 pub(super) fn validate(raw: &JsonObject) -> Result<(), MemberRouterError> {
@@ -81,13 +75,20 @@ fn nested_field_ok(config: Nested, key: &str, value: &Json) -> bool {
     }
     match (config, key) {
         (Nested::Classifier, "vision") => vision_config_ok(value),
-        (Nested::Classifier, "reasoning_effort") => one_of(value, &EFFORT_VALUES),
+        (Nested::Classifier, "reasoning_effort") => {
+            matches!(value, Json::Text(text) if EFFORT_VALUES.contains(&text.as_str()))
+        }
         (Nested::Classifier, "timeout_ms") => {
             within(value, &Bound::Whole(f64::NEG_INFINITY, f64::INFINITY))
         }
         (Nested::Classifier, "circuit_breaker_enabled") => matches!(value, Json::Bool(_)),
-        (Nested::Classifier, "circuit_breaker_cooldown_seconds") => positive_number(value),
-        (Nested::Classifier, "classification_rubric") => one_of(value, &RUBRIC_VALUES),
+        (Nested::Classifier, "circuit_breaker_cooldown_seconds")
+        | (Nested::Compaction, "timeout_seconds") => {
+            number(value).is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64)
+        }
+        (Nested::Classifier, "classification_rubric") => {
+            matches!(value, Json::Text(text) if RUBRIC_VALUES.contains(&text.as_str()))
+        }
         (Nested::Classifier, "system_prompt") => {
             matches!(value, Json::Text(text) if !text.trim().is_empty())
         }
@@ -96,7 +97,6 @@ fn nested_field_ok(config: Nested, key: &str, value: &Json) -> bool {
         (Nested::Compaction, "trigger_ratio") => number(value)
             .is_some_and(|parsed| parsed.is_finite() && parsed > 0.0_f64 && parsed < 1.0_f64),
         (Nested::Compaction, "max_tokens") => whole_at_least(value, 512.0),
-        (Nested::Compaction, "timeout_seconds") => positive_number(value),
         (Nested::Compaction, _) => false,
     }
 }
