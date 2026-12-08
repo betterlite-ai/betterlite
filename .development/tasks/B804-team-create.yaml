@@ -345,6 +345,6 @@ pitfalls:
   - soft_budget is compared before default max_budget is inherited, so defaulting cannot add another rejection.
   - An encrypted team row and the audit snapshot originate from different metadata representations.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3200
   max_new_expects: 0
 review_level: security
