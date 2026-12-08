@@ -33,6 +33,10 @@ fn strip_only_server_key() {
     let mut null = JsonData::Null;
     strip_system_managed_metadata_keys(&mut null);
     assert_eq!(null, JsonData::Null);
+
+    let mut text = JsonData::String("value".to_owned());
+    strip_system_managed_metadata_keys(&mut text);
+    assert_eq!(text, JsonData::String("value".to_owned()));
 }
 
 #[test]
