@@ -486,51 +486,39 @@ async fn dashboard_team_skipped() {
     assert_eq!(UI_TEAM_ID, "litellm-dashboard");
 }
 
-async fn refreshed_alias(token_stamp: Option<f64>, team_stamp: Option<f64>) -> Option<String> {
+// models is a field the refresh copies, so the outcome shows whether the row was applied
+async fn refreshed_models(token_stamp: Option<f64>, team_stamp: Option<f64>) -> Vec<JsonData> {
     let harness = Harness::default();
     let token_fields = token_stamp.map_or_else(
-        || r#"{"token":"tok-user","team_id":"t1","team_alias":"old"}"#.to_owned(),
+        || r#"{"token":"tok-user","team_id":"t1","team_models":["old"]}"#.to_owned(),
         |stamp| {
             format!(
-                r#"{{"token":"tok-user","team_id":"t1","team_alias":"old","last_refreshed_at":{stamp}}}"#
+                r#"{{"token":"tok-user","team_id":"t1","team_models":["old"],"last_refreshed_at":{stamp}}}"#
             )
         },
     );
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(&token_fields)));
     let team_fields = team_stamp.map_or_else(
-        || r#"{"team_id":"t1","team_alias":"new"}"#.to_owned(),
-        |stamp| format!(r#"{{"team_id":"t1","team_alias":"new","last_refreshed_at":{stamp}}}"#),
+        || r#"{"team_id":"t1","models":["new"]}"#.to_owned(),
+        |stamp| format!(r#"{{"team_id":"t1","models":["new"],"last_refreshed_at":{stamp}}}"#),
     );
     *harness.team.lock().unwrap() = TeamScript::Row(Box::new(team_row(&team_fields)));
     let key = presented("sk-test-key-abcdef1234");
     let deps = dependencies(&harness);
     let call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
     let token = ok_token(cached_session(&deps, &call).await);
-    token.view.team_alias
+    token.view.team_models
 }
 
 #[tokio::test]
 async fn team_refresh_timestamp_matrix() {
-    assert_eq!(
-        refreshed_alias(None, Some(200.0)).await,
-        Some("old".to_owned())
-    );
-    assert_eq!(
-        refreshed_alias(Some(100.0), None).await,
-        Some("old".to_owned())
-    );
-    assert_eq!(
-        refreshed_alias(Some(100.0), Some(99.0)).await,
-        Some("old".to_owned())
-    );
-    assert_eq!(
-        refreshed_alias(Some(100.0), Some(100.0)).await,
-        Some("old".to_owned())
-    );
-    assert_eq!(
-        refreshed_alias(Some(100.0), Some(101.0)).await,
-        Some("new".to_owned())
-    );
+    let old = vec![JsonData::String("old".to_owned())];
+    let new = vec![JsonData::String("new".to_owned())];
+    assert_eq!(refreshed_models(None, Some(200.0)).await, old);
+    assert_eq!(refreshed_models(Some(100.0), None).await, old);
+    assert_eq!(refreshed_models(Some(100.0), Some(99.0)).await, old);
+    assert_eq!(refreshed_models(Some(100.0), Some(100.0)).await, old);
+    assert_eq!(refreshed_models(Some(100.0), Some(101.0)).await, new);
 }
 
 // equal fractional stamps are equal floats: an exact decimal reading would call this team newer
@@ -538,8 +526,8 @@ async fn team_refresh_timestamp_matrix() {
 async fn team_refresh_fractional_equality() {
     let stamp = 1_712_345_678.123_456_7;
     assert_eq!(
-        refreshed_alias(Some(stamp), Some(stamp)).await,
-        Some("old".to_owned())
+        refreshed_models(Some(stamp), Some(stamp)).await,
+        vec![JsonData::String("old".to_owned())]
     );
 }
 

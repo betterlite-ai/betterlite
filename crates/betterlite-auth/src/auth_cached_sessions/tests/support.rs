@@ -108,7 +108,13 @@ impl EndUserIdSource for Harness {
             .lock()
             .unwrap()
             .push(raw_end_user_id.map(str::to_owned));
-        Ok(self.resolve.lock().unwrap().clone().unwrap_or(None))
+        // an unscripted resolver hands the header value through, as the production one does
+        Ok(self
+            .resolve
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| raw_end_user_id.map(str::to_owned)))
     }
 }
 
