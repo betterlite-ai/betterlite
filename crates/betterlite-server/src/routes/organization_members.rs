@@ -46,9 +46,9 @@ use crate::management_effects::wrapper::{
 };
 use crate::state::ServerState;
 
-const ADD_PATH: &str = "/organization/member_add";
-const UPDATE_PATH: &str = "/organization/member_update";
-const DELETE_PATH: &str = "/organization/member_delete";
+pub(crate) const MEMBER_ADD: &str = "/organization/member_add";
+pub(crate) const MEMBER_UPDATE: &str = "/organization/member_update";
+pub(crate) const MEMBER_DELETE: &str = "/organization/member_delete";
 
 // the body each route decodes and the response it builds, chosen by the route's own layer
 #[derive(Clone, Copy)]
@@ -76,15 +76,15 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     Router::new()
         .route(
-            ADD_PATH,
+            MEMBER_ADD,
             post(member_endpoint).layer(Extension(MemberEndpoint::Add)),
         )
         .route(
-            UPDATE_PATH,
+            MEMBER_UPDATE,
             patch(member_endpoint).layer(Extension(MemberEndpoint::Update)),
         )
         .route(
-            DELETE_PATH,
+            MEMBER_DELETE,
             delete(member_endpoint).layer(Extension(MemberEndpoint::Delete)),
         )
         .with_state(Arc::new(Engine {
