@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -171,7 +172,10 @@ async fn common_alerts_forward_each_budget_kind() {
             user_email: Some("user@example.com".to_owned()),
             key_alias: Some("key-alias".to_owned()),
             event_group: KeyEventGroup::TeamMember,
-            max_budget_alert_emails: None,
+            max_budget_alert_emails: Some(BTreeMap::from([(
+                "ops@example.com".to_owned(),
+                vec!["admin@example.com".to_owned()],
+            )])),
         },
     );
     TeamAlertSink::schedule(
@@ -232,6 +236,13 @@ async fn common_alerts_forward_each_budget_kind() {
         .expect("the key budget alert is forwarded");
     assert_eq!(key.event_group, EntityType::TeamMember);
     assert_eq!(key.user_email.as_deref(), Some("user@example.com"));
+    assert_eq!(
+        key.max_budget_alert_emails,
+        Some(BTreeMap::from([(
+            "ops@example.com".to_owned(),
+            vec!["admin@example.com".to_owned()],
+        )]))
+    );
     let tenant = calls
         .iter()
         .find(|(kind, _)| *kind == BudgetAlertKind::ProjectBudget)
