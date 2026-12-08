@@ -21,9 +21,9 @@ use super::session::cached_session;
 mod support;
 
 use support::{
-    BlobScript, CacheScript, DefaultScript, Harness, ObjectScript, RefreshScript, TeamScript,
-    budget_row, dependencies, end_user_row, failure, now_at, ok_token, presented, request,
-    team_row, token,
+    BlobScript, CacheScript, DefaultScript, Harness, ObjectScript, RefreshScript, ResolveScript,
+    TeamScript, budget_row, dependencies, end_user_row, failure, now_at, ok_token, presented,
+    request, team_row, token,
 };
 
 fn plain() -> UserAPIKeyAuth {
@@ -183,23 +183,23 @@ async fn resolved_key_skips_cache() {
 #[tokio::test]
 async fn prefetch_requires_db() {
     let harness = Harness::default();
-    *harness.resolve.lock().unwrap() = Some(Some("e1".to_owned()));
+    *harness.resolve.lock().unwrap() = ResolveScript::Scripted(Some("e1".to_owned()));
     let key = presented("sk-test-key-abcdef1234");
     let mut deps = dependencies(&harness);
     deps.has_database = false;
     let call = request(&key, None, Some("e1"), now_at("2026-06-01T12:00:00+00:00"));
     cached_session(&deps, &call).await.unwrap();
     assert!(harness.prefetch_keys.lock().unwrap().is_empty());
-    let mut deps = dependencies(&harness);
-    deps.has_database = true;
-    cached_session(&deps, &call).await.unwrap();
+    let mut with_db = dependencies(&harness);
+    with_db.has_database = true;
+    cached_session(&with_db, &call).await.unwrap();
     assert!(
         harness
             .prefetch_keys
             .lock()
             .unwrap()
             .iter()
-            .any(|key| key.contains("e1"))
+            .any(|cache_key| cache_key.contains("e1"))
     );
 }
 
@@ -236,9 +236,9 @@ async fn absent_end_user_default_budget() {
     assert_eq!(outcome.end_user_params.end_user_tpm_limit, Some(9));
     assert_eq!(harness.default_calls.load(Ordering::Relaxed), 1);
     let quiet = Harness::default();
-    let mut deps = dependencies(&quiet);
-    deps.max_end_user_budget_id = None;
-    cached_session(&deps, &call).await.unwrap();
+    let mut quiet_deps = dependencies(&quiet);
+    quiet_deps.max_end_user_budget_id = None;
+    cached_session(&quiet_deps, &call).await.unwrap();
     assert_eq!(quiet.default_calls.load(Ordering::Relaxed), 0);
 }
 
@@ -502,9 +502,9 @@ async fn admin_end_user_permissions() {
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(token(
         r#"{"token":"tok-admin","user_role":"proxy_admin","end_user_object_permission":{"object_permission_id":"token-op"}}"#,
     )));
-    let call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
-    let resolved = ok_token(cached_session(&deps, &call).await);
-    let token_permission = resolved.extra.end_user_object_permission.unwrap();
+    let token_call = request(&key, None, None, now_at("2026-06-01T12:00:00+00:00"));
+    let token_resolved = ok_token(cached_session(&deps, &token_call).await);
+    let token_permission = token_resolved.extra.end_user_object_permission.unwrap();
     assert_eq!(token_permission.object_permission_id, "token-op");
 }
 
@@ -566,17 +566,23 @@ async fn refreshed_models(token_stamp: Option<f64>, team_stamp: Option<f64>) -> 
 async fn team_refresh_timestamp_matrix() {
     let old = vec![JsonData::String("old".to_owned())];
     let new = vec![JsonData::String("new".to_owned())];
-    assert_eq!(refreshed_models(None, Some(200.0)).await, old);
-    assert_eq!(refreshed_models(Some(100.0), None).await, old);
-    assert_eq!(refreshed_models(Some(100.0), Some(99.0)).await, old);
-    assert_eq!(refreshed_models(Some(100.0), Some(100.0)).await, old);
-    assert_eq!(refreshed_models(Some(100.0), Some(101.0)).await, new);
+    assert_eq!(refreshed_models(None, Some(200.0_f64)).await, old);
+    assert_eq!(refreshed_models(Some(100.0_f64), None).await, old);
+    assert_eq!(refreshed_models(Some(100.0_f64), Some(99.0_f64)).await, old);
+    assert_eq!(
+        refreshed_models(Some(100.0_f64), Some(100.0_f64)).await,
+        old
+    );
+    assert_eq!(
+        refreshed_models(Some(100.0_f64), Some(101.0_f64)).await,
+        new
+    );
 }
 
 // equal fractional stamps are equal floats: an exact decimal reading would call this team newer
 #[tokio::test]
 async fn team_refresh_fractional_equality() {
-    let stamp = 1_712_345_678.123_456_7;
+    let stamp = 1_712_345_678.123_456_7_f64;
     assert_eq!(
         refreshed_models(Some(stamp), Some(stamp)).await,
         vec![JsonData::String("old".to_owned())]
@@ -651,8 +657,8 @@ async fn master_comparison_failure_false() {
     let outcome = cached_session(&deps, &call).await.unwrap();
     assert!(!outcome.is_master_key_valid);
     *harness.cached.lock().unwrap() = CacheScript::Token(Box::new(plain()));
-    let mut deps = dependencies(&harness);
-    deps.master_key = Some(&key);
-    let outcome = cached_session(&deps, &call).await.unwrap();
-    assert!(outcome.is_master_key_valid);
+    let mut matching_deps = dependencies(&harness);
+    matching_deps.master_key = Some(&key);
+    let matching_outcome = cached_session(&matching_deps, &call).await.unwrap();
+    assert!(matching_outcome.is_master_key_valid);
 }

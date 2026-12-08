@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -31,7 +32,7 @@ use super::super::request::{
 
 #[derive(Default)]
 pub(super) struct Harness {
-    pub(super) resolve: Mutex<Option<Option<String>>>,
+    pub(super) resolve: Mutex<ResolveScript>,
     pub(super) resolve_calls: Mutex<Vec<Option<String>>>,
     pub(super) resolve_fails: AtomicBool,
     pub(super) prefetch_keys: Mutex<Vec<String>>,
@@ -51,6 +52,13 @@ pub(super) struct Harness {
     pub(super) evicted: Mutex<Vec<String>>,
 }
 
+#[derive(Clone, Default)]
+pub(super) enum ResolveScript {
+    #[default]
+    Header,
+    Scripted(Option<String>),
+}
+
 #[derive(Default)]
 pub(super) enum ObjectScript {
     #[default]
@@ -65,8 +73,6 @@ pub(super) enum DefaultScript {
     #[default]
     Missing,
     Row(Box<LiteLLMBudgetTable>),
-    Budget,
-    Lookup,
 }
 
 #[derive(Default)]
@@ -115,12 +121,11 @@ impl EndUserIdSource for Harness {
             return Err(resolve_error());
         }
         // an unscripted resolver hands the header value through, as the production one does
-        Ok(self
-            .resolve
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| raw_end_user_id.map(str::to_owned)))
+        let script = self.resolve.lock().unwrap().clone();
+        Ok(match script {
+            ResolveScript::Header => raw_end_user_id.map(str::to_owned),
+            ResolveScript::Scripted(resolved) => resolved,
+        })
     }
 }
 
@@ -148,7 +153,8 @@ impl EndUserSource for Harness {
             .lock()
             .unwrap()
             .push(request.end_user_id.map(str::to_owned));
-        match std::mem::take(&mut *self.object.lock().unwrap()) {
+        let script = take(&mut *self.object.lock().unwrap());
+        match script {
             ObjectScript::Missing => Ok(None),
             ObjectScript::Row(row) => Ok(Some(*row)),
             ObjectScript::Budget => Err(budget_error()),
@@ -160,13 +166,10 @@ impl EndUserSource for Harness {
         &self,
     ) -> Result<Option<LiteLLMBudgetTable>, EndUserSourceError> {
         self.default_calls.fetch_add(1, Ordering::Relaxed);
-        match std::mem::take(&mut *self.default_budget.lock().unwrap()) {
+        let script = take(&mut *self.default_budget.lock().unwrap());
+        match script {
             DefaultScript::Missing => Ok(None),
             DefaultScript::Row(row) => Ok(Some(*row)),
-            DefaultScript::Budget => Err(budget_error()),
-            DefaultScript::Lookup => {
-                Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase))
-            }
         }
     }
 }
@@ -178,7 +181,8 @@ impl CachedTokenSource for Harness {
             .lock()
             .unwrap()
             .push(hashed_token.to_owned());
-        match std::mem::take(&mut *self.cached.lock().unwrap()) {
+        let script = take(&mut *self.cached.lock().unwrap());
+        match script {
             CacheScript::Miss | CacheScript::Failure => {
                 Err(IdentityStoreError::PrincipalMissingSourceKey)
             }
@@ -194,7 +198,8 @@ impl CachedTokenSource for Harness {
             .lock()
             .unwrap()
             .push(presented.expose_secret().to_owned());
-        match std::mem::take(&mut *self.blob.lock().unwrap()) {
+        let script = take(&mut *self.blob.lock().unwrap());
+        match script {
             BlobScript::Skip => Ok(None),
             BlobScript::Token(token) => Ok(Some(*token)),
             BlobScript::Failure => Err(SessionTokenError::MissingSecret),
@@ -206,7 +211,8 @@ impl CachedTokenSource for Harness {
         token: &UserAPIKeyAuth,
     ) -> Result<UserAPIKeyAuth, PublicDenial> {
         self.refresh_calls.fetch_add(1, Ordering::Relaxed);
-        match std::mem::take(&mut *self.refreshed.lock().unwrap()) {
+        let script = take(&mut *self.refreshed.lock().unwrap());
+        match script {
             RefreshScript::Clone => Ok(token.clone()),
             RefreshScript::Token(refreshed) => Ok(*refreshed),
             RefreshScript::Denial => Err(PublicDenial::NotAMember {
@@ -220,7 +226,8 @@ impl CachedTokenSource for Harness {
         team_id: &str,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
         self.team_calls.lock().unwrap().push(team_id.to_owned());
-        match std::mem::take(&mut *self.team.lock().unwrap()) {
+        let script = take(&mut *self.team.lock().unwrap());
+        match script {
             TeamScript::Missing => Err(TeamLookupError::NotInCache {
                 team_id: team_id.to_owned(),
             }),
