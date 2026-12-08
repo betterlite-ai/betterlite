@@ -53,10 +53,14 @@ fn request_body(model: &str) -> Body {
 }
 
 async fn post_counter(state: &Arc<ServerState>, model: &str) -> (StatusCode, Vec<u8>) {
+    post_body(state, request_body(model)).await
+}
+
+async fn post_body(state: &Arc<ServerState>, body: Body) -> (StatusCode, Vec<u8>) {
     let app = routes().with_state(Arc::clone(state));
     let request = Request::post("/utils/token_counter?call_endpoint=true")
         .header("content-type", "application/json")
-        .body(request_body(model))
+        .body(body)
         .expect("the test request builds");
     let answer = app.oneshot(request).await.expect("the route answers");
     let status = answer.status();
@@ -221,6 +225,34 @@ async fn a_vertex_reply_without_total_tokens_counts_locally() {
     let answer = answer_from(&body);
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
     assert!(answer.total_tokens > 0);
+}
+
+// supplied contents win over the messages, and the count body never carries the tools or the system
+#[tokio::test]
+async fn supplied_contents_skip_the_message_conversion() {
+    let (listener, acceptor, address) = tls_server().await;
+    let state = vertex_state(address);
+    let body = Body::from(
+        r#"{"model":"gemini-2.5-flash","messages":[{"role":"user","content":"hello"}],"contents":[{"role":"user","parts":[{"text":"from contents"}]}],"tools":[{"type":"function","function":{"name":"f"}}],"system":"be nice"}"#,
+    );
+    let (served, answered) = tokio::join!(
+        serve_count(
+            &listener,
+            &acceptor,
+            "HTTP/1.1 200 OK",
+            r#"{"totalTokens":3}"#
+        ),
+        post_body(&state, body)
+    );
+    let (line, _head, sent) = served;
+    assert_eq!(line, count_url("us-central1"));
+    assert!(sent.contains(r#""text":"from contents""#), "{sent}");
+    assert!(!sent.contains(r#""text":"hello""#), "{sent}");
+    assert!(!sent.contains("\"tools\""), "{sent}");
+    assert!(!sent.contains("be nice"), "{sent}");
+    assert_eq!(answered.0, StatusCode::OK);
+    let answer = answer_from(&answered.1);
+    assert_eq!(answer.total_tokens, 3);
 }
 
 #[tokio::test]
