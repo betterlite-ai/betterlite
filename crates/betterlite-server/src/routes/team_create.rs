@@ -1,9 +1,245 @@
-use crate::state::ServerState;
-use axum::Router;
+mod budget;
+mod engine;
+mod request;
+mod respond;
+
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
+use axum::body::Bytes;
+use axum::extract::{Extension, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::budget_reset::ResetClocks;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::resource_repository::model::ModelRepository;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_management::team_create::error::TeamCreateError;
+use betterlite_server_management::team_create::postgres::PostgresTeamCreate;
+use betterlite_server_management::team_create::service::{
+    TeamCreateCall, TeamCreatePorts, TeamCreateSettings, create_team,
+};
+use betterlite_server_management::team_member_budgets::ports::UuidHex;
+use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
+use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
+use betterlite_server_spend::budget_api::values::BudgetResetClock;
+use chrono::Utc;
+
+use self::budget::{TeamBudgetSelection, TeamBudgetWrites};
+use self::engine::Engine;
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
+use crate::management_effects::wrapper::{
+    ManagementCall, ManagementFailure, NoEffects, default_management_auth,
+    management_endpoint_wrapper, no_effect_deps,
+};
+use crate::state::ServerState;
+
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
+        .route("/team/new", post(new_team))
+        .with_state(Arc::new(engine::build(state)))
+}
+
+fn caller_identity(
+    context: Option<Extension<AuthContext>>,
+    token: Option<Extension<UserAPIKeyAuth>>,
+) -> Option<(Principal, Option<UserAPIKeyAuth>)> {
+    if let Some(Extension(context)) = context {
+        let presented = context.principal.source_key.0.clone();
+        return Some((context.principal, presented));
+    }
+    let Extension(resolved) = token?;
+    let projection = Projection {
+        auth_method: AuthMethod::ApiKey,
+        issuer: None,
+        subject_fallback: None,
+        scopes: &[],
+        credential_ref: None,
+        network: None,
+    };
+    Some((principal_from_key(&resolved, projection), Some(resolved)))
+}
+
+async fn new_team(
+    State(engine): State<Arc<Engine>>,
+    caller: Option<Extension<AuthContext>>,
+    token: Option<Extension<UserAPIKeyAuth>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some((principal, presented)) = caller_identity(caller, token) else {
+        return unauthenticated();
+    };
+    let request = match request::decode(body.as_ref()) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let auth = match default_management_auth(presented.as_ref()) {
+        Ok(auth) => auth,
+        Err(error) => {
+            tracing::error!(error = %error, "the team create caller cannot be read");
+            return respond::internal_error();
+        }
+    };
+    let changed_by = headers
+        .get("litellm-changed-by")
+        .and_then(|value| value.to_str().ok());
+    match call_service(&engine, &request, &auth, &principal, changed_by).await {
+        Ok(team) => Json(team).into_response(),
+        Err(error) => respond::render(&engine.notices, &error),
+    }
+}
+
+struct Run<'run> {
+    engine: &'run Engine,
+    request: &'run NewTeamRequest,
+    caller: &'run UserAPIKeyAuth,
+    principal: &'run Principal,
+    litellm_changed_by: Option<&'run str>,
+}
+
+async fn call_service(
+    engine: &Arc<Engine>,
+    request: &NewTeamRequest,
+    caller: &UserAPIKeyAuth,
+    principal: &Principal,
+    litellm_changed_by: Option<&str>,
+) -> Result<LiteLLMTeamTable, TeamCreateError> {
+    let body_settings = RequestBodySettings::default();
+    let limits = ApiLimits::default();
+    let effects = NoEffects;
+    let deps = no_effect_deps(&body_settings, &limits, &effects, caller);
+    let call = ManagementCall {
+        function_name: "new_team",
+        request_kwargs: JsonObject::new(),
+        data: None,
+        user_api_key_dict: Some(caller),
+        parent_otel_span: None,
+        http_request: None,
+    };
+    let run = Run {
+        engine,
+        request,
+        caller,
+        principal,
+        litellm_changed_by,
+    };
+    let future = async move {
+        create(&run).await.map_err(|error| ManagementFailure {
+            exception: respond::facts(&error),
+            error,
+        })
+    };
+    Box::pin(management_endpoint_wrapper(call, deps, future)).await
+}
+
+fn actor_name(caller: &UserAPIKeyAuth, proxy_admin_name: &str) -> String {
+    match caller.user_id.as_deref() {
+        Some(user_id) if !user_id.is_empty() => user_id.to_owned(),
+        Some(_) | None => proxy_admin_name.to_owned(),
+    }
+}
+
+async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
+    // the source checks the database before it reads any other input
+    let Some(store) = run.engine.store.as_ref() else {
+        return Err(TeamCreateError::NoDatabase);
+    };
+    let Some(users) = run.engine.users.as_ref() else {
+        return Err(TeamCreateError::failure(String::from(
+            "the team create route has no user lookup",
+        )));
+    };
+    let Some(audit) = run.engine.audit.as_deref() else {
+        return Err(TeamCreateError::failure(String::from(
+            "the team create route has no audit stack",
+        )));
+    };
+    let now = Utc::now();
+    let budget_store = PostgresBudgetStore::new(Arc::clone(store));
+    let selection = TeamBudgetSelection {
+        store: &budget_store,
+        clock: BudgetResetClock {
+            now,
+            settings: &run.engine.budget_reset,
+            database: &run.engine.database,
+        },
+    };
+    let writes = TeamBudgetWrites {
+        store: &budget_store,
+        actor: actor_name(run.caller, run.engine.proxy_admin_name),
+        clock: BudgetResetClock {
+            now,
+            settings: &run.engine.budget_reset,
+            database: &run.engine.database,
+        },
+    };
+    let client = PrismaClient {
+        writer: store.as_ref(),
+        reader: store.as_ref(),
+        availability: &run.engine.availability,
+    };
+    let models = ModelRepository::new(
+        Some(client),
+        redis_config_change_publisher(None),
+        None,
+        engine::fresh_cipher(&run.engine.cipher_settings),
+    );
+    let cipher = engine::fresh_cipher(&run.engine.cipher_settings);
+    let backend = PostgresTeamCreate {
+        store: store.as_ref(),
+        cache: run.engine.invalidation.as_ref(),
+        member_settings: &run.engine.member_settings,
+        member_params: run.engine.member_params.as_ref(),
+        member_budget: &selection,
+        availability: &run.engine.availability,
+        timeout: run.engine.timeout,
+    };
+    let ids = UuidHex;
+    let ports = TeamCreatePorts {
+        backend: &backend,
+        budget_writes: &writes,
+        budget_ids: &ids,
+        users: users.as_ref(),
+        cipher: &cipher,
+        audit,
+    };
+    let settings = TeamCreateSettings {
+        team_limits: &run.engine.team_limits,
+        legacy_defaults: &run.engine.legacy,
+        budget_reset: &run.engine.budget_reset,
+        clocks: ResetClocks {
+            reset_now: now,
+            calendar_now: now,
+            calendar_timezone: None,
+        },
+        timezone_database: &run.engine.database,
+        models: Some(&models),
+        configured: run.engine.catalog.as_ref(),
+        metadata_validators: &run.engine.validators,
+        metadata_settings: &run.engine.metadata_settings,
+        proxy_admin_name: run.engine.proxy_admin_name,
+        now,
+    };
+    create_team(
+        &ports,
+        &settings,
+        TeamCreateCall {
+            request: run.request,
+            caller: run.caller,
+            principal: run.principal,
+            litellm_changed_by: run.litellm_changed_by,
+        },
+    )
+    .await
 }

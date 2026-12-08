@@ -1,0 +1,6 @@
+task: B804
+deviations:
+  - what: Team creation does not enforce the license team-count cap, so no 403 "License is over limit" answer is produced.
+    why: The cap reads the paid-tier license check, which betterlite does not carry; the native proxy has no license gate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1497-L1503
+kept_bugs: []
