@@ -2,11 +2,9 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
-use betterlite_auth::jwt_key_resolution::lookup::{managed_agent_denial, resolve_jwt_to_virtual_key};
-use betterlite_auth::jwt_key_resolution::ports::{
-    AutoRegisterDependencies, LookupDependencies, Resolution,
-};
-use betterlite_auth::jwt_key_resolution::register::auto_register_jwt_mapping;
+use betterlite_auth::jwt_key_resolution::lookup::managed_agent_denial;
+use betterlite_auth::jwt_key_resolution::ports::{AutoRegisterDependencies, LookupDependencies};
+use betterlite_auth::jwt_key_resolution::register::resolve_or_register;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
@@ -18,29 +16,22 @@ use tokio::runtime::Builder;
 mod case;
 mod script;
 
-use self::case::{Input, Scenario};
-use self::script::Script;
+use self::case::Scenario;
+use self::script::{Script, lock};
 
 pub(crate) struct Op;
-
 // _resolve_jwt_to_virtual_key, then the caller's _auto_register_jwt_mapping once the policy validation is scripted.
 impl Helper for Op {
-    type Input = Input;
+    type Input = Scenario;
 
     fn run(input: &Self::Input) -> HelperResult {
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .or_value_error()?;
-        let answers = input
-            .scenarios
-            .iter()
-            .map(|scenario| runtime.block_on(answer(scenario)))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(json!({"scenarios": answers}))
+        runtime.block_on(answer(input))
     }
 }
-
 async fn answer(scenario: &Scenario) -> HelperResult {
     let script = Arc::new(Script::new(scenario)?);
     let settings = case::settings(&scenario.fields);
@@ -52,9 +43,8 @@ async fn answer(scenario: &Scenario) -> HelperResult {
     } else {
         resolved(scenario, &script, &settings, &claims).await
     };
-    Ok(report(outcome, &script))
+    report(outcome, &script)
 }
-
 async fn resolved(
     scenario: &Scenario,
     script: &Arc<Script>,
@@ -72,52 +62,37 @@ async fn resolved(
         cache: script.as_ref(),
         identity: script.as_ref(),
     };
-    match resolve_jwt_to_virtual_key(claims, &lookup).await? {
-        Resolution::Key(key) => Ok(Some(key)),
-        Resolution::Fallback => Ok(None),
-        Resolution::Pending(pending) => {
-            let register = AutoRegisterDependencies {
-                settings,
-                source,
-                cache: script.as_ref(),
-                identity: script.as_ref(),
-                keys: script.as_ref(),
-                mappings: script.as_ref(),
-            };
-            auto_register_jwt_mapping(&pending, &scenario.validated.identity(), &register)
-                .await
-                .map(Some)
-        }
-    }
+    let register = AutoRegisterDependencies {
+        settings,
+        source,
+        cache: script.as_ref(),
+        identity: script.as_ref(),
+        keys: script.as_ref(),
+        mappings: script.as_ref(),
+    };
+    resolve_or_register(claims, &lookup, &register, &scenario.validated).await
 }
-
-fn report(outcome: Result<Option<Box<UserAPIKeyAuth>>, AuthFailure>, script: &Script) -> Value {
-    let events = json!(script.events());
+fn report(
+    outcome: Result<Option<Box<UserAPIKeyAuth>>, AuthFailure>,
+    script: &Script,
+) -> HelperResult {
+    let events = json!(lock(&script.events).clone());
     match outcome {
-        Ok(key) => json!({"events": events, "key": key.as_deref().map(key_fields)}),
-        Err(failure) => json!({"error": error_fields(&failure), "events": events}),
+        Ok(key) => Ok(json!({"events": events, "key": key.as_deref().map(key_fields)})),
+        Err(failure) => Ok(json!({"error": error_fields(&failure), "events": events})),
     }
 }
-
 fn key_fields(key: &UserAPIKeyAuth) -> Value {
     let rendered = serde_json::to_value(key).unwrap_or(Value::Null);
     json!({
-        "token": field(&rendered, "token"),
-        "user_id": field(&rendered, "user_id"),
-        "team_id": field(&rendered, "team_id"),
-        "org_id": field(&rendered, "org_id"),
-        "end_user_id": field(&rendered, "end_user_id"),
-        "api_key": field(&rendered, "api_key"),
+        "token": rendered.get("token"),
+        "user_id": rendered.get("user_id"),
+        "team_id": rendered.get("team_id"),
+        "org_id": rendered.get("org_id"),
+        "end_user_id": rendered.get("end_user_id"),
+        "api_key": rendered.get("api_key"),
     })
 }
-
-fn field(rendered: &Value, name: &str) -> Value {
-    match rendered.get(name) {
-        Some(value) => value.clone(),
-        None => Value::Null,
-    }
-}
-
 // B757's public shape for an auth failure: type, param and the status as the code string
 fn error_fields(failure: &AuthFailure) -> Value {
     let exception = as_proxy_exception(failure).exception().clone();

@@ -21,12 +21,10 @@ pub(super) struct Script {
     winner: Option<Mapping>,
     cache: Mutex<BTreeMap<String, String>>,
     keys: BTreeMap<String, UserAPIKeyAuth>,
-    plaintext: SecretString,
     write: Write,
     delete: Delete,
-    events: Mutex<Vec<String>>,
+    pub(super) events: Mutex<Vec<String>>,
 }
-
 impl Script {
     pub(super) fn new(scenario: &Scenario) -> Result<Self, Box<HelperError>> {
         let mut keys = BTreeMap::new();
@@ -39,58 +37,41 @@ impl Script {
             winner: scenario.winner.clone(),
             cache: Mutex::new(scenario.cache.clone()),
             keys,
-            plaintext: SecretString::from(
-                scenario
-                    .plaintext
-                    .clone()
-                    .unwrap_or_else(|| "sk-auto-registered".to_owned()),
-            ),
             write: scenario.mapping_write,
             delete: scenario.delete_key,
             events: Mutex::new(Vec::new()),
         })
     }
-
-    pub(super) fn events(&self) -> Vec<String> {
-        lock(&self.events).clone()
-    }
-
-    fn record(&self, event: String) {
-        lock(&self.events).push(event);
-    }
 }
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
 #[async_trait]
 impl MappingCache for Script {
     async fn get(&self, key: &str) -> Option<String> {
-        self.record(format!("cache get {key}"));
+        lock(&self.events).push(format!("cache get {key}"));
         lock(&self.cache).get(key).cloned()
     }
 
     async fn set(&self, key: &str, value: &str, ttl: f64) -> Result<(), AuthFailure> {
-        self.record(format!("cache set {key} {value} ttl {ttl}"));
+        lock(&self.events).push(format!("cache set {key} {value} ttl {ttl}"));
         lock(&self.cache).insert(key.to_owned(), value.to_owned());
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), AuthFailure> {
-        self.record(format!("cache delete {key}"));
+        lock(&self.events).push(format!("cache delete {key}"));
         lock(&self.cache).remove(key);
         Ok(())
     }
 }
-
 #[async_trait]
 impl JwtMappingSource for Script {
     async fn find_active_mapping(
         &self,
         filter: &JwtMappingFilter,
     ) -> Result<Option<JwtMappingRow>, JwtError> {
-        self.record(format!(
+        lock(&self.events).push(format!(
             "mapping find {} {} issuer={} active={}",
             filter.claim_name, filter.claim_value, filter.issuer, filter.active
         ));
@@ -117,11 +98,10 @@ impl JwtMappingSource for Script {
         Ok(Vec::new())
     }
 }
-
 #[async_trait]
 impl MasterKeyResolver for Script {
     async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
-        self.record(format!("identity resolve {hashed_token}"));
+        lock(&self.events).push(format!("identity resolve {hashed_token}"));
         match self.keys.get(hashed_token).cloned() {
             Some(key) => Ok(key),
             None => Err(AuthFailure::Other {
@@ -131,27 +111,25 @@ impl MasterKeyResolver for Script {
         }
     }
 }
-
 #[async_trait]
 impl KeyCreator for Script {
     async fn create(&self, request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
-        self.record(format!(
+        lock(&self.events).push(format!(
             "key create team={} user={} org={} agent={} metadata auto_registered=true jwt_claim_field={} jwt_claim_value={}",
-            option(request.team_id),
-            option(request.user_id),
-            option(request.organization_id),
-            option(request.agent_id),
+            request.team_id.unwrap_or("None"),
+            request.user_id.unwrap_or("None"),
+            request.organization_id.unwrap_or("None"),
+            request.agent_id.unwrap_or("None"),
             request.metadata_claim_field,
             request.metadata_claim_value
         ));
-        Ok(self.plaintext.clone())
+        Ok(SecretString::from("sk-auto-registered".to_owned()))
     }
 }
-
 #[async_trait]
 impl MappingWrite for Script {
     async fn create(&self, mapping: NewMapping<'_>) -> Result<(), MappingWriteError> {
-        self.record(format!(
+        let event = format!(
             "mapping create issuer={} claim={} value={} token={} created_by={} updated_by={}",
             mapping.jwt_issuer,
             mapping.jwt_claim_name,
@@ -159,7 +137,8 @@ impl MappingWrite for Script {
             mapping.token,
             mapping.created_by,
             mapping.updated_by
-        ));
+        );
+        lock(&self.events).push(event);
         match self.write {
             Write::Ok => Ok(()),
             Write::Unique => {
@@ -179,17 +158,10 @@ impl MappingWrite for Script {
     }
 
     async fn delete_key(&self, token_hash: &str) -> Result<(), MappingWriteError> {
-        self.record(format!("orphan delete {token_hash}"));
+        lock(&self.events).push(format!("orphan delete {token_hash}"));
         match self.delete {
             Delete::Ok => Ok(()),
             Delete::Fail => Err(MappingWriteError::message("delete refused".to_owned())),
         }
-    }
-}
-
-fn option(value: Option<&str>) -> &str {
-    match value {
-        Some(text) => text,
-        None => "none",
     }
 }
