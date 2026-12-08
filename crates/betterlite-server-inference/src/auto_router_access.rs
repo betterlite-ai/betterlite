@@ -31,8 +31,7 @@ mod request;
 use self::error::AutoRouterAccessError;
 use self::loads::{AutoRouterObjects, with_loaded_objects};
 
-// the collaborators auto_router_checks.py reaches through the proxy: the team, membership and object
-// lookups, plus B378's dependency services, whose object port this entry replaces with loaded rows
+// the proxy's team, membership and object lookups, plus B378's dependency services over loaded rows
 pub struct AutoRouterServices<'service> {
     pub teams: &'service TeamLookup,
     pub memberships: &'service MembershipLookup,
@@ -180,9 +179,8 @@ async fn load_objects(
     })
 }
 
-// authorize_member_auto_router_inference: identity, team, membership, blocked team and config, the
-// dependency rows, then B377's dependency checks; a non-router deployment is not this policy's
-pub async fn authorize_member_auto_router_inference(
+// identity, team, membership, blocked team, config, dependency rows, then B377's dependency checks
+pub async fn authorize_member_router(
     deployment: Option<&JsonObject>,
     request_kwargs: &JsonObject,
     services: &AutoRouterServices<'_>,

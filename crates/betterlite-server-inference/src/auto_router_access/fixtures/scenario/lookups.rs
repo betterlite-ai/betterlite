@@ -15,8 +15,8 @@ use betterlite_auth::membership_load::rows::TeamMembershipRows;
 use tokio_util::task::TaskTracker;
 
 use crate::auto_router_access::fixtures::wiring::{
-    MembershipRead, MembershipRowsFake, NoMembershipCache, NoOrgCache, NoPermissionStore,
-    NoPermissions, NoTeamCache, ObjectRead, OrgStoreFake, TeamRead, TeamStoreFake,
+    MembershipRowsFake, NoMembershipCache, NoOrgCache, NoPermissionStore, NoPermissions,
+    NoTeamCache, OrgStoreFake, TeamStoreFake,
 };
 
 use super::input::{FailureInput, Scenario};
@@ -43,7 +43,8 @@ pub(super) fn world(scenario: &Scenario, rows: &Rows) -> World {
 fn team_lookup(scenario: &Scenario, rows: &Rows) -> TeamLookup {
     let store: Arc<dyn TeamStore> = Arc::new(TeamStoreFake {
         row: Some(rows.team.clone()),
-        read: team_read(scenario.failure),
+        missing: matches!(scenario.failure, FailureInput::TeamNotFound),
+        unavailable: matches!(scenario.failure, FailureInput::TeamUnavailable),
     });
     let database = scenario.database.then(|| TeamDatabase {
         store,
@@ -65,7 +66,8 @@ fn team_lookup(scenario: &Scenario, rows: &Rows) -> TeamLookup {
 fn membership_lookup(scenario: &Scenario, rows: &Rows) -> MembershipLookup {
     let port: Arc<dyn TeamMembershipRows> = Arc::new(MembershipRowsFake {
         row: rows.membership.clone(),
-        read: membership_read(scenario.failure),
+        failed: matches!(scenario.failure, FailureInput::Membership),
+        pending: matches!(scenario.failure, FailureInput::Pending),
     });
     let cache: Arc<dyn MembershipCache> = Arc::new(NoMembershipCache);
     let index = Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
@@ -80,51 +82,18 @@ fn membership_lookup(scenario: &Scenario, rows: &Rows) -> MembershipLookup {
 }
 
 fn organization_lookup(scenario: &Scenario, rows: &Rows) -> OrgLookup {
-    let store: Arc<dyn OrgStore> = Arc::new(OrgStoreFake {
+    let cache: Arc<dyn OrgCache> = Arc::new(NoOrgCache);
+    let port: Arc<dyn OrgStore> = Arc::new(OrgStoreFake {
         organization: rows.organization.clone(),
         project: rows.project.clone(),
-        read: object_read(scenario.failure),
+        organization_failed: matches!(scenario.failure, FailureInput::Organization),
+        project_failed: matches!(scenario.failure, FailureInput::Project),
     });
-    let cache: Arc<dyn OrgCache> = Arc::new(NoOrgCache);
+    let store = scenario.database.then_some(port);
+    let in_memory_ttl = 60.0_f64;
     OrgLookup {
-        store: scenario.database.then_some(store),
+        store,
         cache,
-        in_memory_ttl: 60.0_f64,
-    }
-}
-
-const fn team_read(failure: FailureInput) -> TeamRead {
-    match failure {
-        FailureInput::TeamNotFound => TeamRead::NotFound,
-        FailureInput::TeamUnavailable => TeamRead::Unavailable,
-        FailureInput::None
-        | FailureInput::Membership
-        | FailureInput::Organization
-        | FailureInput::Project
-        | FailureInput::Pending => TeamRead::Found,
-    }
-}
-
-const fn membership_read(failure: FailureInput) -> MembershipRead {
-    match failure {
-        FailureInput::Membership => MembershipRead::Failed,
-        FailureInput::Pending => MembershipRead::Pending,
-        FailureInput::None
-        | FailureInput::TeamNotFound
-        | FailureInput::TeamUnavailable
-        | FailureInput::Organization
-        | FailureInput::Project => MembershipRead::Found,
-    }
-}
-
-const fn object_read(failure: FailureInput) -> ObjectRead {
-    match failure {
-        FailureInput::Organization => ObjectRead::Organization,
-        FailureInput::Project => ObjectRead::Project,
-        FailureInput::None
-        | FailureInput::TeamNotFound
-        | FailureInput::TeamUnavailable
-        | FailureInput::Membership
-        | FailureInput::Pending => ObjectRead::Found,
+        in_memory_ttl,
     }
 }

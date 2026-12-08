@@ -22,7 +22,7 @@ use betterlite_server_management::member_router_writes::fixtures::{
 use betterlite_server_management::model_write_fields::error::{Detail, Rejection};
 
 use crate::auto_router_access::error::AutoRouterAccessError;
-use crate::auto_router_access::{AutoRouterServices, authorize_member_auto_router_inference};
+use crate::auto_router_access::{AutoRouterServices, authorize_member_router};
 
 use super::input::Scenario;
 use super::lookups::world;
@@ -76,7 +76,7 @@ pub async fn run_scenario(scenario: &Scenario) -> Result<Outcome, ScenarioError>
         dependencies: &dependencies,
         now: 0.0_f64,
     };
-    let result = authorize_member_auto_router_inference(
+    let result = authorize_member_router(
         scenario.deployment.as_ref(),
         &scenario.request_kwargs,
         &services,

@@ -23,6 +23,8 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_models::decisions::Json;
 
+type CacheWrite = Result<(), AuthCacheError>;
+
 pub struct NoTeamCache;
 
 #[async_trait]
@@ -98,29 +100,24 @@ impl ObjectPermissionStore for NoPermissionStore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TeamRead {
-    #[default]
-    Found,
-    NotFound,
-    Unavailable,
-}
-
 pub struct TeamStoreFake {
     pub row: Option<JsonData>,
-    pub read: TeamRead,
+    pub missing: bool,
+    pub unavailable: bool,
 }
 
 #[async_trait]
 impl TeamStore for TeamStoreFake {
     async fn find_team(&self, _team_id: &str, _use_writer: bool) -> TeamAnswer<Option<JsonData>> {
-        match self.read {
-            TeamRead::Found => Ok(self.row.clone()),
-            TeamRead::NotFound => Ok(None),
-            TeamRead::Unavailable => Err(TeamStoreError::Read(Box::new(
-                AuthReadError::Repository(DbError::NoDbConnected),
-            ))),
+        if self.unavailable {
+            return Err(TeamStoreError::Read(Box::new(AuthReadError::Repository(
+                DbError::NoDbConnected,
+            ))));
         }
+        if self.missing {
+            return Ok(None);
+        }
+        Ok(self.row.clone())
     }
 
     async fn find_by_alias(&self, _team_alias: &str) -> TeamAnswer<Vec<JsonData>> {
@@ -162,17 +159,10 @@ impl MembershipCache for NoMembershipCache {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MembershipRead {
-    #[default]
-    Found,
-    Failed,
-    Pending,
-}
-
 pub struct MembershipRowsFake {
     pub row: Option<LiteLLMTeamMembership>,
-    pub read: MembershipRead,
+    pub failed: bool,
+    pub pending: bool,
 }
 
 #[async_trait]
@@ -182,37 +172,30 @@ impl TeamMembershipRows for MembershipRowsFake {
         _user_id: &str,
         _team_id: &str,
     ) -> Result<Option<LiteLLMTeamMembership>, MembershipReadFailure> {
-        match self.read {
-            MembershipRead::Found => Ok(self.row.clone()),
-            MembershipRead::Failed => Err(MembershipReadFailure::Access(Box::new(
-                DbError::NoDbConnected,
-            ))),
-            MembershipRead::Pending => {
-                pending::<()>().await;
-                Ok(None)
-            }
+        if self.pending {
+            pending::<()>().await;
+            return Ok(None);
         }
+        if self.failed {
+            return Err(MembershipReadFailure::Access(Box::new(
+                DbError::NoDbConnected,
+            )));
+        }
+        Ok(self.row.clone())
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ObjectRead {
-    #[default]
-    Found,
-    Organization,
-    Project,
 }
 
 pub struct OrgStoreFake {
     pub organization: Option<String>,
     pub project: Option<String>,
-    pub read: ObjectRead,
+    pub organization_failed: bool,
+    pub project_failed: bool,
 }
 
 #[async_trait]
 impl OrgStore for OrgStoreFake {
     async fn find_org(&self, _org_id: &str, _include_budget: bool) -> OrgAnswer<Option<String>> {
-        if self.read == ObjectRead::Organization {
+        if self.organization_failed {
             return Err(Box::new(AuthReadError::Repository(DbError::NoDbConnected)));
         }
         Ok(self.organization.clone())
@@ -223,7 +206,7 @@ impl OrgStore for OrgStoreFake {
     }
 
     async fn find_project(&self, _project_id: &str) -> OrgAnswer<Option<String>> {
-        if self.read == ObjectRead::Project {
+        if self.project_failed {
             return Err(Box::new(AuthReadError::Repository(DbError::NoDbConnected)));
         }
         Ok(self.project.clone())
@@ -242,12 +225,7 @@ impl OrgCache for NoOrgCache {
         Ok(None)
     }
 
-    async fn write_org(
-        &self,
-        _key: &str,
-        _org: &OrganizationTable,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_org(&self, _key: &str, _org: &OrganizationTable, _ttl: f64) -> CacheWrite {
         Ok(())
     }
 
