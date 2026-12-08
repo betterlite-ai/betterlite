@@ -10,8 +10,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-// One success event through the hook: the call details it reads, the payload it targets, the response
-// it samples, and the scripted state of every dependency
+// One success event through the hook: the call details, the payload, the response and every dependency's state
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {

@@ -16,21 +16,15 @@ use betterlite_server_inference::shadow_eval_logger::traits::{
 };
 use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio_util::task::TaskTracker;
 
 use super::inputs::{Input, JobInput};
 use super::support::{
-    EvaluationFake, FunnelFake, JobsFake, RouterFake, SystemClock, build_runtime, failure, locked,
+    EvaluationFake, FunnelFake, JobsFake, RouterFake, SystemClock, failure, locked,
 };
 
-pub(crate) fn hook(input: &Input) -> HelperResult {
-    let runtime = build_runtime()?;
-    runtime.block_on(drive(input))
-}
-
-async fn drive(input: &Input) -> HelperResult {
+pub(super) async fn drive(input: &Input) -> HelperResult {
     let funnel: Arc<FunnelFake> = Arc::new(FunnelFake::default());
     let funnel_port: Arc<dyn FunnelRecorder> = Arc::clone(&funnel);
     let evaluation: Arc<EvaluationFake> = Arc::new(EvaluationFake::default());
@@ -128,8 +122,8 @@ fn call_json(call: &ShadowEvaluationCall) -> Value {
         "messages": call.messages,
         "real_text": call.real_text,
         "real_model": call.real_model,
-        "real_cost": money(call.real_cost),
-        "real_classifier_cost": money(call.real_classifier_cost),
+        "real_cost": call.real_cost.normalize().to_string(),
+        "real_classifier_cost": call.real_classifier_cost.normalize().to_string(),
         "real_cache_hit": call.real_cache_hit,
         "control_tier": call.control_tier,
         "shadow_params": call.shadow_params,
@@ -148,13 +142,9 @@ fn job_json(job: &ActiveShadowEvalJob) -> Value {
         "shadow_percentage": job.shadow_percentage,
         "judge_model": job.judge_model,
         "max_turns": job.max_turns,
-        "max_budget": job.max_budget.map(money),
+        "max_budget": job.max_budget.map(|value| value.normalize().to_string()),
         "ends_at": job.ends_at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "attempts": job.attempts,
-        "spend": money(job.spend),
+        "spend": job.spend.normalize().to_string(),
     })
-}
-
-fn money(value: Decimal) -> String {
-    value.normalize().to_string()
 }

@@ -270,8 +270,7 @@ async fn an_absent_litellm_params_reads_as_empty_request_metadata() {
     assert_eq!(fixture.evaluation.calls().len(), 1);
 }
 
-// the delivery loop builds a SuccessCall for a logger that asks for one, and a no-log request
-// only reaches loggers whose name holds _PROXY_, which this one must never do
+// the delivery loop builds a SuccessCall for a logger that asks for one; no-log requests never reach this logger
 #[test]
 fn the_logger_reads_call_details_and_keeps_an_external_callback_name() {
     let fixture = Fixture::new();

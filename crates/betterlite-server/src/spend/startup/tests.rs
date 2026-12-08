@@ -484,7 +484,7 @@ async fn without_parts_the_shadow_logger_still_registers() {
 
 #[tokio::test]
 async fn the_store_adapter_reports_a_missing_pool_per_call() {
-    let tables = StoreShadowTables::new(database());
+    let tables = StoreShadowTables { store: database() };
     let error = tables.find_active_jobs(Utc::now()).await.unwrap_err();
     assert!(matches!(error, DbError::NoDbConnected));
 }
@@ -498,7 +498,7 @@ async fn the_spend_counter_adapter_forwards_the_key_and_cost() {
             Ok(())
         })
     });
-    let counter = ShadowSpendCounter::new(write);
+    let counter = ShadowSpendCounter { write };
     counter
         .add_spend("spend:shadow_eval:job-1", Decimal::new(5, 2))
         .await

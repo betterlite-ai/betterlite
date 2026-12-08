@@ -28,14 +28,12 @@ where
     }
 }
 
-// B4084's provider, plus the alias map its router resolves a model group through. A pod with no router
-// answers an empty map, and B4083's canonical_group then leaves every name as it is.
+// B4084's provider plus the alias map its router resolves a model group through; a pod with no router answers an empty map
 pub trait ShadowRouterAliases: ShadowRouterProvider {
     fn model_group_aliases(&self) -> BTreeMap<String, String>;
 }
 
-// One sampled request's values, exactly what LiteLLM's _run_shadow_eval receives. The production impl
-// turns them into B4085's ShadowSample and calls its pipeline.
+// One sampled request's values, exactly what LiteLLM's _run_shadow_eval receives before B4085's pipeline runs
 #[derive(Clone)]
 pub struct ShadowEvaluationCall {
     pub job: ActiveShadowEvalJob,

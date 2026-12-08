@@ -59,8 +59,7 @@ pub trait CallbackLogger: Send + Sync {
         Ok(())
     }
 
-    // only a logger that reads the call details gets a SuccessCall; the async success loop skips
-    // building one for every other logger, the same way LiteLLM passes kwargs only to CustomLogger
+    // only a logger that reads the call details gets a SuccessCall, as LiteLLM passes kwargs only to CustomLogger
     fn reads_call_details(&self) -> bool {
         false
     }

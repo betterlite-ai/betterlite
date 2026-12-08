@@ -275,8 +275,7 @@ fn the_wall_clock_reads_the_current_time() {
     assert!(now <= after);
 }
 
-// the production clock and job source reach the hook through their trait impls, so a pod's
-// logger samples against the live time and the loader's database read, never a stub
+// the production clock and job source reach the hook through their trait impls, never a test stub
 struct FakeShadowTables;
 
 impl ShadowTables for FakeShadowTables {

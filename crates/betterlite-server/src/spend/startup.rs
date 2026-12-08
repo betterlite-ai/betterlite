@@ -209,9 +209,15 @@ fn register_shadow_eval(
     spend: &ShadowSpend,
     shadow: &ShadowEvalStartup,
 ) {
-    let tables = Arc::new(StoreShadowTables::new(Arc::clone(database)));
-    let counter = ShadowSpendCounter::new(Arc::clone(&spend.write_spend));
-    let loader = match ShadowJobLoader::new(Some(tables), counter, jobs_cache_clock()) {
+    let tables = Arc::new(StoreShadowTables {
+        store: Arc::clone(database),
+    });
+    let counter = ShadowSpendCounter {
+        write: Arc::clone(&spend.write_spend),
+    };
+    // the jobs cache's TTL clock: unix seconds, the same reading on every pod
+    let clock: JobsCacheClock = Arc::new(|| Utc::now().timestamp().to_f64().unwrap_or_default());
+    let loader = match ShadowJobLoader::new(Some(tables), counter, clock) {
         Ok(loader) => loader,
         Err(error) => {
             tracing::error!(%error, "the shadow eval jobs cache could not start");
@@ -235,11 +241,6 @@ fn register_shadow_eval(
         CallbackSink::Logger(logger),
         CallbackList::Success,
     );
-}
-
-// the jobs cache's TTL clock: unix seconds, the same reading on every pod
-fn jobs_cache_clock() -> JobsCacheClock {
-    Arc::new(|| Utc::now().timestamp().to_f64().unwrap_or_default())
 }
 
 mod tests;

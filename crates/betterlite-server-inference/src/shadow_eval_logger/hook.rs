@@ -25,8 +25,7 @@ use crate::shadow_eval_job_loading::sampling::{RequestAdmission, sampled_jobs};
 const INTERNAL_CALL_ORIGIN: &str = "internal_call_origin";
 const LITELLM_PARAMS: &str = "litellm_params";
 
-// What the gates of steps 1 to 3 let through: the request metadata everything later reads, the kwargs
-// the sample is normalized from, and the surface ops that say how
+// What the gates of steps 1 to 3 let through: the request metadata, the kwargs the sample comes from, the surface ops
 pub(super) struct Gated {
     pub(super) request_metadata: IndexMap<String, Json>,
     pub(super) sample_kwargs: Object,
@@ -48,8 +47,7 @@ pub(super) struct Sample {
     pub(super) parent_metadata: IndexMap<String, Json>,
 }
 
-// async_log_success_event's body before the job read: an internal sub-call, a redacted request, a
-// request with no identity or id, and an unknown call type all end here without touching the database
+// the gates before the job read: an internal call, a redacted request, no identity or id, an unknown call type
 pub(super) fn gated(
     event: &LoggerEvent,
     call: &SuccessCall,
@@ -113,8 +111,7 @@ fn targets(metadata: &StandardLoggingMetadata) -> Vec<(&'static str, &str)> {
     found
 }
 
-// a mutating guardrail may have rewritten the request after the logged kwargs were taken, so the sample
-// is rebuilt from the snapshot; the chat surface has no wire body to rebuild from and keeps the kwargs
+// a mutating guardrail may have rewritten the request, so a wired surface rebuilds the sample from the snapshot
 fn sample_kwargs(
     call: &SuccessCall,
     request_metadata: &IndexMap<String, Json>,
@@ -151,8 +148,7 @@ fn router_model_name(routing_decision: &IndexMap<String, Json>) -> Option<&str> 
 }
 
 impl ShadowEvalLogger {
-    // steps 4 to 7: the job read with its refill reset, the valves and dice roll, the sample and the
-    // control values. Any failure already ended the hook in the gates above.
+    // steps 4 to 7: the job read with its refill reset, the valves and dice roll, the sample and the control values
     pub(super) async fn sample(
         &self,
         event: &LoggerEvent,
