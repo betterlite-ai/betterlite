@@ -22,6 +22,7 @@ use betterlite_server_spend::budget_api::values::BudgetResetClock;
 use betterlite_server_spend::member_budget_patch::ports::BudgetTable as _;
 use chrono::{NaiveDateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::ConfiguredDeployments;
@@ -187,11 +188,12 @@ async fn a_wrong_typed_name_answers_the_validation_error() {
 }
 
 // LiteLLM's route tables carry no tag write, so the route match stage admits all three paths itself.
-#[test]
-fn the_route_match_admits_every_tag_write_route() {
-    for path in ["/tag/new", "/tag/update", "/tag/delete"] {
-        admit(path, "POST").unwrap();
-    }
+#[rstest]
+#[case::tag_new("/tag/new")]
+#[case::tag_update("/tag/update")]
+#[case::tag_delete("/tag/delete")]
+fn the_route_match_admits_every_tag_write_route(#[case] path: &str) {
+    admit(path, "POST").unwrap();
 }
 
 fn deployment_set(rows: &str) -> DeploymentSet {
