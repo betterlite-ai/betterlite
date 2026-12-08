@@ -271,6 +271,25 @@ async fn end_user_failure_keeps_id() {
     assert_eq!(harness.default_calls.load(Ordering::Relaxed), 0);
 }
 
+// resolve_and_validate_end_user_id sits outside the enrichment try, so its failure rejects the request
+#[tokio::test]
+async fn resolve_failure_reaches_handler() {
+    let harness = Harness::default();
+    harness.resolve_fails.store(true, Ordering::Relaxed);
+    let key = presented("sk-test-key-abcdef1234");
+    let deps = dependencies(&harness);
+    let call = request(&key, None, Some("e1"), now_at("2026-06-01T12:00:00+00:00"));
+    let error = failure(cached_session(&deps, &call).await);
+    assert_eq!(error.error_type, ProxyErrorTypes::AuthError.to_string());
+    assert_eq!(error.param.as_deref(), Some("None"));
+    assert_eq!(error.code, "401");
+    assert_eq!(
+        *harness.resolve_calls.lock().unwrap(),
+        vec![Some("e1".to_owned())]
+    );
+    assert!(harness.cached_calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn cache_error_blob_fallback() {
     let harness = Harness::default();

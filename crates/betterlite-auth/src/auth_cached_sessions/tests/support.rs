@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use betterlite_cache::dual_cache::DualCacheError;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -10,6 +11,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use chrono::{DateTime, FixedOffset};
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::auth_cache::AuthCacheError;
 use crate::auth_end_users::object::{EndUserObjectError, EndUserRequest};
 use crate::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use crate::auth_prefetch::fill::PrefetchError;
@@ -31,6 +33,7 @@ use super::super::request::{
 pub(super) struct Harness {
     pub(super) resolve: Mutex<Option<Option<String>>>,
     pub(super) resolve_calls: Mutex<Vec<Option<String>>>,
+    pub(super) resolve_fails: AtomicBool,
     pub(super) prefetch_keys: Mutex<Vec<String>>,
     pub(super) prefetch_fails: AtomicBool,
     pub(super) object: Mutex<ObjectScript>,
@@ -108,6 +111,9 @@ impl EndUserIdSource for Harness {
             .lock()
             .unwrap()
             .push(raw_end_user_id.map(str::to_owned));
+        if self.resolve_fails.load(Ordering::Relaxed) {
+            return Err(resolve_error());
+        }
         // an unscripted resolver hands the header value through, as the production one does
         Ok(self
             .resolve
@@ -232,6 +238,11 @@ impl CachedTokenSource for Harness {
             .unwrap()
             .push(presented.expose_secret().to_owned());
     }
+}
+
+// the request-time resolver failure, outside LiteLLM's enrichment try, that reaches the handler
+fn resolve_error() -> ResolveError {
+    ResolveError::CacheRead(AuthCacheError::from(DualCacheError::UnrepresentableValue))
 }
 
 fn budget_error() -> EndUserSourceError {
