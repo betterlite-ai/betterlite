@@ -26,7 +26,7 @@ use crate::state::ServerState;
 const CONFIG: &str = "
 model_list:
   - model_name: first
-    litellm_params: {model: openai/gpt-4o, api_key: sk-first, timeout: 30, ssl_verify: false, litellm_credential_name: cred-a}
+    litellm_params: {model: openai/gpt-4o, api_key: sk-first, timeout: 30, ssl_verify: false, litellm_credential_name: cred-a, default_api_key_tpm_limit: 1000, default_api_key_rpm_limit: 60}
     model_info: {id: id-first, access_groups: [group-a]}
   - model_name: second
     litellm_params: {model: openai/gpt-4o-mini, api_key: sk-second}
@@ -37,8 +37,36 @@ router_settings:
     hidden-alias: {model: first, hidden: true}
 ";
 
+const TEAM_CONFIG: &str = "
+model_list:
+  - model_name: model_name_team-a_internal
+    litellm_params: {model: openai/gpt-4o, api_key: sk-team, litellm_credential_name: cred-team, default_api_key_tpm_limit: 1000}
+    model_info: {id: id-team-a, team_id: team-a, team_public_model_name: public-model, discoverable: false, base_model: gpt-4o}
+";
+
+const GENERATED_CONFIG: &str = "
+model_list:
+  - model_name: generated
+    litellm_params: {model: openai/gpt-4o-mini}
+";
+
+const FALSE_FLAGS: [&str; 5] = [
+    "allow_client_keepalive_override",
+    "use_in_pass_through",
+    "use_litellm_proxy",
+    "use_xai_oauth",
+    "merge_reasoning_content_in_choices",
+];
+
 fn text(value: &str) -> Json {
     Json::Text(value.to_owned())
+}
+
+fn false_flags() -> JsonObject {
+    FALSE_FLAGS
+        .iter()
+        .map(|flag| ((*flag).to_owned(), Json::Bool(false)))
+        .collect()
 }
 
 fn deployment(name: &str, params: &[(&str, &str)], info: &[(&str, &str)]) -> JsonObject {
@@ -99,6 +127,26 @@ fn row_names(rows: &[JsonObject]) -> Vec<String> {
         .collect()
 }
 
+fn params_of(row: &JsonObject) -> &JsonObject {
+    match row.get("litellm_params") {
+        Some(Json::Object(params)) => params,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("litellm_params object")
+        }
+    }
+}
+
+fn info_of(row: &JsonObject) -> &JsonObject {
+    match row.get("model_info") {
+        Some(Json::Object(info)) => info,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("model_info object")
+        }
+    }
+}
+
 fn caller_with_team(team: &str) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     fields.insert("team_id".to_owned(), JsonData::String(team.to_owned()));
@@ -156,10 +204,11 @@ async fn listing_keeps_the_credential_name() {
     let Some(Json::Object(first)) = rows.first() else {
         panic!("first row");
     };
-    let Some(Json::Object(params)) = first.get("litellm_params") else {
-        panic!("litellm_params object");
-    };
-    assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
+    assert_eq!(
+        params_of(first).get("litellm_credential_name"),
+        Some(&text("cred-a"))
+    );
+    assert!(params_of(first).get("api_key").is_none());
 }
 
 #[tokio::test]
@@ -193,78 +242,172 @@ async fn model_info_answers_one_id_and_a_missing_id() {
     );
 }
 
+// The router's row: the config's declared params, the section's overlaid keys, and the deployment dump's false defaults.
 #[test]
 fn world_rows_carry_config_params_and_aliases() {
     let state = state_of(CONFIG);
     let world = World::new(&state);
-    assert_eq!(world.rows.len(), 2);
-    let mut params = JsonObject::new();
-    params.insert("model".to_owned(), text("openai/gpt-4o"));
-    params.insert("litellm_credential_name".to_owned(), text("cred-a"));
-    params.insert("ssl_verify".to_owned(), Json::Bool(false));
-    params.insert(
+    let (rows, aliases) = world.rows().expect("router rows");
+    assert_eq!(rows.len(), 2);
+
+    let mut first_params = JsonObject::new();
+    first_params.insert("model".to_owned(), text("openai/gpt-4o"));
+    first_params.insert("ssl_verify".to_owned(), Json::Bool(false));
+    first_params.insert("api_key".to_owned(), text("sk-first"));
+    first_params.insert(
         "timeout".to_owned(),
         Json::Number(Number::from_f64(30.0).expect("timeout")),
     );
-    assert_eq!(
-        world.rows[0].get("litellm_params"),
-        Some(&Json::Object(params.clone()))
+    first_params.insert("litellm_credential_name".to_owned(), text("cred-a"));
+    first_params.insert(
+        "default_api_key_tpm_limit".to_owned(),
+        Json::Number(Number::from(1000_i64)),
     );
-    let mut info = JsonObject::new();
-    info.insert("id".to_owned(), text("id-first"));
-    info.insert(
+    first_params.insert(
+        "default_api_key_rpm_limit".to_owned(),
+        Json::Number(Number::from(60_i64)),
+    );
+    first_params.extend(false_flags());
+    let mut first_info = JsonObject::new();
+    first_info.insert("id".to_owned(), text("id-first"));
+    first_info.insert(
         "access_groups".to_owned(),
         Json::List(vec![text("group-a")]),
     );
-    info.insert("db_model".to_owned(), Json::Bool(false));
-    info.insert("member_auto_router".to_owned(), Json::Bool(false));
-    assert_eq!(world.rows[0].get("model_info"), Some(&Json::Object(info)));
+    first_info.insert("db_model".to_owned(), Json::Bool(false));
+    first_info.insert("member_auto_router".to_owned(), Json::Bool(false));
+    assert_eq!(rows[0].get("model_name"), Some(&text("first")));
+    assert_eq!(
+        rows[0].get("litellm_params"),
+        Some(&Json::Object(first_params.clone()))
+    );
+    assert_eq!(
+        rows[0].get("model_info"),
+        Some(&Json::Object(first_info.clone()))
+    );
+
+    let mut second_params = JsonObject::new();
+    second_params.insert("model".to_owned(), text("openai/gpt-4o-mini"));
+    second_params.insert("api_key".to_owned(), text("sk-second"));
+    second_params.extend(false_flags());
     let mut second_info = JsonObject::new();
     second_info.insert("id".to_owned(), text("id-second"));
     second_info.insert("db_model".to_owned(), Json::Bool(false));
     second_info.insert("member_auto_router".to_owned(), Json::Bool(false));
     assert_eq!(
-        world.rows[1].get("model_info"),
-        Some(&Json::Object(second_info))
+        rows[1].get("litellm_params"),
+        Some(&Json::Object(second_params))
     );
-    assert_eq!(world.aliases.len(), 1);
+    assert_eq!(rows[1].get("model_info"), Some(&Json::Object(second_info)));
+
+    // the hidden alias never lists, and the visible one is the target row under the alias name
+    assert_eq!(aliases.len(), 1);
+    assert_eq!(aliases[0].get("model_name"), Some(&text("alias-first")));
     assert_eq!(
-        world.aliases[0].get("model_name"),
-        Some(&text("alias-first"))
+        aliases[0].get("litellm_params"),
+        Some(&Json::Object(first_params))
     );
     assert_eq!(
-        world.aliases[0].get("litellm_params"),
-        Some(&Json::Object(params))
+        aliases[0].get("model_info"),
+        Some(&Json::Object(first_info))
     );
 }
 
+// The model_info and litellm_params keys this route reads from its own section reach the router rows by model_list position.
 #[test]
-fn deployment_set_keeps_extra_top_level_fields() {
-    let state = state_of(CONFIG);
+fn router_rows_carry_the_section_keys() {
+    let state = state_of(TEAM_CONFIG);
     let world = World::new(&state);
-    let mut row = deployment("first", &[("model", "openai/gpt-4o")], &[]);
-    row.insert("sdk_model".to_owned(), text("chat"));
-    let (catalog, specs) = world.deployment_set(vec![row]).expect("deployments");
-    assert_eq!(specs.len(), 1);
-    assert_eq!(specs[0].extra.get("sdk_model"), Some(&text("chat")));
-    assert!(catalog.model_names.contains("first"));
+    let (rows, _) = world.rows().expect("router rows");
+    assert_eq!(rows.len(), 1);
+    let info = info_of(&rows[0]);
+    assert_eq!(info.get("id"), Some(&text("id-team-a")));
+    assert_eq!(info.get("team_id"), Some(&text("team-a")));
+    assert_eq!(
+        info.get("team_public_model_name"),
+        Some(&text("public-model"))
+    );
+    assert_eq!(info.get("discoverable"), Some(&Json::Bool(false)));
+    assert_eq!(info.get("base_model"), Some(&text("gpt-4o")));
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+    assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(false)));
+    let params = params_of(&rows[0]);
+    assert_eq!(
+        params.get("litellm_credential_name"),
+        Some(&text("cred-team"))
+    );
+    assert_eq!(
+        params.get("default_api_key_tpm_limit"),
+        Some(&Json::Number(Number::from(1000_i64)))
+    );
 }
 
 #[tokio::test]
-async fn enrich_merges_the_cost_map_pricing() {
+async fn team_public_name_is_translated() {
+    let state = state_of(TEAM_CONFIG);
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), "/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed_names(&body), vec!["public-model"]);
+    let Json::Object(fields) = &body else {
+        panic!("object body");
+    };
+    let Some(Json::List(rows)) = fields.get("data") else {
+        panic!("data list");
+    };
+    let Some(Json::Object(row)) = rows.first() else {
+        panic!("first row");
+    };
+    assert_eq!(
+        info_of(row).get("team_public_model_name"),
+        Some(&text("public-model"))
+    );
+    assert_eq!(info_of(row).get("team_id"), Some(&text("team-a")));
+}
+
+// A model_list entry without a declared id gets LiteLLM's generated SHA-256 id.
+#[test]
+fn router_rows_generate_missing_ids() {
+    let state = state_of(GENERATED_CONFIG);
+    let world = World::new(&state);
+    let (rows, _) = world.rows().expect("router rows");
+    let Some(Json::Text(id)) = info_of(&rows[0]).get("id") else {
+        panic!("generated id text");
+    };
+    assert_eq!(id.len(), 64);
+    assert!(id.chars().all(|character| character.is_ascii_hexdigit()));
+}
+
+#[tokio::test]
+async fn enrich_uses_the_router_model_info() {
     let state = state_of(CONFIG);
     let world = World::new(&state);
-    let enriched = world
-        .enrich(deployment("first", &[("model", "gpt-4o")], &[]))
-        .await
-        .expect("enriched");
-    let Some(Json::Object(info)) = enriched.get("model_info") else {
-        panic!("model_info object");
-    };
+    let row = deployment(
+        "first",
+        &[
+            ("model", "openai/gpt-4o-mini"),
+            ("api_key", "sk-enriched"),
+            ("litellm_credential_name", "cred-a"),
+        ],
+        &[("id", "id-first")],
+    );
+    let enriched = world.enrich(row).await.expect("enriched");
+    let info = info_of(&enriched);
     assert!(matches!(
         info.get("input_cost_per_token"),
         Some(Json::Number(_))
     ));
+    let Some(Json::List(parameters)) = info.get("supported_openai_params") else {
+        panic!("supported_openai_params list");
+    };
+    assert!(
+        parameters
+            .iter()
+            .any(|parameter| matches!(parameter, Json::Text(name) if name == "frequency_penalty"))
+    );
+    let params = params_of(&enriched);
+    assert!(params.get("api_key").is_none());
+    assert_eq!(params.get("litellm_credential_name"), Some(&text("cred-a")));
 }
 
 #[tokio::test]
@@ -342,9 +485,7 @@ async fn redact_strips_credentials() {
         ))
         .await
         .expect("redacted");
-    let Some(Json::Object(params)) = redacted.get("litellm_params") else {
-        panic!("litellm_params object");
-    };
+    let params = params_of(&redacted);
     assert!(params.get("api_key").is_none());
     assert_eq!(params.get("model"), Some(&text("gpt-4o")));
     assert_eq!(redacted.get("model_name"), Some(&text("first")));

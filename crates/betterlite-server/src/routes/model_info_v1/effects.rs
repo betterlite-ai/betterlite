@@ -1,18 +1,14 @@
 use std::collections::BTreeSet;
+use std::slice::from_ref;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
-use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_router::model_group_lookups::access_groups::AccessGroups;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_server_management::model_info_scope::compose::{ScopeCaller, read_caller_rows};
 use betterlite_server_management::model_info_scope::error::ScopeDetail as ManagementScopeDetail;
 use betterlite_server_management::model_info_scope::error::ScopeError as ManagementScopeError;
@@ -20,18 +16,37 @@ use betterlite_server_management::model_info_scope::postgres::PostgresScopeReads
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
 use betterlite_server_management::model_info_v1::pipeline::Effects;
 use betterlite_server_management::model_info_v1::pipeline::rows::row_fields;
+use betterlite_server_management::model_info_v1::public_name::translate_for_response;
+use betterlite_server_management::model_visibility::healthy::{
+    RouterHealth, hidden_unhealthy_model_names,
+};
+use futures_util::FutureExt as _;
 
-use super::world::World;
+use super::world::{World, router_missing};
 use crate::api::proxy_endpoint_support::redact_deployment;
-use crate::model_info_search::enrich::{EnrichContext, ModelInfoCatalog, enrich_model_info};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::model_info_search::enrich::{EnrichContext, EnrichError, enrich_model_info};
 use crate::model_team_scope::caller_scope::{
     byok_row_outside_caller_teams, get_caller_byok_team_scope,
 };
 use crate::model_team_scope::error::ScopeDetail as TeamScopeDetail;
 use crate::model_team_scope::filter::filter_models_by_team_id;
+use crate::proxy_router::source::ProxyRouterModelInfo;
 use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
+
+// The proxy keeps no background health state yet, so the listing fails open as LiteLLM's does without it.
+struct NoHealth;
+
+#[async_trait]
+impl RouterHealth for NoHealth {
+    type Error = ModelInfoError;
+
+    async fn fully_unhealthy_model_names(&self) -> Result<BTreeSet<String>, ModelInfoError> {
+        Ok(BTreeSet::new())
+    }
+}
 
 // The teams the caller's BYOK rows may name; a caller without a database or a key resolves none.
 async fn caller_team_scope(world: &World, caller: &UserAPIKeyAuth) -> Option<BTreeSet<String>> {
@@ -52,37 +67,6 @@ fn keep_byok_rows(models: Vec<JsonObject>, allowed: Option<&BTreeSet<String>>) -
         .collect()
 }
 
-// litellm.get_model_info over the bundled cost map: the entry a model name or provider prefix resolves to.
-struct CostMapCatalog<'lookup> {
-    lookup: &'lookup ModelCostLookup,
-}
-
-#[async_trait]
-impl ModelInfoCatalog for CostMapCatalog<'_> {
-    async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        self.lookup
-            .effective_priced_model(model, provider)
-            .map(|priced| record_to_json(&priced.record))
-    }
-}
-
-fn record_to_json(record: &PriceRecord) -> JsonObject {
-    record
-        .iter()
-        .filter_map(|(key, value)| scalar_to_json(value).map(|json| (key.clone(), json)))
-        .collect()
-}
-
-fn scalar_to_json(value: &Scalar) -> Option<Json> {
-    match value {
-        Scalar::Null => Some(Json::Null),
-        Scalar::Bool(flag) => Some(Json::Bool(*flag)),
-        Scalar::Number(number) => Some(Json::Number(number.clone())),
-        Scalar::Text(text) => Some(Json::Text(text.clone())),
-        Scalar::Array(_) | Scalar::Object(_) => None,
-    }
-}
-
 fn scope_error(error: ManagementScopeError) -> ModelInfoError {
     let detail = match error.detail() {
         ManagementScopeDetail::Error { error: message } => message,
@@ -93,25 +77,76 @@ fn scope_error(error: ManagementScopeError) -> ModelInfoError {
     ModelInfoError::error(error.status_code(), detail)
 }
 
+fn hook_failure(error: ProxyHookError) -> ModelInfoError {
+    ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+fn enrich_failure(error: EnrichError) -> ModelInfoError {
+    ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+// One listed row as the DeploymentSpec the scope annotation reads; a wildcard row keeps its deployment's id.
+fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
+    let name = match row.get("model_name") {
+        Some(Json::Text(name)) => name.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            String::new()
+        }
+    };
+    let params = match row.get("litellm_params") {
+        Some(Json::Object(params)) => params.clone(),
+        None | Some(Json::Null) => JsonObject::new(),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(ModelInfoError::message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "litellm_params is not an object".to_owned(),
+            ));
+        }
+    };
+    let info = match row.get("model_info") {
+        Some(Json::Object(info)) => info.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            JsonObject::new()
+        }
+    };
+    let mut extra = JsonObject::new();
+    for (key, value) in row {
+        if !matches!(key.as_str(), "model_name" | "litellm_params" | "model_info") {
+            extra.insert(key.clone(), value.clone());
+        }
+    }
+    DeploymentSpec::new(name, params, info, extra, String::new).map_err(|error| {
+        ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    })
+}
+
 #[async_trait]
 impl Effects for World {
     async fn enrich(&self, model: JsonObject) -> Result<JsonObject, ModelInfoError> {
-        let Ok(service) = &self.state.cost_service.service else {
-            return Ok(model);
+        let Some(router) = &self.router else {
+            return Err(router_missing());
         };
-        let catalog = CostMapCatalog {
-            lookup: &service.lookup,
+        let source = ProxyRouterModelInfo {
+            router: Arc::clone(router),
         };
+        let registry = router
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let context = EnrichContext {
-            registry: &self.registry,
-            catalog: &catalog,
-            router: None,
+            registry: &registry,
+            catalog: &source,
+            router: Some(&source),
         };
-        enrich_model_info(&model, false, &context)
-            .await
-            .map_err(|error| {
-                ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-            })
+        let Some(result) = enrich_model_info(&model, false, &context).now_or_never() else {
+            return Err(ModelInfoError::message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the model info read did not finish synchronously".to_owned(),
+            ));
+        };
+        result.map_err(enrich_failure)
     }
 
     async fn scope(
@@ -133,18 +168,22 @@ impl Effects for World {
         let rows = read_caller_rows(&scope_caller, &reads)
             .await
             .map_err(scope_error)?;
-        let (catalog, specs) = self.deployment_set(models)?;
-        let groups = RoutingGroupIndex::default();
-        let access_groups = AccessGroups::default();
-        let inferred = |_model: &str| -> Option<String> { None };
-        let lookup = CatalogLookup {
-            catalog: &catalog,
-            model_group_alias: &self.alias_map,
-            routing_groups: &groups,
-            inferred_provider: &inferred,
+        let Some(router) = &self.router else {
+            return Err(router_missing());
         };
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        let specs = models
+            .iter()
+            .map(spec_of_row)
+            .collect::<Result<Vec<_>, ModelInfoError>>()?;
         let scoped = scope_caller
-            .accessible_models(specs, visible_only, rows, (&lookup, &access_groups))
+            .accessible_models(
+                specs,
+                visible_only,
+                rows,
+                (&queries.lookup, queries.access_groups),
+            )
             .map_err(scope_error)?;
         Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
     }
@@ -185,25 +224,37 @@ impl Effects for World {
 
     async fn hidden_unhealthy(
         &self,
-        _healthy_only: bool,
+        healthy_only: bool,
     ) -> Result<BTreeSet<String>, ModelInfoError> {
-        Ok(BTreeSet::new())
+        hidden_unhealthy_model_names(Some(healthy_only), self.health, None::<&NoHealth>).await
     }
 
     async fn hidden_by_callbacks(
         &self,
-        _caller: &UserAPIKeyAuth,
-        _names: &[String],
+        caller: &UserAPIKeyAuth,
+        names: &[String],
     ) -> Result<BTreeSet<String>, ModelInfoError> {
-        Ok(BTreeSet::new())
+        self.filters
+            .hidden_listing_names(caller, names)
+            .await
+            .map_err(hook_failure)
     }
 
     async fn row_hidden_by_callbacks(
         &self,
-        _caller: &UserAPIKeyAuth,
-        _row: &JsonObject,
+        caller: &UserAPIKeyAuth,
+        row: &JsonObject,
     ) -> Result<bool, ModelInfoError> {
-        Ok(false)
+        let translated = translate_for_response(row);
+        let Some(Json::Text(name)) = translated.get("model_name") else {
+            return Ok(false);
+        };
+        let hidden = self
+            .filters
+            .hidden_listing_names(caller, from_ref(name))
+            .await
+            .map_err(hook_failure)?;
+        Ok(hidden.contains(name))
     }
 
     async fn redact(&self, deployment: JsonObject) -> Result<JsonObject, ModelInfoError> {

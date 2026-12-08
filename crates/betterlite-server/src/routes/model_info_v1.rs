@@ -82,26 +82,17 @@ async fn answer(
             infer_model_from_keys: world.infer_model_from_keys,
         },
     };
-    let Some(model_id) = values.get("litellm_model_id") else {
-        return list(
-            Loaded {
-                model_list: true,
-                router: true,
-            },
-            world.rows.clone(),
-            world.aliases.clone(),
-            &request,
-            world,
-        )
-        .await;
+    let loaded = Loaded {
+        model_list: true,
+        router: world.router.is_some(),
     };
-    let row = world::row_by_id(&world.rows, model_id);
+    let Some(model_id) = values.get("litellm_model_id") else {
+        let (rows, aliases) = world.rows()?;
+        return list(loaded, rows, aliases, &request, world).await;
+    };
     by_id(
-        Loaded {
-            model_list: true,
-            router: true,
-        },
-        row,
+        loaded,
+        world.deployment(model_id)?,
         model_id,
         &request,
         world,
