@@ -17,7 +17,7 @@ mod case;
 mod script;
 
 use self::case::Scenario;
-use self::script::{Script, lock};
+use self::script::Script;
 
 pub(crate) struct Op;
 // _resolve_jwt_to_virtual_key, then the caller's _auto_register_jwt_mapping once the policy validation is scripted.
@@ -43,7 +43,7 @@ async fn answer(scenario: &Scenario) -> HelperResult {
     } else {
         resolved(scenario, &script, &settings, &claims).await
     };
-    report(outcome, &script)
+    report(outcome, &script).await
 }
 async fn resolved(
     scenario: &Scenario,
@@ -72,11 +72,11 @@ async fn resolved(
     };
     resolve_or_register(claims, &lookup, &register, &scenario.validated).await
 }
-fn report(
+async fn report(
     outcome: Result<Option<Box<UserAPIKeyAuth>>, AuthFailure>,
     script: &Script,
 ) -> HelperResult {
-    let events = json!(lock(&script.events).clone());
+    let events = json!(script.events.lock().await.clone());
     match outcome {
         Ok(key) => Ok(json!({"events": events, "key": key.as_deref().map(key_fields)})),
         Err(failure) => Ok(json!({"error": error_fields(&failure), "events": events})),

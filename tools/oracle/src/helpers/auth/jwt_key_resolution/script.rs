@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -12,6 +11,7 @@ use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use secrecy::SecretString;
+use tokio::sync::Mutex;
 
 use super::case::{self, Delete, Mapping, Scenario, Write};
 
@@ -43,25 +43,28 @@ impl Script {
         })
     }
 }
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 #[async_trait]
 impl MappingCache for Script {
     async fn get(&self, key: &str) -> Option<String> {
-        lock(&self.events).push(format!("cache get {key}"));
-        lock(&self.cache).get(key).cloned()
+        self.events.lock().await.push(format!("cache get {key}"));
+        self.cache.lock().await.get(key).cloned()
     }
 
     async fn set(&self, key: &str, value: &str, ttl: f64) -> Result<(), AuthFailure> {
-        lock(&self.events).push(format!("cache set {key} {value} ttl {ttl}"));
-        lock(&self.cache).insert(key.to_owned(), value.to_owned());
+        self.events
+            .lock()
+            .await
+            .push(format!("cache set {key} {value} ttl {ttl}"));
+        self.cache
+            .lock()
+            .await
+            .insert(key.to_owned(), value.to_owned());
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), AuthFailure> {
-        lock(&self.events).push(format!("cache delete {key}"));
-        lock(&self.cache).remove(key);
+        self.events.lock().await.push(format!("cache delete {key}"));
+        self.cache.lock().await.remove(key);
         Ok(())
     }
 }
@@ -71,11 +74,14 @@ impl JwtMappingSource for Script {
         &self,
         filter: &JwtMappingFilter,
     ) -> Result<Option<JwtMappingRow>, JwtError> {
-        lock(&self.events).push(format!(
+        self.events.lock().await.push(format!(
             "mapping find {} {} issuer={} active={}",
             filter.claim_name, filter.claim_value, filter.issuer, filter.active
         ));
-        Ok(lock(&self.rows)
+        Ok(self
+            .rows
+            .lock()
+            .await
             .iter()
             .find(|row| {
                 case::active(row) == filter.active
@@ -101,7 +107,10 @@ impl JwtMappingSource for Script {
 #[async_trait]
 impl MasterKeyResolver for Script {
     async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
-        lock(&self.events).push(format!("identity resolve {hashed_token}"));
+        self.events
+            .lock()
+            .await
+            .push(format!("identity resolve {hashed_token}"));
         match self.keys.get(hashed_token).cloned() {
             Some(key) => Ok(key),
             None => Err(AuthFailure::Other {
@@ -114,7 +123,7 @@ impl MasterKeyResolver for Script {
 #[async_trait]
 impl KeyCreator for Script {
     async fn create(&self, request: NewKey<'_>) -> Result<SecretString, AuthFailure> {
-        lock(&self.events).push(format!(
+        self.events.lock().await.push(format!(
             "key create team={} user={} org={} agent={} metadata auto_registered=true jwt_claim_field={} jwt_claim_value={}",
             request.team_id.unwrap_or("None"),
             request.user_id.unwrap_or("None"),
@@ -138,13 +147,13 @@ impl MappingWrite for Script {
             mapping.created_by,
             mapping.updated_by
         );
-        lock(&self.events).push(event);
+        self.events.lock().await.push(event);
         match self.write {
             Write::Ok => Ok(()),
             Write::Unique => {
                 // the concurrent winner's row exists only after this request's blocked insert
                 if let Some(winner) = &self.winner {
-                    lock(&self.rows).push(winner.clone());
+                    self.rows.lock().await.push(winner.clone());
                 }
                 Err(MappingWriteError::message(
                     "Unique constraint failed on the fields: (`jwt_issuer`,`jwt_claim_name`,`jwt_claim_value`)"
@@ -158,7 +167,10 @@ impl MappingWrite for Script {
     }
 
     async fn delete_key(&self, token_hash: &str) -> Result<(), MappingWriteError> {
-        lock(&self.events).push(format!("orphan delete {token_hash}"));
+        self.events
+            .lock()
+            .await
+            .push(format!("orphan delete {token_hash}"));
         match self.delete {
             Delete::Ok => Ok(()),
             Delete::Fail => Err(MappingWriteError::message("delete refused".to_owned())),
