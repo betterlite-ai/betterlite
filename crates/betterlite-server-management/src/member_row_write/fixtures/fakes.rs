@@ -69,14 +69,6 @@ impl FakeTables {
         lock(&self.users).get(user_id).cloned()
     }
 
-    #[must_use]
-    pub fn membership(&self, user_id: &str, team_id: &str) -> Option<LiteLLMTeamMembership> {
-        lock(&self.memberships)
-            .iter()
-            .find(|row| row.user_id == user_id && row.team_id == team_id)
-            .cloned()
-    }
-
     fn apply(&self, create: &BTreeMap<String, JsonData>) -> Option<LiteLLMUserTable> {
         if self.missing_user {
             return None;
@@ -156,12 +148,6 @@ impl MemberTableWrites for FakeTables {
             budget_id: budget_id.map(str::to_owned),
         });
         let mut memberships = lock(&self.memberships);
-        if let Some(found) = memberships
-            .iter()
-            .find(|row| row.user_id == user_id && row.team_id == team_id)
-        {
-            return Ok(found.clone());
-        }
         let row = LiteLLMTeamMembership {
             user_id: user_id.to_owned(),
             team_id: team_id.to_owned(),

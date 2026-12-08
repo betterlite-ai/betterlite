@@ -111,6 +111,13 @@ litellm_settings:
     let fields = object_fields(&resolved);
     assert!(fields.contains_key("max_budget"));
     assert!(fields.contains_key("user_email"));
+    assert_eq!(
+        fields.get("models"),
+        Some(&JsonData::Array(vec![
+            JsonData::String("gpt-4o".to_owned()),
+            JsonData::String("claude".to_owned()),
+        ]))
+    );
 }
 
 #[test]
@@ -285,6 +292,15 @@ litellm_settings:
     let empty = settings_with(empty_source, lookup);
     assert_eq!(empty.max_internal_user_budget, None);
     assert_eq!(empty.internal_user_budget_duration, None);
+    // a written empty duration is kept; only an empty os.environ reference counts as unset
+    let written_empty = settings_with(
+        "litellm_settings:\n  internal_user_budget_duration: \"\"\n",
+        BTreeMap::new(),
+    );
+    assert_eq!(
+        written_empty.internal_user_budget_duration.as_deref(),
+        Some("")
+    );
 }
 
 fn settings_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
@@ -336,6 +352,14 @@ fn invalid_param_values_name_the_field() {
         panic!("a scalar models value is invalid");
     };
     assert_eq!(path, "litellm_settings.default_internal_user_params.models");
+    let numeric_models = defaults_with(
+        "litellm_settings:\n  default_internal_user_params:\n    models: 5\n",
+        BTreeMap::new(),
+        "user-1",
+        None,
+    )
+    .expect_err("a nonzero scalar models value is invalid");
+    assert!(matches!(numeric_models, ConfigError::InvalidScalar { .. }));
     let number_entry = defaults_with(
         "litellm_settings:\n  default_internal_user_params:\n    models:\n      - gpt-4o\n      - 7\n",
         BTreeMap::new(),

@@ -72,6 +72,9 @@ async fn defaults_missing_null_and_zero() {
         string(&missing_create, "budget_duration").as_deref(),
         Some("30d")
     );
+    let missing_row = missing.user("u-missing").expect("the stored row");
+    assert_eq!(missing_row.max_budget, Some(money("100")));
+    assert_eq!(missing_row.budget_duration.as_deref(), Some("30d"));
 
     let zero_params = params(vec![("max_budget", JsonData::Number(Number::from(0)))]);
     let zero = FakeTables::default();
@@ -476,6 +479,21 @@ async fn email_case_sensitive() {
     let lower: i64 = harness.one(COUNT_BY_EMAIL, &[&"case@example.com"]).await;
     assert_eq!(exact, 1);
     assert_eq!(lower, 1);
+    // the exact email matches the seeded row, so it appends instead of creating a second one
+    let exact_tables = harness.tables();
+    let exact_request = request(member(None, Some("Case@Example.com")), "team");
+    let exact_result = add_new_member(
+        &settings(None, None),
+        None,
+        &exact_request,
+        &exact_tables,
+        &FakeBudget::resolving(None),
+    )
+    .await
+    .expect("the exact-case member");
+    assert_eq!(exact_result.user.user_id, "seeded");
+    let exact_after: i64 = harness.one(COUNT_BY_EMAIL, &[&"Case@Example.com"]).await;
+    assert_eq!(exact_after, 1);
     harness.close().await;
 }
 
@@ -494,6 +512,15 @@ async fn transaction_create_jsonifies() {
     let mut metadata = BTreeMap::new();
     metadata.insert("source".to_owned(), JsonData::String("sso".to_owned()));
     create.insert("metadata".to_owned(), JsonData::Object(metadata));
+    let mut model_spend = BTreeMap::new();
+    model_spend.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(5)));
+    create.insert("model_spend".to_owned(), JsonData::Object(model_spend));
+    let mut model_max_budget = BTreeMap::new();
+    model_max_budget.insert("gpt-4o".to_owned(), JsonData::Number(Number::from(2)));
+    create.insert(
+        "model_max_budget".to_owned(),
+        JsonData::Object(model_max_budget),
+    );
     let user = tables
         .create_user(&create)
         .await
@@ -505,6 +532,16 @@ async fn transaction_create_jsonifies() {
         payload.0.get("source"),
         Some(JsonData::String(source)) if source == "sso"
     ));
+    let spend = user.model_spend.0.expect("the model spend payload");
+    assert_eq!(
+        spend.0.get("gpt-4o"),
+        Some(&JsonData::Number(Number::from(5)))
+    );
+    let limits = user.model_max_budget.0.expect("the model limit payload");
+    assert_eq!(
+        limits.0.get("gpt-4o"),
+        Some(&JsonData::Number(Number::from(2)))
+    );
     transaction.commit().await.expect("the commit");
     harness.close().await;
 }
@@ -633,6 +670,29 @@ async fn same_transaction_single_connection() {
     assert_eq!(committed, 1);
     let committed_memberships: i64 = harness.one(COUNT_MEMBERSHIPS, &[&"tx-user"]).await;
     assert_eq!(committed_memberships, 1);
+    // an existing user gets a second team through the caller's transaction and connection
+    let mut append_client = harness.client().await;
+    let append_transaction = append_client
+        .transaction()
+        .await
+        .expect("the append transaction");
+    let append_tables = TransactionMemberTables::new(&append_transaction);
+    let append_request = request(member(Some("tx-user"), None), "team-2");
+    add_new_member(
+        &settings(None, None),
+        None,
+        &append_request,
+        &append_tables,
+        &FakeBudget::resolving(None),
+    )
+    .await
+    .expect("the appended team");
+    append_transaction
+        .commit()
+        .await
+        .expect("the append commit");
+    let appended = harness.user("tx-user").await.expect("the appended user");
+    assert_eq!(appended.teams, vec!["team".to_owned(), "team-2".to_owned()]);
 
     let mut second_client = harness.client().await;
     let rollback_transaction = second_client
