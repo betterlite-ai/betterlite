@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_auth::auth_common_checks::context::{
     EndUserBudgetPort, ResourceGrantPort, TeamOrganizationPort, UserAlertSink,
@@ -26,13 +26,12 @@ use betterlite_config::types::Config;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
+use chrono::Utc;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use crate::auth::team_budget_admission::TeamBudgetRule;
-use crate::router_views::RouterViews;
-use crate::router_views::view::RouterView;
 use crate::state::ServerState;
 
 use super::PortsInstall;
@@ -107,7 +106,20 @@ struct AlertParts {
 }
 
 pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
-    let router = router_parts(&parts);
+    let views = Arc::clone(&parts.slot.router);
+    let catalog = &parts.state.shared.bundled_catalog;
+    let model_group_alias = model_group_alias(&parts.state.config);
+    let router = RouterParts {
+        pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),
+        view: Arc::new(RouterDeployments::new(
+            Arc::clone(&views),
+            model_group_alias.clone(),
+        )),
+        provider: Arc::new(BundledProvider(Arc::clone(catalog))),
+        serving: Arc::new(RouterServing { views }),
+        global_model_aliases: parts.state.config.sections.pre_call.model_alias_map.clone(),
+        model_group_alias,
+    };
     let reads = read_parts(&parts);
     let alerts = alert_parts(&parts);
     let teams = teams(&parts, &router, &reads, &alerts);
@@ -132,26 +144,9 @@ pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
     })
 }
 
-fn router_parts(parts: &Parts<'_>) -> RouterParts {
-    let views = Arc::clone(&parts.slot.router);
-    let catalog = &parts.state.shared.bundled_catalog;
-    let model_group_alias = model_group_alias(&parts.state.config);
-    RouterParts {
-        pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),
-        view: Arc::new(RouterDeployments::new(
-            Arc::clone(&views),
-            model_group_alias.clone(),
-        )),
-        provider: Arc::new(BundledProvider(Arc::clone(catalog))),
-        serving: Arc::new(RouterServing { views }),
-        global_model_aliases: parts.state.config.sections.pre_call.model_alias_map.clone(),
-        model_group_alias,
-    }
-}
-
 fn read_parts(parts: &Parts<'_>) -> ReadParts {
-    let tags = budget_rows::tags(parts.store.cloned(), parts.deadline_seconds, parts.tasks);
-    let groups = budget_rows::groups(parts.store.cloned(), parts.deadline_seconds, parts.tasks);
+    let (tags, groups) =
+        budget_rows::sources(parts.store.cloned(), parts.deadline_seconds, parts.tasks);
     let budget = Arc::clone(&parts.slot.budget);
     ReadParts {
         grants: Arc::new(GrantReads {
@@ -213,7 +208,7 @@ fn teams(
         member_alerts: Some(Arc::clone(&alerts.member)),
         team_alerts: Some(Arc::clone(&alerts.team)),
         durations: Some(durations()),
-        clock: chrono::Utc::now,
+        clock: Utc::now,
     })
 }
 
@@ -221,12 +216,6 @@ fn durations() -> Arc<dyn DurationParser + Send + Sync> {
     Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     })
-}
-
-// the router's current view, read at call time so a router installed after the build is seen
-pub(super) fn current_router(views: &Mutex<Option<Arc<RouterViews>>>) -> Option<RouterView> {
-    let views = views.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    views.and_then(|views| views.current())
 }
 
 // deployment_catalog.model_group_alias as the model checks read it

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_key_budgets::money::Money;
 use betterlite_auth::auth_pricing::cache::ZeroCostCache;
@@ -11,11 +11,10 @@ use betterlite_auth::auth_pricing::catalog::{
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use serde_json::Number;
 
 use crate::proxy_router::source;
 use crate::router_views::RouterViews;
-
-use super::collaborators::current_router;
 
 // get_model_group_info, get_model_list and cached_deployment_model_info over the live router, with the bundled cost map behind raw_cost_entry
 pub(super) struct RouterPricing {
@@ -43,21 +42,36 @@ impl fmt::Debug for RouterPricing {
 
 impl PricingCatalog for RouterPricing {
     fn model_group_info(&self, model: &str) -> Result<Option<ModelGroupCosts>, PricingError> {
-        let Some(router) = current_router(&self.views) else {
+        let Some(router) = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .as_ref()
+            .and_then(|views| views.current())
+        else {
             return Ok(None);
         };
-        let info = source::model_group_info(&router.router, model).map_err(|error| {
-            tracing::debug!(%error, "the model group info read failed");
-            PricingError::Unavailable
-        })?;
-        Ok(info.map(|group| ModelGroupCosts {
-            input_cost_per_token: group.input_cost_per_token.map(Money::Finite),
-            output_cost_per_token: group.output_cost_per_token.map(Money::Finite),
-        }))
+        match source::model_group_info(&router.router, model) {
+            Ok(Some(group)) => Ok(Some(ModelGroupCosts {
+                input_cost_per_token: group.input_cost_per_token.map(Money::Finite),
+                output_cost_per_token: group.output_cost_per_token.map(Money::Finite),
+            })),
+            Ok(None) => Ok(None),
+            Err(error) => {
+                tracing::debug!(%error, "the model group info read failed");
+                Err(PricingError::Unavailable)
+            }
+        }
     }
 
     fn model_list(&self, model: &str) -> Result<Vec<PricingDeployment>, PricingError> {
-        let Some(router) = current_router(&self.views) else {
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
             return Ok(Vec::new());
         };
         let snapshot = router.router.catalog_snapshot();
@@ -84,14 +98,19 @@ impl PricingCatalog for RouterPricing {
         model_id: &str,
         model_name: &str,
     ) -> Result<Option<JsonObject>, PricingError> {
-        let Some(router) = current_router(&self.views) else {
-            return Ok(None);
-        };
-        Ok(source::deployment_model_info(
-            &router.router,
-            model_id,
-            model_name,
-        ))
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match views.as_ref().and_then(|views| views.current()) {
+            Some(router) => Ok(source::deployment_model_info(
+                &router.router,
+                model_id,
+                model_name,
+            )),
+            None => Ok(None),
+        }
     }
 
     fn raw_cost_entry(&self, model_id: &str) -> Option<&JsonObject> {
@@ -121,7 +140,7 @@ fn cost_entries(catalog: &ModelCatalog) -> BTreeMap<String, JsonObject> {
             let Some(amount) = value else {
                 continue;
             };
-            let Ok(number) = serde_json::Number::from_str(&amount.to_string()) else {
+            let Ok(number) = Number::from_str(&amount.to_string()) else {
                 continue;
             };
             fields.insert(key.to_owned(), Json::Number(number));

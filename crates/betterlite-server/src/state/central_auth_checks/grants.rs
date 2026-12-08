@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_common_checks::context::{TeamOrganizationFailure, TeamOrganizationPort};
@@ -28,8 +28,6 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 
 use crate::router_views::RouterViews;
-
-use super::collaborators::current_router;
 
 // B885's six reads over the shared team, user and org lookups, the membership load and the group registry
 pub(super) struct GrantReads {
@@ -145,7 +143,12 @@ impl ServingGroups for RouterServing {
         model: &str,
         team_id: Option<&str>,
     ) -> Result<BTreeSet<String>, ServingFailure> {
-        let Some(router) = current_router(&self.views) else {
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.router.catalog_snapshot();

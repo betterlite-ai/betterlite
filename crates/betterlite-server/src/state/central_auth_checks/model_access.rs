@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_model_patterns::pattern::{
     CatalogProviderInference, IdentifiedModel, ProviderInference,
@@ -14,8 +14,6 @@ use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
 use crate::router_views::RouterViews;
-
-use super::collaborators::current_router;
 
 // B747's DeploymentView rebuilt from the router snapshot on every call, so a deployment added at runtime is seen
 pub(super) struct RouterDeployments {
@@ -40,7 +38,12 @@ impl RouterDeployments {
             deployments: Vec::new(),
             model_group_alias: self.model_group_alias.clone(),
         };
-        let Some(router) = current_router(&self.views) else {
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(router) = views.as_ref().and_then(|views| views.current()) else {
             return view;
         };
         let snapshot = router.router.catalog_snapshot();
