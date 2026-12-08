@@ -23,6 +23,7 @@ description: >-
   B1100 registers routes/tag_writes.rs as a stub, so fill only crates/betterlite-server/src/routes/tag_writes.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server/src/routes/tag_writes.rs
     - crates/betterlite-server/src/routes/tag_writes/**
     - crates/betterlite-server-management/src/tag_writes.rs
