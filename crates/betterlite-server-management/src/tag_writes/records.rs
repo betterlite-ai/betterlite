@@ -58,8 +58,8 @@ impl TagRequest {
     pub fn model_dump(&self) -> BTreeMap<String, JsonData> {
         let mut dump = BTreeMap::new();
         self.dump_tag_fields(&mut dump);
-        for (name, value) in self.budget_fields() {
-            if let Some(value) = value {
+        for (name, field) in self.budget_fields() {
+            if let Some(value) = field {
                 dump.insert(String::from(name), value);
             }
         }
