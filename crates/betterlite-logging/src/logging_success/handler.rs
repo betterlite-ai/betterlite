@@ -8,7 +8,8 @@ use super::assembled::{
 };
 use super::callback_failure::handle_callback_failure;
 use super::delivery::{
-    callback_logger, deliver_async, deliver_sync, global_loggers, may_run_callback,
+    DeliveryPlan, callback_logger, deliver_async, deliver_sync, global_loggers, may_run_callback,
+    shared_success_call,
 };
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
 use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
@@ -20,7 +21,6 @@ use super::request_redaction::{
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
-use crate::dynamic_callbacks::DynamicCallback;
 use crate::dynamic_callbacks::DynamicCallbackLists;
 use crate::dynamic_callbacks::filters::get_combined_callback_list;
 use crate::fields::payload::StandardLoggingPayload;
@@ -41,14 +41,6 @@ pub struct SuccessHandler<'handler> {
     pub excluded_fields: &'handler [String],
     pub known_callback: &'handler (dyn Fn(&str) -> bool + Send + Sync),
     pub privacy: Settings,
-}
-
-struct DeliveryPlan {
-    prepared: Prepared,
-    callbacks: Vec<DynamicCallback>,
-    stream_event: bool,
-    redact: bool,
-    message_logging_redacted: bool,
 }
 
 pub fn success_handler(
@@ -164,32 +156,6 @@ fn begin(
         redact,
         message_logging_redacted,
     })
-}
-
-// One SuccessCall serves every logger that reads it, built on the first such logger and shared after
-fn shared_success_call(
-    shared: &mut Option<Arc<SuccessCall>>,
-    state: &LoggingState,
-    plan: &DeliveryPlan,
-) -> Arc<SuccessCall> {
-    if let Some(call) = shared {
-        return Arc::clone(call);
-    }
-    let call = Arc::new(success_call(state, plan));
-    *shared = Some(Arc::clone(&call));
-    call
-}
-
-fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
-    let response = match state.model_call_details.get(ASYNC_STREAM_RESPONSE_KEY) {
-        Some(response) => response.clone(),
-        None => plan.prepared.result.response().clone(),
-    };
-    SuccessCall {
-        call_details: state.model_call_details.clone(),
-        response,
-        message_logging_redacted: plan.message_logging_redacted,
-    }
 }
 
 fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: &DeliveryPlan) {

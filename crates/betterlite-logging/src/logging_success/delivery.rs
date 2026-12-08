@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::assembled::ASYNC_STREAM_RESPONSE_KEY;
+use super::prepare::Prepared;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -8,6 +10,14 @@ use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
 use crate::registry::CallbackRegistry;
 use crate::registry::phases::CallbackPhase;
+
+pub(super) struct DeliveryPlan {
+    pub(super) prepared: Prepared,
+    pub(super) callbacks: Vec<DynamicCallback>,
+    pub(super) stream_event: bool,
+    pub(super) redact: bool,
+    pub(super) message_logging_redacted: bool,
+}
 
 pub(super) fn global_loggers(registry: &CallbackRegistry) -> Vec<DynamicCallback> {
     registry
@@ -64,5 +74,31 @@ pub(super) async fn deliver_async(
     match call {
         Some(call) => logger.async_log_success_call(event, call).await,
         None => logger.async_log_success_event(event).await,
+    }
+}
+
+// One SuccessCall serves every logger that reads it, built on the first such logger and shared after
+pub(super) fn shared_success_call(
+    shared: &mut Option<Arc<SuccessCall>>,
+    state: &LoggingState,
+    plan: &DeliveryPlan,
+) -> Arc<SuccessCall> {
+    if let Some(call) = shared {
+        return Arc::clone(call);
+    }
+    let call = Arc::new(success_call(state, plan));
+    *shared = Some(Arc::clone(&call));
+    call
+}
+
+fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
+    let response = match state.model_call_details.get(ASYNC_STREAM_RESPONSE_KEY) {
+        Some(response) => response.clone(),
+        None => plan.prepared.result.response().clone(),
+    };
+    SuccessCall {
+        call_details: state.model_call_details.clone(),
+        response,
+        message_logging_redacted: plan.message_logging_redacted,
     }
 }
