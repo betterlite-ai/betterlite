@@ -12,7 +12,7 @@ pub(crate) fn published_rows(
     catalog: Option<&dyn ModelGroupCatalog>,
     public_groups: Option<&[String]>,
 ) -> Result<Vec<ModelGroupInfoProxy>, ModelHubError> {
-    let Some(catalog) = catalog else {
+    let Some(source) = catalog else {
         return Err(ModelHubError::NoRouter);
     };
     let Some(names) = public_groups else {
@@ -20,7 +20,7 @@ pub(crate) fn published_rows(
     };
     let mut rows = Vec::new();
     for name in unique_names(names) {
-        let info = catalog.model_group_info(name)?;
+        let info = source.model_group_info(name)?;
         let effective = info
             .as_ref()
             .map_or(name, |found| found.model_group.as_str());

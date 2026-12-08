@@ -405,10 +405,10 @@ fn legacy_health_map_isoformats_whole_seconds_without_a_fraction() {
 fn attach_legacy_health_uses_the_row_model_group() {
     let mut rows = vec![row("model"), row("other")];
     let mut found = check("model", None, "healthy");
-    found.response_time_ms = Some(12.5);
+    found.response_time_ms = Some(12.5_f64);
     attach_legacy_health(&mut rows, &[found, check("missing", None, "unhealthy")]);
     assert_eq!(rows[0].health_status.as_deref(), Some("healthy"));
-    assert_eq!(rows[0].health_response_time, Some(12.5));
+    assert_eq!(rows[0].health_response_time, Some(12.5_f64));
     assert_eq!(rows[1].health_status, None);
 }
 
@@ -428,12 +428,12 @@ fn with_health_without_a_snapshot_keeps_the_row() {
     assert_eq!(kept, plain);
     let snapshot = HealthSnapshot {
         status: Some(String::from("healthy")),
-        response_time_ms: Some(1.5),
+        response_time_ms: Some(1.5_f64),
         checked_at: Some(String::from("2026-01-02T03:04:05+00:00")),
     };
     let updated = with_health(plain, Some(&snapshot));
     assert_eq!(updated.health_status.as_deref(), Some("healthy"));
-    assert_eq!(updated.health_response_time, Some(1.5));
+    assert_eq!(updated.health_response_time, Some(1.5_f64));
     assert_eq!(
         updated.health_checked_at.as_deref(),
         Some("2026-01-02T03:04:05+00:00")
@@ -535,7 +535,7 @@ async fn legacy_route_without_a_router_answers_the_http_exception_body() {
 async fn legacy_route_lists_published_groups_in_public_order() {
     let source = catalog(&[("a", Some(group("a"))), ("b", None)]);
     let mut found = check("a", None, "healthy");
-    found.response_time_ms = Some(4.5);
+    found.response_time_ms = Some(4.5_f64);
     found.checked_at = Some(stamp());
     let snapshots = health(&[found]);
     let calls = Arc::clone(&snapshots.calls);
@@ -551,7 +551,7 @@ async fn legacy_route_lists_published_groups_in_public_order() {
     assert_eq!(rows[0].model_group, "b");
     assert_eq!(rows[1].model_group, "a");
     assert_eq!(rows[1].health_status.as_deref(), Some("healthy"));
-    assert_eq!(rows[1].health_response_time, Some(4.5));
+    assert_eq!(rows[1].health_response_time, Some(4.5_f64));
     assert_eq!(
         rows[1].health_checked_at.as_deref(),
         Some("2026-01-02T03:04:05.123000+00:00")
@@ -561,6 +561,27 @@ async fn legacy_route_lists_published_groups_in_public_order() {
         *calls.lock().expect("the call log"),
         vec![Vec::<String>::new()]
     );
+}
+
+#[tokio::test]
+async fn legacy_route_serves_the_group_flags_on_the_wire() {
+    let info = ModelGroupInfo {
+        providers: names(&["openai"]),
+        supports_fast_mode: true,
+        ..group("a")
+    };
+    let response = legacy_model_hub(State(state(
+        Some(catalog(&[("a", Some(info))])),
+        Some(names(&["a"])),
+        None,
+    )))
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows = rows_of(&text_of(response).await);
+    assert_eq!(rows[0].providers, names(&["openai"]));
+    assert_eq!(rows[0].mode.as_deref(), Some("chat"));
+    assert!(rows[0].is_public_model_group);
+    assert!(rows[0].supports_fast_mode);
 }
 
 #[tokio::test]

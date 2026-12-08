@@ -68,7 +68,7 @@ pub(crate) fn legacy_health_map(checks: &[HealthCheck]) -> BTreeMap<String, Heal
             .model_id
             .as_deref()
             .filter(|model_id| !model_id.is_empty())
-            .unwrap_or_else(|| check.model_name.as_str());
+            .unwrap_or(check.model_name.as_str());
         if key.is_empty() {
             continue;
         }
@@ -109,13 +109,13 @@ pub(crate) fn with_health(
     row: ModelGroupInfoProxy,
     health: Option<&HealthSnapshot>,
 ) -> ModelGroupInfoProxy {
-    let Some(health) = health else {
+    let Some(found) = health else {
         return row;
     };
     ModelGroupInfoProxy {
-        health_status: health.status.clone(),
-        health_response_time: health.response_time_ms,
-        health_checked_at: health.checked_at.clone(),
+        health_status: found.status.clone(),
+        health_response_time: found.response_time_ms,
+        health_checked_at: found.checked_at.clone(),
         ..row
     }
 }
@@ -125,8 +125,8 @@ pub(crate) fn health_enricher(
     health: Arc<dyn HealthSnapshots>,
 ) -> PageEnricher<ModelGroupInfoProxy> {
     Arc::new(move |rows| {
-        let health = Arc::clone(&health);
-        Box::pin(async move { enrich(health.as_ref(), rows).await })
+        let lookup = Arc::clone(&health);
+        Box::pin(async move { enrich(lookup.as_ref(), rows).await })
     })
 }
 
