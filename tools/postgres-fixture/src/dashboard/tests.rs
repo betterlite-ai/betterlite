@@ -76,10 +76,6 @@ const SPEND_COLUMNS: &[&str] = &[
     "billing_agent_id",
 ];
 
-fn secret(value: &str) -> SecretString {
-    SecretString::from(value.to_owned())
-}
-
 fn spend_log(request_id: &str, key_index: usize) -> SpendLogSeed {
     SpendLogSeed {
         request_id: request_id.to_owned(),
@@ -125,22 +121,8 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
             },
         ],
         keys: vec![
-            KeyRow {
-                token: secret("sk-alice-token"),
-                user_id: "alice".to_owned(),
-                team_id: None,
-                role: None,
-                blocked: None,
-                expires: None,
-            },
-            KeyRow {
-                token: secret("sk-bob-token"),
-                user_id: "bob".to_owned(),
-                team_id: None,
-                role: None,
-                blocked: None,
-                expires: None,
-            },
+            KeyRow::new("sk-alice-token", "alice"),
+            KeyRow::new("sk-bob-token", "bob"),
         ],
         teams: Vec::new(),
         memberships: Vec::new(),

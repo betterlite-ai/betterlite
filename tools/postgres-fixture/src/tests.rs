@@ -192,6 +192,20 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         );
     }
 }
+impl KeyRow {
+    // The bare row repeats across the fixture's own seeds: a key with no team, role or state.
+    pub(crate) fn new(token: &str, user_id: &str) -> Self {
+        Self {
+            token: url(token),
+            user_id: user_id.to_owned(),
+            team_id: None,
+            role: None,
+            blocked: None,
+            expires: None,
+        }
+    }
+}
+
 #[test]
 fn key_rows_compare_by_every_field() {
     let base = KeyRow {
