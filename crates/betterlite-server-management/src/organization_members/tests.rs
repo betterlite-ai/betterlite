@@ -693,9 +693,11 @@ INSERT INTO "LiteLLM_OrganizationTable"
     ('org-1', 'org one', 'org-budget', 'seed', 'seed');
 INSERT INTO "LiteLLM_UserTable" ("user_id","user_role","user_email") VALUES
     ('id-user', 'internal_user', 'id@example.com'),
-    ('email-user', 'internal_user', 'shared@example.com');
+    ('email-user', 'internal_user', 'shared@example.com'),
+    ('root-user', 'proxy_admin', NULL);
 INSERT INTO "LiteLLM_OrganizationMembership" ("user_id","organization_id","user_role","budget_id") VALUES
-    ('email-user', 'org-1', 'internal_user', 'old-budget');
+    ('email-user', 'org-1', 'internal_user', 'old-budget'),
+    ('root-user', 'org-1', 'org_admin', NULL);
 "#;
 
 #[tokio::test]
@@ -930,6 +932,30 @@ async fn postgres_pinned_rows() {
     )
     .await;
     assert_eq!(linked, 1);
+
+    // an organization missing from the table is a 404 for add
+    let missing_org = add(
+        &database,
+        &add_request(
+            "org-missing",
+            member(Some("gone"), None, UserRole::InternalUser),
+        ),
+        &caller,
+        &defaults,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(missing_org, MemberError::OrganizationNotFound(_)));
+
+    // a global proxy_admin target needs a proxy_admin caller
+    let guard_caller = member_caller("org_admin");
+    let demote = update_request(
+        base(Some("root-user"), None, "org-1"),
+        Some(UserRole::InternalUser),
+        None,
+    );
+    let guard_error = update(&database, &demote, &guard_caller).await.unwrap_err();
+    assert!(matches!(guard_error, MemberError::GlobalAdminProtected));
 
     database.close().await;
 }
