@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Debug};
+use std::fmt::Debug;
 use std::future::{Future, ready};
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -188,16 +188,9 @@ pub(super) fn vertex_input(model_name: Option<&str>) -> BatchCostFinalizeInput {
     input
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("no content is scripted for `{0}`")]
 pub(super) struct FileReadError(String);
-
-impl fmt::Display for FileReadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "no content is scripted for `{}`", self.0)
-    }
-}
-
-impl std::error::Error for FileReadError {}
 
 pub(super) struct ScriptedFiles {
     contents: BTreeMap<String, Vec<u8>>,
