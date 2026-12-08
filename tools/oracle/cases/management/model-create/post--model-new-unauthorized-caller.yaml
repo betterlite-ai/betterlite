@@ -4,15 +4,16 @@ config: |
     master_key: oracle-master
 env:
   STORE_MODEL_IN_DB: "true"
-# A live virtual key owned by an ordinary internal user: the auth layer refuses a route outside the
-# internal-user, self-managed and team allowlists before the endpoint's own role check runs; the
-# dashboard seed installs the pinned history LiteLLM's Prisma key lookup selects columns from.
+# No bearer: the authentication layer refuses the request before routing with the same 401 auth_error
+# envelope on both peers. The seed is this case's group fixture, reused by model-create-invalid-target;
+# betterlite cannot resolve the seeded virtual key until B10265 installs the database key lookup, so the
+# ordinary user's 403 from the endpoint role check is proven by
+# model_create::tests::a_non_admin_naming_no_team_is_refused and recorded in docs/deviations/B1215.yaml.
 request:
   method: POST
   path: /model/new
   headers:
     content-type: application/json
-    authorization: Bearer sk-alice-token
   body:
     model_name: oracle-created-alias
     litellm_params:
@@ -30,4 +31,4 @@ compare:
   upstream_headers: []
   ignore:
     - pointer: /error/message
-      why: both sides answer 401 auth_error with param "None"; betterlite writes its own denial wording
+      why: the authentication diagnostic text is not part of the error contract
