@@ -396,6 +396,9 @@ fn router_config() -> Config {
     }
     .load(
         r#"
+router_settings:
+  model_group_alias:
+    alias-one: chat
 model_list:
   - model_name: chat
     litellm_params:
@@ -712,6 +715,46 @@ async fn assert_router_reads(collaborators: &CheckCollaborators) {
         .await
         .expect("the router serves the deployment");
     assert!(serving.contains("group-a"));
+    assert_eq!(
+        collaborators.view.model_group_alias_target("alias-one"),
+        Some("chat".to_owned())
+    );
+    assert!(
+        collaborators
+            .view
+            .model_names()
+            .iter()
+            .any(|name| name == "chat")
+    );
+    let group = collaborators
+        .pricing
+        .model_group_info("chat")
+        .expect("the router reads the chat group")
+        .expect("the chat group resolves");
+    assert!(group.input_cost_per_token.is_some());
+    assert!(group.output_cost_per_token.is_some());
+    let info = collaborators
+        .pricing
+        .deployment_model_info("deployment-1", "chat")
+        .expect("the deployment info reads")
+        .expect("the registered deployment answers");
+    assert!(info.get("id").is_some());
+    let cost = collaborators
+        .pricing
+        .raw_cost_entry("gpt-4o")
+        .expect("the bundled catalog prices gpt-4o");
+    assert!(cost.contains_key("input_cost_per_token"));
+    assert!(collaborators.pricing.zero_cost_cache().is_none());
+    let identified = collaborators
+        .provider
+        .identify("gpt-4o")
+        .expect("the bundled catalog identifies gpt-4o");
+    assert_eq!(identified.provider, "openai");
+    assert_eq!(identified.model, "gpt-4o");
+    let pricing = &collaborators.pricing;
+    assert!(format!("{pricing:?}").contains("RouterPricing"));
+    let view = &collaborators.view;
+    assert!(format!("{view:?}").contains("RouterDeployments"));
 }
 
 async fn assert_budget_reads(collaborators: &CheckCollaborators) {
@@ -856,6 +899,33 @@ async fn assert_membership_and_organization(collaborators: &CheckCollaborators) 
         .await
         .expect("the seeded team reads");
     assert_eq!(organization.as_deref(), Some("org-1"));
+    let team = collaborators
+        .grants
+        .team_object("team-1")
+        .await
+        .expect("the seeded team reads through the grant sources");
+    assert_eq!(team.team.fields.base.team_id, "team-1");
+    let user = collaborators
+        .grants
+        .user_object("user-1")
+        .await
+        .expect("the seeded user reads through the grant sources")
+        .expect("the seeded user exists");
+    assert_eq!(user.user_id, "user-1");
+    let project = collaborators
+        .grants
+        .project_object("project-1", 1.0e9_f64)
+        .await
+        .expect("the seeded project reads through the grant sources")
+        .expect("the seeded project exists");
+    assert_eq!(project.project.project_id, "project-1");
+    let organization_row = collaborators
+        .grants
+        .organization("org-1")
+        .await
+        .expect("the seeded organization reads through the grant sources")
+        .expect("the seeded organization exists");
+    assert_eq!(organization_row.organization_id.as_deref(), Some("org-1"));
 }
 
 async fn assert_permission_rows(ports: &CentralPorts) {
