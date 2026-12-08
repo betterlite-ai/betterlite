@@ -136,7 +136,10 @@ impl Record {
                 .user_api_key_auth
                 .as_ref()
                 .map(|auth| serde_json::to_string(auth).expect("the auth record serializes")),
-            auth_header: exposed(context.mcp_auth_header.as_ref()),
+            auth_header: context
+                .mcp_auth_header
+                .as_ref()
+                .map(|secret| secret.expose_secret().to_owned()),
             server_header: context
                 .mcp_server_auth_headers
                 .as_ref()
@@ -184,10 +187,6 @@ impl Record {
     }
 }
 
-fn exposed(value: Option<&SecretString>) -> Option<String> {
-    value.map(|secret| secret.expose_secret().to_owned())
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) enum Reply {
     #[default]
@@ -233,33 +232,14 @@ impl OperationsPort for FakeOperations {
         if let Some(sink) = host_progress.as_ref() {
             sink.report(1.0_f64, Some(2.0_f64)).await;
         }
-        match self
+        let reply = self
             .reply
             .lock()
             .expect("the reply lock")
             .clone()
-            .unwrap_or_default()
-        {
-            Reply::Canonical => Ok(match &operation {
-                GatewayOperation::Discover => GatewayResult::Discover(parse(DISCOVER_WIRE)),
-                GatewayOperation::Authorized(_) | GatewayOperation::CallTool(_) => {
-                    GatewayResult::ToolCall(parse(TOOL_CALL_WIRE))
-                }
-                GatewayOperation::ListTools => GatewayResult::ListTools(parse(LIST_TOOLS_WIRE)),
-                GatewayOperation::ListPrompts => {
-                    GatewayResult::ListPrompts(parse(LIST_PROMPTS_WIRE))
-                }
-                GatewayOperation::GetPrompt(_) => GatewayResult::GetPrompt(parse(GET_PROMPT_WIRE)),
-                GatewayOperation::ListResources => {
-                    GatewayResult::ListResources(parse(LIST_RESOURCES_WIRE))
-                }
-                GatewayOperation::ListResourceTemplates => {
-                    GatewayResult::ListResourceTemplates(parse(LIST_TEMPLATES_WIRE))
-                }
-                GatewayOperation::ReadResource(_) => {
-                    GatewayResult::ReadResource(parse(READ_RESOURCE_WIRE))
-                }
-            }),
+            .unwrap_or_default();
+        match reply {
+            Reply::Canonical => Ok(canonical_result(&operation)),
             Reply::Error(error) => Err(error),
             Reply::Mismatch => Ok(mismatch_result()),
             Reply::Unconvertible => Ok(unconvertible_result()),
@@ -267,6 +247,23 @@ impl OperationsPort for FakeOperations {
                 parse(INPUT_REQUIRED_WIRE),
             ))),
         }
+    }
+}
+
+fn canonical_result(operation: &GatewayOperation) -> GatewayResult {
+    match operation {
+        GatewayOperation::Discover => GatewayResult::Discover(parse(DISCOVER_WIRE)),
+        GatewayOperation::Authorized(_) | GatewayOperation::CallTool(_) => {
+            GatewayResult::ToolCall(parse(TOOL_CALL_WIRE))
+        }
+        GatewayOperation::ListTools => GatewayResult::ListTools(parse(LIST_TOOLS_WIRE)),
+        GatewayOperation::ListPrompts => GatewayResult::ListPrompts(parse(LIST_PROMPTS_WIRE)),
+        GatewayOperation::GetPrompt(_) => GatewayResult::GetPrompt(parse(GET_PROMPT_WIRE)),
+        GatewayOperation::ListResources => GatewayResult::ListResources(parse(LIST_RESOURCES_WIRE)),
+        GatewayOperation::ListResourceTemplates => {
+            GatewayResult::ListResourceTemplates(parse(LIST_TEMPLATES_WIRE))
+        }
+        GatewayOperation::ReadResource(_) => GatewayResult::ReadResource(parse(READ_RESOURCE_WIRE)),
     }
 }
 
@@ -347,8 +344,8 @@ impl Session {
             InitOverrides::default(),
             context,
         );
-        if let Some(policy) = policy {
-            server = server.with_version_policy(policy);
+        if let Some(configured) = policy {
+            server = server.with_version_policy(configured);
         }
         let (to_service, to_service_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (from_service, outgoing) = mpsc::channel(CHANNEL_CAPACITY);
@@ -605,12 +602,12 @@ impl Captured {
 }
 
 impl io::Write for Captured {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

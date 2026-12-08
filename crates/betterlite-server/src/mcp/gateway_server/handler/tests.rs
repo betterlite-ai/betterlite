@@ -848,36 +848,13 @@ async fn message_scope_installs_the_envelope_carrier_and_restores_it() {
         destinations: Some(Vec::new()),
     });
     let mut trace = RequestTraceContext::default();
-    {
-        let scope = MessageTraceScope::enter(
-            &mut trace,
-            meta_carrier(Some(&context.meta.0)),
-            context.extensions.get::<MessageTrace>(),
-        );
-        let installed = scope.as_ref();
-        let carrier = installed
-            .mcp_carrier
-            .as_ref()
-            .expect("the envelope carrier arrives");
-        assert_eq!(
-            carrier.get("traceparent").map(String::as_str),
-            Some(TRACEPARENT)
-        );
-        assert_eq!(
-            carrier.get("tracestate").map(String::as_str),
-            Some(TRACESTATE)
-        );
-        let transport = installed
-            .mcp_transport
-            .as_ref()
-            .expect("the transport span arrives");
-        assert_eq!(transport.span.http_route.as_deref(), Some("test-route"));
-        assert_eq!(transport.span.context, expected);
-        assert_eq!(
-            installed.root.as_ref().map(|root| root.context.clone()),
-            Some(expected.clone())
-        );
-    }
+    let scope = MessageTraceScope::enter(
+        &mut trace,
+        meta_carrier(Some(&context.meta.0)),
+        context.extensions.get::<MessageTrace>(),
+    );
+    assert_envelope_scope(scope.as_ref(), &expected);
+    drop(scope);
     assert!(trace.mcp_carrier.is_none());
     assert!(trace.mcp_transport.is_none());
     assert_eq!(
@@ -885,4 +862,29 @@ async fn message_scope_installs_the_envelope_carrier_and_restores_it() {
         Some(expected)
     );
     harness.close().await;
+}
+
+fn assert_envelope_scope(installed: &RequestTraceContext, expected: &SpanContext) {
+    let carrier = installed
+        .mcp_carrier
+        .as_ref()
+        .expect("the envelope carrier arrives");
+    assert_eq!(
+        carrier.get("traceparent").map(String::as_str),
+        Some(TRACEPARENT)
+    );
+    assert_eq!(
+        carrier.get("tracestate").map(String::as_str),
+        Some(TRACESTATE)
+    );
+    let transport = installed
+        .mcp_transport
+        .as_ref()
+        .expect("the transport span arrives");
+    assert_eq!(transport.span.http_route.as_deref(), Some("test-route"));
+    assert_eq!(transport.span.context, expected.clone());
+    assert_eq!(
+        installed.root.as_ref().map(|root| root.context.clone()),
+        Some(expected.clone())
+    );
 }
