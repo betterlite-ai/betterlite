@@ -39,18 +39,17 @@ pub(super) fn token_cost(
 pub(super) fn character_cost(
     request: &CharacterPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
-    if matches!(request.provider, "vertex_ai" | "vertex_ai_beta") {
-        return vertex_cost(VertexPrice::Character(request));
+    let vertex = ["vertex_ai", "vertex_ai_beta"];
+    if !vertex.contains(&request.provider) {
+        return Err(PolicyError::UnavailableAdapter(request.provider.to_owned()));
     }
-    Err(PolicyError::UnavailableAdapter(request.provider.to_owned()))
+    vertex_cost(VertexPrice::Character(request))
 }
 
 pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
     let mut bundled = BundledCatalog::default();
-    let lookup = GoogleLookup {
-        catalog: bundled.get(),
-    };
-    if lookup.entry(model, Some("vertex_ai")).is_none() {
+    let catalog = bundled.get();
+    if record_entry(&catalog, model, Some("vertex_ai")).is_none() {
         return Err(PolicyError::UnavailableAdapter("vertex_ai".to_owned()));
     }
     Ok(
@@ -99,7 +98,8 @@ fn vertex_cost(price: VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyEr
         },
     };
     let delegate = bundled_delegate(input.prompt_extras);
-    let Some(entry) = delegate.lookup.entry(input.model, Some(input.provider)) else {
+    let Some(entry) = record_entry(&delegate.lookup.catalog, input.model, Some(input.provider))
+    else {
         return Err(PolicyError::UnavailableAdapter(input.provider.to_owned()));
     };
     let formula = match input.characters {
@@ -196,18 +196,27 @@ struct GoogleLookup {
     catalog: Arc<ModelCatalog>,
 }
 
-impl GoogleLookup {
-    // get_model_info: the provider-prefixed key first, then the model as the call names it
-    fn entry(&self, model: &str, custom_llm_provider: Option<&str>) -> Option<&CatalogEntry> {
-        if let Some(provider) = custom_llm_provider {
-            let key = format!("{}/{model}", catalog_provider(provider));
-            if let Some(canonical) = self.catalog.lookup.get(key.as_str()) {
-                return self.catalog.entries.get(canonical.as_ref());
-            }
-        }
-        let canonical = self.catalog.lookup.get(model)?;
-        self.catalog.entries.get(canonical.as_ref())
+// get_model_info: the provider-prefixed key first, then the model as the call names it
+fn record_entry<'catalog>(
+    catalog: &'catalog ModelCatalog,
+    model: &str,
+    provider: Option<&str>,
+) -> Option<&'catalog CatalogEntry> {
+    let prefixed = provider.map(|custom| format!("{}/{model}", catalog_provider(custom)));
+    if let Some(key) = prefixed.as_deref()
+        && let Some(canonical) = catalog.lookup.get(key)
+    {
+        return catalog.entries.get(canonical.as_ref());
     }
+    let canonical = catalog.lookup.get(model)?;
+    catalog.entries.get(canonical.as_ref())
+}
+
+// the price record a cost map entry's prices decode to
+fn price_record(entry: &CatalogEntry) -> Option<PriceRecord> {
+    let serialized = serde_json::to_value(&entry.prices).ok()?;
+    let record = serde_json::from_value(serialized).ok()?;
+    Some(record)
 }
 
 impl PriceLookup for GoogleLookup {
@@ -216,14 +225,13 @@ impl PriceLookup for GoogleLookup {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        let entry = self.entry(model, custom_llm_provider)?;
-        serde_json::from_value(serde_json::to_value(&entry.prices).ok()?).ok()
+        price_record(record_entry(&self.catalog, model, custom_llm_provider)?)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         let canonical = self.catalog.lookup.get(key)?;
         let entry = self.catalog.entries.get(canonical.as_ref())?;
-        serde_json::from_value(serde_json::to_value(&entry.prices).ok()?).ok()
+        price_record(entry)
     }
 
     fn effective_priced_model(
