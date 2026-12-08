@@ -43,20 +43,24 @@ pub async fn resolve_jwt_to_virtual_key(
     let text = claim_text(&claim);
     let cache_key = jwt_key_mapping_cache_key(&policy.field, &text, policy.issuer.as_deref());
     let cached = deps.cache.get(&cache_key).await;
-    match cached.as_deref() {
-        Some(ADMIN_SENTINEL) => {
-            // the sentinel only steers AUTO_REGISTER; every other policy looks the claim up again
-            if policy.behavior == UnregisteredClientBehavior::AutoRegister {
-                return Ok(Resolution::Fallback);
-            }
-            missing_mapping(&policy, &text, &cache_key, Miss::Fresh, deps).await
+    let (token_hash, miss) = match cached.as_deref() {
+        Some(ADMIN_SENTINEL) if policy.behavior == UnregisteredClientBehavior::AutoRegister => {
+            return Ok(Resolution::Fallback);
         }
-        Some(NO_MAPPING_SENTINEL) => {
-            missing_mapping(&policy, &text, &cache_key, Miss::Cached, deps).await
-        }
-        Some(token_hash) => resolve_identity(token_hash, deps).await,
-        None => missing_mapping(&policy, &text, &cache_key, Miss::Fresh, deps).await,
+        Some(NO_MAPPING_SENTINEL) => (None, Miss::Cached),
+        // the sentinel only steers AUTO_REGISTER; every other policy looks the claim up again
+        Some(ADMIN_SENTINEL) | None => (
+            lookup_fresh_mapping(&policy, &text, &cache_key, deps).await?,
+            Miss::Fresh,
+        ),
+        Some(token_hash) => (Some(token_hash.to_owned()), Miss::Cached),
+    };
+    if let Some(token_hash) = token_hash {
+        // B870 resolves and validates the mapped key; a missing or revoked key fails here rather than being bypassed.
+        let key = deps.identity.resolve(&token_hash).await?;
+        return Ok(Resolution::Key(Box::new(key)));
     }
+    no_mapping_answer(&policy, &text, &cache_key, miss, deps).await
 }
 // str(claim_value) in LiteLLM: booleans use Python's spelling and containers fall back to standard JSON text.
 fn claim_text(claim: &Document) -> String {
@@ -97,23 +101,7 @@ fn missing_claim(policy: &Policy) -> Result<Resolution, Box<AuthFailure>> {
     }
     Ok(Resolution::Fallback)
 }
-// A fresh miss reads the issuer tier; the no-match policy then answers a denial, a pending registration or team auth.
-async fn missing_mapping(
-    policy: &Policy,
-    claim_text: &str,
-    cache_key: &str,
-    miss: Miss,
-    deps: &LookupDependencies<'_>,
-) -> Result<Resolution, Box<AuthFailure>> {
-    let fresh = match miss {
-        Miss::Fresh => lookup_fresh_mapping(policy, claim_text, cache_key, deps).await?,
-        Miss::Cached => None,
-    };
-    if let Some(token_hash) = fresh {
-        return resolve_identity(&token_hash, deps).await;
-    }
-    no_mapping_answer(policy, claim_text, cache_key, miss, deps).await
-}
+// A fresh miss reads the issuer tier; the no-match policy answers every tier it finds nothing in.
 async fn lookup_fresh_mapping(
     policy: &Policy,
     claim_text: &str,
@@ -125,6 +113,7 @@ async fn lookup_fresh_mapping(
     };
     lookup_jwt_mapping_token_hash(policy, claim_text, cache_key, source, deps).await
 }
+// The no-match policy answers a denial, a pending registration or team auth.
 async fn no_mapping_answer(
     policy: &Policy,
     claim_text: &str,
@@ -188,14 +177,6 @@ async fn lookup_jwt_mapping_token_hash(
         deps.cache.set(&global_key, token, ttl).await?;
     }
     Ok(global)
-}
-// B870 resolves and validates the mapped key; a missing or revoked key fails here rather than being bypassed.
-async fn resolve_identity(
-    token_hash: &str,
-    deps: &LookupDependencies<'_>,
-) -> Result<Resolution, Box<AuthFailure>> {
-    let key = deps.identity.resolve(token_hash).await?;
-    Ok(Resolution::Key(Box::new(key)))
 }
 async fn cache_miss(
     cache_key: &str,
