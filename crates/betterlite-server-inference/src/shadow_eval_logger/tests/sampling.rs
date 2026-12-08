@@ -1,18 +1,27 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use betterlite_db::shadow_tables::rows::FunnelStage;
+use betterlite_db::shadow_tables::rows::{
+    FunnelCounters, FunnelStage, JobAttemptStats, ShadowAttemptRow, ShadowFuture, ShadowJobRow,
+    ShadowTables,
+};
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
+use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::support::{
-    Fixture, count, epoch, job, loaded, loaded_many, log_success, payload, request_metadata,
+    Fixture, count, epoch, far_future, job, loaded, loaded_many, log_success, payload,
+    request_metadata,
 };
+use crate::shadow_eval_job_loading::cache::Clock;
 use crate::shadow_eval_job_loading::jobs::{ActiveShadowEvalJob, ShadowEvalDirection};
+use crate::shadow_eval_job_loading::loader::ShadowJobLoader;
+use crate::shadow_eval_logger::traits::{ActiveJobSource, SamplingClock, WallClock};
 
 fn keyed(jobs: Vec<ActiveShadowEvalJob>) -> Fixture {
     let fixture = Fixture::new();
@@ -255,4 +264,87 @@ async fn a_refilling_job_read_resets_the_pod_starts() {
     let state = fixture.logger.admission.lock().unwrap();
     assert_eq!(state.job_starts.get("job-1"), Some(&1));
     assert_eq!(state.in_flight, 0);
+}
+
+#[test]
+fn the_wall_clock_reads_the_current_time() {
+    let before = Utc::now();
+    let now = WallClock.now();
+    let after = Utc::now();
+    assert!(now >= before);
+    assert!(now <= after);
+}
+
+// the production clock and job source reach the hook through their trait impls, so a pod's
+// logger samples against the live time and the loader's database read, never a stub
+struct FakeShadowTables;
+
+impl ShadowTables for FakeShadowTables {
+    type Error = std::io::Error;
+
+    fn find_active_jobs(
+        &self,
+        _now: DateTime<Utc>,
+    ) -> ShadowFuture<'_, Vec<ShadowJobRow>, Self::Error> {
+        Box::pin(async { Ok(vec![active_row()]) })
+    }
+
+    fn attempt_stats<'database>(
+        &'database self,
+        _job_ids: &'database [String],
+    ) -> ShadowFuture<'database, Vec<JobAttemptStats>, Self::Error> {
+        Box::pin(async {
+            Ok(vec![JobAttemptStats {
+                job_id: "job-1".to_owned(),
+                attempts: 2,
+                spend: Decimal::ONE,
+            }])
+        })
+    }
+
+    fn insert_attempt<'database>(
+        &'database self,
+        _attempt: &'database ShadowAttemptRow,
+    ) -> ShadowFuture<'database, (), Self::Error> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn upsert_funnel<'database>(
+        &'database self,
+        _job_id: &'database str,
+        _counters: FunnelCounters,
+    ) -> ShadowFuture<'database, (), Self::Error> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn active_row() -> ShadowJobRow {
+    ShadowJobRow {
+        id: "job-1".to_owned(),
+        target_type: "key".to_owned(),
+        target_id: "key-hash".to_owned(),
+        router_name: "arm-router".to_owned(),
+        router_names: vec!["arm-router".to_owned()],
+        models: Vec::new(),
+        direction: "forward".to_owned(),
+        baseline_model: None,
+        shadow_percentage: 100.0_f64,
+        judge_model: "judge-model".to_owned(),
+        max_turns: 5,
+        max_budget: None,
+        ends_at: far_future(),
+    }
+}
+
+#[tokio::test]
+async fn read_jobs_serves_the_loaders_jobs_through_the_source_trait() {
+    let clock: Clock = Arc::new(|| 0.0_f64);
+    let loader = ShadowJobLoader::new(Some(Arc::new(FakeShadowTables)), (), clock)
+        .expect("the jobs cache builds");
+    let read = ActiveJobSource::read_jobs(&loader, Utc::now()).await;
+    assert!(read.refilled);
+    let target = ("key".to_owned(), "key-hash".to_owned());
+    let jobs = read.jobs.get(&target).expect("the job group");
+    assert_eq!(jobs[0].id, "job-1");
+    assert_eq!(jobs[0].attempts, 2);
 }

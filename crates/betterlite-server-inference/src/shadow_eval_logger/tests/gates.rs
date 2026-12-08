@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::GuardrailRequestSnapshot;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -9,6 +10,7 @@ use super::support::{
     Fixture, call_details, chat_response, count, event, event_with_snapshot, first_message_text,
     guardrail_metadata, job, loaded, messages, number, payload, request_metadata, success_call,
 };
+use crate::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
 
 fn fixture() -> Fixture {
     let fixture = Fixture::new();
@@ -266,4 +268,14 @@ async fn an_absent_litellm_params_reads_as_empty_request_metadata() {
     fixture.finish().await;
     assert_eq!(fixture.jobs.reads(), 1);
     assert_eq!(fixture.evaluation.calls().len(), 1);
+}
+
+// the delivery loop builds a SuccessCall for a logger that asks for one, and a no-log request
+// only reaches loggers whose name holds _PROXY_, which this one must never do
+#[test]
+fn the_logger_reads_call_details_and_keeps_an_external_callback_name() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.logger.callback_name(), SHADOW_EVAL_CALLBACK_NAME);
+    assert!(!fixture.logger.callback_name().contains("_PROXY_"));
+    assert!(fixture.logger.reads_call_details());
 }
