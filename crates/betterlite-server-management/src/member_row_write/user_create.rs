@@ -156,53 +156,53 @@ const fn nullable(value: &JsonData) -> Option<&JsonData> {
 }
 
 fn text_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(UserParam::Text(None));
     };
-    Ok(UserParam::Text(Some(text_value(name, value)?)))
+    Ok(UserParam::Text(Some(text_value(name, present)?)))
 }
 
 fn text_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(TokenValue::Null);
     };
-    Ok(TokenValue::Text(text_value(name, value)?))
+    Ok(TokenValue::Text(text_value(name, present)?))
 }
 
 fn array_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(UserParam::Array(None));
     };
-    Ok(UserParam::Array(Some(array_value(name, value)?)))
+    Ok(UserParam::Array(Some(array_value(name, present)?)))
 }
 
 fn array_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(TokenValue::Null);
     };
-    Ok(TokenValue::TextArray(array_value(name, value)?))
+    Ok(TokenValue::TextArray(array_value(name, present)?))
 }
 
 fn money_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(UserParam::Money(None));
     };
-    let amount = money_value(name, value)?;
+    let amount = money_value(name, present)?;
     Ok(UserParam::Money(Some(money_float(amount, name)?)))
 }
 
 fn money_token(name: &str, value: &JsonData) -> Result<TokenValue, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(TokenValue::Null);
     };
-    Ok(TokenValue::Number(money_value(name, value)?))
+    Ok(TokenValue::Number(money_value(name, present)?))
 }
 
 fn json_parameter(name: &str, value: &JsonData) -> Result<UserParam, MemberRowWriteError> {
-    let Some(value) = nullable(value) else {
+    let Some(present) = nullable(value) else {
         return Ok(UserParam::Json(None));
     };
-    Ok(UserParam::Json(Some(text_value(name, value)?)))
+    Ok(UserParam::Json(Some(text_value(name, present)?)))
 }
 
 fn text_value(name: &str, value: &JsonData) -> Result<String, MemberRowWriteError> {
