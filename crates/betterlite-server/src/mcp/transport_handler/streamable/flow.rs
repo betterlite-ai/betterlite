@@ -88,7 +88,11 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
 
     // step 6: the owner binding, then the stale id that is answered or stripped
     fn check_session(&mut self) -> Result<(String, Option<String>), Response<Body>> {
-        let owner = self.owner();
+        let owner = owner_fingerprint(
+            Some(&self.auth),
+            Some(&self.admitted.oauth2_headers),
+            self.info.client_ip.as_deref(),
+        );
         let mut session_id = session_id_header(&self.parts.headers);
         if let Some(id) = session_id.as_deref() {
             let bound = self.transport.registry.owner_of(id);
@@ -186,11 +190,6 @@ impl<Ports: TransportPorts> Flow<'_, Ports> {
             client_ip: self.info.client_ip.as_deref(),
         };
         auth_fields(&inputs)
-    }
-
-    fn owner(&self) -> String {
-        let oauth2 = Some(&self.admitted.oauth2_headers);
-        owner_fingerprint(Some(&self.auth), oauth2, self.info.client_ip.as_deref())
     }
 
     // MCPDebug.wrap_send_with_debug_headers: appended whatever the status, diagnostics only for POST

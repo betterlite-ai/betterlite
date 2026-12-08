@@ -18,7 +18,7 @@ use betterlite_mcp::toolset_scope::ToolsetScopeError;
 use betterlite_mcp::wire_compat::capabilities::versions::SpecVersion;
 use tokio::task::JoinSet;
 
-use self::errors::{Failure, failure_result};
+use self::errors::{Failure, failure_result, http_exception_response};
 use self::shared::RequestFacts;
 use self::sse::{SseRequest, serve_sse};
 use self::streamable::{Prepared, RequestInfo, checked_versions, prepare};
@@ -44,6 +44,13 @@ pub enum McpForwardScope {
 pub struct AdmitRequest<'request> {
     pub parts: &'request Parts,
     pub route: &'request str,
+}
+
+// what the shared gates produce: the admitted caller, its address and the configured versions
+struct Gated {
+    admitted: Admitted,
+    client_ip: Option<String>,
+    configured: Vec<SpecVersion>,
 }
 
 // what lives outside this module, in the shape B8592's own ports hand to the transport
@@ -136,7 +143,41 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         }
     }
 
-    // handle_streamable_http_mcp: the gates, admission, toolset scope, challenges and the chosen manager
+    // the origin and version gates, then the admission both /mcp handlers run before their transport
+    async fn gate(
+        &self,
+        parts: &Parts,
+        facts: &RequestFacts,
+        route: &str,
+        original_path: Option<&str>,
+    ) -> Result<Gated, Box<Response<Body>>> {
+        reject_disallowed_origin(&self.ports.cors_origins(), &parts.headers)
+            .map_err(|error| Box::new(http_exception_response(&error)))?;
+        let configured = match checked_versions(self, &parts.headers) {
+            Ok(versions) => versions,
+            Err(response) => return Err(response),
+        };
+        let client_ip = self.ports.client_ip(parts);
+        let view = AdmitRequest { parts, route };
+        let admitted = match self.ports.admit(view).await {
+            Ok(admitted) => admitted,
+            Err(failure) => {
+                let response = match failure_result(failure, &facts.base_url, original_path, route)
+                {
+                    Ok(response) => response,
+                    Err(error) => http_exception_response(&error),
+                };
+                return Err(Box::new(response));
+            }
+        };
+        Ok(Gated {
+            admitted,
+            client_ip,
+            configured,
+        })
+    }
+
+    // handle_streamable_http_mcp: the shared gates, the toolset scope and the chosen manager
     pub async fn handle(
         &self,
         request: Request<Body>,
@@ -145,22 +186,13 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
         scope: McpForwardScope,
     ) -> Result<Response<Body>, McpHttpError> {
         let (parts, body) = request.into_parts();
-        reject_disallowed_origin(&self.ports.cors_origins(), &parts.headers)?;
-        let configured = match checked_versions(self, &parts.headers) {
-            Ok(versions) => versions,
-            Err(response) => return Ok(*response),
-        };
         let facts = self.ports.request_facts(&parts);
-        let client_ip = self.ports.client_ip(&parts);
-        let view = AdmitRequest {
-            parts: &parts,
-            route: rewritten_path,
-        };
-        let admitted = match self.ports.admit(view).await {
-            Ok(admitted) => admitted,
-            Err(failure) => {
-                return failure_result(failure, &facts.base_url, original_path, rewritten_path);
-            }
+        let gated = match self
+            .gate(&parts, &facts, rewritten_path, original_path)
+            .await
+        {
+            Ok(gated) => gated,
+            Err(response) => return Ok(*response),
         };
         let (proxy_mode, toolset_id) = scope_parts(scope);
         let info = RequestInfo {
@@ -168,50 +200,36 @@ impl<Ports: TransportPorts> McpTransport<Ports> {
             original_path: original_path.map(str::to_owned),
             proxy_mode,
             toolset_id,
-            client_ip,
+            client_ip: gated.client_ip,
             facts,
-            configured,
+            configured: gated.configured,
         };
-        match prepare(self, parts, body, admitted, info).await? {
+        match prepare(self, parts, body, gated.admitted, info).await? {
             Prepared::Flow(flow, replayed) => (*flow).serve(replayed).await,
             Prepared::Answer(response) => Ok(response),
         }
     }
 
-    // handle_sse_mcp: the streamable gates and challenges, then the legacy SSE transport
+    // handle_sse_mcp: the shared gates, then the legacy SSE transport
     pub async fn handle_sse(&self, request: Request<Body>) -> Result<Response<Body>, McpHttpError> {
         let original = request.uri().path().to_owned();
         let (parts, body) = request.into_parts();
-        reject_disallowed_origin(&self.ports.cors_origins(), &parts.headers)?;
-        let configured = match checked_versions(self, &parts.headers) {
-            Ok(versions) => versions,
-            Err(response) => return Ok(*response),
-        };
         let facts = self.ports.request_facts(&parts);
-        let client_ip = self.ports.client_ip(&parts);
-        let view = AdmitRequest {
-            parts: &parts,
-            route: &facts.route_path,
-        };
-        let admitted = match self.ports.admit(view).await {
-            Ok(admitted) => admitted,
-            Err(failure) => {
-                return failure_result(
-                    failure,
-                    &facts.base_url,
-                    Some(&original),
-                    &facts.route_path,
-                );
-            }
+        let gated = match self
+            .gate(&parts, &facts, &facts.route_path, Some(&original))
+            .await
+        {
+            Ok(gated) => gated,
+            Err(response) => return Ok(*response),
         };
         let exchange = SseRequest {
             parts,
             body,
             facts,
-            client_ip,
-            admitted,
+            client_ip: gated.client_ip,
+            admitted: gated.admitted,
         };
-        serve_sse(self, exchange, configured).await
+        serve_sse(self, exchange, gated.configured).await
     }
 }
 

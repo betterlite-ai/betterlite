@@ -282,14 +282,16 @@ impl ChallengePorts for TestPorts {
         scope: &RequestScope<'_>,
     ) -> impl Future<Output = Result<Vec<MCPServer>, McpHttpError>> + Send {
         self.scope_event("allowed_servers", scope);
-        if self.fail_allowed.load(Ordering::Relaxed) {
-            return ready(Err(McpHttpError {
+        let answer = if self.fail_allowed.load(Ordering::Relaxed) {
+            Err(McpHttpError {
                 status: 503,
                 detail: JsonValue::String("allowed servers failed".to_owned()),
                 headers: Vec::new(),
-            }));
-        }
-        ready(Ok(self.allowed.clone()))
+            })
+        } else {
+            Ok(self.allowed.clone())
+        };
+        ready(answer)
     }
 
     fn refuse_empty_initialize(
