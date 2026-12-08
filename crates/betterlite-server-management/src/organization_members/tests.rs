@@ -27,7 +27,7 @@ use tokio_postgres::{Config as PgConfig, NoTls};
 use super::error::{MemberError, MemberStoreError};
 use super::fixtures::memory::MemoryMemberStore;
 use super::fixtures::seed::{MemberFaults, MemberSeed};
-use super::response::{add_response, delete_response, update_response};
+use super::response::{add_response, delete_response, unprocessable, update_response};
 use super::service::add::add_members;
 use super::service::delete::delete_members;
 use super::service::update::update_members;
@@ -37,10 +37,12 @@ use super::service::{
 };
 use super::store::DeletedMembership;
 use super::store::postgres::PostgresMemberStore;
+use crate::member_request_contracts::MemberContractError;
 use crate::member_request_contracts::members::{
     OneOrMany, OrgMember, OrganizationMemberAddRequest, OrganizationMemberDeleteRequest,
     OrganizationMemberUpdateRequest,
 };
+use betterlite_models::decisions::Json;
 
 fn member_caller(user_role: &str) -> MemberCaller {
     MemberCaller {
@@ -905,4 +907,51 @@ async fn postgres_failure_effects() {
     database.execute(DROP_BUDGET_LINK).await;
 
     database.close().await;
+}
+
+#[tokio::test]
+async fn response_bodies_project_the_rows() {
+    let store = seeded(
+        r#"{"organizations":["org-1"],"users":[{"user_id":"member","user_role":"internal_user"}],
+            "memberships":[{"user_id":"member","organization_id":"org-1","user_role":"internal_user","budget_id":"budget-1"}],
+            "budgets":[{"budget_id":"budget-1","max_budget":4.5,"allowed_models":[]}]}"#,
+        MemberFaults::default(),
+    );
+    let caller = member_caller("proxy_admin");
+    let context = UpdateContext {
+        store: Some(&store),
+        access: &store,
+        caller: &caller,
+        budget: &store,
+    };
+    let request = update_request(
+        base(Some("member"), None, "org-1"),
+        Some(UserRole::OrgAdmin),
+        None,
+    );
+    let updated = update_members(&context, &request).await.unwrap();
+    let (status, body) = answered(update_response(Ok(updated))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""user_role":"org_admin""#));
+    assert!(body.contains(r#""litellm_budget_table":{"budget_id":"budget-1""#));
+    assert!(body.contains(r#""max_budget":4.5"#));
+    assert!(body.contains(r#""allowed_models":[]"#));
+
+    let delete_context = DeleteContext {
+        store: Some(&store),
+        access: &store,
+        caller: &caller,
+    };
+    let deleted = delete_members(&delete_context, &base(Some("member"), None, "org-1"))
+        .await
+        .unwrap();
+    let (status, body) = answered(delete_response(Ok(deleted))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""user_id":"member""#));
+    assert!(body.contains(r#""organization_id":"org-1""#));
+
+    let parse_error = serde_json::from_str::<Json>("not json").unwrap_err();
+    let (status, body) = answered(unprocessable(&MemberContractError::from(parse_error))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains(r#""detail""#));
 }
