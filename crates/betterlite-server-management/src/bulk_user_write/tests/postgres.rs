@@ -102,7 +102,7 @@ CREATE TRIGGER refuse_user_update BEFORE UPDATE ON "LiteLLM_UserTable"
     FOR EACH ROW WHEN (OLD."user_id" = 'u-detach')
     EXECUTE FUNCTION refuse_detach();
 "#;
-const SEED_TEAM_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "metadata", "default_team_member_models") VALUES ($1, $2::jsonb, $3::jsonb, $4)"#;
+const SEED_TEAM_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "metadata", "default_team_member_models") VALUES ($1, $2::text::jsonb, $3::text::jsonb, $4)"#;
 const SEED_BUDGET_SQL: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by") VALUES ($1, $2, 'seed', 'seed')"#;
 const SEED_MEMBERSHIP_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("team_id", "user_id", "budget_id") VALUES ($1, $2, NULL)"#;
 const TEAM_ROSTER_SQL: &str =

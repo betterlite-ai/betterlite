@@ -17,7 +17,7 @@ use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 
 const FIND_BUDGET_SQL: &str =
     r#"SELECT "budget_id" FROM "LiteLLM_BudgetTable" WHERE "budget_id" = $1"#;
-const INSERT_MEMBERSHIPS_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("team_id", "user_id", "budget_id") SELECT src."team_id", src."user_id", src."budget_id" FROM jsonb_to_recordset($1::jsonb) AS src("team_id" TEXT, "user_id" TEXT, "budget_id" TEXT) ON CONFLICT ("user_id", "team_id") DO NOTHING"#;
+const INSERT_MEMBERSHIPS_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("team_id", "user_id", "budget_id") SELECT src."team_id", src."user_id", src."budget_id" FROM jsonb_to_recordset($1::text::jsonb) AS src("team_id" TEXT, "user_id" TEXT, "budget_id" TEXT) ON CONFLICT ("user_id", "team_id") DO NOTHING"#;
 const WRITE_ROSTER_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET "members_with_roles" = to_jsonb($2::TEXT), "updated_at" = (NOW() AT TIME ZONE 'UTC') WHERE "team_id" = $1"#;
 
 pub struct PostgresTeamRoster {
