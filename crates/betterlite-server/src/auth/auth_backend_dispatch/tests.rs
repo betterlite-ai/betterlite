@@ -30,6 +30,7 @@ use crate::auth::auth_identity::{
     AuthBackend, INSTALLED_STAGES, StageFailure, StageInput, dispatch, prefetch_stage,
 };
 use crate::auth::auth_key_lookup::master_key_context;
+use crate::error_body::AuthenticationFailure;
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -130,6 +131,24 @@ async fn oauth_without_license() {
     );
     assert_eq!(exception.error_type, "auth_error");
     assert_eq!(exception.code, "401");
+}
+
+// an OAuth2-enabled route with no credential refuses at the gateway instead of introspecting an empty token
+#[tokio::test]
+async fn oauth_without_credential_refuses() {
+    let state = state_for(&oauth_config());
+    let parts = Request::post(ROUTE)
+        .body(Body::empty())
+        .expect("the request builds")
+        .into_parts()
+        .0;
+    let Err(failure) = run(&state, &parts, &JsonObject::new(), None).await else {
+        panic!("an absent credential on the OAuth2 branch refuses the request");
+    };
+    let StageFailure::Authentication(failure) = failure else {
+        panic!("the missing credential keeps its own failure");
+    };
+    assert!(matches!(*failure, AuthenticationFailure::Missing));
 }
 
 // the B732 constructor reaches this production stage, and the stage hands the caller on unchanged
