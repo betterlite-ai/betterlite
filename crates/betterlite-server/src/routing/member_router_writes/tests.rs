@@ -13,15 +13,17 @@ use betterlite_server_management::member_router_writes::fixtures::scenario::outc
 };
 use betterlite_server_management::member_router_writes::fixtures::scenario::run::run_scenario;
 use rstest::rstest;
-use serde::Serialize;
-use serde_json::json;
 
 mod boundaries;
 
 const MANAGE: &str = "/auto_router/manage";
+const CALLER: &str = r#"{"user_id":"user-1","user_role":"internal_user","team_id":"team-1"}"#;
+const TEAM_INFO: &str = r#"{"team_id":"team-1"}"#;
+const STORED_INFO: &str = r#"{"id":"router-1","team_id":"team-1"}"#;
+const SIMPLE_TIERS: &str = r#"{"tiers": {"SIMPLE": "gpt-4o-mini"}}"#;
 
-fn object<T: Serialize>(value: T) -> JsonObject {
-    serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
+fn obj(text: &str) -> JsonObject {
+    serde_json::from_str(text).unwrap()
 }
 
 fn names(values: &[&str]) -> Vec<String> {
@@ -49,9 +51,7 @@ fn model(model_name: &str) -> ModelInput {
 
 fn world(write: WriteInput) -> Scenario {
     Scenario {
-        caller: object(
-            json!({"user_id": "user-1", "user_role": "internal_user", "team_id": "team-1"}),
-        ),
+        caller: obj(CALLER),
         team: team_input(&["gpt-4o-mini", "router-target"], &["user-1"]),
         membership: None,
         organization: None,
@@ -63,11 +63,13 @@ fn world(write: WriteInput) -> Scenario {
     }
 }
 
-fn router_params<C: Serialize>(config: C, default_model: Option<&str>) -> JsonObject {
-    let mut params = object(json!({
-        "model": "auto_router/complexity_router",
-        "complexity_router_config": config,
-    }));
+fn router_params(config: JsonObject, default_model: Option<&str>) -> JsonObject {
+    let mut params = JsonObject::new();
+    params.insert(
+        "model".to_owned(),
+        Json::Text("auto_router/complexity_router".to_owned()),
+    );
+    params.insert("complexity_router_config".to_owned(), Json::Object(config));
     if let Some(default) = default_model {
         params.insert(
             "complexity_router_default_model".to_owned(),
@@ -77,22 +79,32 @@ fn router_params<C: Serialize>(config: C, default_model: Option<&str>) -> JsonOb
     params
 }
 
-fn deployment_body<P: Serialize, I: Serialize>(name: &str, params: P, info: I) -> JsonObject {
-    object(json!({"model_name": name, "litellm_params": params, "model_info": info}))
+fn deployment_body(name: &str, params: JsonObject, info: JsonObject) -> JsonObject {
+    let mut body = JsonObject::new();
+    body.insert("model_name".to_owned(), Json::Text(name.to_owned()));
+    body.insert("litellm_params".to_owned(), Json::Object(params));
+    body.insert("model_info".to_owned(), Json::Object(info));
+    body
 }
 
-fn create_write<C: Serialize>(name: &str, config: C, default_model: Option<&str>) -> WriteInput {
+fn create_write(name: &str, config: JsonObject, default_model: Option<&str>) -> WriteInput {
     WriteInput::Create {
-        deployment: deployment_body(
-            name,
-            router_params(config, default_model),
-            json!({"team_id": "team-1"}),
-        ),
+        deployment: deployment_body(name, router_params(config, default_model), obj(TEAM_INFO)),
     }
 }
 
-fn simple_tier<P: Serialize>(params: P) -> JsonObject {
-    object(json!({"tiers": {"SIMPLE": {"model_name": "gpt-4o-mini", "litellm_params": params}}}))
+fn simple_tier(params: JsonObject) -> JsonObject {
+    let mut tier = JsonObject::new();
+    tier.insert(
+        "model_name".to_owned(),
+        Json::Text("gpt-4o-mini".to_owned()),
+    );
+    tier.insert("litellm_params".to_owned(), Json::Object(params));
+    let mut tiers = JsonObject::new();
+    tiers.insert("SIMPLE".to_owned(), Json::Object(tier));
+    let mut config = JsonObject::new();
+    config.insert("tiers".to_owned(), Json::Object(tiers));
+    config
 }
 
 fn stored_router() -> JsonObject {
@@ -100,16 +112,9 @@ fn stored_router() -> JsonObject {
 }
 
 fn stored_router_with_model(model: &str) -> JsonObject {
-    let mut params = router_params(
-        json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-        Some("gpt-4o-mini"),
-    );
+    let mut params = router_params(obj(SIMPLE_TIERS), Some("gpt-4o-mini"));
     params.insert("model".to_owned(), Json::Text(model.to_owned()));
-    let mut row = deployment_body(
-        "my-router",
-        params,
-        json!({"id": "router-1", "team_id": "team-1"}),
-    );
+    let mut row = deployment_body("my-router", params, obj(STORED_INFO));
     row.insert("created_by".to_owned(), Json::Text("user-1".to_owned()));
     row
 }
@@ -120,7 +125,7 @@ fn with_owner(mut row: JsonObject, owner: &str) -> JsonObject {
 }
 
 fn with_public_name(mut row: JsonObject, public_name: &str) -> JsonObject {
-    let mut info = object(json!({"id": "router-1", "team_id": "team-1"}));
+    let mut info = obj(STORED_INFO);
     info.insert(
         "team_public_model_name".to_owned(),
         Json::Text(public_name.to_owned()),
@@ -129,13 +134,13 @@ fn with_public_name(mut row: JsonObject, public_name: &str) -> JsonObject {
     row
 }
 
-fn with_info<I: Serialize>(mut row: JsonObject, info: I) -> JsonObject {
-    row.insert("model_info".to_owned(), Json::Object(object(info)));
+fn with_info(mut row: JsonObject, info: JsonObject) -> JsonObject {
+    row.insert("model_info".to_owned(), Json::Object(info));
     row
 }
 
-fn with_params<I: Serialize>(mut row: JsonObject, params: I) -> JsonObject {
-    row.insert("litellm_params".to_owned(), Json::Object(object(params)));
+fn with_params(mut row: JsonObject, params: JsonObject) -> JsonObject {
+    row.insert("litellm_params".to_owned(), Json::Object(params));
     row
 }
 
@@ -144,14 +149,11 @@ fn with_updated_at(mut row: JsonObject, stamp: &str) -> JsonObject {
     row
 }
 
-fn update_write<P: Serialize, E: Serialize>(patch: P, existing: E) -> WriteInput {
-    WriteInput::Update {
-        patch: object(patch),
-        existing: object(existing),
-    }
+fn update_write(patch: JsonObject, existing: JsonObject) -> WriteInput {
+    WriteInput::Update { patch, existing }
 }
 
-fn update_patch<P: Serialize>(patch: P) -> WriteInput {
+fn update_patch(patch: JsonObject) -> WriteInput {
     update_write(patch, stored_router())
 }
 
@@ -242,7 +244,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 #[case::create_with_configured_tiers(
     world(create_write(
         "my-router",
-        json!({"tiers": {"SIMPLE": "gpt-4o-mini", "MEDIUM": ["router-target", "gpt-4o-mini"]}}),
+        obj(r#"{"tiers": {"SIMPLE": "gpt-4o-mini", "MEDIUM": ["router-target", "gpt-4o-mini"]}}"#),
         Some("gpt-4o-mini"),
     )),
     created(
@@ -252,7 +254,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 )]
 #[case::create_without_tiers_uses_the_default_ladder(
     {
-        let mut scenario = world(create_write("my-router", json!({}), Some("gpt-4o-mini")));
+        let mut scenario = world(create_write("my-router", obj("{}"), Some("gpt-4o-mini")));
         scenario.team = team_input(
             &["gpt-4o-mini", "gpt-4o", "claude-sonnet-4-20250514"],
             &["user-1"],
@@ -275,56 +277,39 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     ),
 )]
 #[case::create_without_a_default_model(
-    world(create_write("my-router", json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}), None)),
+    world(create_write("my-router", obj(SIMPLE_TIERS), None)),
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_for_a_caller_without_a_team(
     {
-        let mut scenario = world(create_write(
-            "my-router",
-            json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-            None,
-        ));
-        scenario.caller = object(json!({"user_id": "user-1", "user_role": "internal_user"}));
+        let mut scenario = world(create_write("my-router", obj(SIMPLE_TIERS), None));
+        scenario.caller = obj(r#"{"user_id": "user-1", "user_role": "internal_user"}"#);
         scenario
     },
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_for_a_dashboard_caller(
     {
-        let mut scenario = world(create_write(
-            "my-router",
-            json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-            None,
-        ));
-        scenario.caller = object(json!({
-            "user_id": "user-1",
-            "user_role": "internal_user",
-            "team_id": "litellm-dashboard",
-        }));
+        let mut scenario = world(create_write("my-router", obj(SIMPLE_TIERS), None));
+        scenario.caller = obj(
+            r#"{"user_id": "user-1", "user_role": "internal_user", "team_id": "litellm-dashboard"}"#,
+        );
         scenario
     },
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_for_an_org_admin(
     {
-        let mut scenario = world(create_write(
-            "my-router",
-            json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-            None,
-        ));
-        scenario.caller = object(json!({"user_id": "user-1", "user_role": "org_admin", "team_id": "team-1"}));
+        let mut scenario = world(create_write("my-router", obj(SIMPLE_TIERS), None));
+        scenario.caller =
+            obj(r#"{"user_id": "user-1", "user_role": "org_admin", "team_id": "team-1"}"#);
         scenario
     },
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::create_with_a_member_budget_that_allows_everything(
     {
-        let mut scenario = world(create_write(
-            "my-router",
-            json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-            None,
-        ));
+        let mut scenario = world(create_write("my-router", obj(SIMPLE_TIERS), None));
         scenario.membership = Some(MembershipInput {
             user_id: "user-1".to_owned(),
             team_id: "team-1".to_owned(),
@@ -336,22 +321,15 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 )]
 #[case::create_with_an_organization_and_a_project(
     {
-        let mut scenario = world(create_write(
-            "my-router",
-            json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
-            None,
-        ));
+        let mut scenario = world(create_write("my-router", obj(SIMPLE_TIERS), None));
         scenario.team.organization_id = Some("org-1".to_owned());
         scenario.organization = Some(OrganizationInput {
             organization_id: "org-1".to_owned(),
             models: names(&["gpt-4o-mini"]),
         });
-        scenario.caller = object(json!({
-            "user_id": "user-1",
-            "user_role": "internal_user",
-            "team_id": "team-1",
-            "project_id": "project-1",
-        }));
+        scenario.caller = obj(
+            r#"{"user_id": "user-1", "user_role": "internal_user", "team_id": "team-1", "project_id": "project-1"}"#,
+        );
         scenario.project = Some(ProjectInput {
             project_id: "project-1".to_owned(),
             team_id: Some("team-1".to_owned()),
@@ -366,11 +344,11 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let mut scenario = world(create_write(
             "my-router",
-            json!({
+            obj(r#"{
                 "classifier_type": "llm",
                 "classifier_llm_config": {"model": "classifier-model"},
                 "tiers": {"SIMPLE": "gpt-4o-mini"},
-            }),
+            }"#),
             None,
         ));
         scenario.team = team_input(
@@ -390,11 +368,11 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let mut scenario = world(create_write(
             "my-router",
-            json!({
+            obj(r#"{
                 "classifier_type": "jev",
                 "jev_classifier_config": {},
                 "tiers": {"SIMPLE": "gpt-4o-mini"},
-            }),
+            }"#),
             None,
         ));
         scenario.team = team_input(
@@ -413,11 +391,11 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let mut scenario = world(create_write(
             "my-router",
-            json!({
+            obj(r#"{
                 "classifier_type": "jev",
                 "jev_classifier_config": {"deployment_name": "jev-deployment"},
                 "tiers": {"SIMPLE": "gpt-4o-mini"},
-            }),
+            }"#),
             None,
         ));
         scenario.team = team_input(
@@ -437,12 +415,12 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let mut scenario = world(create_write(
             "my-router",
-            json!({
+            obj(r#"{
                 "semantic_keyword_matching": true,
                 "embedding_model": "embed-model",
                 "keyword_tier_rules": [{"keywords": ["fast"], "tier": "SIMPLE"}],
                 "tiers": {"SIMPLE": "gpt-4o-mini"},
-            }),
+            }"#),
             None,
         ));
         scenario.team = team_input(&["gpt-4o-mini", "router-target", "embed-model"], &["user-1"]);
@@ -459,10 +437,10 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let mut scenario = world(create_write(
             "my-router",
-            json!({
+            obj(r#"{
                 "context_compaction": {"model": "compactor-model"},
                 "tiers": {"SIMPLE": "gpt-4o-mini"},
-            }),
+            }"#),
             None,
         ));
         scenario.team = team_input(&["gpt-4o-mini", "router-target", "compactor-model"], &["user-1"]);
@@ -472,11 +450,13 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     created(None, &[("SIMPLE", vec!["gpt-4o-mini"])]),
 )]
 #[case::update_keeps_the_stored_configuration(
-    world(update_patch(json!({"litellm_params": {}}))),
-    updated("my-router"),
+    world(update_patch(obj(r#"{"litellm_params": {}}"#))),
+    updated("my-router")
 )]
 #[case::update_patch_overrides_the_default_model(
-    world(update_patch(json!({"litellm_params": {"complexity_router_default_model": "router-target"}}))),
+    world(update_patch(obj(
+        r#"{"litellm_params": {"complexity_router_default_model": "router-target"}}"#,
+    ))),
     {
         let mut grant = view("my-router", &[("SIMPLE", vec!["gpt-4o-mini"])]);
         grant.model_id = Some("router-1".to_owned());
@@ -488,7 +468,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let row = with_public_name(stored_router(), "friendly-router");
         world(update_write(
-            json!({"model_name": "friendly-router", "litellm_params": {}}),
+            obj(r#"{"model_name": "friendly-router", "litellm_params": {}}"#),
             row,
         ))
     },
@@ -498,7 +478,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
     {
         let row = with_public_name(stored_router(), "friendly-router");
         world(update_write(
-            json!({"model_name": "my-router", "litellm_params": {}}),
+            obj(r#"{"model_name": "my-router", "litellm_params": {}}"#),
             row,
         ))
     },
@@ -511,7 +491,7 @@ async fn member_router_writes_behaviors(#[case] scenario: Scenario, #[case] expe
         Expect::Grant(grant) => assert_grant(outcome, &grant),
         Expect::Refusal(status, message) => assert_refusal(outcome, status, message),
         Expect::Denial(status, error_type, model) => {
-            assert_denial(outcome, status, error_type, model)
+            assert_denial(outcome, status, error_type, model);
         }
         Expect::Internal(message) => {
             panic!("the behavior table expects no read failure: {message}")

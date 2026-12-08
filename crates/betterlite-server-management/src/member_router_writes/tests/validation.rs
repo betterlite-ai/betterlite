@@ -144,7 +144,7 @@ fn check(raw: &str, expected: Check) {
 )]
 #[case::an_llm_classifier_with_a_config_of_the_wrong_type(
     r#"{"classifier_type": "llm", "classifier_llm_config": "x"}"#,
-    Check::Refused(at(""))
+    Check::Refused(at("classifier_llm_config"))
 )]
 #[case::a_jev_classifier_without_its_config(
     r#"{"classifier_type": "jev"}"#,
@@ -482,4 +482,252 @@ fn member_config_generation_params(#[case] raw: &str, #[case] expected: Check) {
 )]
 fn member_config_jev_validation(#[case] raw: &str, #[case] expected: Check) {
     check(raw, expected);
+}
+
+fn refused_at(raw: &str, location: &str) {
+    assert_eq!(
+        validate_member_config(&obj(raw)).unwrap_err().to_string(),
+        at(location)
+    );
+}
+
+fn accepted(raw: &str) {
+    let validated = validate_member_config(&obj(raw)).unwrap();
+    assert!(validated.contains_key("tiers"));
+}
+
+// ClassifierLLMConfig.model, ClassifierVisionConfig and its two field bounds
+#[test]
+fn a_classifier_llm_config_keeps_the_base_field_constraints() {
+    refused_at(
+        r#"{"classifier_llm_config": {}}"#,
+        "classifier_llm_config.model",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": 1}}"#,
+        "classifier_llm_config.model",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "vision": 1}}"#,
+        "classifier_llm_config.vision",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "vision": {"enabled": "yes"}}}"#,
+        "classifier_llm_config.vision.enabled",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 0}}}"#,
+        "classifier_llm_config.vision.max_images",
+    );
+    refused_at(
+        r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 1.5}}}"#,
+        "classifier_llm_config.vision.max_images",
+    );
+    accepted(
+        r#"{"classifier_llm_config": {"model": "m", "vision": {"enabled": true, "max_images": 1}}}"#,
+    );
+    accepted(r#"{"classifier_llm_config": {"model": "m", "vision": null}}"#);
+    accepted(r#"{"classifier_llm_config": {"model": "m", "vision": {"max_images": 3}}}"#);
+}
+
+// KeywordTierRule.keywords and its at-least-one-non-blank rule, then KeywordTierRule.tier
+#[test]
+fn a_keyword_tier_rule_keeps_the_base_field_constraints() {
+    refused_at(
+        r#"{"keyword_tier_rules": [{}]}"#,
+        "keyword_tier_rules.0.keywords",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": {"tier": "SIMPLE"}}"#,
+        "keyword_tier_rules",
+    );
+    refused_at(r#"{"keyword_tier_rules": [1]}"#, "keyword_tier_rules.0");
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": [], "tier": "SIMPLE"}]}"#,
+        "keyword_tier_rules.0.keywords",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": [" "], "tier": "SIMPLE"}]}"#,
+        "keyword_tier_rules.0",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": [""], "tier": "SIMPLE"}]}"#,
+        "keyword_tier_rules.0",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": [1], "tier": "SIMPLE"}]}"#,
+        "keyword_tier_rules.0.keywords.0",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": ["a"]}]}"#,
+        "keyword_tier_rules.0.tier",
+    );
+    refused_at(
+        r#"{"keyword_tier_rules": [{"keywords": ["a"], "tier": 1}]}"#,
+        "keyword_tier_rules.0.tier",
+    );
+    accepted(r#"{"keyword_tier_rules": [{"keywords": [" a ", ""], "tier": "SIMPLE"}]}"#);
+}
+
+// ReminderMarkerPair: both strings declared, and a pair neither blank nor equal once lowered
+#[test]
+fn a_reminder_marker_pair_keeps_the_base_field_constraints() {
+    refused_at(r#"{"reminder_markers": []}"#, "reminder_markers");
+    refused_at(r#"{"reminder_markers": {}}"#, "reminder_markers");
+    refused_at(r#"{"reminder_markers": [1]}"#, "reminder_markers.0");
+    refused_at(
+        r#"{"reminder_markers": [{"open": "<<", "close": "<<"}]}"#,
+        "reminder_markers.0",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": " << ", "close": "<<"}]}"#,
+        "reminder_markers.0",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": "<A>", "close": "<a>"}]}"#,
+        "reminder_markers.0",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": "", "close": ">>"}]}"#,
+        "reminder_markers.0",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": "<<", "close": " "}]}"#,
+        "reminder_markers.0",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": "<<"}]}"#,
+        "reminder_markers.0.close",
+    );
+    refused_at(
+        r#"{"reminder_markers": [{"open": 1, "close": ">>"}]}"#,
+        "reminder_markers.0.open",
+    );
+    accepted(
+        r#"{"reminder_markers": [{"open": "<system-reminder>", "close": "</system-reminder>"}]}"#,
+    );
+    accepted(r#"{"reminder_markers": [{"open": " <a> ", "close": "</A>"}]}"#);
+}
+
+// ContextCompactionConfig: extra=forbid, model, trigger_ratio, max_tokens and timeout_seconds
+#[test]
+fn a_context_compaction_config_keeps_the_base_field_constraints() {
+    refused_at(
+        r#"{"context_compaction": {"max_tokens": 100}}"#,
+        "context_compaction.max_tokens",
+    );
+    refused_at(
+        r#"{"context_compaction": {"max_tokens": 511}}"#,
+        "context_compaction.max_tokens",
+    );
+    refused_at(
+        r#"{"context_compaction": {"max_tokens": 512.5}}"#,
+        "context_compaction.max_tokens",
+    );
+    refused_at(
+        r#"{"context_compaction": {"max_tokens": "512"}}"#,
+        "context_compaction.max_tokens",
+    );
+    refused_at(
+        r#"{"context_compaction": {"trigger_ratio": 0}}"#,
+        "context_compaction.trigger_ratio",
+    );
+    refused_at(
+        r#"{"context_compaction": {"trigger_ratio": 1}}"#,
+        "context_compaction.trigger_ratio",
+    );
+    refused_at(
+        r#"{"context_compaction": {"trigger_ratio": 1.5}}"#,
+        "context_compaction.trigger_ratio",
+    );
+    refused_at(
+        r#"{"context_compaction": {"timeout_seconds": 0}}"#,
+        "context_compaction.timeout_seconds",
+    );
+    refused_at(
+        r#"{"context_compaction": {"timeout_seconds": -1}}"#,
+        "context_compaction.timeout_seconds",
+    );
+    refused_at(
+        r#"{"context_compaction": {"model": ""}}"#,
+        "context_compaction.model",
+    );
+    refused_at(
+        r#"{"context_compaction": {"model": 1}}"#,
+        "context_compaction.model",
+    );
+    refused_at(
+        r#"{"context_compaction": {"mystery": 1}}"#,
+        "context_compaction.mystery",
+    );
+    accepted(r#"{"context_compaction": {"max_tokens": 512}}"#);
+    accepted(r#"{"context_compaction": {"trigger_ratio": 0.5}}"#);
+    accepted(r#"{"context_compaction": {"timeout_seconds": 1.5}}"#);
+    accepted(r#"{"context_compaction": {"model": "compactor"}}"#);
+    accepted(r#"{"context_compaction": false}"#);
+    accepted(r#"{"context_compaction": null}"#);
+}
+
+// TierDefinition: a required name, and a description unless the name is a built-in tier
+#[test]
+fn a_tier_definition_keeps_the_base_field_constraints() {
+    refused_at(
+        r#"{"tier_definitions": [{"description": "x"}]}"#,
+        "tier_definitions.0.name",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": 1}]}"#,
+        "tier_definitions.0.name",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": ""}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": "  ", "description": "x"}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": "NEW_TIER"}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": "NEW_TIER", "description": ""}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": "NEW\nTIER", "description": "x"}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(
+        r#"{"tier_definitions": [{"name": "NEW_TIER", "description": "a\rb"}]}"#,
+        "tier_definitions.0",
+    );
+    refused_at(r#"{"tier_definitions": [1]}"#, "tier_definitions.0");
+    refused_at(r#"{"tier_definitions": {}}"#, "tier_definitions");
+    accepted(r#"{"tier_definitions": [{"name": "SIMPLE"}]}"#);
+    accepted(r#"{"tier_definitions": [{"name": " simple "}]}"#);
+    accepted(r#"{"tier_definitions": [{"name": "NEW_TIER", "description": "desc"}]}"#);
+}
+
+#[test]
+fn a_tier_definition_at_the_character_limits_is_accepted() {
+    let name = "a".repeat(64);
+    let description = "b".repeat(500);
+    let raw = format!(
+        r#"{{"tier_definitions": [{{"name": "{name}", "description": "{description}"}}]}}"#
+    );
+    accepted(&raw);
+}
+
+#[test]
+fn a_tier_definition_above_the_character_limits_is_refused() {
+    let name = "a".repeat(65);
+    let raw = format!(r#"{{"tier_definitions": [{{"name": "{name}", "description": "x"}}]}}"#);
+    refused_at(&raw, "tier_definitions.0");
+    let description = "b".repeat(501);
+    let raw = format!(
+        r#"{{"tier_definitions": [{{"name": "NEW_TIER", "description": "{description}"}}]}}"#
+    );
+    refused_at(&raw, "tier_definitions.0");
 }

@@ -37,6 +37,12 @@ const MISSING_TARGET: &str = "Auto-router target 'missing-model' must be a confi
 const STRATEGY_TARGET: &str = "Auto-router target 'router-target' must be a configured model.";
 const MODEL_FIELD: &str = "litellm_params.model does not have the type this request field accepts";
 const NAME_FIELD: &str = "model_name does not have the type this request field accepts";
+const DEFAULT_MODEL_FIELD: &str = "litellm_params.complexity_router_default_model does not have the type this request field accepts";
+const INFO_FIELD: &str = "model_info does not have the type this request field accepts";
+const INFO_TEAM_FIELD: &str =
+    "model_info.team_id does not have the type this request field accepts";
+const INFO_ID_FIELD: &str = "model_info.id does not have the type this request field accepts";
+const MISSING_DEFAULT: &str = "Auto-router target 'missing-default' must be a configured model.";
 const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
 
 #[rstest]
@@ -138,6 +144,57 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
         deployment: obj(r#"{"model_name":"my-router","litellm_params":{"complexity_router_config":{}},"model_info":{"team_id":"team-1"}}"#),
     }),
     refused(400, MODEL_FIELD),
+)]
+#[case::create_with_a_numeric_model(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":"my-router","litellm_params":{"model":7,"complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}}},"model_info":{"team_id":"team-1"}}"#),
+    }),
+    refused(400, MODEL_FIELD)
+)]
+#[case::create_with_a_numeric_name(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":7,"litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}}},"model_info":{"team_id":"team-1"}}"#),
+    }),
+    refused(400, NAME_FIELD)
+)]
+#[case::create_with_a_text_model_info(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":"my-router","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}}},"model_info":"x"}"#),
+    }),
+    refused(400, INFO_FIELD)
+)]
+#[case::create_with_a_numeric_info_team(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":"my-router","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}}},"model_info":{"team_id":7}}"#),
+    }),
+    refused(400, INFO_TEAM_FIELD)
+)]
+#[case::create_with_a_boolean_info_id(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":"my-router","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}}},"model_info":{"id":true}}"#),
+    }),
+    refused(400, INFO_ID_FIELD)
+)]
+#[case::create_with_a_numeric_default_model(
+    world(WriteInput::Create {
+        deployment: obj(r#"{"model_name":"my-router","litellm_params":{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"gpt-4o-mini"}},"complexity_router_default_model":7},"model_info":{"team_id":"team-1"}}"#),
+    }),
+    refused(400, DEFAULT_MODEL_FIELD)
+)]
+#[case::create_with_an_unconfigured_default_model(
+    world(create("my-router", SIMPLE, Some("missing-default"))),
+    refused(400, MISSING_DEFAULT)
+)]
+#[case::create_with_a_target_the_key_cannot_call(
+    with_caller(
+        world(create(
+            "my-router",
+            r#"{"tiers": {"SIMPLE": "router-target"}}"#,
+            None,
+        )),
+        r#"{"user_id":"user-1","user_role":"internal_user","team_id":"team-1","models":["gpt-4o-mini"]}"#,
+    ),
+    Expect::Denial("key_model_access_denied", "router-target"),
 )]
 #[case::create_without_a_configuration(
     world(WriteInput::Create {
@@ -249,6 +306,34 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
         stored(r#"{"id":"router-1","team_id":"team-1"}"#),
     )),
     refused(403, RESTRICTED)
+)]
+#[case::update_with_a_numeric_model(
+    world(update(
+        obj(r#"{"litellm_params": {"model": 7}}"#),
+        stored(r#"{"id":"router-1","team_id":"team-1"}"#),
+    )),
+    refused(400, MODEL_FIELD)
+)]
+#[case::update_with_a_numeric_name(
+    world(update(
+        obj(r#"{"model_name": 7, "litellm_params": {}}"#),
+        stored(r#"{"id":"router-1","team_id":"team-1"}"#),
+    )),
+    refused(400, NAME_FIELD)
+)]
+#[case::update_with_a_text_model_info(
+    world(update(
+        obj(r#"{"litellm_params": {}, "model_info": "x"}"#),
+        stored(r#"{"id":"router-1","team_id":"team-1"}"#),
+    )),
+    refused(400, INFO_FIELD)
+)]
+#[case::update_with_a_numeric_default_model(
+    world(update(
+        obj(r#"{"litellm_params": {"complexity_router_default_model": 7}}"#),
+        stored(r#"{"id":"router-1","team_id":"team-1"}"#),
+    )),
+    refused(400, DEFAULT_MODEL_FIELD)
 )]
 #[case::update_to_another_model(
     world(update(
