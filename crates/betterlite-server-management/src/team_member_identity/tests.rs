@@ -90,6 +90,7 @@ fn duplicate_param_code() {
 fn empty_member_list_duplicate() {
     let members = OneOrMany::Many(Vec::new());
     team_call_validation_checks(true, Some("team-1"), Some(&members)).unwrap();
+    team_call_validation_checks(true, Some(""), Some(&members)).unwrap();
     let existing = vec![support::member(Some("u1"), None, MemberRole::User)];
     let error = team_member_add_duplication_check(&members, &existing).unwrap_err();
     assert_eq!(
@@ -188,6 +189,16 @@ async fn available_team_self_join() {
         &support::access(None),
         &team,
         &request,
+        &caller,
+        Some(&available),
+    )
+    .await
+    .unwrap();
+    let empty = support::request(OneOrMany::Many(Vec::new()), None, None, None);
+    support::permissions(
+        &support::access(None),
+        &team,
+        &empty,
         &caller,
         Some(&available),
     )
