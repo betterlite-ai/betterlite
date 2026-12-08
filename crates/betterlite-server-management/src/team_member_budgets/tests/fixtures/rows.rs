@@ -157,8 +157,9 @@ pub(crate) struct BudgetRow {
 
 impl BudgetRow {
     pub(crate) fn new(budget_id: &str) -> Self {
+        let budget_id = budget_id.to_owned();
         Self {
-            budget_id: budget_id.to_owned(),
+            budget_id,
             max_budget: None,
             tpm_limit: None,
             rpm_limit: None,
@@ -213,14 +214,7 @@ impl BudgetRow {
     }
 
     pub(crate) fn limits(&self) -> BudgetLimits {
-        BudgetLimits {
-            budget_id: Some(self.budget_id.clone()),
-            max_budget: self.max_budget,
-            tpm_limit: self.tpm_limit,
-            rpm_limit: self.rpm_limit,
-            budget_duration: self.budget_duration.clone(),
-            allowed_models: Some(self.allowed_models.clone()),
-        }
+        BudgetLimits::from_table(&self.table())
     }
 }
 
@@ -252,10 +246,10 @@ pub(crate) struct Patch {
 }
 
 impl Patch {
-    pub(crate) fn id(user_id: &str) -> Self {
+    fn named(user_id: Option<String>, user_email: Option<String>) -> Self {
         Self {
-            user_id: Some(user_id.to_owned()),
-            user_email: None,
+            user_id,
+            user_email,
             max_budget: None,
             tpm_limit: None,
             rpm_limit: None,
@@ -265,17 +259,12 @@ impl Patch {
         }
     }
 
+    pub(crate) fn id(user_id: &str) -> Self {
+        Self::named(Some(user_id.to_owned()), None)
+    }
+
     pub(crate) fn email(user_email: &str) -> Self {
-        Self {
-            user_id: None,
-            user_email: Some(user_email.to_owned()),
-            max_budget: None,
-            tpm_limit: None,
-            rpm_limit: None,
-            budget_duration: None,
-            allowed_models: None,
-            supplied: BTreeSet::new(),
-        }
+        Self::named(None, Some(user_email.to_owned()))
     }
 
     pub(crate) fn max_budget(mut self, cap: i64) -> Self {

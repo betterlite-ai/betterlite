@@ -7,7 +7,6 @@ use super::fixtures::rows::{identity, membership};
 use super::{email_member, user_member};
 use crate::team_member_budgets::backfill::{
     backfill_team_member_budget_entries, backfilled_message, populated_message,
-    should_log_populated,
 };
 use crate::team_member_budgets::input::RosterMember;
 
@@ -167,8 +166,8 @@ async fn old_default_preserved() {
 
 #[test]
 fn healed_rows_logged() {
-    assert!(should_log_populated(1));
-    assert!(!should_log_populated(0));
+    assert!(populated_message(1, "t1", "b1").is_some());
+    assert!(populated_message(0, "t1", "b1").is_none());
 }
 
 #[test]
@@ -178,8 +177,8 @@ fn sanitized_backfill_log() {
         "Backfilled 2 team_memberships for team teamx with budget budget"
     );
     assert_eq!(
-        populated_message(3, "t\n", "b\r"),
-        "Populated budget_id on 3 existing team_memberships for team t with budget b"
+        populated_message(3, "t\n", "b\r").as_deref(),
+        Some("Populated budget_id on 3 existing team_memberships for team t with budget b")
     );
     assert_eq!(
         backfilled_message(0, "t1", "b1"),

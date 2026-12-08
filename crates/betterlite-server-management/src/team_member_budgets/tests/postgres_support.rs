@@ -75,7 +75,9 @@ impl Harness {
     }
 
     pub(super) fn tables(&self) -> PostgresMemberBudgetTables {
-        PostgresMemberBudgetTables::new(Arc::new(self.store.clone()))
+        PostgresMemberBudgetTables {
+            store: Arc::new(self.store.clone()),
+        }
     }
 
     async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {

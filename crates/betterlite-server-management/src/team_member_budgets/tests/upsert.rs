@@ -5,7 +5,7 @@ use serde_json::Number;
 
 use super::fixtures::fakes::WriteCall;
 use super::fixtures::harness::fixture;
-use super::fixtures::rows::limits;
+use super::fixtures::rows::{limits, metadata};
 use super::{amount, supplied};
 use crate::team_member_budgets::error::TeamMemberBudgetError;
 use crate::team_member_budgets::input::{
@@ -20,23 +20,11 @@ fn metadata_with(id: JsonData) -> BTreeMap<String, JsonData> {
 }
 
 fn input_fields() -> BTreeMap<String, JsonData> {
-    BTreeMap::from([
-        (
-            "team_member_budget".to_owned(),
-            JsonData::String("9".to_owned()),
-        ),
-        (
-            "team_member_budget_duration".to_owned(),
-            JsonData::String("2d".to_owned()),
-        ),
-        (
-            "team_member_rpm_limit".to_owned(),
-            JsonData::String("2".to_owned()),
-        ),
-        (
-            "team_member_tpm_limit".to_owned(),
-            JsonData::String("3".to_owned()),
-        ),
+    metadata(&[
+        ("team_member_budget", "9"),
+        ("team_member_budget_duration", "2d"),
+        ("team_member_rpm_limit", "2"),
+        ("team_member_tpm_limit", "3"),
     ])
 }
 

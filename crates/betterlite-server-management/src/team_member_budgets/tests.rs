@@ -60,23 +60,18 @@ async fn seed_pinned_rows(harness: &postgres_support::Harness) {
 }
 
 async fn assert_pinned_rows(harness: &postgres_support::Harness) {
-    assert_eq!(
-        harness.budget_id("team-1", "u1").await.as_deref(),
-        Some("default-1")
-    );
-    assert_eq!(
-        harness.budget_id("team-1", "u2").await.as_deref(),
-        Some("default-1")
-    );
-    assert_eq!(
-        harness.budget_id("team-1", "u3").await.as_deref(),
-        Some("default-1")
-    );
-    assert_eq!(
-        harness.budget_id("team-1", "u4").await.as_deref(),
-        Some("old-default")
-    );
-    assert_eq!(harness.budget_id("team-2", "u9").await, None);
+    for (team_id, user_id, budget_id) in [
+        ("team-1", "u1", Some("default-1")),
+        ("team-1", "u2", Some("default-1")),
+        ("team-1", "u3", Some("default-1")),
+        ("team-1", "u4", Some("old-default")),
+        ("team-2", "u9", None),
+    ] {
+        assert_eq!(
+            harness.budget_id(team_id, user_id).await.as_deref(),
+            budget_id
+        );
+    }
     assert_eq!(harness.spend("team-1", "u1").await, 0.0_f64);
     assert_eq!(harness.spend("team-1", "u2").await, 0.0_f64);
 }

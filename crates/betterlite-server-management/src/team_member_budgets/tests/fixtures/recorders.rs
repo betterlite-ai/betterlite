@@ -59,26 +59,46 @@ impl FakeBackfill {
     }
 
     pub(crate) fn budget_of(&self, team_id: &str, user_id: &str) -> Option<String> {
-        let rows = self.rows.lock().expect("backfill rows");
-        let budget_id = rows
-            .iter()
-            .find(|membership| membership.team_id == team_id && membership.user_id == user_id)
-            .and_then(|membership| membership.budget_id.clone());
-        drop(rows);
-        budget_id
+        self.backfill_rows(team_id)
+            .into_iter()
+            .find(|membership| membership.user_id == user_id)
+            .and_then(|membership| membership.budget_id)
     }
 
     pub(crate) fn users_with_budget(&self, team_id: &str, budget_id: &str) -> Vec<String> {
+        self.backfill_rows(team_id)
+            .into_iter()
+            .filter(|membership| membership.budget_id.as_deref() == Some(budget_id))
+            .map(|membership| membership.user_id)
+            .collect()
+    }
+
+    fn backfill_rows(&self, team_id: &str) -> Vec<LiteLLMTeamMembership> {
         let rows = self.rows.lock().expect("backfill rows");
-        let users = rows
+        let found: Vec<LiteLLMTeamMembership> = rows
             .iter()
-            .filter(|membership| {
-                membership.team_id == team_id && membership.budget_id.as_deref() == Some(budget_id)
-            })
-            .map(|membership| membership.user_id.clone())
+            .filter(|membership| membership.team_id == team_id)
+            .cloned()
             .collect();
         drop(rows);
-        users
+        found
+    }
+
+    fn record_create(&self, team_id: &str, user_ids: &[String], budget_id: &str) {
+        self.log
+            .record(format!("create_missing:{team_id}:{}", user_ids.join(",")));
+        self.create_calls
+            .lock()
+            .expect("create calls")
+            .push((user_ids.to_vec(), budget_id.to_owned()));
+    }
+
+    fn record_heal(&self, team_id: &str, budget_id: &str) {
+        self.log.record(format!("heal:{team_id}:{budget_id}"));
+        self.heal_calls
+            .lock()
+            .expect("heal calls")
+            .push((team_id.to_owned(), budget_id.to_owned()));
     }
 }
 
@@ -89,14 +109,7 @@ impl TeamMembershipBackfill for FakeBackfill {
         team_id: &str,
     ) -> Result<Vec<LiteLLMTeamMembership>, TeamMemberBudgetError> {
         self.log.record(format!("backfill-read:{team_id}"));
-        Ok(self
-            .rows
-            .lock()
-            .expect("backfill rows")
-            .iter()
-            .filter(|membership| membership.team_id == team_id)
-            .cloned()
-            .collect())
+        Ok(self.backfill_rows(team_id))
     }
 
     async fn create_missing(
@@ -105,12 +118,7 @@ impl TeamMembershipBackfill for FakeBackfill {
         user_ids: &[String],
         budget_id: &str,
     ) -> Result<u64, TeamMemberBudgetError> {
-        self.log
-            .record(format!("create_missing:{team_id}:{}", user_ids.join(",")));
-        self.create_calls
-            .lock()
-            .expect("create calls")
-            .push((user_ids.to_vec(), budget_id.to_owned()));
+        self.record_create(team_id, user_ids, budget_id);
         let mut rows = self.rows.lock().expect("backfill rows");
         let mut created = 0_u64;
         for user_id in user_ids {
@@ -130,11 +138,7 @@ impl TeamMembershipBackfill for FakeBackfill {
         team_id: &str,
         budget_id: &str,
     ) -> Result<u64, TeamMemberBudgetError> {
-        self.log.record(format!("heal:{team_id}:{budget_id}"));
-        self.heal_calls
-            .lock()
-            .expect("heal calls")
-            .push((team_id.to_owned(), budget_id.to_owned()));
+        self.record_heal(team_id, budget_id);
         let mut healed = 0_u64;
         for membership in self.rows.lock().expect("backfill rows").iter_mut() {
             if membership.team_id == team_id && membership.budget_id.is_none() {

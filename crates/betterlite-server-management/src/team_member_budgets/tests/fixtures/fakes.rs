@@ -165,10 +165,10 @@ impl MemoryTables {
     }
 
     pub(crate) fn join(&self, team_id: &str, user_id: &str, budget: Option<&BudgetRow>) {
-        let mut state = self.state.lock().expect("state");
         if let Some(row) = budget {
-            state.budgets.insert(row.budget_id.clone(), row.clone());
+            self.add_budget(row);
         }
+        let mut state = self.state.lock().expect("state");
         state.memberships.push(StoredMembership {
             team: team_id.to_owned(),
             user: user_id.to_owned(),
@@ -178,14 +178,9 @@ impl MemoryTables {
     }
 
     pub(crate) fn budget_id(&self, team_id: &str, user_id: &str) -> Option<String> {
-        let state = self.state.lock().expect("state");
-        let budget_id = state
-            .memberships
-            .iter()
-            .find(|membership| membership.team == team_id && membership.user == user_id)
-            .and_then(|membership| membership.budget.clone());
-        drop(state);
-        budget_id
+        self.memberships_of(team_id, user_id)
+            .first()
+            .and_then(|membership| membership.budget.clone())
     }
 
     pub(crate) fn budget(&self, budget_id: &str) -> Option<BudgetRow> {
@@ -202,14 +197,19 @@ impl MemoryTables {
     }
 
     pub(crate) fn membership_count(&self, team_id: &str, user_id: &str) -> usize {
+        self.memberships_of(team_id, user_id).len()
+    }
+
+    fn memberships_of(&self, team_id: &str, user_id: &str) -> Vec<StoredMembership> {
         let state = self.state.lock().expect("state");
-        let count = state
+        let found: Vec<StoredMembership> = state
             .memberships
             .iter()
             .filter(|membership| membership.team == team_id && membership.user == user_id)
-            .count();
+            .cloned()
+            .collect();
         drop(state);
-        count
+        found
     }
 }
 
@@ -377,63 +377,64 @@ fn create_budget(
 }
 
 fn patch_values(patch: &TeamMemberBudgetPatch) -> BTreeMap<String, JsonData> {
+    let supplied = &patch.supplied_fields;
     let mut values = BTreeMap::new();
-    insert_cap(&mut values, patch);
-    insert_rate_limits(&mut values, patch);
-    insert_duration(&mut values, patch);
-    insert_models(&mut values, patch);
+    insert_field(
+        &mut values,
+        supplied,
+        "max_budget_in_team",
+        "max_budget",
+        patch.max_budget_in_team.map(amount_value),
+    );
+    insert_field(
+        &mut values,
+        supplied,
+        "tpm_limit",
+        "tpm_limit",
+        patch
+            .tpm_limit
+            .map(|limit| JsonData::Number(Number::from(limit))),
+    );
+    insert_field(
+        &mut values,
+        supplied,
+        "rpm_limit",
+        "rpm_limit",
+        patch
+            .rpm_limit
+            .map(|limit| JsonData::Number(Number::from(limit))),
+    );
+    insert_field(
+        &mut values,
+        supplied,
+        "budget_duration",
+        "budget_duration",
+        patch.budget_duration.clone().map(JsonData::String),
+    );
+    insert_field(
+        &mut values,
+        supplied,
+        "allowed_models",
+        "allowed_models",
+        patch.allowed_models.as_deref().map(models_value),
+    );
     values
 }
 
-fn insert_cap(values: &mut BTreeMap<String, JsonData>, patch: &TeamMemberBudgetPatch) {
-    if patch.max_budget_in_team.is_some() || patch.supplied_fields.contains("max_budget_in_team") {
-        let value = patch
-            .max_budget_in_team
-            .map_or(JsonData::Null, amount_value);
-        values.insert("max_budget".to_owned(), value);
+fn insert_field(
+    values: &mut BTreeMap<String, JsonData>,
+    supplied: &BTreeSet<String>,
+    patch_field: &str,
+    column: &str,
+    value: Option<JsonData>,
+) {
+    if value.is_some() || supplied.contains(patch_field) {
+        values.insert(column.to_owned(), value.unwrap_or(JsonData::Null));
     }
 }
 
-fn insert_rate_limits(values: &mut BTreeMap<String, JsonData>, patch: &TeamMemberBudgetPatch) {
-    if patch.tpm_limit.is_some() || patch.supplied_fields.contains("tpm_limit") {
-        let value = patch.tpm_limit.map_or(JsonData::Null, |limit| {
-            JsonData::Number(Number::from(limit))
-        });
-        values.insert("tpm_limit".to_owned(), value);
-    }
-    if patch.rpm_limit.is_some() || patch.supplied_fields.contains("rpm_limit") {
-        let value = patch.rpm_limit.map_or(JsonData::Null, |limit| {
-            JsonData::Number(Number::from(limit))
-        });
-        values.insert("rpm_limit".to_owned(), value);
-    }
-}
-
-fn insert_duration(values: &mut BTreeMap<String, JsonData>, patch: &TeamMemberBudgetPatch) {
-    if patch.budget_duration.is_some() || patch.supplied_fields.contains("budget_duration") {
-        let value = patch
-            .budget_duration
-            .as_ref()
-            .map_or(JsonData::Null, |duration| {
-                JsonData::String(duration.clone())
-            });
-        values.insert("budget_duration".to_owned(), value);
-    }
-}
-
-fn insert_models(values: &mut BTreeMap<String, JsonData>, patch: &TeamMemberBudgetPatch) {
-    if patch.allowed_models.is_some() || patch.supplied_fields.contains("allowed_models") {
-        let value = match &patch.allowed_models {
-            Some(models) => JsonData::Array(
-                models
-                    .iter()
-                    .map(|model| JsonData::String(model.clone()))
-                    .collect(),
-            ),
-            None => JsonData::Null,
-        };
-        values.insert("allowed_models".to_owned(), value);
-    }
+fn models_value(models: &[String]) -> JsonData {
+    JsonData::Array(models.iter().cloned().map(JsonData::String).collect())
 }
 
 fn amount_value(amount: Amount) -> JsonData {
@@ -462,57 +463,31 @@ fn apply_values(row: &mut BudgetRow, values: &BTreeMap<String, JsonData>) {
 }
 
 fn amount_from(value: &JsonData) -> Option<Amount> {
-    match value {
-        JsonData::Number(number) => number.to_string().parse::<Decimal>().ok().map(Amount),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::String(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_) => None,
-    }
+    let JsonData::Number(number) = value else {
+        return None;
+    };
+    number.to_string().parse::<Decimal>().ok().map(Amount)
 }
 
 fn integer_from(value: &JsonData) -> Option<i64> {
-    match value {
-        JsonData::Number(number) => number.as_i64(),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::String(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_) => None,
-    }
+    let JsonData::Number(number) = value else {
+        return None;
+    };
+    number.as_i64()
 }
 
 fn string_from(value: &JsonData) -> Option<String> {
-    match value {
-        JsonData::String(text) => Some(text.clone()),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_) => None,
-    }
+    let JsonData::String(text) = value else {
+        return None;
+    };
+    Some(text.clone())
 }
 
 fn strings_from(value: &JsonData) -> Vec<String> {
-    match value {
-        JsonData::Array(items) => items
-            .iter()
-            .filter_map(|item| match item {
-                JsonData::String(text) => Some(text.clone()),
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::Array(_)
-                | JsonData::Object(_) => None,
-            })
-            .collect(),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Object(_) => Vec::new(),
-    }
+    let JsonData::Array(items) = value else {
+        return Vec::new();
+    };
+    items.iter().filter_map(string_from).collect()
 }
 
 fn meaningful(row: &BudgetRow) -> bool {

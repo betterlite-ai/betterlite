@@ -10,31 +10,20 @@ use crate::team_member_budgets::create::create_team_member_budget_table;
 use crate::team_member_budgets::input::NewTeamMemberBudget;
 
 fn data() -> BTreeMap<String, JsonData> {
-    BTreeMap::from([
-        (
-            "metadata".to_owned(),
-            JsonData::Object(metadata(&[
-                ("team_member_budget_id", "caller-id"),
-                ("owner", "me"),
-            ])),
-        ),
-        (
-            "team_member_budget".to_owned(),
-            JsonData::String("9".to_owned()),
-        ),
-        (
-            "team_member_budget_duration".to_owned(),
-            JsonData::String("2d".to_owned()),
-        ),
-        (
-            "team_member_rpm_limit".to_owned(),
-            JsonData::String("2".to_owned()),
-        ),
-        (
-            "team_member_tpm_limit".to_owned(),
-            JsonData::String("3".to_owned()),
-        ),
-    ])
+    let mut data = metadata(&[
+        ("team_member_budget", "9"),
+        ("team_member_budget_duration", "2d"),
+        ("team_member_rpm_limit", "2"),
+        ("team_member_tpm_limit", "3"),
+    ]);
+    data.insert(
+        "metadata".to_owned(),
+        JsonData::Object(metadata(&[
+            ("team_member_budget_id", "caller-id"),
+            ("owner", "me"),
+        ])),
+    );
+    data
 }
 
 fn assert_metadata_created(data: &BTreeMap<String, JsonData>) {
