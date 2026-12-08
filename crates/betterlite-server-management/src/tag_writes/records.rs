@@ -184,7 +184,9 @@ pub struct TagRecord {
 
 // pydantic dumps a float and nulls an oversized Decimal; sharing spend's money_value needs betterlite-server-base.
 fn amount_value(amount: Amount) -> JsonData {
-    amount.0.to_f64().map_or(JsonData::Null, |value| {
-        Number::from_f64(value).map_or(JsonData::Null, JsonData::Number)
-    })
+    amount
+        .0
+        .to_f64()
+        .and_then(Number::from_f64)
+        .map_or(JsonData::Null, JsonData::Number)
 }
