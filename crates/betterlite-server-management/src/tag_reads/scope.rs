@@ -9,7 +9,7 @@ use crate::tag_reads::ports::TagReadStore;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TagReadCaller {
     pub user_id: Option<String>,
-    pub current_api_key: Option<String>,
+    pub current_api_key_hash: Option<String>,
     pub user_role: Option<UserRole>,
     pub admin_view: bool,
 }
@@ -39,7 +39,7 @@ pub async fn internal_user_api_keys(
     }
     let mut keys = BTreeSet::new();
     if let Some(current) = caller
-        .current_api_key
+        .current_api_key_hash
         .as_deref()
         .filter(|key| !key.is_empty())
     {

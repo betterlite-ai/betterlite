@@ -21,13 +21,17 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let database = cli_writer_store(state);
     let store: Option<Arc<dyn TagReadStore>> =
         database.as_ref().map(|writer| -> Arc<dyn TagReadStore> {
-            Arc::new(PostgresTagReadStore::new(Arc::clone(writer)))
+            Arc::new(PostgresTagReadStore {
+                store: Arc::clone(writer),
+            })
         });
     let activity: Option<Arc<dyn TagDailyActivity>> =
         database
             .as_ref()
             .map(|writer| -> Arc<dyn TagDailyActivity> {
-                Arc::new(daily::DatabaseTagDailyActivity::new(Arc::clone(writer)))
+                Arc::new(daily::DatabaseTagDailyActivity {
+                    store: Arc::clone(writer),
+                })
             });
     http::mount(Arc::new(TagReadState { store, activity }))
 }

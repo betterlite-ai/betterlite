@@ -1,15 +1,16 @@
 use std::collections::BTreeSet;
 
 use betterlite_analytics::daily_metrics::{DailySpendMetadata, DailySpendPage};
+use betterlite_db::budget_permission_rows::Timestamp;
 use chrono::NaiveDate;
 
 use crate::organization_activity::DailyActivityFailure;
+use crate::scim_projections::timestamps::isoformat;
 use crate::tag_reads::decode::{TagDailyQuery, TagListQuery};
 use crate::tag_reads::error::TagReadError;
 use crate::tag_reads::ports::{TagDailyActivity, TagDailyActivityRequest, TagReadStore};
 use crate::tag_reads::records::{
     DYNAMIC_TAG_DESCRIPTION, DynamicTagEntry, DynamicTagGroup, TagInfoResponse, TagListEntry,
-    utc_isoformat,
 };
 use crate::tag_reads::scope::{
     TagApiKeyFilter, TagReadCaller, daily_api_key_filter, tag_list_scope,
@@ -88,8 +89,12 @@ fn dynamic_entry(group: DynamicTagGroup) -> DynamicTagEntry {
         name: group.tag,
         description: DYNAMIC_TAG_DESCRIPTION,
         models: None,
-        created_at: group.created_at.map(utc_isoformat),
-        updated_at: group.updated_at.map(utc_isoformat),
+        created_at: group
+            .created_at
+            .map(|time| isoformat(Timestamp::Aware(time.utc().fixed_offset()))),
+        updated_at: group
+            .updated_at
+            .map(|time| isoformat(Timestamp::Aware(time.utc().fixed_offset()))),
     }
 }
 
@@ -100,7 +105,7 @@ pub async fn tag_daily_activity(
     query: TagDailyQuery,
     activity: &dyn TagDailyActivity,
 ) -> Result<DailySpendPage, TagReadError> {
-    let filter = daily_api_key_filter(store, caller, query.api_key.as_deref()).await?;
+    let filter = daily_api_key_filter(store, caller, query.api_key_hash.as_deref()).await?;
     if matches!(&filter, TagApiKeyFilter::Keys(keys) if keys.is_empty()) {
         return Ok(DailySpendPage {
             results: Vec::new(),

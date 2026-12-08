@@ -18,8 +18,7 @@ use crate::tag_reads::decode::{decode_tag_list_query, decode_tag_query};
 use crate::tag_reads::error::TagReadError;
 use crate::tag_reads::ports::{TagDailyActivity, TagDailyActivityRequest, TagReadStore};
 use crate::tag_reads::records::{
-    DYNAMIC_TAG_DESCRIPTION, DynamicTagEntry, DynamicTagGroup, StoredTagEntry, StoredTagRow,
-    TagListEntry,
+    DYNAMIC_TAG_DESCRIPTION, DynamicTagGroup, StoredTagRow, TagListEntry,
 };
 use crate::tag_reads::scope::{
     TagApiKeyFilter, TagReadCaller, daily_api_key_filter, tag_list_scope,
@@ -120,19 +119,6 @@ fn stored_row(name: &str) -> StoredTagRow {
     }
 }
 
-fn stored_entry(name: &str) -> StoredTagEntry {
-    StoredTagEntry {
-        name: String::from(name),
-        description: Some(String::from("daily reports")),
-        models: None,
-        model_info: JsonData::Object(BTreeMap::new()),
-        created_at: String::from("2026-01-02T03:04:05+00:00"),
-        updated_at: String::from("2026-01-03T04:05:06+00:00"),
-        created_by: Some(String::from("admin")),
-        litellm_budget_table: None,
-    }
-}
-
 fn dynamic_group(name: &str) -> DynamicTagGroup {
     DynamicTagGroup {
         tag: String::from(name),
@@ -141,20 +127,29 @@ fn dynamic_group(name: &str) -> DynamicTagGroup {
     }
 }
 
-fn dynamic_entry(name: &str) -> DynamicTagEntry {
-    DynamicTagEntry {
-        name: String::from(name),
-        description: DYNAMIC_TAG_DESCRIPTION,
-        models: None,
-        created_at: Some(String::from("2026-01-05T00:00:00+00:00")),
-        updated_at: Some(String::from("2026-01-06T00:00:00+00:00")),
-    }
+// The kind, name and created_at of each listed entry, the parts the ordering tests read.
+fn listed(entries: &[TagListEntry]) -> Vec<(&str, &str, Option<&str>)> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            TagListEntry::Stored(stored) => (
+                "stored",
+                stored.name.as_str(),
+                Some(stored.created_at.as_str()),
+            ),
+            TagListEntry::Dynamic(dynamic) => (
+                "dynamic",
+                dynamic.name.as_str(),
+                dynamic.created_at.as_deref(),
+            ),
+        })
+        .collect()
 }
 
 fn internal_caller() -> TagReadCaller {
     TagReadCaller {
         user_id: Some(String::from("user-1")),
-        current_api_key: Some(String::from("sk-current")),
+        current_api_key_hash: Some(String::from("sk-current")),
         user_role: Some(UserRole::InternalUser),
         admin_view: false,
     }
@@ -163,7 +158,7 @@ fn internal_caller() -> TagReadCaller {
 fn admin_caller() -> TagReadCaller {
     TagReadCaller {
         user_id: Some(String::from("admin-1")),
-        current_api_key: Some(String::from("sk-admin")),
+        current_api_key_hash: Some(String::from("sk-admin")),
         user_role: Some(UserRole::ProxyAdmin),
         admin_view: true,
     }
@@ -319,14 +314,33 @@ async fn list_answers_stored_rows_then_the_dynamic_tags() {
         .await
         .unwrap();
     assert_eq!(
-        entries,
+        listed(&entries),
         vec![
-            TagListEntry::Stored(stored_entry("team-alpha")),
-            TagListEntry::Dynamic(dynamic_entry("team-beta")),
+            ("stored", "team-alpha", Some("2026-01-02T03:04:05+00:00")),
+            ("dynamic", "team-beta", Some("2026-01-05T00:00:00+00:00")),
         ]
     );
     assert_eq!(*store.group_filters.lock().unwrap(), vec![None]);
     assert_eq!(*store.stored_filters.lock().unwrap(), vec![None]);
+}
+
+#[tokio::test]
+async fn dynamic_entries_carry_the_pinned_description_and_no_models() {
+    let mut store = FakeTagStore::default();
+    store.groups.push(dynamic_group("team-beta"));
+
+    let entries = list_tags(&store, &admin_caller(), decode_tag_list_query(b""))
+        .await
+        .unwrap();
+    let [TagListEntry::Dynamic(entry)] = entries.as_slice() else {
+        panic!("one dynamic entry");
+    };
+    assert_eq!(entry.description, DYNAMIC_TAG_DESCRIPTION);
+    assert_eq!(entry.models, None);
+    assert_eq!(
+        entry.updated_at.as_deref(),
+        Some("2026-01-06T00:00:00+00:00")
+    );
 }
 
 #[tokio::test]
@@ -339,8 +353,8 @@ async fn list_skips_a_dynamic_tag_a_stored_row_already_names() {
         .await
         .unwrap();
     assert_eq!(
-        entries,
-        vec![TagListEntry::Stored(stored_entry("team-alpha"))]
+        listed(&entries),
+        vec![("stored", "team-alpha", Some("2026-01-02T03:04:05+00:00"))]
     );
 }
 
@@ -356,7 +370,10 @@ async fn list_keeps_a_dynamic_tag_whose_name_is_empty() {
     let entries = list_tags(&store, &admin_caller(), decode_tag_list_query(b""))
         .await
         .unwrap();
-    assert_eq!(entries, vec![TagListEntry::Dynamic(dynamic_entry(""))]);
+    assert_eq!(
+        listed(&entries),
+        vec![("dynamic", "", Some("2026-01-05T00:00:00+00:00"))]
+    );
 }
 
 #[tokio::test]
@@ -368,8 +385,8 @@ async fn list_narrows_both_reads_to_the_internal_users_keys() {
         .await
         .unwrap();
     assert_eq!(
-        entries,
-        vec![TagListEntry::Dynamic(dynamic_entry("team-beta"))]
+        listed(&entries),
+        vec![("dynamic", "team-beta", Some("2026-01-05T00:00:00+00:00"))]
     );
     assert_eq!(
         *store.group_filters.lock().unwrap(),
@@ -453,27 +470,28 @@ async fn list_accepts_an_equal_range() {
     assert!(entries.is_empty());
 }
 
+#[rstest]
+#[case(None, false, false)]
+#[case(Some(UserRole::ProxyAdmin), false, false)]
+#[case(Some(UserRole::OrgAdmin), false, false)]
+#[case(Some(UserRole::InternalUser), true, false)]
+#[case(Some(UserRole::InternalUser), false, true)]
+#[case(Some(UserRole::InternalUserViewer), false, true)]
 #[tokio::test]
-async fn only_an_internal_role_without_admin_view_is_scoped() {
+async fn only_an_internal_role_without_admin_view_is_scoped(
+    #[case] role: Option<UserRole>,
+    #[case] admin_view: bool,
+    #[case] scoped: bool,
+) {
     let store = store_with_owned_key();
-    let cases = [
-        (Some(UserRole::ProxyAdmin), false, false),
-        (Some(UserRole::OrgAdmin), false, false),
-        (Some(UserRole::InternalUser), true, false),
-        (Some(UserRole::InternalUser), false, true),
-        (Some(UserRole::InternalUserViewer), false, true),
-        (None, false, false),
-    ];
-    for (role, admin_view, scoped) in cases {
-        let caller = TagReadCaller {
-            user_id: Some(String::from("user-1")),
-            current_api_key: Some(String::from("sk-current")),
-            user_role: role,
-            admin_view,
-        };
-        let scope = tag_list_scope(&store, &caller).await.unwrap();
-        assert_eq!(scope.is_some(), scoped);
-    }
+    let caller = TagReadCaller {
+        user_id: Some(String::from("user-1")),
+        current_api_key_hash: Some(String::from("sk-current")),
+        user_role: role,
+        admin_view,
+    };
+    let scope = tag_list_scope(&store, &caller).await.unwrap();
+    assert_eq!(scope.is_some(), scoped);
 }
 
 #[tokio::test]

@@ -21,13 +21,7 @@ const TAG_ID_FIELD: &str = "tag";
 
 // B3091's get_daily_activity over the writer the CLI resolved; the port keeps the spend crate out of management.
 pub(crate) struct DatabaseTagDailyActivity {
-    store: Arc<PostgresStore>,
-}
-
-impl DatabaseTagDailyActivity {
-    pub(crate) fn new(store: Arc<PostgresStore>) -> Self {
-        Self { store }
-    }
+    pub(crate) store: Arc<PostgresStore>,
 }
 
 #[async_trait]

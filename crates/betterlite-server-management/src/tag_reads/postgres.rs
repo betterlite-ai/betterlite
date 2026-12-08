@@ -21,14 +21,7 @@ const STORED_TAGS_SQL: &str = "SELECT (to_jsonb(t) || CASE WHEN b.\"budget_id\" 
 const DYNAMIC_GROUPS_SQL: &str = "SELECT jsonb_build_object('tag', d.\"tag\", 'created_at', MIN(d.\"created_at\"), 'updated_at', MAX(d.\"updated_at\"))::text FROM \"LiteLLM_DailyTagSpend\" AS d WHERE d.\"tag\" IS NOT NULL AND ($1::text[] IS NULL OR d.\"api_key\" = ANY($1)) AND ($2::text IS NULL OR d.\"date\" >= $2) AND ($3::text IS NULL OR d.\"date\" <= $3) GROUP BY d.\"tag\"";
 
 pub struct PostgresTagReadStore {
-    store: Arc<PostgresStore>,
-}
-
-impl PostgresTagReadStore {
-    #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
-        Self { store }
-    }
+    pub store: Arc<PostgresStore>,
 }
 
 #[async_trait]

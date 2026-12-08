@@ -21,7 +21,7 @@ pub struct TagDailyQuery {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub model: Option<String>,
-    pub api_key: Option<String>,
+    pub api_key_hash: Option<String>,
     pub page: i64,
     pub page_size: i64,
 }
@@ -45,7 +45,7 @@ pub fn decode_tag_query(bytes: &[u8]) -> Result<TagDailyQuery, QueryIssues> {
         start_date: values.get("start_date").cloned(),
         end_date: values.get("end_date").cloned(),
         model: values.get("model").cloned(),
-        api_key: values.get("api_key").cloned(),
+        api_key_hash: values.get("api_key").cloned(),
         page,
         page_size,
     };

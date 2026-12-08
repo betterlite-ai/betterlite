@@ -83,8 +83,8 @@ impl StoredTagRow {
             description: self.description,
             models: self.models,
             model_info,
-            created_at: utc_isoformat(self.created_at),
-            updated_at: utc_isoformat(self.updated_at),
+            created_at: isoformat(Timestamp::Aware(self.created_at.utc().fixed_offset())),
+            updated_at: isoformat(Timestamp::Aware(self.updated_at.utc().fixed_offset())),
             created_by: self.created_by,
             litellm_budget_table: self
                 .litellm_budget_table
@@ -92,12 +92,6 @@ impl StoredTagRow {
                 .transpose()?,
         })
     }
-}
-
-// Prisma hands the proxy every stored time as an aware UTC datetime, and isoformat then writes the offset.
-#[must_use]
-pub fn utc_isoformat(time: Timestamp) -> String {
-    isoformat(Timestamp::Aware(time.utc().fixed_offset()))
 }
 
 // info_tag parses a stored JSON string and otherwise answers the column as it is; no column is the empty map.
