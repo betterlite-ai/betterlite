@@ -38,6 +38,19 @@ deviations:
       fragments still makes the two gateways differ on that member.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1571-L1571
   - what: >-
+      A tool-call stream whose provider usage chunk omits completion_tokens_details reaches the
+      extension with a details object betterlite fills in as reasoning_tokens 0 and text_tokens
+      equal to completion_tokens. LiteLLM relays the assembled usage without a details object on
+      a tool-call stream, and adds one only for a simple text stream.
+    why: >-
+      betterlite's usage parse inserts the empty reasoning/text split whenever the provider sent
+      none. LiteLLM fills the same split only on the simple-text fast path in its stream
+      assembler, where reasoning_tokens is pinned to 0; a stream with tool calls takes the general
+      path and keeps no details. vscode-chat-stream-tool-call now sends the split in its upstream
+      usage, so both gateways relay the same usage object, and a provider tool-call stream that
+      omits it still makes the two gateways differ on that member.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L9054-L9066
+  - what: >-
       The discovery cases configure catalog-mapped models (openai/gpt-4o, openai/text-embedding-3-small,
       openai/chat-latest) and read mode, limits, prices, capabilities and reasoning levels from the
       model cost map. LiteLLM also accepts those fields in a model_info block and reports them, and

@@ -43,7 +43,7 @@ upstream:
       - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"path\":"}}]},"finish_reason":null}]}'
       - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"\"a.ts\"}"}}]},"finish_reason":null}]}'
       - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
-      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25}}'
+      - '{"id":"chatcmpl-vscode-tool","object":"chat.completion.chunk","created":1700000020,"model":"oracle-model","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}}}'
       - '[DONE]'
 compare:
   headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-api-base]
