@@ -14,6 +14,7 @@ use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use serde_json::Number;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::task::TaskTracker;
 
@@ -140,8 +141,8 @@ pub(super) fn chat_response(text: &str) -> Json {
     ]))
 }
 
-pub(super) fn number(value: i64) -> serde_json::Number {
-    serde_json::Number::from(value)
+pub(super) fn number(value: i64) -> Number {
+    Number::from(value)
 }
 
 pub(super) fn guardrail_metadata(mode: &str) -> IndexMap<String, Json> {

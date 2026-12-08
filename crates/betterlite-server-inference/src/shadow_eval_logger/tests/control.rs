@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde_json::Number;
 
 use super::support::{
     Fixture, call_details, chat_response, event, first_message_text, job, loaded, log_success,
@@ -30,7 +31,7 @@ fn with_decision(fields: Vec<(&str, Json)>) -> IndexMap<String, Json> {
 }
 
 fn classifier_cost() -> Json {
-    Json::Number(serde_json::Number::from_f64(0.003_f64).unwrap())
+    Json::Number(Number::from_f64(0.003_f64).unwrap())
 }
 
 #[tokio::test]
