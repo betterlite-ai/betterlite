@@ -11,6 +11,7 @@ use betterlite_core::api::responses_lifecycle_write::error::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::{ResponsesInput, ResponsesItem};
 use betterlite_openai::response_resources::request::InputItemsOrder;
+use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 use super::super::error::Failure;
@@ -126,7 +127,7 @@ fn request_compact_moves_the_optional_params_into_the_kwargs() {
     ));
     assert_eq!(
         call.extra_body.as_ref().and_then(|body| body.get("trace")),
-        Some(&Json::Bool(true))
+        Some(&PromptJson::Bool(true))
     );
 }
 
@@ -136,7 +137,7 @@ fn request_compact_keeps_an_unread_flag_for_the_handler() {
         compact_call(r#"{"model":"gpt-4o","input":["item"],"acompact_responses":true}"#).unwrap();
     assert_eq!(
         call.input,
-        ResponsesInput::Items(vec![ResponsesItem(Json::Text(String::from("item")))])
+        ResponsesInput::Items(vec![ResponsesItem(PromptJson::Text(String::from("item")))])
     );
     assert_eq!(call.acompact_responses, Some(Json::Bool(true)));
 }
@@ -192,7 +193,7 @@ fn error_write_refusal_is_a_connection_error() {
         error: LifecycleWriteError::MissingProvider,
         provider: String::new(),
     };
-    let payload = Failure::Write(failure).payload(&redactor);
+    let payload = Failure::Write(Box::new(failure)).payload(&redactor);
     assert_eq!(payload.kind, "APIConnectionError");
     assert_eq!(payload.status_code, Some(500));
     assert_eq!(payload.llm_provider, None);
@@ -203,7 +204,7 @@ fn error_write_refusal_is_a_connection_error() {
 fn error_compact_missing_provider_is_a_connection_error() {
     let redactor = redactor();
     let payload = Failure::Compact {
-        error: CompactResponsesError::MissingProvider,
+        error: Box::new(CompactResponsesError::MissingProvider),
         provider: String::new(),
         model: String::from("gpt-4o"),
     }

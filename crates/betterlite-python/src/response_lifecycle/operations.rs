@@ -45,7 +45,7 @@ pub(super) fn read_answer(reply: &TypedReply, provider: &str) -> Result<String, 
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn write_service<'core>(
+pub(super) const fn write_service<'core>(
     core: &'core LifecycleCore,
     config: &'core OpenAiResponsesConfig<'core>,
 ) -> ResponsesLifecycleWrite<'core, OpenAiResponsesConfig<'core>, LifecycleCore> {
@@ -98,7 +98,7 @@ pub(super) fn compact_failure(
     model: &str,
 ) -> Failure {
     Failure::Compact {
-        error,
+        error: Box::new(error),
         provider: provider.to_owned(),
         model: model.to_owned(),
     }

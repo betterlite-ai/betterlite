@@ -73,28 +73,55 @@ pub(crate) struct LifecycleCore {
     pub(crate) sink: SilentSink,
 }
 
+// The environment a session was built from, and the values every session field reads out of it.
+struct SessionParts {
+    environment: BTreeMap<String, String>,
+    credentials: OpenAiCredentialsSettings,
+    env_api_key: Option<SecretString>,
+    env_base_url: Option<String>,
+    env_api_base: Option<String>,
+    routing: Arc<ProxyPolicy>,
+    request_timeout: RequestTimeout,
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn session_parts(wire: &mut SessionWire) -> Result<SessionParts, SessionError> {
+    let environment = session_environment(wire.environment.take(), wire.openai_key.as_ref());
+    let credentials = OpenAiCredentialsRaw::default().convert(&environment)?;
+    let env_api_key = environment
+        .get("OPENAI_API_KEY")
+        .filter(|key| !key.is_empty())
+        .map(|key| SecretString::from(key.as_str()));
+    let env_base_url = environment
+        .get("OPENAI_BASE_URL")
+        .filter(|base| !base.is_empty())
+        .cloned();
+    let env_api_base = environment
+        .get("OPENAI_API_BASE")
+        .filter(|base| !base.is_empty())
+        .cloned();
+    let routing = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &environment)?);
+    let request_timeout = RequestTimeout::resolve(&environment)?;
+    Ok(SessionParts {
+        environment,
+        credentials,
+        env_api_key,
+        env_base_url,
+        env_api_base,
+        routing,
+        request_timeout,
+    })
+}
+
 // The type's one inherent impl: multiple_inherent_impl keeps the ports' resolution logic free in ports.rs.
 impl LifecycleCore {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
         let mut wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
-        let environment = session_environment(wire.environment.take(), wire.openai_key.as_ref());
-        let credentials = OpenAiCredentialsRaw::default().convert(&environment)?;
-        let env_api_key = environment
-            .get("OPENAI_API_KEY")
-            .filter(|key| !key.is_empty())
-            .map(|key| SecretString::from(key.as_str()));
-        let env_base_url = environment
-            .get("OPENAI_BASE_URL")
-            .filter(|base| !base.is_empty())
-            .cloned();
-        let env_api_base = environment
-            .get("OPENAI_API_BASE")
-            .filter(|base| !base.is_empty())
-            .cloned();
-        let routing = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &environment)?);
-        let request_timeout = RequestTimeout::resolve(&environment)?;
+        let parts = session_parts(&mut wire)?;
+        let default_timeout =
+            Duration::try_from_secs_f64(parts.request_timeout.seconds).unwrap_or_default();
         Ok(Self {
             catalog: BundledCatalog::default().get(),
             known_model_names: BTreeSet::new(),
@@ -109,19 +136,18 @@ impl LifecycleCore {
             },
             openai_key: secret_text(wire.openai_key.as_ref()),
             config: runtime_config(),
-            credentials,
-            env_api_key,
-            env_base_url,
-            env_api_base,
-            routing,
+            credentials: parts.credentials,
+            env_api_key: parts.env_api_key,
+            env_base_url: parts.env_base_url,
+            env_api_base: parts.env_api_base,
+            routing: parts.routing,
             pool: ClientPool::new(1, TransportLimits::DEFAULT),
-            request_timeout,
-            default_timeout: Duration::try_from_secs_f64(request_timeout.seconds)
-                .unwrap_or_default(),
+            request_timeout: parts.request_timeout,
+            default_timeout,
             drop_params: wire.drop_params,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             sink: SilentSink,
-            environment,
+            environment: parts.environment,
         })
     }
 

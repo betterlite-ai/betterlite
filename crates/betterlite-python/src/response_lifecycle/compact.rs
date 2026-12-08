@@ -127,7 +127,7 @@ impl ResponsesParamProvider for OpenAiCompactConfig {
     type Error = CompactParamError;
 
     #[cfg_attr(test, mutants::skip)]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "openai"
     }
 

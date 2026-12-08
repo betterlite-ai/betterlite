@@ -59,10 +59,10 @@ pub(crate) enum Failure {
         provider: String,
     },
     #[error(transparent)]
-    Write(#[from] ResponsesLifecycleWriteError),
+    Write(Box<ResponsesLifecycleWriteError>),
     #[error("{error}")]
     Compact {
-        error: CompactResponsesError,
+        error: Box<CompactResponsesError>,
         provider: String,
         model: String,
     },
@@ -77,6 +77,14 @@ pub(crate) enum Failure {
         #[source]
         source: serde_json::Error,
     },
+}
+
+impl From<ResponsesLifecycleWriteError> for Failure {
+    // A write failure carries the provider exception, so it stays boxed inside the result.
+    #[cfg_attr(test, mutants::skip)]
+    fn from(error: ResponsesLifecycleWriteError) -> Self {
+        Self::Write(Box::new(error))
+    }
 }
 
 impl Failure {
@@ -145,7 +153,7 @@ impl ErrorPayload {
             kind: sdk_class(&class),
             message: class_message(&class),
             status_code: Some(class.metadata().status_code),
-            llm_provider: (!error.provider.is_empty()).then(|| error.provider.to_owned()),
+            llm_provider: (!error.provider.is_empty()).then(|| error.provider.clone()),
             model: None,
             headers: BTreeMap::new(),
         }
