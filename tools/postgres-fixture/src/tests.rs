@@ -224,18 +224,7 @@ impl KeyRow {
 
 #[test]
 fn key_rows_compare_by_every_field() {
-    let base = KeyRow {
-        token: url("first-token"),
-        user_id: "user".to_owned(),
-        team_id: Some("team".to_owned()),
-        role: Some(CallerRole::InternalUser),
-        blocked: Some(true),
-        expires: DateTime::from_timestamp(1_577_836_800, 0),
-        models: vec!["gpt-first".to_owned()],
-        allowed_routes: vec!["/v1/models".to_owned()],
-        access_group_ids: vec!["group-first".to_owned()],
-        project_id: Some("project-first".to_owned()),
-    };
+    let base = KeyRow::new("first-token", "user");
     assert_eq!(base, base.clone());
     let mut token = base.clone();
     token.token = url("second-token");
@@ -575,6 +564,38 @@ fn missing_grant_reference_fails(
             identity: actual_identity,
         }) if actual_relation == relation && actual_kind == kind && actual_identity == identity
     ));
+}
+
+#[test]
+fn missing_principal_reference_fails() {
+    let mut no_user = fixture_seed("user", "token");
+    no_user.users.clear();
+    let Err(FixtureError::MissingReference {
+        relation: user_relation,
+        kind: user_kind,
+        identity: user_identity,
+    }) = no_user.validate()
+    else {
+        panic!("a key whose user is missing must fail validation");
+    };
+    assert_eq!(
+        (user_relation, user_kind, user_identity.as_str()),
+        ("key", "principal", "user")
+    );
+    let mut no_team = fixture_seed("user", "token");
+    no_team.keys[0].team_id = Some("team".to_owned());
+    let Err(FixtureError::MissingReference {
+        relation: team_relation,
+        kind: team_kind,
+        identity: team_identity,
+    }) = no_team.validate()
+    else {
+        panic!("a key whose team is missing must fail validation");
+    };
+    assert_eq!(
+        (team_relation, team_kind, team_identity.as_str()),
+        ("key", "team", "team")
+    );
 }
 
 const BUDGET_ROWS: &str = "SELECT string_agg(concat_ws('|', \"budget_id\", \"max_budget\"::text, coalesce(\"soft_budget\"::text, '<null>')), ',' ORDER BY \"budget_id\") FROM \"LiteLLM_BudgetTable\"";

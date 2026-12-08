@@ -1,76 +1,12 @@
-use rust_decimal::Decimal;
+use std::collections::BTreeSet;
+
 use secrecy::ExposeSecret as _;
-use serde::Deserialize;
 use tokio_postgres::{Client, types::ToSql};
 
 use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills, error::FixtureError, finops,
     pinned_schema, scim, search_tools, seed::FixtureSeed, sql::BASELINE,
 };
-
-// the stored rows sit beside the statements that write them, and seed.rs re-exports them as its own
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UserRow {
-    pub user_id: String,
-    #[serde(default)]
-    pub user_email: Option<String>,
-    #[serde(default)]
-    pub models: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TeamRow {
-    pub team_id: String,
-    #[serde(default)]
-    pub team_alias: Option<String>,
-    #[serde(default)]
-    pub models: Vec<String>,
-    #[serde(default)]
-    pub access_group_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Membership {
-    pub user_id: String,
-    pub team_id: String,
-    #[serde(default)]
-    pub budget_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BudgetRow {
-    pub budget_id: String,
-    pub user_id: String,
-    #[serde(default)]
-    pub max_budget: Option<Decimal>,
-    #[serde(default)]
-    pub soft_budget: Option<Decimal>,
-    #[serde(default)]
-    pub allowed_models: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectRow {
-    pub project_id: String,
-    #[serde(default)]
-    pub models: Vec<String>,
-    pub created_by: String,
-    pub updated_by: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AccessGroupRow {
-    pub access_group_id: String,
-    pub access_group_name: String,
-    #[serde(default)]
-    pub access_model_names: Vec<String>,
-}
 
 macro_rules! insert_rows {
     ($client:expr, $rows:expr, $sql:expr, $($field:ident),+) => {
@@ -115,15 +51,22 @@ const ROLE_UPDATE: &str =
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
-    insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
-    insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
-    insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
+    seed_base_rows(client, seed).await?;
     insert_rows!(client, &seed.access_groups, GROUPS_SQL, access_group_id, access_group_name, access_model_names);
     insert_rows!(client, &seed.budgets, BUDGET_INSERT, budget_id, max_budget, soft_budget, user_id, user_id);
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
     seed_extensions(client, seed).await
+}
+
+// the rows every other table's foreign keys point at come first
+#[rustfmt::skip]
+async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
+    insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
+    insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
+    insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
+    Ok(())
 }
 
 async fn execute(
@@ -227,6 +170,63 @@ async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureErr
         execute(client, KEY_INSERT, params).await?;
         if let Some(role) = row.role {
             execute(client, ROLE_UPDATE, &[&role.as_wire(), &row.user_id]).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_references(seed: &FixtureSeed) -> Result<(), FixtureError> {
+    let users: BTreeSet<&str> = seed.users.iter().map(|row| row.user_id.as_str()).collect();
+    let teams: BTreeSet<&str> = seed.teams.iter().map(|row| row.team_id.as_str()).collect();
+    for key in &seed.keys {
+        ensure_reference(users, &key.user_id, "key")?;
+        if let Some(team_id) = &key.team_id
+            && !teams.contains(team_id.as_str())
+        {
+            return Err(FixtureError::MissingReference {
+                relation: "key",
+                kind: "team",
+                identity: team_id.clone(),
+            });
+        }
+    }
+    for membership in &seed.memberships {
+        ensure_reference(users, &membership.user_id, "membership")?;
+        ensure_reference(teams, &membership.team_id, "membership")?;
+    }
+    for budget in &seed.budgets {
+        ensure_reference(users, &budget.user_id, "budget")?;
+    }
+    for mapping in &seed.jwt_mappings {
+        ensure_reference(users, &mapping.user_id, "JWT mapping")?;
+    }
+    Ok(())
+}
+
+fn ensure_reference(
+    principals: &BTreeSet<&str>,
+    identity: &str,
+    relation: &'static str,
+) -> Result<(), FixtureError> {
+    if !principals.contains(identity) {
+        return Err(FixtureError::MissingReference {
+            relation,
+            kind: "principal",
+            identity: identity.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn unique<T, I>(values: I, kind: &'static str) -> Result<(), FixtureError>
+where
+    T: Ord,
+    I: IntoIterator<Item = T>,
+{
+    let mut seen = BTreeSet::new();
+    for (index, value) in values.into_iter().enumerate() {
+        if !seen.insert(value) {
+            return Err(FixtureError::DuplicateIdentity { kind, index });
         }
     }
     Ok(())

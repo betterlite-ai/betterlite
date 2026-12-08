@@ -21,56 +21,14 @@ pub(super) fn secret(value: &str) -> SecretString {
 }
 
 fn fixture_keys() -> Vec<KeyRow> {
-    vec![
-        KeyRow {
-            token: secret("sk-alice-token"),
-            user_id: "alice".to_owned(),
-            team_id: Some("team-red".to_owned()),
-            role: Some(CallerRole::ProxyAdmin),
-            blocked: None,
-            expires: None,
-            models: Vec::new(),
-            allowed_routes: Vec::new(),
-            access_group_ids: Vec::new(),
-            project_id: None,
-        },
-        KeyRow {
-            token: secret("sk-second-red"),
-            user_id: "alice".to_owned(),
-            team_id: Some("team-red".to_owned()),
-            role: None,
-            blocked: None,
-            expires: None,
-            models: Vec::new(),
-            allowed_routes: Vec::new(),
-            access_group_ids: Vec::new(),
-            project_id: None,
-        },
-        KeyRow {
-            token: secret("sk-bob-token"),
-            user_id: "bob".to_owned(),
-            team_id: Some("team-blue".to_owned()),
-            role: None,
-            blocked: None,
-            expires: None,
-            models: Vec::new(),
-            allowed_routes: Vec::new(),
-            access_group_ids: Vec::new(),
-            project_id: None,
-        },
-        KeyRow {
-            token: secret("sk-teamless-token"),
-            user_id: "bob".to_owned(),
-            team_id: None,
-            role: None,
-            blocked: None,
-            expires: None,
-            models: Vec::new(),
-            allowed_routes: Vec::new(),
-            access_group_ids: Vec::new(),
-            project_id: None,
-        },
-    ]
+    let mut admin = KeyRow::new("sk-alice-token", "alice");
+    admin.team_id = Some("team-red".to_owned());
+    admin.role = Some(CallerRole::ProxyAdmin);
+    let mut red = KeyRow::new("sk-second-red", "alice");
+    red.team_id = Some("team-red".to_owned());
+    let mut blue = KeyRow::new("sk-bob-token", "bob");
+    blue.team_id = Some("team-blue".to_owned());
+    vec![admin, red, blue, KeyRow::new("sk-teamless-token", "bob")]
 }
 
 fn fill_fixture(seed: &mut FixtureSeed, finops: FinOpsSeed) {
