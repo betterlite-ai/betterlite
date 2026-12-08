@@ -15,4 +15,13 @@ deviations:
   - what: "`get`, `cancel` and `compact` results carry `_hidden_params[\"custom_llm_provider\"]` from the native envelope, a key LiteLLM stamps only on create."
     why: "The native answer carries the provider beside the body, and stamping it there lets a callback read the provider without decoding the response id; LiteLLM's only stamp of that key is in `create_responses`."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1442-L1449
+  - what: "`compact_responses` applies only the `max_output_tokens` minimum; the model-dependent branches of `OpenAIResponsesAPIConfig.map_openai_params` do not run, so `reasoning.effort` reaches models without reasoning support and GPT-5 keeps the `temperature` and `top_p` that LiteLLM drops under `drop_params` or rejects with `UnsupportedParamsError` (400)."
+    why: "The compact parameter provider is the sync `ResponsesParamProvider::map_params`, which cannot await the async capability lookup those branches need, and its `CompactParamError` (over `ResponsesParametersError`) has no variant for the reasoning, temperature or top_p rejections that `betterlite_openai::response_params::map_openai_params` returns."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/transformation.py#L207-L283
+  - what: "A sync `get_responses(..., aget_responses=True)` answers a coroutine whose awaited result carries the rewritten response id, where LiteLLM's flagged call returns the handler coroutine and leaves the id as the provider sent it."
+    why: "The only awaitable entry the native layer exposes is the async twin, whose wrapper applies the rewrite after awaiting; the handler-level read without a rewrite is private to B933."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1775
+  - what: "A sync `compact_responses(..., acompact_responses=True)` answers a coroutine whose awaited result carries the rewritten response id, where LiteLLM's flagged call leaves the id as the provider sent it."
+    why: "The only awaitable entry the native layer exposes is the async twin, and the core compact wrapper encodes the id before Python sees the reply."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L2265
 kept_bugs: []
