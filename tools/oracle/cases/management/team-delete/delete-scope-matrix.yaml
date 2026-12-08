@@ -1,0 +1,45 @@
+name: team-delete-scope-matrix
+config: |
+  general_settings:
+    master_key: oracle-team-delete-scope
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - team_id: team-one
+        team_alias: alias-one
+steps:
+  # every id is looked up before anything is written, so a missing id fails the whole batch
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-scope, content-type: application/json}
+      body: {team_ids: [team-missing]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the proxy admin deletes the seeded team; a repeated id is deduped to its first occurrence
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-scope, content-type: application/json}
+      body: {team_ids: [team-one, team-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the team row is gone once the batch returns
+  - request:
+      method: POST
+      path: /team/delete
+      headers: {authorization: Bearer oracle-team-delete-scope, content-type: application/json}
+      body: {team_ids: [team-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
