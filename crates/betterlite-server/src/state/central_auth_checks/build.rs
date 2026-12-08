@@ -1,4 +1,6 @@
 mod memberships;
+pub(crate) mod stores;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -6,15 +8,8 @@ use std::{
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_end_users::postgres::DatabaseEndUsers;
-use betterlite_auth::auth_invalidation::AuthInvalidation;
-use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
-use betterlite_auth::auth_invalidation::ports::SpendCounterCache;
-use betterlite_auth::auth_invalidation::transport::PubSubTransport;
 use betterlite_auth::auth_model_budgets::global_spend::GlobalSpendFetcher;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_prefetch::permission::store::{BoundedPermissionStore, PermissionTable};
-use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
-use betterlite_auth::auth_read::table::ReadContext;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{GatewayTeamCache, TeamCache};
 use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
@@ -27,18 +22,18 @@ use betterlite_auth::team_budget_admission::sources::DefaultBudgetSource;
 use betterlite_cache::backend::memory::MemoryCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
-use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
+use self::stores::{invalidation_writer, org_lookup, permission_store};
 use super::alerts::BudgetAlerts;
 use super::collaborators;
 use super::default_budget::DefaultBudgets;
 use super::end_users::ProductionEndUsers;
 use super::fetches::{EndUserRows, ProductionFetches};
-use super::org_lookup;
 use super::{CentralPorts, PortsInstall};
 use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::state::ServerState;
@@ -196,37 +191,6 @@ fn team_lookup(
     }))
 }
 
-// B734's cache_key_object writer over the gateway cache, shared by the team cache and the key lookup.
-pub(crate) fn invalidation_writer(
-    state: &Arc<ServerState>,
-    cache: &Arc<GatewayCache>,
-) -> Option<Arc<AuthInvalidation>> {
-    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
-    let spend: Arc<dyn SpendCounterCache> =
-        Arc::new(DualCache::new(Arc::new(memory), None, dual_settings()));
-    Some(Arc::new(AuthInvalidation {
-        auth: Arc::<GatewayCache>::clone(cache),
-        usage: None,
-        spend,
-        transport: Arc::new(PubSubTransport::<RedisAuthPubSub> {
-            tasks: PublishTasks::default(),
-            endpoint: None,
-        }),
-        clock: Arc::new(InvalidationClock),
-        access_group_ttl: state.config.sections.auth_invalidation.access_group_ttl,
-    }))
-}
-
-const fn dual_settings() -> DualCacheSettings {
-    DualCacheSettings {
-        default_in_memory_ttl: None,
-        default_redis_ttl: None,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    }
-}
-
 fn global_spend(
     slot: &PortsInstall,
     store: &Arc<PostgresStore>,
@@ -249,26 +213,6 @@ fn global_spend(
             tasks: tasks.clone(),
         }),
     })
-}
-
-pub(crate) fn permission_store(
-    store: &Arc<PostgresStore>,
-    settings: &ResolverSettings,
-    tasks: &TaskTracker,
-) -> BoundedPermissionStore<PermissionTable> {
-    BoundedPermissionStore {
-        table: Arc::new(PermissionTable {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::new(Availability::default()),
-            use_writer: false,
-        }),
-        context: ReadContext {
-            default_deadline_seconds: settings.deadline_seconds,
-            tracker: Arc::new(tracker()),
-            tasks: tasks.clone(),
-        },
-    }
 }
 
 pub(crate) const fn tracker() -> DbLookupStallTracker<SystemClock> {

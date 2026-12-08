@@ -22,6 +22,7 @@ use super::master_sink::CachedMasterKey;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build;
+use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
 use crate::state::end_user_identity::production_cache;
 
 // The one set of parts both readers share: the identity store validates, the authenticator answers the consent route.
@@ -31,8 +32,7 @@ pub(super) fn compose(
 ) -> Result<Arc<dyn KeyAuthenticator>, InstallError> {
     let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
-    let invalidation =
-        build::invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
+    let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
     let permissions = permission_source(state, &store, &cache, tasks);
     let reader = Arc::new(key_reader(state, &store, tasks)?);
@@ -56,10 +56,8 @@ fn permission_source(
     tasks: &TaskTracker,
 ) -> Arc<dyn KeyPermissionLookup> {
     let settings = &state.end_user_identity.validation.settings;
-    let normal: Arc<dyn ObjectPermissionStore> =
-        Arc::new(build::permission_store(store, settings, tasks));
-    let routed: Arc<dyn ObjectPermissionStore> =
-        Arc::new(build::permission_store(store, settings, tasks));
+    let normal: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
+    let routed: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
