@@ -63,9 +63,10 @@ enum MemberEndpoint {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
-    let budget: Option<Arc<dyn BudgetStore>> = store.as_ref().map(|writer| {
-        Arc::new(PostgresBudgetStore::new(Arc::clone(writer))) as Arc<dyn BudgetStore>
-    });
+    let budget: Option<Arc<dyn BudgetStore>> =
+        store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
+            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
+        });
     let defaults = MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),
         params: state
@@ -103,21 +104,20 @@ async fn member_endpoint(
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let prepared = match prepare(caller) {
-        Ok(prepared) => prepared,
-        Err(response) => return response,
-    };
-    match endpoint {
-        MemberEndpoint::Add => serve_add(&engine, &prepared, &body).await,
-        MemberEndpoint::Update => serve_update(&engine, &prepared, &body).await,
-        MemberEndpoint::Delete => serve_delete(&engine, &prepared, &body).await,
+    match prepare(caller) {
+        Ok(prepared) => match endpoint {
+            MemberEndpoint::Add => serve_add(&engine, &prepared, &body).await,
+            MemberEndpoint::Update => serve_update(&engine, &prepared, &body).await,
+            MemberEndpoint::Delete => serve_delete(&engine, &prepared, &body).await,
+        },
+        Err(response) => *response,
     }
 }
 
 async fn serve_add(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Response {
     match decode(body, OrganizationMemberAddRequest::from_value) {
         Ok(request) => add_response(call_add(engine, prepared, &request).await),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -125,7 +125,7 @@ async fn serve_update(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
     // ast-grep-ignore: no-long-names - the LiteLLM update request type name
     match decode(body, OrganizationMemberUpdateRequest::from_value) {
         Ok(request) => update_response(call_update(engine, prepared, &request).await),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -133,7 +133,7 @@ async fn serve_delete(engine: &Engine, prepared: &Prepared, body: &[u8]) -> Resp
     // ast-grep-ignore: no-long-names - the LiteLLM delete request type name
     match decode(body, OrganizationMemberDeleteRequest::from_value) {
         Ok(request) => delete_response(call_delete(engine, prepared, &request).await),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -166,30 +166,50 @@ where
     Box::pin(management_endpoint_wrapper(call, deps, handler)).await
 }
 
+fn failure(error: MemberError) -> ManagementFailure<MemberError> {
+    ManagementFailure {
+        exception: facts(&error),
+        error,
+    }
+}
+
+// the member store the handler writes through and the org access check over the same pool
+struct MemberPorts<'engine> {
+    store: Option<PostgresMemberStore<'engine>>,
+    access: RouteAccess<'engine>,
+}
+
+impl<'engine> MemberPorts<'engine> {
+    fn new(engine: &'engine Engine) -> Self {
+        Self {
+            store: engine.store.as_deref().map(PostgresMemberStore::new),
+            access: RouteAccess {
+                store: engine.store.as_deref(),
+            },
+        }
+    }
+
+    fn tables(&self) -> Option<&dyn OrganizationMemberStore> {
+        self.store
+            .as_ref()
+            .map(|tables| -> &dyn OrganizationMemberStore { tables })
+    }
+}
+
 async fn call_add(
     engine: &Engine,
     prepared: &Prepared,
     request: &OrganizationMemberAddRequest,
 ) -> Result<AddedMembers, MemberError> {
-    let store = engine.store.as_deref().map(PostgresMemberStore::new);
-    let access = RouteAccess {
-        store: engine.store.as_deref(),
-    };
+    let ports = MemberPorts::new(engine);
     wrapped(prepared, ADD_FUNCTION, async move {
         let context = AddContext {
-            store: store
-                .as_ref()
-                .map(|tables| tables as &dyn OrganizationMemberStore),
-            access: &access,
+            store: ports.tables(),
+            access: &ports.access,
             caller: &prepared.caller,
             defaults: &engine.defaults,
         };
-        add_members(&context, request)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: facts(&error),
-                error,
-            })
+        add_members(&context, request).await.map_err(failure)
     })
     .await
 }
@@ -199,38 +219,25 @@ async fn call_update(
     prepared: &Prepared,
     request: &OrganizationMemberUpdateRequest, // ast-grep-ignore: no-long-names - the LiteLLM update request type name
 ) -> Result<OrganizationMembership, MemberError> {
-    let caller = match Caller::from_principal(&prepared.principal) {
-        Ok(caller) => caller,
-        Err(error) => {
-            tracing::error!(error = %error, "the organization member budget caller cannot be read");
-            return Err(MemberError::AccessUnavailable);
-        }
-    };
+    let caller = Caller::from_principal(&prepared.principal).map_err(|error| {
+        tracing::error!(error = %error, "the organization member budget caller cannot be read");
+        MemberError::AccessUnavailable
+    })?;
     let budget = RouteBudget {
         store: engine.budget.as_deref(),
         caller,
         reset: &engine.reset,
         database: &engine.database,
     };
-    let store = engine.store.as_deref().map(PostgresMemberStore::new);
-    let access = RouteAccess {
-        store: engine.store.as_deref(),
-    };
+    let ports = MemberPorts::new(engine);
     wrapped(prepared, UPDATE_FUNCTION, async move {
         let context = UpdateContext {
-            store: store
-                .as_ref()
-                .map(|tables| tables as &dyn OrganizationMemberStore),
-            access: &access,
+            store: ports.tables(),
+            access: &ports.access,
             caller: &prepared.caller,
             budget: &budget,
         };
-        update_members(&context, request)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: facts(&error),
-                error,
-            })
+        update_members(&context, request).await.map_err(failure)
     })
     .await
 }
@@ -241,15 +248,10 @@ async fn call_delete(
     prepared: &Prepared,
     request: &OrganizationMemberDeleteRequest, // ast-grep-ignore: no-long-names - the LiteLLM delete request type name
 ) -> Result<DeletedMembership, MemberError> {
-    let store = engine.store.as_deref().map(PostgresMemberStore::new);
-    let access = RouteAccess {
-        store: engine.store.as_deref(),
-    };
+    let ports = MemberPorts::new(engine);
     let context = DeleteContext {
-        store: store
-            .as_ref()
-            .map(|tables| tables as &dyn OrganizationMemberStore),
-        access: &access,
+        store: ports.tables(),
+        access: &ports.access,
         caller: &prepared.caller,
     };
     delete_members(&context, request).await

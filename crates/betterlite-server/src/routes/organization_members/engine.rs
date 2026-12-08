@@ -49,18 +49,17 @@ pub(crate) struct Prepared {
     pub(crate) caller: MemberCaller,
 }
 
-pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared, Response> {
+pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared, Box<Response>> {
     let Some(Extension(context)) = caller else {
-        return Err(authentication_error(&AuthenticationFailure::Missing));
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Missing,
+        )));
     };
     let principal = context.principal;
-    let identity = match caller_identity(&principal) {
-        Ok(identity) => identity,
-        Err(error) => {
-            tracing::error!(error = %error, "the organization member caller cannot be read");
-            return Err(internal_error());
-        }
-    };
+    let identity = caller_identity(&principal).map_err(|error| {
+        tracing::error!(error = %error, "the organization member caller cannot be read");
+        internal_error()
+    })?;
     let member = MemberCaller {
         user_id: identity.user_id,
         user_role: identity.user_role,
@@ -77,12 +76,10 @@ pub(crate) fn prepare(caller: Option<Extension<AuthContext>>) -> Result<Prepared
 pub(crate) fn decode<T>(
     body: &[u8],
     parse: fn(&JsonValue) -> Result<T, MemberContractError>,
-) -> Result<T, Response> {
-    let value = match serde_json::from_slice::<JsonValue>(body) {
-        Ok(value) => value,
-        Err(error) => return Err(unprocessable(&MemberContractError::from(error))),
-    };
-    parse(&value).map_err(|error| unprocessable(&error))
+) -> Result<T, Box<Response>> {
+    let value = serde_json::from_slice::<JsonValue>(body)
+        .map_err(|error| Box::new(unprocessable(&MemberContractError::from(error))))?;
+    parse(&value).map_err(|error| Box::new(unprocessable(&error)))
 }
 
 // B826's _verify_org_access over the store the handler already checked
@@ -175,18 +172,17 @@ impl MemberBudgetWrite for RouteBudget<'_> {
 // what the management wrapper's span and alert see; both effects are no-ops for these endpoints
 pub(crate) fn facts(error: &MemberError) -> ExceptionFacts {
     let (class_name, status) = match error {
-        MemberError::AccessDenied => ("HTTPException", 403),
-        MemberError::OrganizationNotFound(_) => ("HTTPException", 400),
-        MemberError::DatabaseNotConnected => ("HTTPException", 500),
-        MemberError::GlobalAdminProtected => ("HTTPException", 403),
-        MemberError::MultipleEmailUsers
+        MemberError::AccessDenied | MemberError::GlobalAdminProtected => ("HTTPException", 403),
+        MemberError::OrganizationNotFound(_)
+        | MemberError::MultipleEmailUsers
         | MemberError::EmailLookup { .. }
         | MemberError::EmailUserMissing(_)
         | MemberError::MembershipLookup { .. }
         | MemberError::MemberMissing(_)
         | MemberError::FinalMemberMissing { .. }
         | MemberError::Budget(_) => ("HTTPException", 400),
-        MemberError::AccessUnavailable
+        MemberError::DatabaseNotConnected
+        | MemberError::AccessUnavailable
         | MemberError::UserObjectMissing { .. }
         | MemberError::UserMissing { .. }
         | MemberError::Defaults(_)
