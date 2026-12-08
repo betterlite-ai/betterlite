@@ -179,7 +179,7 @@ pub(crate) fn validate_references(seed: &FixtureSeed) -> Result<(), FixtureError
     let users: BTreeSet<&str> = seed.users.iter().map(|row| row.user_id.as_str()).collect();
     let teams: BTreeSet<&str> = seed.teams.iter().map(|row| row.team_id.as_str()).collect();
     for key in &seed.keys {
-        ensure_reference(users, &key.user_id, "key")?;
+        ensure_reference(&users, &key.user_id, "key")?;
         if let Some(team_id) = &key.team_id
             && !teams.contains(team_id.as_str())
         {
@@ -191,14 +191,14 @@ pub(crate) fn validate_references(seed: &FixtureSeed) -> Result<(), FixtureError
         }
     }
     for membership in &seed.memberships {
-        ensure_reference(users, &membership.user_id, "membership")?;
-        ensure_reference(teams, &membership.team_id, "membership")?;
+        ensure_reference(&users, &membership.user_id, "membership")?;
+        ensure_reference(&teams, &membership.team_id, "membership")?;
     }
     for budget in &seed.budgets {
-        ensure_reference(users, &budget.user_id, "budget")?;
+        ensure_reference(&users, &budget.user_id, "budget")?;
     }
     for mapping in &seed.jwt_mappings {
-        ensure_reference(users, &mapping.user_id, "JWT mapping")?;
+        ensure_reference(&users, &mapping.user_id, "JWT mapping")?;
     }
     Ok(())
 }
