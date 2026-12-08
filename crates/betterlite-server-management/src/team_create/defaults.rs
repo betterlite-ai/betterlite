@@ -16,50 +16,78 @@ pub fn apply_defaults(
     team_limits: &TeamLimitSettings,
     legacy: &LegacyDefaults,
 ) -> Result<(), TeamCreateError> {
-    if request.team.organization_id.is_none() {
-        if let Some(TeamParamValue::Text(value)) =
-            default_team_param(team_limits, TeamParamField::OrganizationId)
-        {
-            request.team.organization_id = Some(value);
-        }
-    }
+    apply_organization(request, team_limits);
     apply_budget(request, team_limits)?;
+    apply_duration(request, team_limits);
+    apply_throughput(request, team_limits);
+    apply_member_permissions(request, team_limits);
+    apply_legacy_budget(request, team_limits, legacy);
+    Ok(())
+}
+
+fn apply_organization(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
+    if request.team.organization_id.is_some() {
+        return;
+    }
+    if let Some(TeamParamValue::Text(value)) =
+        default_team_param(settings, TeamParamField::OrganizationId)
+    {
+        request.team.organization_id = Some(value);
+    }
+}
+
+fn apply_duration(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
     let duration_sent =
         matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("budget_duration"));
-    if request.team.budget_duration.is_none() && !duration_sent {
-        if let Some(TeamParamValue::Text(value)) =
-            default_team_param(team_limits, TeamParamField::BudgetDuration)
-        {
-            request.team.budget_duration = Some(value);
-        }
+    if request.team.budget_duration.is_some() || duration_sent {
+        return;
     }
+    if let Some(TeamParamValue::Text(value)) =
+        default_team_param(settings, TeamParamField::BudgetDuration)
+    {
+        request.team.budget_duration = Some(value);
+    }
+}
+
+fn apply_throughput(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
     if request.team.tpm_limit.is_none() {
         if let Some(TeamParamValue::Integer(value)) =
-            default_team_param(team_limits, TeamParamField::TpmLimit)
+            default_team_param(settings, TeamParamField::TpmLimit)
         {
             request.team.tpm_limit = Some(value);
         }
     }
     if request.team.rpm_limit.is_none() {
         if let Some(TeamParamValue::Integer(value)) =
-            default_team_param(team_limits, TeamParamField::RpmLimit)
+            default_team_param(settings, TeamParamField::RpmLimit)
         {
             request.team.rpm_limit = Some(value);
         }
     }
-    if request.team.team_member_permissions.is_none() {
-        if let Some(TeamParamValue::Texts(values)) =
-            default_team_param(team_limits, TeamParamField::TeamMemberPermissions)
-        {
-            request.team.team_member_permissions = Some(values);
-        }
+}
+
+fn apply_member_permissions(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
+    if request.team.team_member_permissions.is_some() {
+        return;
     }
-    if request.team.max_budget.is_none() {
-        request.team.max_budget = legacy
-            .legacy_max_budget()
-            .or_else(|| effective_max_budget(team_limits.default_team_params.as_ref(), legacy));
+    if let Some(TeamParamValue::Texts(values)) =
+        default_team_param(settings, TeamParamField::TeamMemberPermissions)
+    {
+        request.team.team_member_permissions = Some(values);
     }
-    Ok(())
+}
+
+fn apply_legacy_budget(
+    request: &mut NewTeamRequest,
+    settings: &TeamLimitSettings,
+    legacy: &LegacyDefaults,
+) {
+    if request.team.max_budget.is_some() {
+        return;
+    }
+    request.team.max_budget = legacy
+        .legacy_max_budget()
+        .or_else(|| effective_max_budget(settings.default_team_params.as_ref(), legacy));
 }
 
 fn apply_budget(

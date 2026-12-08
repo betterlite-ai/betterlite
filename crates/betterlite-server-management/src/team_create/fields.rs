@@ -1,3 +1,5 @@
+mod columns;
+
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -11,43 +13,14 @@ use betterlite_server_base::management_guards::metadata::{
 };
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
-use serde_json::Number;
 
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 use crate::team_callbacks::cipher::CallbackVarsCipher;
 use crate::team_request_contracts::create::NewTeamRequest;
 use crate::team_request_contracts::shared::RequestProjection as _;
 
+use self::columns::{copy_columns, insert_defaults, insert_model_id};
 use super::error::TeamCreateError;
-
-// the NewTeamRequest members LiteLLM_TeamTable declares as columns, in the model's declaration order
-const TEAM_COLUMNS: [&str; 25] = [
-    "team_alias",
-    "team_id",
-    "organization_id",
-    "admins",
-    "members",
-    "team_member_permissions",
-    "metadata",
-    "tpm_limit",
-    "rpm_limit",
-    "tpd_limit",
-    "max_budget",
-    "soft_budget",
-    "budget_duration",
-    "budget_limits",
-    "models",
-    "blocked",
-    "router_settings",
-    "access_group_ids",
-    "default_team_member_models",
-    "policies",
-    "model_max_budget",
-    "model_spend",
-    "allow_team_guardrail_config",
-    "object_permission",
-    "members_with_roles",
-];
 
 // A LiteLLM_TeamTable(...)**data_json construct: the declared fields, their defaults and the model_id.
 pub fn project(
@@ -64,47 +37,10 @@ pub fn project(
         ));
     };
     let mut fields = BTreeMap::new();
-    for name in TEAM_COLUMNS {
-        if let Some(value) = declared.get(name) {
-            if !matches!(value, JsonData::Null) {
-                fields.insert(name.to_owned(), value.clone());
-            }
-        }
-    }
+    copy_columns(&mut fields, &declared);
     fields.insert("team_id".to_owned(), JsonData::String(team_id.to_owned()));
-    // the TeamBase and LiteLLM_TeamTable defaults model_dump keeps, since they are never None
-    if !fields.contains_key("admins") {
-        fields.insert("admins".to_owned(), JsonData::Array(Vec::new()));
-    }
-    if !fields.contains_key("members") {
-        fields.insert("members".to_owned(), JsonData::Array(Vec::new()));
-    }
-    if !fields.contains_key("models") {
-        fields.insert("models".to_owned(), JsonData::Array(Vec::new()));
-    }
-    if !fields.contains_key("blocked") {
-        fields.insert("blocked".to_owned(), JsonData::Bool(false));
-    }
-    if !fields.contains_key("model_spend") {
-        fields.insert("model_spend".to_owned(), JsonData::Object(BTreeMap::new()));
-    }
-    if !matches!(fields.get("model_max_budget"), Some(JsonData::Object(_))) {
-        fields.insert(
-            "model_max_budget".to_owned(),
-            JsonData::Object(BTreeMap::new()),
-        );
-    }
-    fields.insert(
-        "allow_team_guardrail_config".to_owned(),
-        JsonData::Bool(false),
-    );
-    fields.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
-    if let Some(model_id) = model_id {
-        fields.insert(
-            "model_id".to_owned(),
-            JsonData::Number(Number::from(model_id)),
-        );
-    }
+    insert_defaults(&mut fields);
+    insert_model_id(&mut fields, model_id);
     Ok(fields)
 }
 
@@ -190,43 +126,65 @@ pub fn finish(
     let mut image = Snapshot {
         fields: fields.clone(),
     };
-    if let Some(JsonData::String(duration)) = fields.get("budget_duration").cloned() {
-        let reset_at = reset_time(&duration, reset)?;
-        fields.insert(
-            "budget_reset_at".to_owned(),
-            JsonData::String(
-                reset_at
-                    .naive_utc()
-                    .format("%Y-%m-%dT%H:%M:%S%.f")
-                    .to_string(),
-            ),
-        );
-        image.fields.insert(
-            "budget_reset_at".to_owned(),
-            JsonData::String(zulu_datetime(microsecond_precision(reset_at))),
-        );
-    }
+    apply_budget_reset(fields, &mut image.fields, reset)?;
     initialize_windows(fields, reset)?;
     initialize_windows(&mut image.fields, reset)?;
+    empty_roster(fields, &mut image.fields);
+    apply_router_settings(fields, request, &mut image.fields);
+    encrypt_metadata(fields, cipher)?;
+    Ok(image)
+}
+
+// the stored row formats naive UTC; the audit snapshot keeps the ISO zulu form
+fn apply_budget_reset(
+    fields: &mut BTreeMap<String, JsonData>,
+    image: &mut BTreeMap<String, JsonData>,
+    reset: &FieldReset<'_>,
+) -> Result<(), TeamCreateError> {
+    let Some(JsonData::String(duration)) = fields.get("budget_duration").cloned() else {
+        return Ok(());
+    };
+    let reset_at = reset_time(&duration, reset)?;
+    fields.insert(
+        "budget_reset_at".to_owned(),
+        JsonData::String(
+            reset_at
+                .naive_utc()
+                .format("%Y-%m-%dT%H:%M:%S%.f")
+                .to_string(),
+        ),
+    );
+    image.insert(
+        "budget_reset_at".to_owned(),
+        JsonData::String(zulu_datetime(microsecond_precision(reset_at))),
+    );
+    Ok(())
+}
+
+fn empty_roster(fields: &mut BTreeMap<String, JsonData>, image: &mut BTreeMap<String, JsonData>) {
     fields.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
-    image
-        .fields
-        .insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
+    image.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
+}
+
+// the row always carries an object; the snapshot only carries one the caller sent
+fn apply_router_settings(
+    fields: &mut BTreeMap<String, JsonData>,
+    request: &NewTeamRequest,
+    image: &mut BTreeMap<String, JsonData>,
+) {
     let router_settings = request.team.router_settings.clone().unwrap_or_default();
     fields.insert(
         "router_settings".to_owned(),
         JsonData::Object(router_settings.clone()),
     );
     if request.team.router_settings.is_some() {
-        image.fields.insert(
+        image.insert(
             "router_settings".to_owned(),
             JsonData::Object(router_settings),
         );
     } else {
-        image.fields.remove("router_settings");
+        image.remove("router_settings");
     }
-    encrypt_metadata(fields, cipher)?;
-    Ok(image)
 }
 
 fn reset_time(duration: &str, reset: &FieldReset<'_>) -> Result<DateTime<Utc>, TeamCreateError> {

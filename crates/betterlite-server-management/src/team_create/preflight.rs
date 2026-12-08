@@ -147,22 +147,15 @@ pub fn check_admin_only(
     request: &NewTeamRequest,
     caller: &UserAPIKeyAuth,
 ) -> Result<(), TeamCreateError> {
-    let mut estimate_fields = BTreeSet::new();
-    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
-        estimate_fields.insert(OutputTokenEstimateField::Metadata);
-    }
-    if matches!(
-        &request.raw,
-        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens")
-    ) {
-        estimate_fields.insert(OutputTokenEstimateField::Estimate);
-    }
-    if matches!(
-        &request.raw,
-        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens_per_model")
-    ) {
-        estimate_fields.insert(OutputTokenEstimateField::EstimatePerModel);
-    }
+    enforce_estimates(request, caller)?;
+    enforce_batch_limit(request, caller)
+}
+
+fn enforce_estimates(
+    request: &NewTeamRequest,
+    caller: &UserAPIKeyAuth,
+) -> Result<(), TeamCreateError> {
+    let estimate_fields = estimate_fields(request);
     let per_model = request
         .extra
         .per_model_output_tokens
@@ -188,6 +181,33 @@ pub fn check_admin_only(
         caller,
         ManagementEntity::Team,
     )?;
+    Ok(())
+}
+
+fn estimate_fields(request: &NewTeamRequest) -> BTreeSet<OutputTokenEstimateField> {
+    let mut set = BTreeSet::new();
+    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
+        set.insert(OutputTokenEstimateField::Metadata);
+    }
+    if matches!(
+        &request.raw,
+        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens")
+    ) {
+        set.insert(OutputTokenEstimateField::Estimate);
+    }
+    if matches!(
+        &request.raw,
+        JsonData::Object(fields) if fields.contains_key("default_estimated_output_tokens_per_model")
+    ) {
+        set.insert(OutputTokenEstimateField::EstimatePerModel);
+    }
+    set
+}
+
+fn enforce_batch_limit(
+    request: &NewTeamRequest,
+    caller: &UserAPIKeyAuth,
+) -> Result<(), TeamCreateError> {
     let mut batch_fields = BTreeSet::new();
     if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
         batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
