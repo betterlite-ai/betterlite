@@ -10,7 +10,6 @@ use betterlite_server_base::team_access::error::TeamAccessError;
 
 use super::ports::KeyRowError;
 use crate::key_access::error::DetailShape;
-use crate::key_delegation::error::DelegationError;
 use crate::key_limit_policy::error::{KeyLimitError, Rejection};
 use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::key_reassignment::error::KeyReassignmentError;
@@ -151,15 +150,13 @@ impl From<RotationError> for CaughtFailure {
                 Some(status) => http_error(u16::from(status), permission.to_string()),
                 None => exception(permission.to_string()),
             },
-            error @ RotationError::Estimate(AuthLimitInputsError::LimitOverflow { .. }) => {
-                http_error(500, error.to_string())
+            failure @ RotationError::Estimate(AuthLimitInputsError::LimitOverflow { .. }) => {
+                http_error(500, failure.to_string())
             }
-            error @ (RotationError::Estimate(AuthLimitInputsError::EstimateAdminOnly {
-                ..
-            })
-            | RotationError::Estimate(AuthLimitInputsError::BatchLimitAdminOnly {
-                ..
-            })) => http_error(403, error.to_string()),
+            failure @ RotationError::Estimate(
+                AuthLimitInputsError::EstimateAdminOnly { .. }
+                | AuthLimitInputsError::BatchLimitAdminOnly { .. },
+            ) => http_error(403, failure.to_string()),
             other @ (RotationError::Limits(_)
             | RotationError::Columns(_)
             | RotationError::Jwt(_)

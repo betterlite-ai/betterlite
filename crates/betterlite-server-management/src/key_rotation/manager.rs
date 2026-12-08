@@ -130,14 +130,14 @@ impl KeyRotationManager<'_> {
             .map_err(|error| RotationKeyError::Regenerate {
                 message: error.message(),
             })?;
-        let Regenerated::Typed(response) = response else {
+        let Regenerated::Typed(typed) = response else {
             return Ok(());
         };
-        self.record_schedule(key, &response).await?;
+        self.record_schedule(key, &typed).await?;
         let event = RotatedEvent {
             data: Some(request),
             row: key.clone(),
-            response,
+            response: typed,
         };
         self.hook
             .rotated(event, &caller, INTERNAL_JOBS_SERVICE_ACCOUNT)

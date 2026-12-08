@@ -7,4 +7,4 @@ pub mod ports;
 pub mod postgres;
 pub mod resources;
 
-mod tests;
+pub(crate) mod tests;

@@ -5,7 +5,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::team_rows::team::TeamFields;
-use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use secrecy::SecretString;
 
@@ -30,9 +29,9 @@ pub trait KeyRows: Send + Sync {
 
 // The permission, team and admin facts the two read-only resource gates check.
 #[derive(Debug, Clone, Copy)]
-pub struct GrantContext<'a> {
-    pub permission: Option<&'a JsonData>,
-    pub team: Option<&'a TeamFields>,
+pub struct GrantContext<'request> {
+    pub permission: Option<&'request JsonData>,
+    pub team: Option<&'request TeamFields>,
     pub is_proxy_admin: bool,
 }
 

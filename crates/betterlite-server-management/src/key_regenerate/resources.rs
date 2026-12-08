@@ -16,12 +16,15 @@ use super::error::{team_access_failure, team_failure};
 use super::ports::{DatabaseDeps, GrantContext, ResourceGrants};
 
 // The access_group_ids or object_permission branch: the EXISTING team, group delegation, then MCP, search tools and vector stores.
-pub(super) async fn validate_resources<G: ResourceGrants + ?Sized>(
+pub(super) async fn validate_resources<G>(
     caller: &CreateCaller,
     deps: &DatabaseDeps<'_, G>,
     row: &LiteLLMVerificationToken,
     data: &mut RegenerateKeyRequest,
-) -> Result<(), CaughtFailure> {
+) -> Result<(), CaughtFailure>
+where
+    G: ResourceGrants + ?Sized,
+{
     if !wants_check(data) {
         return Ok(());
     }
@@ -41,6 +44,27 @@ pub(super) async fn validate_resources<G: ResourceGrants + ?Sized>(
         None => None,
     };
     let team_fields: Option<&TeamFields> = team.as_ref().map(|found| &found.team.fields);
+    check_groups(caller, data, team_fields)?;
+    let is_proxy_admin = caller.is_proxy_admin();
+    let mut permission = object_permission(data)?;
+    deps.grants
+        .mcp_servers(permission.as_mut(), team_fields, is_proxy_admin)
+        .await?;
+    let granted = normalize_permission(data, permission)?;
+    let grants = GrantContext {
+        permission: granted.as_ref(),
+        team: team_fields,
+        is_proxy_admin,
+    };
+    deps.grants.search_tools(grants).await?;
+    deps.grants.vector_stores(grants).await
+}
+
+fn check_groups(
+    caller: &CreateCaller,
+    data: &RegenerateKeyRequest,
+    team_fields: Option<&TeamFields>,
+) -> Result<(), CaughtFailure> {
     let groups = data
         .base
         .key_fields
@@ -52,30 +76,24 @@ pub(super) async fn validate_resources<G: ResourceGrants + ?Sized>(
         team_fields.map(|fields| &fields.base),
         groups.map(Vec::as_slice),
     )
-    .map_err(|error| team_access_failure(&error))?;
-    let is_proxy_admin = caller.is_proxy_admin();
-    let mut permission = object_permission(data)?;
-    deps.grants
-        .mcp_servers(permission.as_mut(), team_fields, is_proxy_admin)
-        .await?;
+    .map_err(|error| team_access_failure(&error))
+}
+
+fn normalize_permission(
+    data: &mut RegenerateKeyRequest,
+    permission: Option<JsonData>,
+) -> Result<Option<JsonData>, CaughtFailure> {
     // _object_permission_to_dict always answers an object; another shape still reaches the two gates as it is
-    let granted = match permission {
+    match permission {
         Some(JsonData::Object(fields)) => {
             let parsed: LiteLLMObjectPermissionBase =
                 decode_group(&fields).map_err(CaughtFailure::from)?;
             data.base.base.object_permission = Some(Some(parsed));
-            Some(JsonData::Object(fields))
+            Ok(Some(JsonData::Object(fields)))
         }
-        Some(other) => Some(other),
-        None => None,
-    };
-    let grants = GrantContext {
-        permission: granted.as_ref(),
-        team: team_fields,
-        is_proxy_admin,
-    };
-    deps.grants.search_tools(grants).await?;
-    deps.grants.vector_stores(grants).await
+        Some(other) => Ok(Some(other)),
+        None => Ok(None),
+    }
 }
 
 // data.access_group_ids or data.object_permission is not None: an empty group list alone skips the branch

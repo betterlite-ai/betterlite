@@ -35,6 +35,16 @@ pub(super) fn route_guards(
     let delegation_caller = caller.delegation_caller(caller.is_ui_session_token());
     check_routes_permission(&delegation.allowed_routes, false, delegation_caller)
         .map_err(CaughtFailure::from)?;
+    passthrough_guard(data, principal)?;
+    check_permissions_access(&delegation.permissions, delegation_caller)
+        .map_err(CaughtFailure::from)?;
+    preset_routes_guard(data, caller)
+}
+
+fn passthrough_guard(
+    data: &RegenerateKeyRequest,
+    principal: &Principal,
+) -> Result<(), CaughtFailure> {
     let routes = data
         .base
         .key_fields
@@ -54,13 +64,17 @@ pub(super) fn route_guards(
         metadata.as_ref(),
         "key",
     )
-    .map_err(CaughtFailure::from)?;
-    check_permissions_access(&delegation.permissions, delegation_caller)
-        .map_err(CaughtFailure::from)?;
+    .map_err(CaughtFailure::from)
+}
+
+fn preset_routes_guard(
+    data: &RegenerateKeyRequest,
+    caller: &CreateCaller,
+) -> Result<(), CaughtFailure> {
     // handle_key_type is a side-effect-free preset lookup here; the derived routes stay out of the body
     let preset = handle_key_type(data.generate.key_type.flatten(), BTreeMap::new());
     let preset_routes = match preset.get("allowed_routes") {
-        Some(JsonData::Array(routes)) => Some(routes.clone()),
+        Some(JsonData::Array(route_list)) => Some(route_list.clone()),
         Some(route) => Some(vec![route.clone()]),
         None => None,
     };
@@ -70,7 +84,7 @@ pub(super) fn route_guards(
             value: preset_routes,
         },
         true,
-        delegation_caller,
+        caller.delegation_caller(caller.is_ui_session_token()),
     )
     .map_err(CaughtFailure::from)
 }
@@ -91,15 +105,12 @@ pub(super) fn guardrail_opt_out(
         .as_ref()
         .and_then(Option::as_ref)
         .map(|payload| JsonData::Object(payload.0.clone()));
-    let existing = row
-        .metadata
-        .as_ref()
-        .map(|payload| JsonData::Object(payload.0.clone()));
+    let existing = JsonData::Object(row.metadata.0.clone());
     check_guardrail_opt_out(
         principal,
         body.base.key_fields.disable_global_guardrails.flatten(),
         metadata.as_ref(),
-        existing.as_ref(),
+        Some(&existing),
         "key",
     )
     .map_err(CaughtFailure::from)
@@ -118,6 +129,7 @@ pub(super) async fn authorize(
         row.team_id.as_deref(),
         teams,
     )
+    .await
     .map_err(|error| team_access_failure(&error))?;
     if can_modify(row, caller, teams).await? {
         return Ok(());
@@ -156,7 +168,7 @@ async fn can_modify(
 fn owner_matches(row: &LiteLLMVerificationToken, caller: &CreateCaller) -> bool {
     match (row.user_id.as_deref(), caller.user_id.as_deref()) {
         (Some(owner), Some(user)) => owner == user,
-        (Some(_), None) | (None, Some(_)) | (None, None) => false,
+        (Some(_), None) | (None, _) => false,
     }
 }
 

@@ -1,7 +1,3 @@
-pub use crate::key_regenerate::fixtures::{
-    DELETED_TABLE_SQL, DEPRECATED_TABLE_SQL, TOKEN_ALTERS_SQL,
-};
-
 // a row the due select can pick up: auto_rotate on, an interval, and a schedule instant that may be null
 pub const INSERT_ROTATING_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken"
     ("token", "key_name", "key_alias", "user_id", "team_id", "spend", "total_spend", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at", "last_rotation_at")

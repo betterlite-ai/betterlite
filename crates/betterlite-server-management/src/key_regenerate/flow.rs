@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
@@ -17,12 +18,15 @@ use super::ports::{DatabaseDeps, EarlyDeps, ResourceGrants};
 use super::resources::validate_resources;
 
 // regenerate_key_fn after its two path spellings agree on a body: guards, target, master branch, lookup, authorization, writes
-pub async fn regenerate_key<G: ResourceGrants + ?Sized>(
+pub async fn regenerate_key<G>(
     early: &EarlyDeps<'_>,
-    database: Option<&DatabaseDeps<'_, G>>,
+    database_deps: Option<&DatabaseDeps<'_, G>>,
     path_key: Option<&str>,
     data: Option<&mut RegenerateKeyRequest>,
-) -> Result<GenerateKeyResponse, CaughtFailure> {
+) -> Result<GenerateKeyResponse, CaughtFailure>
+where
+    G: ResourceGrants + ?Sized,
+{
     if let Some(body) = data.as_deref() {
         route_guards(body, early.caller, early.principal)?;
     }
@@ -30,37 +34,62 @@ pub async fn regenerate_key<G: ResourceGrants + ?Sized>(
     let Some(target) = body_key(data.as_deref())
         .or(path_key)
         .filter(|key| !key.is_empty())
+        .map(str::to_owned)
     else {
         return Err(http_error(400, NO_KEY_PASSED.to_owned()));
     };
     if !early.has_database {
         return Err(http_error(500, NO_DATABASE.to_owned()));
     }
-    // the master branch needs a body; a bodyless master target falls through to the virtual lookup and its 404
-    if let (true, Some(body)) = (matches_master(target, early.master_key), data.as_deref()) {
-        let Some(new_master_key) = body
-            .regenerate
-            .new_master_key
-            .as_ref()
-            .and_then(Option::as_ref)
-        else {
-            return Err(http_error(400, NEW_MASTER_REQUIRED.to_owned()));
-        };
-        early.master.rotate(early.caller, new_master_key).await?;
-        return master_response(new_master_key);
+    if let Some(response) = master_regeneration(early, &target, data.as_deref()).await? {
+        return Ok(response);
     }
-    let Some(database) = database else {
+    let Some(database) = database_deps else {
         return Err(http_error(500, NO_DATABASE.to_owned()));
     };
     // any key containing "sk" is a secret; every other value is already a stored identifier
     let hashed = if target.contains("sk") {
-        hash_token(target)
+        hash_token(&target)
     } else {
-        target.to_owned()
+        target.clone()
     };
+    regenerate_row(database, early, &target, &hashed, data).await
+}
+
+async fn master_regeneration(
+    early: &EarlyDeps<'_>,
+    target: &str,
+    data: Option<&RegenerateKeyRequest>,
+) -> Result<Option<GenerateKeyResponse>, CaughtFailure> {
+    // the master branch needs a body; a bodyless master target falls through to the virtual lookup and its 404
+    let Some(body) = data.filter(|_| matches_master(target, early.master_key)) else {
+        return Ok(None);
+    };
+    let Some(new_master_key) = body
+        .regenerate
+        .new_master_key
+        .as_ref()
+        .and_then(Option::as_ref)
+    else {
+        return Err(http_error(400, NEW_MASTER_REQUIRED.to_owned()));
+    };
+    early.master.rotate(early.caller, new_master_key).await?;
+    master_response(new_master_key).map(Some)
+}
+
+async fn regenerate_row<G>(
+    database: &DatabaseDeps<'_, G>,
+    early: &EarlyDeps<'_>,
+    target: &str,
+    hashed: &str,
+    data: Option<&mut RegenerateKeyRequest>,
+) -> Result<GenerateKeyResponse, CaughtFailure>
+where
+    G: ResourceGrants + ?Sized,
+{
     let Some(row) = database
         .rows
-        .find(&hashed)
+        .find(hashed)
         .await
         .map_err(CaughtFailure::from)?
     else {
@@ -71,21 +100,13 @@ pub async fn regenerate_key<G: ResourceGrants + ?Sized>(
     if let Some(body) = data.as_deref_mut() {
         validate_resources(early.caller, database, &row, body).await?;
     }
-    tracing::info!(
-        key_alias = row.key_alias.as_deref(),
-        "Key regeneration requested"
-    );
-    tracing::debug!(
-        key_alias = row.key_alias.as_deref(),
-        has_token = row.token.is_some(),
-        "key_in_db"
-    );
+    log_lookup(&row);
     let identity = early.caller.identity();
     let event_caller = early.caller.key_event_caller();
     let regeneration = Regeneration {
         existing: &row,
         key: target,
-        hashed_key: &hashed,
+        hashed_key: hashed,
         data: data.as_deref(),
         caller: early
             .caller
@@ -103,6 +124,18 @@ pub async fn regenerate_key<G: ResourceGrants + ?Sized>(
     execute_regeneration(&rotation)
         .await
         .map_err(CaughtFailure::from)
+}
+
+fn log_lookup(row: &LiteLLMVerificationToken) {
+    tracing::info!(
+        key_alias = row.key_alias.as_deref(),
+        "Key regeneration requested"
+    );
+    tracing::debug!(
+        key_alias = row.key_alias.as_deref(),
+        has_token = row.token.is_some(),
+        "key_in_db"
+    );
 }
 
 fn body_key(data: Option<&RegenerateKeyRequest>) -> Option<&str> {
