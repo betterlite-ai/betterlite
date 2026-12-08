@@ -92,7 +92,7 @@ pub(crate) fn check(name: &str, status: &str) -> HealthCheck {
         model_name: name.to_owned(),
         model_id: None,
         status: status.to_owned(),
-        response_time_ms: Some(12.5),
+        response_time_ms: Some(12.5_f64),
         checked_at: Some(
             DateTime::parse_from_rfc3339("2026-01-02T03:04:05+00:00")
                 .expect("the timestamp parses")

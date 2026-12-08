@@ -169,7 +169,7 @@ async fn model_hub_postgres_enriches_the_page_from_the_health_table() {
     let database = start().await;
     database
         .rows()
-        .save_result(&new_check("model-a", "healthy", Some(12.5)))
+        .save_result(&new_check("model-a", "healthy", Some(12.5_f64)))
         .await
         .expect("the healthy row saves");
     database
@@ -184,7 +184,7 @@ async fn model_hub_postgres_enriches_the_page_from_the_health_table() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].model_group, "model-a");
     assert_eq!(rows[0].health_status.as_deref(), Some("healthy"));
-    assert_eq!(rows[0].health_response_time, Some(12.5));
+    assert_eq!(rows[0].health_response_time, Some(12.5_f64));
     assert!(
         rows[0]
             .health_checked_at
@@ -195,9 +195,9 @@ async fn model_hub_postgres_enriches_the_page_from_the_health_table() {
     );
     assert_eq!(rows[1].health_status.as_deref(), Some("unhealthy"));
     let v1 = v1_model_hub_routes(hub_state(database.rows(), &["model-a", "model-b"]));
-    let (status, text) = body_text(v1, "/public/v1/model_hub").await;
-    assert_eq!(status, StatusCode::OK);
-    let listed: ListResponse<Row> = serde_json::from_str(&text).expect("the page");
+    let (v1_status, v1_text) = body_text(v1, "/public/v1/model_hub").await;
+    assert_eq!(v1_status, StatusCode::OK);
+    let listed: ListResponse<Row> = serde_json::from_str(&v1_text).expect("the page");
     assert_eq!(listed.data.len(), 2);
     assert_eq!(listed.data[0].model_group, "model-a");
     assert_eq!(listed.data[0].health_status.as_deref(), Some("healthy"));
@@ -213,9 +213,9 @@ async fn model_hub_postgres_lists_without_health_when_the_store_read_fails() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].health_status, None);
     let v1 = v1_model_hub_routes(hub_state(unconnected(), &["model-a"]));
-    let (status, text) = body_text(v1, "/public/v1/model_hub").await;
-    assert_eq!(status, StatusCode::OK);
-    let listed: ListResponse<Row> = serde_json::from_str(&text).expect("the page");
+    let (v1_status, v1_text) = body_text(v1, "/public/v1/model_hub").await;
+    assert_eq!(v1_status, StatusCode::OK);
+    let listed: ListResponse<Row> = serde_json::from_str(&v1_text).expect("the page");
     assert_eq!(listed.data.len(), 1);
     assert_eq!(listed.data[0].health_status, None);
 }
