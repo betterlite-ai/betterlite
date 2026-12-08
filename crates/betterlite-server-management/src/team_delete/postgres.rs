@@ -12,7 +12,7 @@ use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_repository::repository::TeamQueryError;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_db::team_rows::team::LiteLLMTeamTable as TeamRow;
 use deadpool_postgres::GenericClient as _;
 use serde::ser::Error as _;
 use std::time::Duration;
@@ -33,10 +33,8 @@ const DELETE_MEMBERSHIPS_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "team_id" = ANY($1::TEXT[])"#;
 const DELETE_TEAMS_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamTable" WHERE "team_id" = ANY($1::TEXT[])"#;
-type TeamRowResult = Result<Option<LiteLLMTeamTable>, TeamQueryError>;
-pub(crate) type DeleteResult = Result<(), TeamDeleteError>;
 pub(crate) trait KeyTableDelete {
-    async fn delete_keys_for_teams(&self, team_ids: &[String]) -> DeleteResult;
+    async fn delete_keys_for_teams(&self, team_ids: &[String]) -> Result<(), TeamDeleteError>;
 }
 pub struct PostgresTeamDelete<'deps> {
     pub store: &'deps PostgresStore,
@@ -45,22 +43,13 @@ pub struct PostgresTeamDelete<'deps> {
     pub timeout: Duration,
 }
 impl PostgresTeamDelete<'_> {
-    async fn team_row(&self, sql: &str, team_id: &str) -> TeamRowResult {
+    async fn team_row(&self, sql: &str, team_id: &str) -> Result<Option<TeamRow>, TeamQueryError> {
         let session = self.store.session().await?;
-        let row = session
-            .query_opt(sql, &[&team_id])
-            .await
-            .map_err(|source| TeamQueryError::Database {
-                source: backend(source),
-            })?;
+        let row = session.query_opt(sql, &[&team_id]).await.map_err(backend)?;
         let Some(fetched) = row else {
             return Ok(None);
         };
-        let text: String = fetched
-            .try_get(0)
-            .map_err(|source| TeamQueryError::Database {
-                source: backend(source),
-            })?;
+        let text: String = fetched.try_get(0).map_err(backend)?;
         let record = TeamRecord::parse(text.as_bytes())?;
         decode_team_record(record.as_ref()).map_err(TeamQueryError::from)
     }
@@ -72,10 +61,10 @@ impl PostgresTeamDelete<'_> {
 }
 #[async_trait]
 impl TeamDeleteTables for PostgresTeamDelete<'_> {
-    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamQueryError> {
+    async fn find_team(&self, team_id: &str) -> Result<Option<TeamRow>, TeamQueryError> {
         self.team_row(FIND_TEAM_SQL, team_id).await
     }
-    async fn find_team_for_audit(&self, team_id: &str) -> TeamRowResult {
+    async fn find_team_for_audit(&self, team_id: &str) -> Result<Option<TeamRow>, TeamQueryError> {
         self.team_row(AUDIT_TEAM_SQL, team_id).await
     }
     async fn archive_teams(&self, records: &[JsonValue]) -> Result<(), TeamDeleteError> {
@@ -160,7 +149,10 @@ impl TeamDeleteTables for PostgresTeamDelete<'_> {
         Ok(())
     }
 }
-async fn delete_teams_in(transaction: DbSession<'_>, team_ids: &[String]) -> DeleteResult {
+async fn delete_teams_in(
+    transaction: DbSession<'_>,
+    team_ids: &[String],
+) -> Result<(), TeamDeleteError> {
     let mut sorted: Vec<&String> = team_ids.iter().collect();
     sorted.sort_unstable();
     for team_id in sorted {

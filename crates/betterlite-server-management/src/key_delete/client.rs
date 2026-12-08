@@ -16,7 +16,8 @@ use betterlite_db::tool_spend::TokioPause;
 use deadpool_postgres::Pool;
 use secrecy::SecretString;
 
-use crate::team_delete::postgres::{DeleteResult, KeyTableDelete, PostgresTeamDelete};
+use crate::team_delete::error::TeamDeleteError;
+use crate::team_delete::postgres::{KeyTableDelete, PostgresTeamDelete};
 
 // B8397's delete_data and find_many read one table attribute, so the adapter carries the pool alone
 pub(super) struct PostgresKeyDeleteClient<'store> {
@@ -165,7 +166,7 @@ impl<'store> TokenTableOps<'store> {
 
 // team delete runs B8397's delete_data, and TokenTableOps stays private to this module, so the call lives here
 impl KeyTableDelete for PostgresTeamDelete<'_> {
-    async fn delete_keys_for_teams(&self, team_ids: &[String]) -> DeleteResult {
+    async fn delete_keys_for_teams(&self, team_ids: &[String]) -> Result<(), TeamDeleteError> {
         let tables = TokenTableOps::new(self.store);
         tables.operations().delete_keys_for_teams(team_ids).await?;
         Ok(())
