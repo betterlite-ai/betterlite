@@ -5,13 +5,13 @@ use betterlite_core::api::request_guardrail_policy::GuardrailPolicySettings;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_policy::registry::PolicyRegistry;
-use betterlite_server::mcp::hook_payloads::from_llm::{
+use betterlite_server_mcp::mcp::hook_payloads::from_llm::{
     llm_result_to_during_call, llm_result_to_pre_call,
 };
-use betterlite_server::mcp::hook_payloads::to_llm::{
+use betterlite_server_mcp::mcp::hook_payloads::to_llm::{
     AuthGuardrails, McpGuardrailRequest, mcp_to_llm_request,
 };
-use betterlite_server::mcp::hook_payloads::{
+use betterlite_server_mcp::mcp::hook_payloads::{
     GuardrailHookData, GuardrailOutcome, McpHookKwargs, McpToolCall, ToolArguments,
 };
 use secrecy::ExposeSecret as _;

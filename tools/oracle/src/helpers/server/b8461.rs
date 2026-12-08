@@ -10,11 +10,11 @@ use betterlite_mcp::outbound_credentials::{
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::upstream_auth::Headers;
-use betterlite_server::mcp::upstream_client::resolution::{
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
+use betterlite_server_mcp::mcp::upstream_client::resolution::{
     LegacyState, choose_headers, legacy_source,
 };
-use betterlite_server::mcp::upstream_client::stdio::stdio_config;
+use betterlite_server_mcp::mcp::upstream_client::stdio::stdio_config;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

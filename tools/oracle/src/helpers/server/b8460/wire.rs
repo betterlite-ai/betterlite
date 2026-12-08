@@ -2,7 +2,7 @@ use super::probes::Materialized;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server::mcp::upstream_auth::Headers;
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

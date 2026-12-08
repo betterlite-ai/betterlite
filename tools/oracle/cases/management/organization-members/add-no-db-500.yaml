@@ -1,0 +1,24 @@
+kind: helper
+name: organization-members-add-no-db-500
+call:
+  b828:
+    endpoint: add
+    database: false
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations: []
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      member:
+        user_id: u1
+        role: internal_user
+env: {}
+compare:
+  ignore:
+  - pointer: /value/body/error/message
+    why: 'errors-match-litellm: the no-db detail is rendered into the envelope message'

@@ -94,10 +94,13 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
 async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     for row in &seed.keys {
         let hash = FixtureSeed::key_hash(row.token.expose_secret());
-        let params: &[&(dyn ToSql + Sync)] = &[&hash, &row.user_id, &row.team_id];
+        // expires is timestamp(3) without a time zone, so the UTC moment is bound naive
+        let expires = row.expires.map(|at| at.naive_utc());
+        let params: &[&(dyn ToSql + Sync)] =
+            &[&hash, &row.user_id, &row.team_id, &row.blocked, &expires];
         client
             .execute(
-                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\",\"user_id\",\"team_id\") VALUES ($1,$2,$3)",
+                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\",\"user_id\",\"team_id\",\"blocked\",\"expires\") VALUES ($1,$2,$3,$4,$5)",
                 params,
             )
             .await

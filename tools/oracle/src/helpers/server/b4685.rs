@@ -7,10 +7,10 @@ use betterlite_openai::chat::ChatMessage;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_semantic::{EmbedError, Embedder, Vector};
-use betterlite_server::mcp::search_handlers::ports::RouterEmbedders;
-use betterlite_server::mcp::semantic_filter::SemanticFilterSettings;
-use betterlite_server::mcp::semantic_filter::SemanticMCPToolFilter;
-use betterlite_server::mcp::semantic_filter::catalog::ToolCatalog;
+use betterlite_server_mcp::mcp::search_handlers::ports::RouterEmbedders;
+use betterlite_server_mcp::mcp::semantic_filter::SemanticFilterSettings;
+use betterlite_server_mcp::mcp::semantic_filter::SemanticMCPToolFilter;
+use betterlite_server_mcp::mcp::semantic_filter::catalog::ToolCatalog;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 

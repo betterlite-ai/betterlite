@@ -1,0 +1,22 @@
+kind: helper
+name: organization-members-update-email-not-found-400
+call:
+  b828:
+    endpoint: update
+    database: true
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations:
+      - org-1
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      user_email: absent@example.com
+      role: org_admin
+env: {}
+compare:
+  ignore: []

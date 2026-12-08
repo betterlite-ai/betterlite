@@ -1,0 +1,48 @@
+kind: helper
+name: jwt-key-resolution-sentinel-policy-matrix
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: reject
+    claims: {role: admin}
+    cache:
+      "jwt_key_mapping:role:admin": __JWT_PROXY_ADMIN__
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: auto_register
+      claims: {role: admin}
+      cache:
+        "jwt_key_mapping:role:admin": __JWT_PROXY_ADMIN__
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: auto_register
+      claims: {role: admin}
+      cache:
+        "jwt_key_mapping:role:admin": __NO_MAPPING__
+      identity:
+        e0ccc293f7fa45738342203c6d9e0081cc4f31337c68d5c6b86936c286075b9a: {user_id: user-1, team_id: team-1, org_id: stale-org, end_user_id: stale-end}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: reject
+      claims: {role: admin}
+      cache:
+        "jwt_key_mapping:role:admin": __NO_MAPPING__
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {role: admin}
+      cache:
+        "jwt_key_mapping:role:admin": __NO_MAPPING__
+env: {}
+compare: {ignore: []}

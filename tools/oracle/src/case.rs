@@ -17,6 +17,7 @@ use betterlite_postgres_fixture::seed::DatabaseFixture;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::http::capture_billing;
 use crate::oracle_comparison_contracts::{self, Contracts, ExpectedDifference, NumericRule};
 use crate::process::release_fixture;
 use betterlite_oracle_runner::multipart_oracle::error::MultipartError;
@@ -192,10 +193,14 @@ pub fn decode_http_body(bytes: &[u8]) -> Result<RequestBody, MultipartError> {
 
 pub fn decode_case(path: &Path, bytes: &[u8]) -> Result<HttpCase, OracleError> {
     let text = str::from_utf8(bytes).map_err(|source| OracleError::CaseUtf8 { source })?;
-    let prepared = release_fixture::prepare(path, text)?;
+    let billing = capture_billing::prepare(path, text)?;
+    let prepared = release_fixture::prepare(path, billing.text())?;
     let mut case: Case = load::parse_case_text(path, prepared.text())?;
     validate(path, &case)?;
     if let Some(fixture) = prepared.fixture() {
+        fixture.apply(&mut case);
+    }
+    if let Some(fixture) = billing.fixture() {
         fixture.apply(&mut case);
     }
     Ok(case)

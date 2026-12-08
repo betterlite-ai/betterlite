@@ -9,6 +9,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+async-stream = "0.3.6"
 async-trait = "0.1.92"
 axum = { workspace = true, features = ["query"] }
 base64 = "0.23.1"
@@ -16,6 +17,7 @@ betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-config = { path = "../betterlite-config" }
+betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-error = { path = "../betterlite-error" }
@@ -28,6 +30,8 @@ betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
@@ -35,11 +39,14 @@ betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 chrono = { workspace = true, features = ["clock"] }
 encoding_rs = "0.8.42"
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 http = "1.5.0"
+icu_properties = "2.4.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+mime_guess = { version = "2.0.5", default-features = false }
 mutants = "0.0.4"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 percent-encoding.workspace = true
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
@@ -54,8 +61,10 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+axum = { workspace = true, features = ["query", "ws"] }
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-config = { path = "../betterlite-config" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }

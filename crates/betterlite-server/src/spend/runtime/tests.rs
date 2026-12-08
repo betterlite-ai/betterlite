@@ -5,6 +5,7 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::spend_queue::SpendQueueSettings;
@@ -29,17 +30,35 @@ use betterlite_db::spend_writer::accounting::{
 };
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::payload::deps::SystemPayloadClock;
+use betterlite_logging::spend_bodies::SpendStoragePolicy;
+use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
-use chrono::Utc;
+use betterlite_models::tool_spend::ToolUsageTransaction;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use chrono::{NaiveDateTime, Utc};
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::watch;
+use tokio_postgres::NoTls;
 
 use super::parts::SpendUsageQueues;
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
 use crate::server::shared_state::shared;
+use crate::spend::callbacks::ports::{CallbackSpend, CallbackSpendWrite as _};
+use crate::spend::callbacks::response::classify;
+use crate::spend::callbacks::settle::invoked_realtime_names;
+use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
+use crate::spend::payload::SpendPayloadSettings;
 use crate::state::spend_runtime::Slot;
 
 mod support;
@@ -57,6 +76,45 @@ const POLICY: &str = "general_settings:
 litellm_settings:
   max_budget: 25.5
 ";
+// The columns the spend log insert writes, with the claim's unique key.
+const SPEND_LOGS_SCHEMA: &str = r#"
+CREATE TABLE "LiteLLM_SpendLogs" (
+    request_id TEXT PRIMARY KEY,
+    call_type TEXT,
+    api_key TEXT,
+    spend DOUBLE PRECISION,
+    total_tokens INTEGER,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    "startTime" TIMESTAMP(3),
+    "endTime" TIMESTAMP(3),
+    "completionStartTime" TIMESTAMP(3),
+    model TEXT,
+    model_id TEXT,
+    model_group TEXT,
+    custom_llm_provider TEXT,
+    api_base TEXT,
+    "user" TEXT,
+    metadata JSONB,
+    cache_hit TEXT,
+    cache_key TEXT,
+    request_tags JSONB,
+    team_id TEXT,
+    organization_id TEXT,
+    end_user TEXT,
+    requester_ip_address TEXT,
+    messages JSONB,
+    response JSONB,
+    agent_id TEXT,
+    request_duration_ms INTEGER,
+    status TEXT,
+    mcp_namespaced_tool_name TEXT,
+    proxy_server_request JSONB,
+    session_id TEXT,
+    litellm_call_id TEXT,
+    billing_agent_id TEXT
+)
+"#;
 
 fn settings() -> SpendRuntimeSettings {
     SpendRuntimeSettings {
@@ -80,6 +138,28 @@ fn service() -> FakeSpendLogs {
         queued: AtomicI64::new(0),
         runs: AtomicUsize::new(0),
     }
+}
+
+#[derive(Parser)]
+struct DatabaseEnvironment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn spend_logs_store() -> (PostgresFixture, PostgresStore) {
+    let url = DatabaseEnvironment::parse_from(["spend-runtime-tests"])
+        .url
+        .map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(
+        url.as_ref(),
+        vec![SPEND_LOGS_SCHEMA.to_owned()],
+    )
+    .resolve()
+    .await
+    .unwrap();
+    let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
+    let pool = Pool::builder(manager).max_size(1).build().unwrap();
+    (fixture, PostgresStore { pool: Some(pool) })
 }
 
 async fn daily_len(queue: &DailySpendUpdateQueue) -> usize {
@@ -318,16 +398,9 @@ async fn charges_every_accounting_queue_the_runtime_writer_was_built_with() {
 
 #[tokio::test]
 async fn writes_the_request_tool_usage_and_discovery_from_the_runtime_queues() {
-    let tool_usage = Arc::new(UsageQueue::new(10).expect("the tool usage queue"));
-    let source = support::pricing();
-    let mut parts = support::parts_with(Arc::clone(&source));
-    parts.usage = SpendUsageQueues {
-        tool_usage: Some(Arc::clone(&tool_usage)),
-        model_usage: None,
-    };
-    let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
+    let (runtime, tool_usage) = runtime_with_tool_usage();
     let kwargs = JsonObject::new();
-    let names = vec!["lookup".to_owned()];
+    let names = ["lookup".to_owned()];
     let mut request = support::request();
     request.kwargs = Some(&kwargs);
     request.response_names = &names;
@@ -345,6 +418,49 @@ async fn writes_the_request_tool_usage_and_discovery_from_the_runtime_queues() {
         .map(|item| item.tool_name)
         .collect();
     assert_eq!(tools, vec![Some("lookup".to_owned())]);
+    runtime.shutdown(&service()).await.expect("the shutdown");
+}
+
+#[tokio::test]
+async fn the_success_callback_charges_the_invoked_tool_names_to_the_usage_and_discovery_queues() {
+    let (runtime, tool_usage) = runtime_with_tool_usage();
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000003".to_owned(),
+        tracebacks,
+    };
+    let mut kwargs: JsonObject = serde_json::from_str(r#"{"model":"gpt-4o"}"#).expect("the kwargs");
+    let realtime: Json = serde_json::from_str(
+        r#"[{"id":"call-2","type":"function","function":{"name":"speak","arguments":"{}"}}]"#,
+    )
+    .expect("the realtime tool calls");
+    kwargs.insert("realtime_tool_calls".to_owned(), realtime);
+    let response: Json = serde_json::from_str(
+        r#"{"id":"resp-1","model":"gpt-4o","choices":[{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+    )
+    .expect("the tool-calling response");
+    let response_names = classify("acompletion", Some(&response)).tool_call_names();
+    let realtime_names = invoked_realtime_names(&kwargs);
+    let spend = CallbackSpend {
+        response: Some(&response),
+        response_names: &response_names,
+        realtime_names: &realtime_names,
+        ..callback_spend(&kwargs)
+    };
+    assert!(write.write(&spend).await);
+    let drained = tool_usage.drain(10);
+    let transaction = drained.first().expect("one tool usage transaction");
+    assert_eq!(
+        transaction.tool_names,
+        vec!["lookup".to_owned(), "speak".to_owned()]
+    );
+    let mut discovered = runtime.discovery.flush();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered.remove(0).tool_name.as_deref(), Some("lookup"));
     runtime.shutdown(&service()).await.expect("the shutdown");
 }
 
@@ -424,4 +540,117 @@ fn delegates_model_identity_through_the_pricing_view() {
             provider: "openai".to_owned(),
         })
     );
+}
+
+fn moment() -> SpendTimestamp {
+    SpendTimestamp::Naive(
+        NaiveDateTime::parse_from_str("2026-01-02T03:04:05", "%Y-%m-%dT%H:%M:%S")
+            .expect("the timestamp"),
+    )
+}
+
+fn runtime_with_tool_usage() -> (Arc<SpendRuntime>, Arc<UsageQueue<ToolUsageTransaction>>) {
+    let tool_usage = Arc::new(UsageQueue::new(10).expect("the tool usage queue"));
+    let mut parts = support::parts_with(support::pricing());
+    parts.usage = SpendUsageQueues {
+        tool_usage: Some(Arc::clone(&tool_usage)),
+        model_usage: None,
+    };
+    (
+        SpendRuntime::new(settings(), parts).expect("the runtime"),
+        tool_usage,
+    )
+}
+
+fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
+    CallbackSpend {
+        kwargs,
+        response: None,
+        response_names: &[],
+        realtime_names: &[],
+        response_cost: Decimal::new(25, 2),
+        token: Some("hashed-key"),
+        user_id: Some("u1"),
+        end_user_id: None,
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        start_time: moment(),
+        end_time: moment(),
+    }
+}
+
+fn callback_payload_settings() -> SpendPayloadSettings {
+    SpendPayloadSettings {
+        storage: SpendStoragePolicy {
+            sanitize: SpendSanitizePolicy {
+                store_bodies: false,
+                max_string_length: 2048,
+            },
+            turn_off_message_logging: false,
+        },
+        missing_session_id: None,
+        end_user: EndUserCostTrackingSettings::default(),
+    }
+}
+
+#[tokio::test]
+async fn the_callback_write_admits_the_success_row_and_answers_true() {
+    let runtime = Arc::new(
+        SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+            .expect("the runtime"),
+    );
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000001".to_owned(),
+        tracebacks,
+    };
+    let kwargs: JsonObject =
+        serde_json::from_str(r#"{"model": "gpt-4o"}"#).expect("the callback kwargs");
+    let spend = callback_spend(&kwargs);
+    assert!(write.write(&spend).await);
+    runtime
+        .shutdown(&service())
+        .await
+        .expect("the shutdown drains the accounting worker");
+    let charged = runtime
+        .entity
+        .flush_aggregated_transactions()
+        .expect("the entity queue flushes");
+    assert_eq!(
+        charged.user_list_transactions.get("u1"),
+        Some(&SpendAmount(Decimal::new(25, 2)))
+    );
+}
+
+#[tokio::test]
+async fn a_second_batch_retrieve_does_not_charge_the_same_row_again() {
+    let (_fixture, store) = spend_logs_store().await;
+    let mut parts = support::parts_with(support::pricing());
+    parts.spend_logs = Some(Arc::new(PostgresSpendLogsWriter { store }));
+    let runtime = Arc::new(SpendRuntime::new(settings(), parts).expect("the runtime"));
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let write = RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(&runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: "00000000-0000-0000-0000-000000000002".to_owned(),
+        tracebacks,
+    };
+    let kwargs: JsonObject = serde_json::from_str(
+        r#"{"model":"gpt-4o","call_type":"aretrieve_batch","litellm_call_id":"batch-1"}"#,
+    )
+    .expect("the callback kwargs");
+    let spend = callback_spend(&kwargs);
+    assert!(write.write(&spend).await);
+    assert!(!write.write(&spend).await);
+    runtime
+        .shutdown(&service())
+        .await
+        .expect("the shutdown drains the accounting worker");
 }

@@ -4,7 +4,12 @@ use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, other_message_exception};
 use betterlite_auth::auth_identity::records::{CredentialRef, Principal};
 use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::auth_key_validation::ports::{
+    TeamLookup as ValidationTeamLookup, TeamSnapshot, TeamSource as ValidationTeamSource,
+};
 use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
+use betterlite_auth::auth_team_lookup::lookup::{TeamRequest, TeamSource as LookupSource};
+use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::master_database_auth::ports::{
@@ -17,6 +22,7 @@ use betterlite_auth::master_database_auth::{
 };
 use betterlite_auth::master_key_admin::master_key_admin_auth;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::identity_rows::Payload;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use betterlite_error::proxy_enums::special_proxy_strings::{
     LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS,
@@ -24,10 +30,13 @@ use betterlite_error::proxy_enums::special_proxy_strings::{
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::task::TaskTracker;
 
 use super::auth_identity::{AuthContext, StageFailure};
 use super::auth_key_validation::{self, adapters::Ports};
+use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot as AuthKeyLookupSlot;
 
 mod tests;
 
@@ -38,7 +47,7 @@ pub(crate) async fn prefetch(
     master_key: &SecretString,
     route: &str,
 ) -> Result<Option<AuthContext>, StageFailure> {
-    let resolver = resolver_for(state);
+    let resolver = resolver_for(state).await;
     if resolver.is_none() && state.master_database_auth.cache().is_none() {
         return Ok(None);
     }
@@ -97,9 +106,14 @@ pub(crate) async fn resolve(
     let resolver_ref = resolver.as_deref().unwrap_or(&MissingResolver);
     let cache_ref = cache.as_deref().unwrap_or(&MissingCache);
     let ports = Ports::new();
+    let teams = DatabaseTeams {
+        state: Arc::clone(state),
+        tasks: state.auth_key_lookup.tasks.clone(),
+    };
     let users = state.auth_key_validation.user_lookup(state, None);
-    let validation =
+    let mut validation =
         auth_key_validation::dependencies(&state.auth_key_validation, &ports, users.as_deref());
+    validation.teams = Some(&teams);
     let configured_master = ConfiguredMaster::Text(master_key.clone());
     let dependencies = MasterDatabaseDependencies {
         master_key: &configured_master,
@@ -172,7 +186,8 @@ pub(crate) fn master_context(token: &UserAPIKeyAuth) -> Option<AuthContext> {
 }
 
 // B870's store resolves the key and hands back its own record; its failure translation is B757's.
-pub(crate) fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
+pub(crate) async fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
+    let _installed = AuthKeyLookupSlot::install(state).await;
     if let Some(resolver) = state.master_database_auth.resolver() {
         return Some(resolver);
     }
@@ -196,6 +211,42 @@ impl MasterKeyResolver for IdentityResolver {
     }
 }
 
+// Check 6's team read over the database lookup: a row becomes the snapshot the stage applies, and an HTTP failure becomes the token fallback.
+pub(crate) struct DatabaseTeams {
+    pub(crate) state: Arc<ServerState>,
+    pub(crate) tasks: TaskTracker,
+}
+
+#[async_trait]
+impl ValidationTeamSource for DatabaseTeams {
+    async fn get(&self, team_id: &str) -> Result<ValidationTeamLookup, AuthFailure> {
+        let Some(ports) = self.state.virtual_key_auth.central_ports.install(
+            &self.state,
+            || cli_writer_store(&self.state),
+            &self.tasks,
+        ) else {
+            return Ok(ValidationTeamLookup::HttpFailure);
+        };
+        // check 6 calls get_team_object with every flag at its default
+        let request = TeamRequest {
+            team_id,
+            source: LookupSource::CacheThenDatabase,
+            team_id_upsert: bool::default(),
+        };
+        match get_team_object(&ports.team_lookup, request).await {
+            Ok(team) => Ok(ValidationTeamLookup::Found(Box::new(TeamSnapshot {
+                metadata: team.team.fields.base.metadata.map(Payload),
+                object_permission: team.team.fields.object_permission,
+            }))),
+            Err(error) if error.http().is_some() => Ok(ValidationTeamLookup::HttpFailure),
+            Err(error) => Err(AuthFailure::Other {
+                message: error.to_string(),
+                param: None,
+            }),
+        }
+    }
+}
+
 // The master branch never calls the resolver, so this reports the absent database only if a composition asks for a key without one.
 struct MissingResolver;
 
@@ -209,7 +260,7 @@ impl MasterKeyResolver for MissingResolver {
     }
 }
 
-// B734 installs the cache sink; until then the scheduled copy is dropped.
+// The key lookup installs the cache sink with a database; only a proxy without one keeps this no-op.
 struct MissingCache;
 
 impl MasterKeyCacheSink for MissingCache {

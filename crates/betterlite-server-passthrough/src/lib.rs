@@ -2,6 +2,7 @@ pub mod langfuse_passthrough;
 pub mod media_relay_logging;
 pub mod pass_through_credentials;
 pub mod pass_through_logging;
+pub mod passthrough;
 pub mod passthrough_azure_milvus;
 pub mod passthrough_common_routes;
 pub mod passthrough_deepgram_ws;
