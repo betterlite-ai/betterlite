@@ -44,7 +44,6 @@ impl UserInsert {
 // a create key: the user table column it names, the shape the transaction path binds it in and the repository path's token
 #[derive(Clone, Copy)]
 struct Column {
-    key: &'static str,
     field: UserColumn,
     kind: ColumnKind,
     token: Option<TokenFn>,
@@ -64,61 +63,51 @@ enum ColumnKind {
 // the create keys get_new_internal_user_defaults, its teams assignment and a jsonified create can produce
 const COLUMNS: [Column; 10] = [
     Column {
-        key: "user_id",
         field: UserColumn::UserId,
         kind: ColumnKind::Text,
         token: Some(text_token),
     },
     Column {
-        key: "user_email",
         field: UserColumn::UserEmail,
         kind: ColumnKind::Text,
         token: Some(text_token),
     },
     Column {
-        key: "user_role",
         field: UserColumn::UserRole,
         kind: ColumnKind::Text,
         token: Some(text_token),
     },
     Column {
-        key: "budget_duration",
         field: UserColumn::BudgetDuration,
         kind: ColumnKind::Text,
         token: Some(text_token),
     },
     Column {
-        key: "models",
         field: UserColumn::Models,
         kind: ColumnKind::Array,
         token: Some(array_token),
     },
     Column {
-        key: "teams",
         field: UserColumn::Teams,
         kind: ColumnKind::Array,
         token: Some(array_token),
     },
     Column {
-        key: "max_budget",
         field: UserColumn::MaxBudget,
         kind: ColumnKind::Money,
         token: Some(money_token),
     },
     Column {
-        key: "metadata",
         field: UserColumn::Metadata,
         kind: ColumnKind::Json,
         token: None,
     },
     Column {
-        key: "model_spend",
         field: UserColumn::ModelSpend,
         kind: ColumnKind::Json,
         token: None,
     },
     Column {
-        key: "model_max_budget",
         field: UserColumn::ModelMaxBudget,
         kind: ColumnKind::Json,
         token: None,
@@ -126,7 +115,10 @@ const COLUMNS: [Column; 10] = [
 ];
 
 fn user_column(name: &str) -> Result<Column, MemberRowWriteError> {
-    let Some(entry) = COLUMNS.iter().find(|candidate| candidate.key == name) else {
+    let Some(entry) = COLUMNS
+        .iter()
+        .find(|candidate| candidate.field.definition().name == name)
+    else {
         return Err(invalid(name));
     };
     Ok(*entry)
