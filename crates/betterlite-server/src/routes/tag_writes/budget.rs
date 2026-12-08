@@ -144,17 +144,17 @@ fn budget_error(source: MemberBudgetError) -> TagWriteError {
             status.as_u16(),
             CommonProxyErrors::DbNotConnectedError.as_str()
         ),
-        other @ MemberBudgetError::Access(_)
-        | other @ MemberBudgetError::Table(_)
-        | other @ MemberBudgetError::Query(_)
-        | other @ MemberBudgetError::Decode(_)
-        | other @ MemberBudgetError::Encode(_)
-        | other @ MemberBudgetError::MissingRow
-        | other @ MemberBudgetError::Reset(_)
-        | other @ MemberBudgetError::InvalidBudget(_)
-        | other @ MemberBudgetError::Field { .. }
-        | other @ MemberBudgetError::Budget(_)
-        | other @ MemberBudgetError::Contract(_) => other.to_string(),
+        other @ (MemberBudgetError::Access(_)
+        | MemberBudgetError::Table(_)
+        | MemberBudgetError::Query(_)
+        | MemberBudgetError::Decode(_)
+        | MemberBudgetError::Encode(_)
+        | MemberBudgetError::MissingRow
+        | MemberBudgetError::Reset(_)
+        | MemberBudgetError::InvalidBudget(_)
+        | MemberBudgetError::Field { .. }
+        | MemberBudgetError::Budget(_)
+        | MemberBudgetError::Contract(_)) => other.to_string(),
     };
     TagWriteError { detail }
 }
