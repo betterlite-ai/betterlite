@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_core::api::response_id_codecs::response::build_response_id;
 use betterlite_core::api::responses_compact_call::error::CompactResponsesError;
 use betterlite_core::api::responses_lifecycle_call::error::{LifecycleError, LifecycleFailure};
@@ -165,9 +167,7 @@ fn request_decoded_provider_falls_back_to_the_argument() {
 fn request_hidden_params_name_the_provider() {
     assert_eq!(
         hidden_params("openai"),
-        [(String::from("custom_llm_provider"), String::from("openai"))]
-            .into_iter()
-            .collect()
+        BTreeMap::from([(String::from("custom_llm_provider"), String::from("openai"))])
     );
     assert!(hidden_params("").is_empty());
 }
