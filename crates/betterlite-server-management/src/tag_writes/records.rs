@@ -58,7 +58,11 @@ impl TagRequest {
     pub fn model_dump(&self) -> BTreeMap<String, JsonData> {
         let mut dump = BTreeMap::new();
         self.dump_tag_fields(&mut dump);
-        self.dump_budget_fields(&mut dump);
+        for (name, value) in self.budget_fields() {
+            if let Some(value) = value {
+                dump.insert(String::from(name), value);
+            }
+        }
         dump
     }
 
@@ -94,43 +98,37 @@ impl TagRequest {
         }
     }
 
-    fn dump_budget_fields(&self, dump: &mut BTreeMap<String, JsonData>) {
-        if let Some(amount) = self.max_budget {
-            dump.insert(String::from("max_budget"), amount_value(amount));
-        }
-        if let Some(amount) = self.soft_budget {
-            dump.insert(String::from("soft_budget"), amount_value(amount));
-        }
-        if let Some(limit) = self.max_parallel_requests {
-            dump.insert(
-                String::from("max_parallel_requests"),
-                JsonData::Number(Number::from(limit)),
-            );
-        }
-        if let Some(limit) = self.tpm_limit {
-            dump.insert(
-                String::from("tpm_limit"),
-                JsonData::Number(Number::from(limit)),
-            );
-        }
-        if let Some(limit) = self.rpm_limit {
-            dump.insert(
-                String::from("rpm_limit"),
-                JsonData::Number(Number::from(limit)),
-            );
-        }
-        if let Some(payload) = &self.model_max_budget {
-            dump.insert(
-                String::from("model_max_budget"),
-                JsonData::Object(payload.0.clone()),
-            );
-        }
-        if let Some(duration) = &self.budget_duration {
-            dump.insert(
-                String::from("budget_duration"),
-                JsonData::String(duration.clone()),
-            );
-        }
+    // The budget fields in the order the request models declare them; None drops the key.
+    fn budget_fields(&self) -> [(&'static str, Option<JsonData>); 7] {
+        [
+            ("max_budget", self.max_budget.map(amount_value)),
+            ("soft_budget", self.soft_budget.map(amount_value)),
+            (
+                "max_parallel_requests",
+                self.max_parallel_requests
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "tpm_limit",
+                self.tpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "rpm_limit",
+                self.rpm_limit
+                    .map(|limit| JsonData::Number(Number::from(limit))),
+            ),
+            (
+                "model_max_budget",
+                self.model_max_budget
+                    .as_ref()
+                    .map(|payload| JsonData::Object(payload.0.clone())),
+            ),
+            (
+                "budget_duration",
+                self.budget_duration.clone().map(JsonData::String),
+            ),
+        ]
     }
 }
 
