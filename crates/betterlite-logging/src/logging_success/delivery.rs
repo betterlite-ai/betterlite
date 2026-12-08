@@ -15,8 +15,33 @@ pub(super) struct DeliveryPlan {
     pub(super) prepared: Prepared,
     pub(super) callbacks: Vec<DynamicCallback>,
     pub(super) stream_event: bool,
-    pub(super) redact: bool,
-    pub(super) message_logging_redacted: bool,
+    pub(super) redaction: Redaction,
+}
+
+// The one redaction decision: logger opt-outs redact the stored payload, a redacted request redacts both
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Redaction {
+    None,
+    LoggersOptedOut,
+    MessageLogging,
+}
+
+impl Redaction {
+    #[must_use]
+    pub(super) const fn stored_payload_is_redacted(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::LoggersOptedOut | Self::MessageLogging => true,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn message_logging_redacted(self) -> bool {
+        match self {
+            Self::None | Self::LoggersOptedOut => false,
+            Self::MessageLogging => true,
+        }
+    }
 }
 
 pub(super) fn global_loggers(registry: &CallbackRegistry) -> Vec<DynamicCallback> {
@@ -72,7 +97,7 @@ pub(super) async fn deliver_async(
         return logger.async_log_stream_event(event).await;
     }
     match call {
-        Some(call) => logger.async_log_success_call(event, call).await,
+        Some(shared) => logger.async_log_success_call(event, shared).await,
         None => logger.async_log_success_event(event).await,
     }
 }
@@ -92,13 +117,16 @@ pub(super) fn shared_success_call(
 }
 
 fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
-    let response = match state.model_call_details.get(ASYNC_STREAM_RESPONSE_KEY) {
-        Some(response) => response.clone(),
-        None => plan.prepared.result.response().clone(),
-    };
+    let response = state
+        .model_call_details
+        .get(ASYNC_STREAM_RESPONSE_KEY)
+        .map_or_else(
+            || plan.prepared.result.response().clone(),
+            |response| response.clone(),
+        );
     SuccessCall {
         call_details: state.model_call_details.clone(),
         response,
-        message_logging_redacted: plan.message_logging_redacted,
+        message_logging_redacted: plan.redaction.message_logging_redacted(),
     }
 }

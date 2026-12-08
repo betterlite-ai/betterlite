@@ -87,10 +87,9 @@ fn request_metadata(
 }
 
 fn internal_call(request_metadata: &IndexMap<String, Json>) -> bool {
-    match request_metadata.get(INTERNAL_CALL_ORIGIN) {
-        Some(origin) => has_value(origin),
-        None => false,
-    }
+    request_metadata
+        .get(INTERNAL_CALL_ORIGIN)
+        .is_some_and(has_value)
 }
 
 // each identity the request resolved to is a candidate target, a JWT request carrying only team and user

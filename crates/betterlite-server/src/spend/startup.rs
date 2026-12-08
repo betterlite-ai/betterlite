@@ -110,15 +110,26 @@ pub fn start(mut inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>>
     if inputs.database.is_none() {
         return ready(None);
     }
-    if let (Some(database), Some(shadow)) = (&inputs.database, &inputs.shadow_eval) {
-        register_shadow_eval(
-            &mut *inputs.picker.registry,
-            &inputs.picker.tasks,
-            database,
-            &inputs.shadow_spend,
-            shadow,
-        );
-    }
+    register_shadow_if_wired(&mut inputs);
+    connect(inputs)
+}
+
+// the shadow eval success logger registers beside the spend callback when both are wired
+fn register_shadow_if_wired(inputs: &mut SpendStartup<'_>) {
+    let (Some(database), Some(shadow)) = (&inputs.database, &inputs.shadow_eval) else {
+        return;
+    };
+    register_shadow_eval(
+        &mut *inputs.picker.registry,
+        &inputs.picker.tasks,
+        database,
+        &inputs.shadow_spend,
+        shadow,
+    );
+}
+
+// the tracker and the producer the callback registers, neither of which starts without its ports
+fn connect(inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
     let Some(parts) = inputs.parts else {
         tracing::error!("the spend callback cannot start without its settlement and cache ports");
         return ready(None);
