@@ -1,23 +1,12 @@
 use std::collections::BTreeMap;
 
-use async_trait::async_trait;
-use betterlite_auth::auth_cached_sessions::ports::{
-    CachedTokenSource, EndUserIdSource, EndUserSource, EndUserSourceError, IdentityPrefetcher,
-};
 use betterlite_auth::auth_cached_sessions::request::{
     CachedSessionDependencies, CachedSessionOutcome, CachedSessionRequest,
 };
 use betterlite_auth::auth_cached_sessions::session::cached_session;
-use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
 use betterlite_auth::auth_errors::conversion::{as_proxy_exception, other_message_exception};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
-use betterlite_auth::auth_prefetch::fill::PrefetchError;
-use betterlite_auth::auth_team_lookup::error::TeamLookupError;
-use betterlite_auth::end_user_identity::resolve::ResolveError;
-use betterlite_auth::identity_grants::denial::PublicDenial;
-use betterlite_auth::identity_store::error::IdentityStoreError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_auth::session_token_codec::builders::SessionTokenError;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -30,6 +19,8 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
+
+mod ports;
 
 #[derive(Deserialize)]
 pub(crate) struct Input {
@@ -172,8 +163,7 @@ fn observe_outcome(
     if outcome.is_master_key_valid {
         return Ok(json!({"outcome": "master-key-valid"}));
     }
-    // an sk- key that resolved nowhere reaches the downstream lookup, which answers token_not_found_in_db;
-    // anything else fails the malformed-key check before the lookup
+    // an sk- key that resolved nowhere answers token_not_found_in_db; anything else fails the malformed-key check first
     if presented.starts_with("sk-") {
         let failure = KeyLookupError::MissingKey {
             key: presented.to_owned(),
@@ -190,28 +180,24 @@ fn allowed(token: &UserAPIKeyAuth) -> Result<Value, Box<HelperError>> {
     let value = serde_json::to_value(token).or_value_error()?;
     Ok(json!({
         "outcome": "allowed",
-        "user_role": field(&value, "user_role"),
+        "user_role": value.get("user_role").map_or(Value::Null, Clone::clone),
         "via_virtual_key": source_identity(token).via_virtual_key,
-        "end_user_id": field(&value, "end_user_id"),
-        "end_user_tpm_limit": field(&value, "end_user_tpm_limit"),
-        "end_user_rpm_limit": field(&value, "end_user_rpm_limit"),
-        "end_user_tpd_limit": field(&value, "end_user_tpd_limit"),
-        "end_user_max_budget": field(&value, "end_user_max_budget"),
-        "allowed_model_region": field(&value, "allowed_model_region"),
+        "end_user_id": value.get("end_user_id").map_or(Value::Null, Clone::clone),
+        "end_user_tpm_limit": value.get("end_user_tpm_limit").map_or(Value::Null, Clone::clone),
+        "end_user_rpm_limit": value.get("end_user_rpm_limit").map_or(Value::Null, Clone::clone),
+        "end_user_tpd_limit": value.get("end_user_tpd_limit").map_or(Value::Null, Clone::clone),
+        "end_user_max_budget": value.get("end_user_max_budget").map_or(Value::Null, Clone::clone),
+        "allowed_model_region": value.get("allowed_model_region").map_or(Value::Null, Clone::clone),
         "has_end_user_object_permission": value
             .get("end_user_object_permission")
             .is_some_and(|permission| !permission.is_null()),
-        "team_alias": field(&value, "team_alias"),
-        "team_models": field(&value, "team_models"),
-        "team_blocked": field(&value, "team_blocked"),
-        "team_spend": field(&value, "team_spend"),
-        "team_max_budget": field(&value, "team_max_budget"),
-        "team_tpm_limit": field(&value, "team_tpm_limit"),
+        "team_alias": value.get("team_alias").map_or(Value::Null, Clone::clone),
+        "team_models": value.get("team_models").map_or(Value::Null, Clone::clone),
+        "team_blocked": value.get("team_blocked").map_or(Value::Null, Clone::clone),
+        "team_spend": value.get("team_spend").map_or(Value::Null, Clone::clone),
+        "team_max_budget": value.get("team_max_budget").map_or(Value::Null, Clone::clone),
+        "team_tpm_limit": value.get("team_tpm_limit").map_or(Value::Null, Clone::clone),
     }))
-}
-
-fn field(value: &Value, name: &str) -> Value {
-    value.get(name).map_or(Value::Null, Clone::clone)
 }
 
 fn denied(exception: &ProxyException) -> Value {
@@ -224,92 +210,4 @@ fn denied(exception: &ProxyException) -> Value {
             "message": exception.message,
         },
     })
-}
-
-#[async_trait]
-impl EndUserIdSource for Ports {
-    async fn resolve_end_user_id(
-        &self,
-        raw_end_user_id: Option<&str>,
-    ) -> Result<Option<String>, ResolveError> {
-        Ok(raw_end_user_id.map(str::to_owned))
-    }
-}
-
-#[async_trait]
-impl IdentityPrefetcher for Ports {
-    async fn prefetch(&self, _cache_keys: &[String]) -> Result<(), PrefetchError> {
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl EndUserSource for Ports {
-    async fn end_user_object(
-        &self,
-        _request: &EndUserRequest<'_>,
-    ) -> Result<Option<LiteLLMEndUserTable>, EndUserSourceError> {
-        if let Some(script) = self.budget_error.as_ref() {
-            return Err(EndUserSourceError::BudgetExceeded {
-                message: script.message.clone(),
-                status_code: script.status_code,
-                llm_provider: script.llm_provider.clone(),
-            });
-        }
-        if let Some(object) = self.end_user.as_ref() {
-            return Ok(Some(object.clone()));
-        }
-        Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase))
-    }
-
-    async fn default_end_user_budget(
-        &self,
-    ) -> Result<Option<LiteLLMBudgetTable>, EndUserSourceError> {
-        Ok(self.default_budget.clone())
-    }
-}
-
-#[async_trait]
-impl CachedTokenSource for Ports {
-    async fn cached_token(
-        &self,
-        _hashed_token: &str,
-    ) -> Result<UserAPIKeyAuth, IdentityStoreError> {
-        self.token.as_ref().map_or_else(
-            || Err(IdentityStoreError::PrincipalMissingSourceKey),
-            |token| Ok(token.clone()),
-        )
-    }
-
-    async fn blob_token(
-        &self,
-        _presented: &SecretString,
-    ) -> Result<Option<UserAPIKeyAuth>, SessionTokenError> {
-        Ok(self.blob.clone())
-    }
-
-    async fn refreshed_session_token(
-        &self,
-        token: &UserAPIKeyAuth,
-    ) -> Result<UserAPIKeyAuth, PublicDenial> {
-        self.refreshed
-            .as_ref()
-            .map_or_else(|| Ok(token.clone()), |refreshed| Ok(refreshed.clone()))
-    }
-
-    async fn cached_team(
-        &self,
-        team_id: &str,
-    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        self.team.as_ref().map_or_else(
-            || {
-                Err(TeamLookupError::NotInCache {
-                    team_id: team_id.to_owned(),
-                })
-            },
-            |team| Ok(team.clone()),
-        )
-    }
-
-    async fn evict_key(&self, _presented: &SecretString) {}
 }
