@@ -7,7 +7,6 @@ use crate::member_row_write::error::MemberRowWriteError;
 
 pub const NO_ACCESS_DETAIL: &str = "You do not have access to this organization";
 
-// one failed read or write against the four tables these handlers touch
 #[derive(Debug, Error)]
 pub enum MemberStoreError {
     #[error("the database statement failed")]

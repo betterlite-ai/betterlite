@@ -6,6 +6,7 @@ use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
+use deadpool_postgres::Client;
 use tokio_postgres::Row;
 
 use crate::member_row_write::ports::MemberTableWrites as _;
@@ -37,6 +38,10 @@ impl<'store> PostgresMemberStore<'store> {
     pub const fn new(store: &'store PostgresStore) -> Self {
         Self { store }
     }
+
+    async fn session(&self) -> Result<Client, MemberStoreError> {
+        self.store.session().await.map_err(MemberStoreError::Query)
+    }
 }
 
 fn membership_text(found: Option<Row>) -> Result<Option<OrganizationMembership>, MemberStoreError> {
@@ -54,11 +59,7 @@ fn membership_text(found: Option<Row>) -> Result<Option<OrganizationMembership>,
 #[async_trait]
 impl OrganizationMemberStore for PostgresMemberStore<'_> {
     async fn organization_exists(&self, organization_id: &str) -> Result<bool, MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(ORGANIZATION_SQL, &[&organization_id])
             .await
@@ -70,11 +71,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(USER_SQL, &[&user_id])
             .await
@@ -116,11 +113,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         user_id: &str,
         role: &str,
     ) -> Result<OrganizationMembership, MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(CREATE_MEMBERSHIP_SQL, &[&organization_id, &user_id, &role])
             .await
@@ -142,11 +135,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         } else {
             MEMBERSHIP_SQL
         };
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(sql, &[&user_id, &organization_id])
             .await
@@ -155,11 +144,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
     }
 
     async fn user_role(&self, user_id: &str) -> Result<Option<String>, MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(USER_ROLE_SQL, &[&user_id])
             .await
@@ -177,11 +162,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         organization_id: &str,
         role: &str,
     ) -> Result<(), MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let changed = client
             .execute(UPDATE_ROLE_SQL, &[&user_id, &organization_id, &role])
             .await
@@ -198,11 +179,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         organization_id: &str,
         budget_id: &str,
     ) -> Result<(), MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let changed = client
             .execute(UPDATE_BUDGET_SQL, &[&user_id, &organization_id, &budget_id])
             .await
@@ -218,11 +195,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         user_id: &str,
         organization_id: &str,
     ) -> Result<Option<DeletedMembership>, MemberStoreError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(MemberStoreError::Query)?;
+        let client = self.session().await?;
         let found = client
             .query_opt(DELETE_SQL, &[&user_id, &organization_id])
             .await

@@ -75,9 +75,6 @@ pub(crate) struct RouteBudget<'engine> {
 }
 
 fn budget_request(budget_id: &str, max_budget: Decimal) -> BudgetNewRequest {
-    let mut supplied = BTreeSet::new();
-    supplied.insert(String::from("budget_id"));
-    supplied.insert(String::from("max_budget"));
     BudgetNewRequest {
         budget_id: Some(budget_id.to_owned()),
         max_budget: Some(Amount(max_budget)),
@@ -89,7 +86,7 @@ fn budget_request(budget_id: &str, max_budget: Decimal) -> BudgetNewRequest {
         budget_duration: None,
         model_max_budget: None,
         budget_reset_at: None,
-        supplied,
+        supplied: BTreeSet::from([String::from("budget_id"), String::from("max_budget")]),
     }
 }
 

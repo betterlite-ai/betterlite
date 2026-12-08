@@ -57,8 +57,7 @@ const UPDATE_FUNCTION: &str = "organization_member_update";
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let budget: Option<Arc<dyn BudgetStore>> = store.as_ref().map(|writer| {
-        let budget: Arc<dyn BudgetStore> = Arc::new(PostgresBudgetStore::new(Arc::clone(writer)));
-        budget
+        Arc::new(PostgresBudgetStore::new(Arc::clone(writer))) as Arc<dyn BudgetStore>
     });
     let defaults = MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),

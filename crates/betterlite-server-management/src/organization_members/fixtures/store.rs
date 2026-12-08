@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use crate::organization_members::error::MemberStoreError;
 use crate::organization_members::store::{DeletedMembership, OrganizationMemberStore};
 
-use super::{MemoryMemberStore, lock};
+use super::memory::{MemoryMemberStore, lock};
 
 #[async_trait]
 impl OrganizationMemberStore for MemoryMemberStore {

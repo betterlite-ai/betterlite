@@ -14,20 +14,16 @@ use crate::member_request_contracts::members::OrganizationMemberDeleteRequest;
 use crate::organization_members::error::MemberError;
 use crate::organization_members::store::OrganizationMemberStore;
 
-// user_api_key_dict's role facts the three endpoints read; the role stays the stored string
 pub struct MemberCaller {
     pub user_id: Option<String>,
     pub user_role: Option<String>,
     pub admin_view: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum MemberAccessError {
-    #[error("You do not have access to this organization")]
     Denied,
-    #[error("the database is not connected")]
     DatabaseNotConnected,
-    #[error("the organization access check failed")]
     Unavailable,
 }
 
@@ -41,7 +37,6 @@ pub trait MemberAccess: Send + Sync {
     ) -> Result<(), MemberAccessError>;
 }
 
-// which of B829's two functions the membership update calls
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetWriteMode {
     Create,
@@ -85,7 +80,6 @@ pub struct DeleteContext<'context> {
     pub caller: &'context MemberCaller,
 }
 
-// the add handler's response body; the wrapper wants its success value serializable
 #[derive(Serialize)]
 pub struct AddedMembers {
     pub organization_id: String,

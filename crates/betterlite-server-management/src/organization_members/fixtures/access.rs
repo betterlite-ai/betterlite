@@ -2,7 +2,7 @@ use async_trait::async_trait;
 
 use crate::organization_members::service::{MemberAccess, MemberAccessError, MemberCaller};
 
-use super::{MemoryMemberStore, lock};
+use super::memory::{MemoryMemberStore, lock};
 
 // _verify_org_access against the same tables: an admin view passes, everyone else needs org_admin
 #[async_trait]

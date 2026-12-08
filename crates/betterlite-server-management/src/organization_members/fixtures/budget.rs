@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use crate::organization_members::error::{MemberError, MemberStoreError};
 use crate::organization_members::service::{BudgetWriteMode, MemberBudgetWrite};
 
-use super::{MemoryMemberStore, lock};
+use super::memory::{MemoryMemberStore, lock};
 
 // BudgetApiError::BadRequest's own body, so the case sees the shape the route passes through
 fn insufficient_budget(max_budget: Decimal) -> MemberError {

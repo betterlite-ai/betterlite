@@ -185,19 +185,16 @@ fn add_failure(error: MemberError) -> Response {
 
 pub fn add_response(result: Result<AddedMembers, MemberError>) -> Response {
     match result {
-        Ok(added) => {
-            let memberships = added
+        Ok(added) => Json(AddResponse {
+            organization_id: added.organization_id,
+            updated_users: added.users,
+            updated_organization_memberships: added
                 .memberships
                 .iter()
                 .map(MembershipResponse::from)
-                .collect();
-            Json(AddResponse {
-                organization_id: added.organization_id,
-                updated_users: added.users,
-                updated_organization_memberships: memberships,
-            })
-            .into_response()
-        }
+                .collect(),
+        })
+        .into_response(),
         Err(error) => add_failure(error),
     }
 }
@@ -254,11 +251,5 @@ pub fn delete_response(result: Result<DeletedMembership, MemberError>) -> Respon
 }
 
 pub fn unprocessable(error: &MemberContractError) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(DetailBody {
-            detail: error.to_string(),
-        }),
-    )
-        .into_response()
+    detail_object(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
 }

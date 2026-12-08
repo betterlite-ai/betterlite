@@ -28,7 +28,6 @@ pub struct DeletedMembership {
     pub litellm_budget_table: Option<LiteLLMBudgetTable>,
 }
 
-// Every table read the five owned functions make, in the order they make them.
 #[async_trait]
 pub trait OrganizationMemberStore: Send + Sync {
     async fn organization_exists(&self, organization_id: &str) -> Result<bool, MemberStoreError>;

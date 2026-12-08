@@ -25,7 +25,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::error::{MemberError, MemberStoreError};
-use super::fixtures::{MemberFaults, MemberSeed, MemoryMemberStore};
+use super::fixtures::memory::MemoryMemberStore;
+use super::fixtures::seed::{MemberFaults, MemberSeed};
 use super::response::{add_response, delete_response, update_response};
 use super::service::add::add_members;
 use super::service::delete::delete_members;
