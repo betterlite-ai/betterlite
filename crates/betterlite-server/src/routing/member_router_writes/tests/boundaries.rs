@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_models::decisions::Json;
 use betterlite_server_management::member_router_writes::fixtures::scenario::input::{
     FailureInput, MembershipInput, ModelInput, OrganizationInput, ProjectInput, Scenario,
     WriteInput,
@@ -11,7 +12,8 @@ use serde_json::json;
 use super::{
     Expect, assert_denial, assert_grant, assert_refusal, create_write, created, denial,
     deployment_body, model, names, object, refusal, router_params, simple_tier, stored_router,
-    team_input, update_patch, update_write, updated, world,
+    stored_router_with_model, team_input, update_patch, update_write, updated, with_info,
+    with_owner, with_params, with_public_name, with_updated_at, world,
 };
 
 const PAUSE: Duration = Duration::from_millis(50);
@@ -119,17 +121,20 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
             router_params(json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}), None),
             json!({"team_id": "team-1"}),
         );
-        deployment["blocked"] = json!(false);
-        world(WriteInput::Create { deployment: object(deployment) })
+        deployment.insert("blocked".to_owned(), Json::Bool(false));
+        world(WriteInput::Create { deployment })
     },
     refusal(403, RESTRICTED),
 )]
 #[case::create_with_an_extra_param(
     {
         let mut params = router_params(json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}), None);
-        params["api_base"] = json!("https://example.invalid");
+        params.insert(
+            "api_base".to_owned(),
+            Json::Text("https://example.invalid".to_owned()),
+        );
         world(WriteInput::Create {
-            deployment: object(deployment_body("my-router", params, json!({"team_id": "team-1"}))),
+            deployment: deployment_body("my-router", params, json!({"team_id": "team-1"})),
         })
     },
     refusal(403, RESTRICTED),
@@ -598,11 +603,10 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     Expect::Cancelled,
 )]
 #[case::update_by_another_owner(
-    {
-        let mut row = stored_router();
-        row["created_by"] = json!("user-2");
-        world(update_write(json!({"litellm_params": {}}), row))
-    },
+    world(update_write(
+        json!({"litellm_params": {}}),
+        with_owner(stored_router(), "user-2"),
+    )),
     refusal(403, NOT_OWNER),
 )]
 #[case::update_with_a_foreign_team_info(
@@ -634,22 +638,17 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     updated("my-router"),
 )]
 #[case::update_with_a_stored_empty_public_name(
-    {
-        let mut row = stored_router();
-        row["model_info"]["team_public_model_name"] = json!("");
-        world(update_write(json!({"litellm_params": {}}), row))
-    },
+    world(update_write(
+        json!({"litellm_params": {}}),
+        with_public_name(stored_router(), ""),
+    )),
     refusal(400, BAD_NAME),
 )]
 #[case::update_with_a_patch_info_and_no_stored_id(
-    {
-        let mut row = stored_router();
-        row["model_info"] = json!({"team_id": "team-1"});
-        world(update_write(
-            json!({"litellm_params": {}, "model_info": {"team_id": "team-1"}}),
-            row,
-        ))
-    },
+    world(update_write(
+        json!({"litellm_params": {}, "model_info": {"team_id": "team-1"}}),
+        with_info(stored_router(), json!({"team_id": "team-1"})),
+    )),
     refusal(403, OWNERSHIP),
 )]
 #[case::update_with_the_blocked_field(
@@ -669,11 +668,10 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     refusal(403, NOT_COMPLEXITY),
 )]
 #[case::update_of_a_stored_quality_router(
-    {
-        let mut row = stored_router();
-        row["litellm_params"]["model"] = json!("auto_router/quality_router");
-        world(update_write(json!({"litellm_params": {}}), row))
-    },
+    world(update_write(
+        json!({"litellm_params": {}}),
+        stored_router_with_model("auto_router/quality_router"),
+    )),
     refusal(403, NOT_COMPLEXITY),
 )]
 #[case::update_that_renames_the_router(
@@ -681,19 +679,20 @@ const CONFIG_ROOT: &str = "Invalid member auto-router configuration at .";
     refusal(403, RENAME),
 )]
 #[case::update_without_a_stored_config(
-    {
-        let mut row = stored_router();
-        row["litellm_params"] = json!({"model": "auto_router/complexity_router"});
-        world(update_write(json!({"litellm_params": {}}), row))
-    },
+    world(update_write(
+        json!({"litellm_params": {}}),
+        with_params(
+            stored_router(),
+            json!({"model": "auto_router/complexity_router"}),
+        ),
+    )),
     refusal(400, CONFIG_REQUIRED),
 )]
 #[case::update_with_a_bad_stored_timestamp(
-    {
-        let mut row = stored_router();
-        row["updated_at"] = json!("not-a-timestamp");
-        world(update_write(json!({"litellm_params": {}}), row))
-    },
+    world(update_write(
+        json!({"litellm_params": {}}),
+        with_updated_at(stored_router(), "not-a-timestamp"),
+    )),
     Expect::Internal(ROW_READ),
 )]
 #[case::update_without_a_model_name(

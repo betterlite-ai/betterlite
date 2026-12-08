@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::member_router_writes::fixtures::scenario::input::{
     FailureInput, MembershipInput, ModelInput, OrganizationInput, ProjectInput, Scenario,
@@ -62,58 +63,95 @@ fn world(write: WriteInput) -> Scenario {
     }
 }
 
-fn router_params(config: Value, default_model: Option<&str>) -> Value {
-    let mut params = json!({
+fn router_params<C: Serialize>(config: C, default_model: Option<&str>) -> JsonObject {
+    let mut params = object(json!({
         "model": "auto_router/complexity_router",
         "complexity_router_config": config,
-    });
+    }));
     if let Some(default) = default_model {
-        params["complexity_router_default_model"] = json!(default);
+        params.insert(
+            "complexity_router_default_model".to_owned(),
+            Json::Text(default.to_owned()),
+        );
     }
     params
 }
 
-fn deployment_body(name: &str, params: Value, info: Value) -> Value {
-    json!({"model_name": name, "litellm_params": params, "model_info": info})
+fn deployment_body<P: Serialize, I: Serialize>(name: &str, params: P, info: I) -> JsonObject {
+    object(json!({"model_name": name, "litellm_params": params, "model_info": info}))
 }
 
-fn create_write(name: &str, config: Value, default_model: Option<&str>) -> WriteInput {
-    let deployment = deployment_body(
-        name,
-        router_params(config, default_model),
-        json!({"team_id": "team-1"}),
-    );
+fn create_write<C: Serialize>(name: &str, config: C, default_model: Option<&str>) -> WriteInput {
     WriteInput::Create {
-        deployment: object(deployment),
+        deployment: deployment_body(
+            name,
+            router_params(config, default_model),
+            json!({"team_id": "team-1"}),
+        ),
     }
 }
 
-fn simple_tier(params: Value) -> Value {
-    json!({"tiers": {"SIMPLE": {"model_name": "gpt-4o-mini", "litellm_params": params}}})
+fn simple_tier<P: Serialize>(params: P) -> JsonObject {
+    object(json!({"tiers": {"SIMPLE": {"model_name": "gpt-4o-mini", "litellm_params": params}}}))
 }
 
-fn stored_router() -> Value {
-    let params = router_params(
+fn stored_router() -> JsonObject {
+    stored_router_with_model("auto_router/complexity_router")
+}
+
+fn stored_router_with_model(model: &str) -> JsonObject {
+    let mut params = router_params(
         json!({"tiers": {"SIMPLE": "gpt-4o-mini"}}),
         Some("gpt-4o-mini"),
     );
+    params.insert("model".to_owned(), Json::Text(model.to_owned()));
     let mut row = deployment_body(
         "my-router",
         params,
         json!({"id": "router-1", "team_id": "team-1"}),
     );
-    row["created_by"] = json!("user-1");
+    row.insert("created_by".to_owned(), Json::Text("user-1".to_owned()));
     row
 }
 
-fn update_write(patch: Value, existing: Value) -> WriteInput {
+fn with_owner(mut row: JsonObject, owner: &str) -> JsonObject {
+    row.insert("created_by".to_owned(), Json::Text(owner.to_owned()));
+    row
+}
+
+fn with_public_name(mut row: JsonObject, public_name: &str) -> JsonObject {
+    let mut info = object(json!({"id": "router-1", "team_id": "team-1"}));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text(public_name.to_owned()),
+    );
+    row.insert("model_info".to_owned(), Json::Object(info));
+    row
+}
+
+fn with_info<I: Serialize>(mut row: JsonObject, info: I) -> JsonObject {
+    row.insert("model_info".to_owned(), Json::Object(object(info)));
+    row
+}
+
+fn with_params<I: Serialize>(mut row: JsonObject, params: I) -> JsonObject {
+    row.insert("litellm_params".to_owned(), Json::Object(object(params)));
+    row
+}
+
+fn with_updated_at(mut row: JsonObject, stamp: &str) -> JsonObject {
+    row.insert("updated_at".to_owned(), Json::Text(stamp.to_owned()));
+    row
+}
+
+fn update_write<P: Serialize, E: Serialize>(patch: P, existing: E) -> WriteInput {
     WriteInput::Update {
         patch: object(patch),
         existing: object(existing),
     }
 }
 
-fn update_patch(patch: Value) -> WriteInput {
+fn update_patch<P: Serialize>(patch: P) -> WriteInput {
     update_write(patch, stored_router())
 }
 
@@ -448,8 +486,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 )]
 #[case::update_reads_the_public_name_from_the_stored_info(
     {
-        let mut row = stored_router();
-        row["model_info"]["team_public_model_name"] = json!("friendly-router");
+        let row = with_public_name(stored_router(), "friendly-router");
         world(update_write(
             json!({"model_name": "friendly-router", "litellm_params": {}}),
             row,
@@ -459,8 +496,7 @@ fn assert_denial(outcome: Outcome, status: u16, error_type: &str, model: &str) {
 )]
 #[case::update_accepts_the_stored_model_name(
     {
-        let mut row = stored_router();
-        row["model_info"]["team_public_model_name"] = json!("friendly-router");
+        let row = with_public_name(stored_router(), "friendly-router");
         world(update_write(
             json!({"model_name": "my-router", "litellm_params": {}}),
             row,
