@@ -2,8 +2,8 @@ from collections.abc import Awaitable
 
 from betterlite._endpoints.payload import CallValue
 from betterlite._response_lifecycle.payload import (
-    answered,
     awaited,
+    compact_answered,
     compact_values,
     request_headers,
     settled,
@@ -38,7 +38,7 @@ def compact_responses(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/l
         },
         kwargs,
     )
-    return settled("compact", values, answered, asynchronous=asynchronous)
+    return settled("compact", values, compact_answered, asynchronous=asynchronous)
 
 
 async def acompact_responses(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L2081-L2155

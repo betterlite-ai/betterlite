@@ -3,7 +3,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Final, Literal, TypeAlias, TypeVar
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from betterlite._endpoints.payload import CallValue, to_call_payload
 from betterlite._endpoints.proxy import proxy_headers
@@ -15,13 +15,14 @@ from betterlite._endpoints.runner import (
 )
 from betterlite._endpoints.settings import read_settings
 from betterlite._native import NativeResponseLifecycleError, NativeResponseLifecycleSession
-from betterlite._responses.results import ENVELOPE, RESPONSE, stamp_provider
+from betterlite._responses.results import ENVELOPE, RESPONSE, HiddenParams, stamp_provider
 from betterlite.types.responses import DeleteResponseResult
 from betterlite.types.responses.api_response import ResponsesAPIResponse
 
 HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
 DELETED: Final[TypeAdapter[DeleteResponseResult]] = TypeAdapter(DeleteResponseResult)
 PAGE: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+RAW_BODY: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 SETTINGS: Final[tuple[str, ...]] = ("api_key", "api_base", "openai_key", "drop_params")
 DROPPED: Final[tuple[str, ...]] = ("litellm_logging_obj",)
 IDENTITY: Final[tuple[str, ...]] = (
@@ -189,11 +190,25 @@ async def awaited(pending: T | Awaitable[T]) -> T:
             return pending
 
 
-# the body and the provider stamp LiteLLM leaves on a get, cancel or compact answer
-def answered(value: JsonValue) -> ResponsesAPIResponse:
-    envelope = ENVELOPE.validate_python(value)
-    response = RESPONSE.validate_python(envelope["response"])
-    hidden = envelope.get("hidden_params")
+# the provider stamp LiteLLM leaves beside the body, applied to a parsed answer
+def stamped(response: ResponsesAPIResponse, hidden: HiddenParams | None) -> ResponsesAPIResponse:
     if hidden is not None:
         stamp_provider(response, hidden)
     return response
+
+
+# the body and the provider stamp LiteLLM leaves on a get or cancel answer
+def answered(value: JsonValue) -> ResponsesAPIResponse:
+    envelope = ENVELOPE.validate_python(value)
+    return stamped(RESPONSE.validate_python(envelope["response"]), envelope.get("hidden_params"))
+
+
+# LiteLLM builds a compact body that failed validation with model_construct; None is _fields_set
+def compact_answered(value: JsonValue) -> ResponsesAPIResponse:
+    envelope = ENVELOPE.validate_python(value)
+    raw = RAW_BODY.validate_python(envelope["response"])
+    try:
+        response = RESPONSE.validate_python(raw)
+    except ValidationError:
+        response = ResponsesAPIResponse.model_construct(None, **raw)
+    return stamped(response, envelope.get("hidden_params"))
