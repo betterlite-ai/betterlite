@@ -27,10 +27,11 @@ use super::health::{
     HealthCheck, HealthSnapshot, attach_legacy_health, health_enricher, legacy_health_map,
     snapshot_map, with_health,
 };
+use super::legacy::legacy_model_hub;
 use super::ports::{CatalogError, HealthSnapshots, ModelGroupCatalog, PublicModelGroups};
 use super::rows::{cells, feature_cells, published_rows};
 use super::spec::{facet_field, list_spec};
-use super::{ModelHubState, legacy_model_hub, model_hub_facet, model_hub_list};
+use super::{ModelHubState, model_hub_facet, model_hub_list};
 
 struct Groups {
     groups: Option<Vec<String>>,

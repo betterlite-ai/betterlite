@@ -1,5 +1,6 @@
 pub mod error;
 pub mod health;
+pub mod legacy;
 pub mod ports;
 pub mod rows;
 pub mod spec;
@@ -35,10 +36,9 @@ use self::error::FACET_FAILURE_DETAIL;
 use self::error::HubProblem;
 use self::error::LIST_FAILURE_DETAIL;
 use self::error::ModelHubError;
-use self::error::NO_ROUTER_DETAIL;
 use self::error::hub_problem;
-use self::health::attach_legacy_health;
 use self::health::health_enricher;
+use self::legacy::legacy_model_hub;
 use self::ports::HealthSnapshots;
 use self::ports::ModelGroupCatalog;
 use self::ports::PublicModelGroups;
@@ -71,34 +71,6 @@ pub fn v1_model_hub_routes(state: ModelHubState) -> Router {
         .route(MODEL_HUB_PATH, get(model_hub_list))
         .route(MODEL_HUB_FACET_PATH, get(model_hub_facet))
         .with_state(state)
-}
-
-async fn legacy_model_hub(State(state): State<ModelHubState>) -> Response {
-    match legacy_answer(&state).await {
-        Ok(rows) => Json(rows).into_response(),
-        Err(ModelHubError::NoRouter) => {
-            let body = DetailBody {
-                detail: NO_ROUTER_DETAIL.to_owned(),
-            };
-            (StatusCode::BAD_REQUEST, Json(body)).into_response()
-        }
-        Err(error) => {
-            tracing::error!(%error, "the legacy public model hub failed");
-            problem_response(&hub_problem(HubProblem::Internal {
-                detail: LIST_FAILURE_DETAIL,
-            }))
-        }
-    }
-}
-
-async fn legacy_answer(state: &ModelHubState) -> Result<Vec<ModelGroupInfoProxy>, ModelHubError> {
-    let groups = state.public_model_groups.groups();
-    let mut rows = published_rows(state.catalog.as_deref(), groups.as_deref())?;
-    if let Some(health) = state.health.as_deref() {
-        let checks = health.latest().await;
-        attach_legacy_health(&mut rows, &checks);
-    }
-    Ok(rows)
 }
 
 async fn model_hub_list(
@@ -206,11 +178,6 @@ fn unknown_facet() -> Response {
         }],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[derive(Serialize)]
