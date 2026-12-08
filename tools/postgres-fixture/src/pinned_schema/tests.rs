@@ -385,3 +385,62 @@ fn bare_seed_leaves_grant_columns_empty() {
     assert_eq!(columns_of(&runtime, &fixture, GRANT_DEFAULTS), "0|0|1|1");
     fixture.close().unwrap();
 }
+
+fn single_column_seed() -> DatabaseFixture {
+    let mut seed = seeded_member("fixture-granted", "sk-granted", None);
+    let mut routes = KeyRow::new("sk-only-routes", "fixture-granted");
+    routes.allowed_routes = vec!["/v1/models".to_owned()];
+    let mut groups = KeyRow::new("sk-only-groups", "fixture-granted");
+    groups.access_group_ids = vec!["key-group".to_owned()];
+    let mut project = KeyRow::new("sk-only-project", "fixture-granted");
+    project.project_id = Some("route-project".to_owned());
+    seed.keys.extend([routes, groups, project]);
+    seed.projects.push(ProjectRow {
+        project_id: "route-project".to_owned(),
+        models: Vec::new(),
+        created_by: "fixture-granted".to_owned(),
+        updated_by: "fixture-granted".to_owned(),
+    });
+    seed.access_groups.push(AccessGroupRow {
+        access_group_id: "key-group".to_owned(),
+        access_group_name: "Key Group".to_owned(),
+        access_model_names: Vec::new(),
+    });
+    DatabaseFixture { seed }
+}
+
+fn single_column_rows(runtime: &Runtime, fixture: &PostgresFixture) -> String {
+    let routes = FixtureSeed::key_hash("sk-only-routes");
+    let groups = FixtureSeed::key_hash("sk-only-groups");
+    let project = FixtureSeed::key_hash("sk-only-project");
+    let statement = format!(
+        r#"SELECT concat_ws('|',
+    (SELECT array_to_string("allowed_routes", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{routes}'),
+    (SELECT array_to_string("access_group_ids", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{routes}'),
+    (SELECT coalesce("project_id", '<null>') FROM "LiteLLM_VerificationToken" WHERE "token" = '{routes}'),
+    (SELECT array_to_string("allowed_routes", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{groups}'),
+    (SELECT array_to_string("access_group_ids", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{groups}'),
+    (SELECT coalesce("project_id", '<null>') FROM "LiteLLM_VerificationToken" WHERE "token" = '{groups}'),
+    (SELECT array_to_string("allowed_routes", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{project}'),
+    (SELECT array_to_string("access_group_ids", ',') FROM "LiteLLM_VerificationToken" WHERE "token" = '{project}'),
+    (SELECT coalesce("project_id", '<null>') FROM "LiteLLM_VerificationToken" WHERE "token" = '{project}'))"#
+    );
+    runtime.block_on(fixture_scalar::<String>(fixture, &statement))
+}
+
+#[test]
+fn each_pinned_key_column_is_written_on_its_own() {
+    let admin_url = postgres_url();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let fixture = PostgresFixture::provision_pinned_sync(
+        Some(&admin_url),
+        &single_column_seed(),
+        &mut RandomDatabaseName,
+    )
+    .unwrap();
+    assert_eq!(
+        single_column_rows(&runtime, &fixture),
+        "/v1/models||<null>||key-group|<null>||route-project",
+    );
+    fixture.close().unwrap();
+}
