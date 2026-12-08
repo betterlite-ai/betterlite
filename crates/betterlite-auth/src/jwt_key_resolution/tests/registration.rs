@@ -7,11 +7,12 @@ use super::super::ports::{RegistrationIdentity, Resolution};
 use super::super::register::{auto_register_jwt_mapping, resolve_or_register};
 use super::{assert_http, cache_key, resolve_with};
 use crate::auth_errors::conversion::AuthFailure;
+use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::support::{
-    TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs, document, events,
-    exposed, filtering_source, key, key_creator, lookup_deps, mapping_row, pending, recorded,
-    registration_deps, settings,
+    Events, TestCache, TestIdentity, TestMappingWrite, cache_failure, capture_logs, document,
+    events, exposed, filtering_source, key, key_creator, lookup_deps, mapping_row, pending,
+    recorded, registration_deps, settings,
 };
 
 #[tokio::test]
@@ -35,32 +36,31 @@ async fn auto_register_after_policy() {
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
-    let validated = RegistrationIdentity {
+    let registered = auto_register_jwt_mapping(&pending, &validated_identity(), &register)
+        .await
+        .unwrap();
+    assert_registered_after_policy(&registered, &generated, &events);
+}
+fn validated_identity() -> RegistrationIdentity {
+    RegistrationIdentity {
         team_id: Some("team-1".to_owned()),
         user_id: Some("user-1".to_owned()),
         org_id: Some("org-1".to_owned()),
         end_user_id: Some("end-9".to_owned()),
         agent_id: None,
-    };
-    let registered = auto_register_jwt_mapping(&pending, &validated, &register)
-        .await
-        .unwrap();
-    assert_eq!(
-        exposed(registered.view.token.token.as_ref()),
-        generated.as_str()
-    );
+    }
+}
+fn assert_registered_after_policy(registered: &UserAPIKeyAuth, generated: &str, events: &Events) {
+    assert_eq!(exposed(registered.view.token.token.as_ref()), generated);
     assert_eq!(registered.view.token.org_id.as_deref(), Some("org-1"));
     assert_eq!(registered.view.end_user_id.as_deref(), Some("end-9"));
+    assert_eq!(exposed(registered.extra.api_key.0.as_ref()), generated);
     assert_eq!(
-        exposed(registered.extra.api_key.0.as_ref()),
-        generated.as_str()
-    );
-    assert_eq!(
-        recorded(&events),
+        recorded(events),
         vec![
             format!("cache get {}", cache_key(None)),
             "mapping find role admin issuer= active=true".to_owned(),
@@ -87,7 +87,7 @@ async fn resolve_or_register_answers_the_mapped_claim() {
     let keys = key_creator(&events, "sk-generated");
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -130,7 +130,7 @@ async fn registration_race() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -164,15 +164,13 @@ async fn registration_write_order() {
     let keys = key_creator(&events, plaintext);
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
-    assert!(
-        auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
-            .await
-            .is_ok()
-    );
+    auto_register_jwt_mapping(&pending(), &RegistrationIdentity::default(), &register)
+        .await
+        .unwrap();
     assert_eq!(
         recorded(&events),
         vec![
@@ -201,7 +199,7 @@ async fn orphan_delete_warns() {
     let keys = key_creator(&events, "sk-orphan");
     let mappings = TestMappingWrite::with_delete_failure(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -229,7 +227,7 @@ async fn winner_disappeared() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::unique_conflict(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -238,7 +236,7 @@ async fn winner_disappeared() {
             .await
             .unwrap_err();
     assert_http(
-        failure,
+        *failure,
         503,
         "JWT Key Mapping: AUTO_REGISTER race resolution failed: winner's mapping was concurrently removed. Retry the request.",
     );
@@ -264,7 +262,7 @@ async fn mapping_insert_failed_leaves_the_key() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::failing_create(&events, "insert failed");
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );
@@ -295,7 +293,7 @@ async fn cache_write_failed_leaves_both_rows() {
     let orphan = hash_token("sk-orphan");
     let mappings = TestMappingWrite::new(&events);
     let register = registration_deps(
-        lookup_deps(&settings, Some(&source), &cache, &identity),
+        &lookup_deps(&settings, Some(&source), &cache, &identity),
         &keys,
         &mappings,
     );

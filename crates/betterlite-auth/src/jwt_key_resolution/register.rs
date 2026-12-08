@@ -142,6 +142,6 @@ fn mapping_write_failure(error: MappingWriteError) -> Box<AuthFailure> {
             message,
             param: None,
         },
-        AuthFailure::Database,
+        |cause| AuthFailure::Database(*cause),
     ))
 }

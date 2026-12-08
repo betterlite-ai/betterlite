@@ -47,7 +47,7 @@ pub struct NewMapping<'mapping> {
 #[error("{message}")]
 pub struct MappingWriteError {
     pub message: String,
-    pub database: Option<DbError>,
+    pub database: Option<Box<DbError>>,
 }
 impl MappingWriteError {
     #[must_use]

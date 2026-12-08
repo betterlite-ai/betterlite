@@ -124,16 +124,16 @@ async fn prefetch(input: &mut JwtKeyResolutionStageInput) -> Result<(), StageFai
     let lookup = LookupDependencies {
         settings: &input.settings,
         source: services.source.as_deref(),
-        cache: &services.cache,
-        identity: &services.identity,
+        cache: services.cache.as_ref(),
+        identity: services.identity.as_ref(),
     };
     let register = AutoRegisterDependencies {
         settings: &input.settings,
         source: services.source.as_deref(),
-        cache: &services.cache,
-        identity: &services.identity,
-        keys: &services.keys,
-        mappings: &services.mappings,
+        cache: services.cache.as_ref(),
+        identity: services.identity.as_ref(),
+        keys: services.keys.as_ref(),
+        mappings: services.mappings.as_ref(),
     };
     let resolved = resolve_or_register(&input.claims, &lookup, &register, &input.identity)
         .await

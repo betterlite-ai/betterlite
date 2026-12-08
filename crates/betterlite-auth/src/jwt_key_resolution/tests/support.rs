@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -49,7 +48,7 @@ pub(super) fn lookup_deps<'deps>(
 }
 
 pub(super) fn registration_deps<'deps>(
-    lookup: LookupDependencies<'deps>,
+    lookup: &LookupDependencies<'deps>,
     keys: &'deps dyn KeyCreator,
     mappings: &'deps dyn MappingWrite,
 ) -> AutoRegisterDependencies<'deps> {
@@ -129,13 +128,13 @@ pub(super) fn key(
 ) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     fields.insert("token".to_owned(), JsonData::String(token_hash.to_owned()));
-    if let Some(org_id) = org_id {
-        fields.insert("org_id".to_owned(), JsonData::String(org_id.to_owned()));
+    if let Some(org) = org_id {
+        fields.insert("org_id".to_owned(), JsonData::String(org.to_owned()));
     }
-    if let Some(end_user_id) = end_user_id {
+    if let Some(end_user) = end_user_id {
         fields.insert(
             "end_user_id".to_owned(),
-            JsonData::String(end_user_id.to_owned()),
+            JsonData::String(end_user.to_owned()),
         );
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
@@ -369,10 +368,8 @@ impl MasterKeyResolver for TestIdentity {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
-        match lock(&self.keys).get(hashed_token).cloned() {
-            Some(key) => Ok(key),
-            None => Err(identity_failure()),
-        }
+        let stored = lock(&self.keys).get(hashed_token).cloned();
+        stored.ok_or_else(identity_failure)
     }
 }
 
@@ -458,39 +455,34 @@ impl MappingWrite for TestMappingWrite {
             mapping.created_by,
             mapping.updated_by
         ));
-        match &self.create_error {
-            Some(error) => Err(MappingWriteError {
+        self.create_error.as_ref().map_or(Ok(()), |error| {
+            Err(MappingWriteError {
                 message: error.message.clone(),
                 database: error.database.clone(),
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 
     async fn delete_key(&self, token_hash: &str) -> Result<(), MappingWriteError> {
         lock(&self.events).push(format!("orphan delete {token_hash}"));
-        match &self.delete_error {
-            Some(error) => Err(MappingWriteError {
+        self.delete_error.as_ref().map_or(Ok(()), |error| {
+            Err(MappingWriteError {
                 message: error.message.clone(),
                 database: error.database.clone(),
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 }
 
 pub(super) fn option(value: Option<&str>) -> &str {
-    match value {
-        Some(text) => text,
-        None => "none",
-    }
+    value.unwrap_or("none")
 }
 
 pub(super) fn exposed(secret: Option<&SecretString>) -> String {
-    match secret {
-        Some(secret) => secret.expose_secret().to_owned(),
-        None => "none".to_owned(),
-    }
+    secret.map_or_else(
+        || "none".to_owned(),
+        |stored| stored.expose_secret().to_owned(),
+    )
 }
 
 #[derive(Clone)]
@@ -499,10 +491,6 @@ pub(super) struct CapturedLogs {
 }
 
 impl CapturedLogs {
-    pub(super) fn take(&self) -> Vec<String> {
-        mem::take(&mut *lock(&self.lines))
-    }
-
     pub(super) fn warnings(&self) -> Vec<String> {
         lock(&self.lines)
             .iter()
