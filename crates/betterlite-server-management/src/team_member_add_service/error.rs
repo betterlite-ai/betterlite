@@ -17,6 +17,8 @@ pub enum MemberAddError {
     Payload(#[source] serde_json::Error),
     #[error(transparent)]
     Member(#[from] MemberIdentityError),
+    #[error("the team member add transaction did not finish within {seconds} seconds")]
+    Timeout { seconds: u64 },
 }
 
 impl From<DbError> for MemberAddError {
@@ -31,7 +33,7 @@ impl MemberAddError {
         match self {
             Self::TeamDeleted { .. } => 404,
             Self::Member(error) => error.status(),
-            Self::Database(_) | Self::Roster(_) | Self::Payload(_) => 500,
+            Self::Database(_) | Self::Roster(_) | Self::Payload(_) | Self::Timeout { .. } => 500,
         }
     }
 }
