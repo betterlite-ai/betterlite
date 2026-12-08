@@ -132,36 +132,52 @@ fn check(row: &HealthInput) -> HealthCheck {
 }
 
 fn serve(router: Router, path: &str, query: &str) -> HelperResult {
+    let request = build_request(path, query)?;
+    let runtime = Builder::new_current_thread().build()?;
+    let (status, content_type, text) = runtime.block_on(async move {
+        let (status, content_type, bytes) = respond(router, request).await?;
+        let text = String::from_utf8(bytes).or_value_error()?;
+        Ok::<_, Box<HelperError>>((status, content_type, text))
+    })?;
+    answer_for(status, content_type, &text)
+}
+
+fn build_request(path: &str, query: &str) -> Result<Request<Body>, Box<HelperError>> {
     let uri = if query.is_empty() {
         path.to_owned()
     } else {
         format!("{path}?{query}")
     };
-    let request = Request::builder()
+    Request::builder()
         .method("GET")
         .uri(uri)
         .body(Body::empty())
+        .or_value_error()
+}
+
+async fn respond(
+    router: Router,
+    request: Request<Body>,
+) -> Result<(u16, String, Vec<u8>), Box<HelperError>> {
+    let response = router.oneshot(request).await.or_value_error()?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .ok_or("the response carries no content type")
+        .or_value_error()?
+        .to_str()
+        .or_value_error()?
+        .to_owned();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
         .or_value_error()?;
-    let runtime = Builder::new_current_thread().build()?;
-    let (status, content_type, bytes) = runtime.block_on(async move {
-        let response = router.oneshot(request).await.or_value_error()?;
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .ok_or("the response carries no content type")
-            .or_value_error()?
-            .to_str()
-            .or_value_error()?
-            .to_owned();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .or_value_error()?;
-        Ok::<_, Box<HelperError>>((status, content_type, bytes))
-    })?;
-    let text = String::from_utf8(bytes.to_vec()).or_value_error()?;
-    let answer = if content_type == PROBLEM_CONTENT_TYPE {
-        let problem: ProblemAnswer = serde_json::from_str(&text).or_value_error()?;
+    Ok((status, content_type, bytes.to_vec()))
+}
+
+fn answer_for(status: u16, content_type: String, text: &str) -> HelperResult {
+    let reply = if content_type == PROBLEM_CONTENT_TYPE {
+        let problem: ProblemAnswer = serde_json::from_str(text).or_value_error()?;
         Answer {
             status,
             content_type,
@@ -169,7 +185,7 @@ fn serve(router: Router, path: &str, query: &str) -> HelperResult {
             body: None,
         }
     } else {
-        let body: Value = serde_json::from_str(&text).or_value_error()?;
+        let body: Value = serde_json::from_str(text).or_value_error()?;
         Answer {
             status,
             content_type,
@@ -177,5 +193,5 @@ fn serve(router: Router, path: &str, query: &str) -> HelperResult {
             body: Some(body),
         }
     };
-    Ok(serde_json::to_value(answer)?)
+    Ok(serde_json::to_value(reply)?)
 }
