@@ -5,6 +5,7 @@ import json
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import ClassVar, Final, Protocol, Self, TypeAlias, runtime_checkable
@@ -65,6 +66,13 @@ EXPECTED_QUERY: Final[dict[str, list[str]]] = {
 CONCURRENT_CALLS: Final = 2
 ASYNC_DELAY: Final = 1.0
 FLAG_COUNT: Final = 5
+GATED_MODEL: Final = "gpt-5"
+GATED_TEMPERATURE: Final = 0.5
+GATED_TOP_P: Final = 0.9
+SHORT_OUTPUT_TOKENS: Final = 5
+MIN_OUTPUT_TOKENS: Final = 16
+LAX_ID: Final = "resp_raw"
+LAX_RESPONSE: Final[dict[str, JsonValue]] = {"id": LAX_ID, "created_at": 100}
 
 
 @runtime_checkable
@@ -196,13 +204,6 @@ def call_litellm_get(url: str) -> ResultOrCoroutine:
     )
 
 
-def call_get_with_logging(url: str) -> ResultOrCoroutine:
-    return get_responses(
-        RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
-        litellm_logging_obj={"callbacks": []},
-    )
-
-
 def call_delete(url: str) -> ResultOrCoroutine:
     return delete_responses(
         RESPONSE_ID, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
@@ -262,6 +263,36 @@ def call_compact(url: str) -> ResultOrCoroutine:
 def call_litellm_compact(url: str) -> ResultOrCoroutine:
     return LITELLM.compact_responses(
         INPUT, GOOD_MODEL, api_base=url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
+    )
+
+
+def call_compact_with_short_tokens(url: str) -> ResultOrCoroutine:
+    return compact_responses(
+        INPUT, GOOD_MODEL, max_output_tokens=SHORT_OUTPUT_TOKENS, api_base=url,
+        api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
+def call_litellm_compact_with_short_tokens(url: str) -> ResultOrCoroutine:
+    return LITELLM.compact_responses(
+        INPUT, GOOD_MODEL, max_output_tokens=SHORT_OUTPUT_TOKENS, api_base=url,
+        api_key=GOOD_KEY, custom_llm_provider=PROVIDER,
+    )
+
+
+def call_compact_with_gates(url: str) -> ResultOrCoroutine:
+    return compact_responses(
+        INPUT, GATED_MODEL, reasoning={"effort": "high"}, temperature=GATED_TEMPERATURE,
+        top_p=GATED_TOP_P, drop_params=True, api_base=url, api_key=GOOD_KEY,
+        custom_llm_provider=PROVIDER,
+    )
+
+
+def call_litellm_compact_with_gates(url: str) -> ResultOrCoroutine:
+    return LITELLM.compact_responses(
+        INPUT, GATED_MODEL, reasoning={"effort": "high"}, temperature=GATED_TEMPERATURE,
+        top_p=GATED_TOP_P, drop_params=True, api_base=url, api_key=GOOD_KEY,
+        custom_llm_provider=PROVIDER,
     )
 
 
@@ -335,12 +366,6 @@ def test_results_stamp_provider() -> None:
                 raise AssertionError("the call answered with a coroutine")
 
 
-def test_get_logging_dropped() -> None:
-    with ResponsesServer() as server:
-        ours = plain_dump(call_get_with_logging(server.url))
-    assert ours["model"] == GOOD_MODEL
-
-
 def test_delete_matches_litellm() -> None:
     with ResponsesServer() as server:
         ours, ours_call = recorded(server, call_delete)
@@ -390,6 +415,53 @@ def test_compact_matches_litellm() -> None:
     assert ours_call["body"].get("input") == INPUT
 
 
+def test_compact_clamps_output_tokens() -> None:
+    with LifecycleServer() as server:
+        ours, ours_call = recorded(server, call_compact_with_short_tokens)
+        reference, reference_call = recorded(server, call_litellm_compact_with_short_tokens)
+    assert ours["model"] == reference["model"] == GOOD_MODEL
+    assert ours_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
+    assert reference_call["body"].get("max_output_tokens") == MIN_OUTPUT_TOKENS
+
+
+# The map_openai_params gates are not applied here; see docs/deviations/B7842.yaml
+def test_compact_does_not_apply_the_param_gates() -> None:
+    with LifecycleServer() as server:
+        ours, ours_call = recorded(server, call_compact_with_gates)
+        reference, reference_call = recorded(server, call_litellm_compact_with_gates)
+    assert ours["model"] == reference["model"] == GOOD_MODEL
+    assert reference_call["body"].get("temperature") is None
+    assert reference_call["body"].get("top_p") is None
+    assert ours_call["body"].get("temperature") == GATED_TEMPERATURE
+    assert ours_call["body"].get("top_p") == GATED_TOP_P
+    assert ours_call["body"].get("reasoning") == {"effort": "high"}
+
+
+def test_compact_logging_dropped() -> None:
+    with LifecycleServer() as server:
+        answer = compact_responses(
+            INPUT, GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, litellm_logging_obj=object(),
+        )
+    assert plain_dump(answer)["model"] == GOOD_MODEL
+
+
+def test_compact_lax_body_keeps_the_provider_id() -> None:
+    with LifecycleServer() as server:
+        server.answer_body = dict(LAX_RESPONSE)
+        answer = compact_responses(
+            INPUT, GOOD_MODEL, api_base=server.url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER,
+        )
+    match answer:
+        case ResponsesAPIResponse():
+            assert answer.id == LAX_ID
+            provider = answer._hidden_params.get("custom_llm_provider")  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L1424
+            assert provider == PROVIDER
+        case object():
+            raise AssertionError("the call answered with a coroutine")
+
+
 async def get_answers(server_url: str) -> list[dict[str, JsonValue]]:
     direct = await aget_responses(
         RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY, custom_llm_provider=PROVIDER
@@ -415,6 +487,54 @@ def test_async_matches_litellm() -> None:
         reference = asyncio.run(litellm_get_dump(server.url))
     assert ours[0] == reference
     assert ours[1] == reference
+
+
+async def flagged_get_ids(server_url: str) -> tuple[JsonValue, JsonValue]:
+    ours = await settled(
+        get_responses(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, aget_responses=True,
+        )
+    )
+    reference = await settled(
+        LITELLM.get_responses(
+            RESPONSE_ID, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, aget_responses=True,
+        )
+    )
+    return ours["id"], reference["id"]
+
+
+# LiteLLM's flagged sync call skips the id rewrite, which betterlite's awaited result carries
+def test_flagged_get_rewrites_the_id() -> None:
+    with ResponsesServer() as server:
+        ours, reference = asyncio.run(flagged_get_ids(server.url))
+    assert reference == RESPONSE_ID
+    assert ours != reference
+
+
+async def flagged_compact_ids(server_url: str) -> tuple[JsonValue, JsonValue]:
+    ours = await settled(
+        compact_responses(
+            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, acompact_responses=True,
+        )
+    )
+    reference = await settled(
+        LITELLM.compact_responses(
+            INPUT, GOOD_MODEL, api_base=server_url, api_key=GOOD_KEY,
+            custom_llm_provider=PROVIDER, acompact_responses=True,
+        )
+    )
+    return ours["id"], reference["id"]
+
+
+# LiteLLM's flagged sync compact skips the id rewrite, which betterlite's awaited result carries
+def test_flagged_compact_rewrites_the_id() -> None:
+    with LifecycleServer() as server:
+        ours, reference = asyncio.run(flagged_compact_ids(server.url))
+    assert reference == RESPONSE_ID
+    assert ours != reference
 
 
 async def flag_answers(server_url: str) -> list[dict[str, JsonValue]]:
@@ -520,13 +640,26 @@ def test_delete_not_found_error() -> None:
     same_error(ours_caught.value, reference_caught.value, NOT_FOUND)
 
 
-def test_client_is_refused() -> None:
-    with pytest.raises(UnsupportedCallArgument) as client_caught:
-        get_responses(RESPONSE_ID, client={})
-    with pytest.raises(UnsupportedCallArgument) as session_caught:
-        compact_responses(INPUT, GOOD_MODEL, shared_session={})
-    assert client_caught.value.argument == "client"
-    assert session_caught.value.argument == "shared_session"
+RefusingCall: TypeAlias = Callable[[], ResultOrCoroutine]
+REFUSALS: Final[tuple[tuple[RefusingCall, str], ...]] = (
+    (partial(get_responses, RESPONSE_ID, client=object()), "client"),
+    (partial(get_responses, RESPONSE_ID, shared_session=object()), "shared_session"),
+    (partial(delete_responses, RESPONSE_ID, client=object()), "client"),
+    (partial(delete_responses, RESPONSE_ID, shared_session=object()), "shared_session"),
+    (partial(cancel_responses, RESPONSE_ID, client=object()), "client"),
+    (partial(cancel_responses, RESPONSE_ID, shared_session=object()), "shared_session"),
+    (partial(list_input_items, RESPONSE_ID, client=object()), "client"),
+    (partial(list_input_items, RESPONSE_ID, shared_session=object()), "shared_session"),
+    (partial(compact_responses, INPUT, GOOD_MODEL, client=object()), "client"),
+    (partial(compact_responses, INPUT, GOOD_MODEL, shared_session=object()), "shared_session"),
+)
+
+
+@pytest.mark.parametrize(("call", "argument"), REFUSALS)
+def test_client_is_refused(call: RefusingCall, argument: str) -> None:
+    with pytest.raises(UnsupportedCallArgument) as caught:
+        call()
+    assert caught.value.argument == argument
 
 
 # The lifecycle POST routes LiteLLM parses need created_at and output, which B7841's stub body lacks
@@ -576,6 +709,8 @@ class LifecycleHandler(BaseHTTPRequestHandler):
         return False
 
     def response_body(self) -> dict[str, JsonValue]:
+        if self.owner.answer_body is not None:
+            return self.owner.answer_body
         return {
             "id": RESPONSE_ID,
             "object": "response",
@@ -603,6 +738,7 @@ class LifecycleServer(ThreadingHTTPServer):
         super().__init__((HOST, 0), LifecycleHandler)
         self.calls = []
         self.delay = 0.0
+        self.answer_body: dict[str, JsonValue] | None = None
         self.active = 0
         self.max_active = 0
         self.lock = threading.Lock()
