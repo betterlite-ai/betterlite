@@ -27,8 +27,7 @@ const ROSTER_U1_U2_U3: &str = r#"[{"user_id":"u1","role":"admin"},{"user_id":"u2
 
 #[test]
 fn missing_db() {
-    let only = OneOrMany::One(support::member(Some("u1"), None, MemberRole::User));
-    let error = team_call_validation_checks(false, Some("team-1"), Some(&only)).unwrap_err();
+    let error = team_call_validation_checks(false, None, None).unwrap_err();
     let rejected = support::failure(&error);
     assert_eq!(rejected.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(rejected.detail, support::detail("No db connected"));
@@ -36,8 +35,7 @@ fn missing_db() {
 
 #[test]
 fn missing_team_id() {
-    let only = OneOrMany::One(support::member(Some("u1"), None, MemberRole::User));
-    let error = team_call_validation_checks(true, None, Some(&only)).unwrap_err();
+    let error = team_call_validation_checks(true, None, None).unwrap_err();
     let rejected = support::failure(&error);
     assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
     assert_eq!(rejected.detail, support::detail("No team id passed in"));
