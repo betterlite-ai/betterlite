@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -16,12 +17,17 @@ use rstest::rstest;
 use serde_json::Number;
 use tower::ServiceExt as _;
 
+use super::effects::spec_of_row;
 use super::routes;
 use super::world::World;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::guardrails::callback_caps::caps::CallbackCapabilities;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
+use crate::utility_routes::listing::ListingFilters;
 
 const CONFIG: &str = "
 model_list:
@@ -505,4 +511,83 @@ async fn filter_by_team_without_authorization_answers_forbidden() {
         .await
         .expect_err("a caller without user or admin rights");
     assert_eq!(error.status, StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn spec_of_row_keeps_the_router_row_fields() {
+    let mut row = deployment("first", &[("model", "gpt-4o")], &[("id", "id-first")]);
+    row.insert("provider".to_owned(), text("openai"));
+    let dumped = spec_of_row(&row).expect("spec").to_json();
+    assert_eq!(dumped.get("model_name"), Some(&text("first")));
+    let info = info_of(&dumped);
+    assert_eq!(info.get("id"), Some(&text("id-first")));
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+    assert_eq!(info.get("member_auto_router"), Some(&Json::Bool(false)));
+    assert_eq!(dumped.get("provider"), Some(&text("openai")));
+}
+
+// A listing callback that keeps every name but the first, the way B8598's registered filters can.
+struct HidingFirst;
+
+#[async_trait]
+impl ProxyCallback for HidingFirst {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides {
+            filter_listed_models: true,
+            ..HookOverrides::default()
+        }
+    }
+
+    fn class_name(&self) -> &str {
+        "hiding-first"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn filter_listed_models(
+        &self,
+        _caller: &UserAPIKeyAuth,
+        names: Vec<String>,
+    ) -> Result<Vec<String>, ProxyHookError> {
+        Ok(names.into_iter().filter(|name| name != "first").collect())
+    }
+}
+
+#[tokio::test]
+async fn callback_filters_hide_the_names_they_return() {
+    let state = state_of(CONFIG);
+    let mut world = World::new(&state);
+    let callbacks: Vec<Arc<dyn ProxyCallback>> = vec![Arc::new(HidingFirst)];
+    let capabilities = CallbackCapabilities::from_callbacks(&callbacks);
+    world.filters = ListingFilters::new(
+        Arc::new(capabilities),
+        &state.config.sections.deployment_catalog.model_group_alias,
+    );
+    let caller = caller_without_grants();
+    let hidden = world
+        .hidden_by_callbacks(&caller, &["first".to_owned(), "second".to_owned()])
+        .await
+        .expect("hidden names");
+    assert!(hidden.contains("first"));
+    assert!(!hidden.contains("second"));
+    assert!(
+        world
+            .row_hidden_by_callbacks(&caller, &deployment("first", &[("model", "gpt-4o")], &[]))
+            .await
+            .expect("row visibility")
+    );
 }

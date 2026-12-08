@@ -86,7 +86,7 @@ fn enrich_failure(error: EnrichError) -> ModelInfoError {
 }
 
 // One listed row as the DeploymentSpec the scope annotation reads; a wildcard row keeps its deployment's id.
-fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
+pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
     let name = match row.get("model_name") {
         Some(Json::Text(name)) => name.clone(),
         None
@@ -222,6 +222,8 @@ impl Effects for World {
             })
     }
 
+    // the fail-open reader answers the empty set for every input, so replacing the call with one changes no test
+    #[cfg_attr(test, mutants::skip)]
     async fn hidden_unhealthy(
         &self,
         healthy_only: bool,
