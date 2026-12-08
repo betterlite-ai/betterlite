@@ -238,3 +238,29 @@ async fn update_drops_a_budget_the_handoff_removed() {
     assert_eq!(budget_id, None);
     database.close().await;
 }
+
+// _get_model_names reads the stored name for an id, which the tag row keeps under that id.
+#[tokio::test]
+async fn model_names_reads_the_stored_name() {
+    let database = Database::provision().await;
+    database.execute(SEED_MODEL).await;
+    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    let names = store
+        .model_names(&[String::from("deployment-1")])
+        .await
+        .unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(
+        names.get("deployment-1").map(String::as_str),
+        Some("tag-model")
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn delete_tag_answers_false_for_a_missing_name() {
+    let database = Database::provision().await;
+    let store = PostgresTagStore::new(Arc::clone(&database.store));
+    assert!(!store.delete_tag("missing-tag").await.unwrap());
+    database.close().await;
+}

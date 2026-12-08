@@ -18,6 +18,7 @@ use self::state::{NoopTagCache, TagWriteState};
 mod budget;
 mod http;
 mod state;
+mod tests;
 
 // get_deployments_by_model over the configured model_list: the id index first, then every name match.
 struct ConfiguredDeployments {
