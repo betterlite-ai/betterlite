@@ -19,11 +19,16 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::budget_reset::ResetClocks;
+use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_management::team_create::error::TeamCreateError;
+use betterlite_server_management::team_create::postgres::PostgresTeamCreate;
 use betterlite_server_management::team_create::service::{
-    TeamCreateCall, TeamCreatePorts, create_team,
+    TeamCreateCall, TeamCreatePorts, TeamCreateSettings, create_team,
 };
 use betterlite_server_management::team_logging_controls::caller::LoggingCaller;
 use betterlite_server_management::team_member_budgets::ports::UuidHex;
@@ -31,6 +36,7 @@ use betterlite_server_management::team_request_contracts::create::NewTeamRequest
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use chrono::Utc;
 
+use self::budget::{TeamBudgetSelection, TeamBudgetWrites};
 use self::engine::Engine;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
@@ -155,13 +161,37 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
     let parts = wiring::parts(engine)?;
     let now = Utc::now();
     let budget_store = PostgresBudgetStore::new(Arc::clone(parts.store));
-    let client = wiring::prisma_client(engine, parts.store);
-    let selection = wiring::build_selection(engine, client, now);
-    let writes = wiring::budget_writes(run, &budget_store, now);
+    let client = PrismaClient {
+        writer: parts.store.as_ref(),
+        reader: parts.store.as_ref(),
+        availability: &engine.availability,
+    };
+    let selection = TeamBudgetSelection {
+        client,
+        clock: wiring::reset_clock(engine, now),
+    };
+    let writes = TeamBudgetWrites {
+        store: &budget_store,
+        actor: actor_name(run.caller, engine.proxy_admin_name),
+        clock: wiring::reset_clock(engine, now),
+    };
     // the service takes the cipher by reference and the model repository by value, so each call builds its own
     let cipher = engine::fresh_cipher(&engine.cipher_settings);
-    let models = wiring::model_repository(client, engine);
-    let backend = wiring::build_backend(engine, parts.store, &selection);
+    let models = ModelRepository::new(
+        Some(client),
+        redis_config_change_publisher::<TableError>(None),
+        None,
+        engine::fresh_cipher(&engine.cipher_settings),
+    );
+    let backend = PostgresTeamCreate {
+        store: parts.store.as_ref(),
+        cache: engine.invalidation.as_ref(),
+        member_settings: &engine.member_settings,
+        member_params: engine.member_params.as_ref(),
+        member_budget: &selection,
+        availability: &engine.availability,
+        timeout: engine.timeout,
+    };
     let ports = TeamCreatePorts {
         backend: &backend,
         budget_writes: &writes,
@@ -170,7 +200,23 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
         cipher: &cipher,
         audit: parts.audit.as_ref(),
     };
-    let settings = wiring::build_settings(engine, &models, now);
+    let settings = TeamCreateSettings {
+        team_limits: &engine.team_limits,
+        legacy_defaults: &engine.legacy,
+        budget_reset: &engine.budget_reset,
+        clocks: ResetClocks {
+            reset_now: now,
+            calendar_now: now,
+            calendar_timezone: None,
+        },
+        timezone_database: &engine.database,
+        models: Some(&models),
+        configured: engine.catalog.as_ref(),
+        metadata_validators: &engine.validators,
+        metadata_settings: &engine.metadata_settings,
+        proxy_admin_name: engine.proxy_admin_name,
+        now,
+    };
     create_team(
         &ports,
         &settings,
