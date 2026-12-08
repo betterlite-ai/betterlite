@@ -11,7 +11,9 @@ fn load(source: &str, variables: &[(&str, &str)]) -> Config {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    ConfigLoader { lookup }.load(source).expect("the config loads")
+    ConfigLoader { lookup }
+        .load(source)
+        .expect("the config loads")
 }
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Settings {

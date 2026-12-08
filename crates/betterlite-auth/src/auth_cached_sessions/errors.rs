@@ -21,7 +21,12 @@ pub(super) const fn other(message: String) -> AuthFailure {
 
 pub(super) fn expired_key(message: &str, param: String) -> AuthFailure {
     AuthFailure::Proxy {
-        exception: exception(message, ProxyErrorTypes::ExpiredKey, Some(param), UNAUTHORIZED),
+        exception: exception(
+            message,
+            ProxyErrorTypes::ExpiredKey,
+            Some(param),
+            UNAUTHORIZED,
+        ),
         invalid_virtual_key: false,
     }
 }

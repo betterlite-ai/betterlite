@@ -14,7 +14,14 @@ pub async fn cached_session(
     let mut token = token::resolve(deps, request).await?;
     if let Some(current) = token.as_mut() {
         if admin::is_proxy_admin(current) {
-            admin::admit(deps, request, current, &end_user_params, end_user_object.as_ref()).await?;
+            admin::admit(
+                deps,
+                request,
+                current,
+                &end_user_params,
+                end_user_object.as_ref(),
+            )
+            .await?;
             return Ok(CachedSessionOutcome {
                 token,
                 end_user_params,

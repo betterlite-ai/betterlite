@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -91,8 +91,13 @@ async fn stage_is_registered() {
         )
         .body(Body::empty())
         .expect("the request builds");
-    let staged = stage_input(CredentialStage::CachedSessions, &request, Some(&caller), None)
-        .expect("the production stage builds its input");
+    let staged = stage_input(
+        CredentialStage::CachedSessions,
+        &request,
+        Some(&caller),
+        None,
+    )
+    .expect("the production stage builds its input");
     let ready = prefetch_stage(staged).await.expect("the stage prefetches");
     let Ok(context) = dispatch(
         AuthBackend::Credential(CredentialStage::CachedSessions),

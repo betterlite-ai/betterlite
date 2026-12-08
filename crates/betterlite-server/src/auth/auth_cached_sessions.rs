@@ -71,10 +71,7 @@ impl CredentialStep for CachedSessionsStep {
 }
 
 // A cached PROXY_ADMIN key is rejected before the caller continues; the expired cache entry is evicted by B734's scheduled write.
-fn guard_expired_admin(
-    context: &AuthContext,
-    request: &Request<Body>,
-) -> Result<(), StageFailure> {
+fn guard_expired_admin(context: &AuthContext, request: &Request<Body>) -> Result<(), StageFailure> {
     let Some(token) = context.principal.source_key.0.as_ref() else {
         return Ok(());
     };

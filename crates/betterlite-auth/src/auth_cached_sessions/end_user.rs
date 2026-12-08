@@ -1,8 +1,8 @@
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use secrecy::ExposeSecret as _;
 
-use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_end_users::object::EndUserRequest;
+use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_model_budgets::end_user::{EndUserParams, apply_end_user_limits};
 use crate::auth_prefetch::fill::identity_cache_keys;
 
@@ -84,7 +84,9 @@ async fn load(
 }
 
 fn apply_object(params: &mut EndUserParams, id: &str, object: &LiteLLMEndUserTable) {
-    params.allowed_model_region.clone_from(&object.allowed_model_region);
+    params
+        .allowed_model_region
+        .clone_from(&object.allowed_model_region);
     if let Some(budget) = object.litellm_budget_table.as_ref() {
         apply_end_user_limits(params, budget, Some(id));
     }

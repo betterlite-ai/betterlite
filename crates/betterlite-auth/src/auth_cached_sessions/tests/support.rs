@@ -23,7 +23,9 @@ use crate::session_token_codec::builders::SessionTokenError;
 use super::super::ports::{
     CachedTokenSource, EndUserIdSource, EndUserSource, EndUserSourceError, IdentityPrefetcher,
 };
-use super::super::request::{CachedSessionDependencies, CachedSessionOutcome, CachedSessionRequest};
+use super::super::request::{
+    CachedSessionDependencies, CachedSessionOutcome, CachedSessionRequest,
+};
 
 #[derive(Default)]
 pub(super) struct Harness {
@@ -138,9 +140,7 @@ impl EndUserSource for Harness {
             ObjectScript::Missing => Ok(None),
             ObjectScript::Row(row) => Ok(Some(*row)),
             ObjectScript::Budget => Err(budget_error()),
-            ObjectScript::Lookup => {
-                Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase))
-            }
+            ObjectScript::Lookup => Err(EndUserSourceError::Lookup(EndUserObjectError::NoDatabase)),
         }
     }
 
