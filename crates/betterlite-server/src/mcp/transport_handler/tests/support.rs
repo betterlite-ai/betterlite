@@ -119,33 +119,7 @@ impl OperationsPort for FakeOperations {
             .push("execute".to_owned());
         match operation {
             GatewayOperation::ListTools => Ok(GatewayResult::ListTools(list_tools())),
-            GatewayOperation::CallTool(_params) => {
-                let name = context
-                    .mcp_servers
-                    .as_deref()
-                    .and_then(<[String]>::first)
-                    .ok_or_else(|| GatewayError::Other {
-                        error_type: "test-no-server".to_owned(),
-                        message: "the test expected a scoped server".to_owned(),
-                    })?;
-                prepare_headers(
-                    &server(name),
-                    &context_headers(context),
-                    &mut request_context(context.diagnostics.as_ref()),
-                )
-                .map_err(|error| GatewayError::Other {
-                    error_type: "AuthError".to_owned(),
-                    message: error.to_string(),
-                })?;
-                Ok(GatewayResult::ToolCall(ToolCallResult::Complete(
-                    CallToolResult {
-                        content: Vec::new(),
-                        is_error: false,
-                        structured_content: None,
-                        meta: None,
-                    },
-                )))
-            }
+            GatewayOperation::CallTool(_params) => tool_call_answer(context),
             GatewayOperation::Discover
             | GatewayOperation::Authorized(_)
             | GatewayOperation::ListPrompts
@@ -162,6 +136,35 @@ impl OperationsPort for FakeOperations {
 
 fn list_tools() -> ListToolsResult {
     serde_json::from_str(r#"{"tools":[]}"#).expect("the tools fixture parses")
+}
+
+// A tools/call whose per-server auth is prepared through the request's own diagnostics handle
+fn tool_call_answer(context: &OperationContext) -> Result<GatewayResult, GatewayError> {
+    let name = context
+        .mcp_servers
+        .as_deref()
+        .and_then(<[String]>::first)
+        .ok_or_else(|| GatewayError::Other {
+            error_type: "test-no-server".to_owned(),
+            message: "the test expected a scoped server".to_owned(),
+        })?;
+    prepare_headers(
+        &server(name),
+        &context_headers(context),
+        &mut request_context(context.diagnostics.as_ref()),
+    )
+    .map_err(|error| GatewayError::Other {
+        error_type: "AuthError".to_owned(),
+        message: error.to_string(),
+    })?;
+    Ok(GatewayResult::ToolCall(ToolCallResult::Complete(
+        CallToolResult {
+            content: Vec::new(),
+            is_error: false,
+            structured_content: None,
+            meta: None,
+        },
+    )))
 }
 
 pub(crate) struct TestPorts {
