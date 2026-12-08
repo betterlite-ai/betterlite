@@ -2,13 +2,12 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_org_lookup::ports::{OrgCache, OrgStore};
+use betterlite_auth::auth_org_lookup::ports::OrgStore;
 use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
 use betterlite_auth::auth_team_lookup::ports::{TeamCache, TeamStore};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::membership_load::MembershipLookup;
-use betterlite_auth::membership_load::cache::MembershipCache;
 use betterlite_auth::membership_load::index::SharedMembershipIndex;
 use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_auth::membership_load::rows::TeamMembershipRows;
@@ -31,7 +30,19 @@ pub(super) struct World {
 // the three lookups the entry reaches through the proxy, built over the fakes that answer its rows
 pub(super) fn world(scenario: &Scenario, rows: &Rows) -> World {
     let teams = team_lookup(scenario, rows);
-    let memberships = membership_lookup(scenario, rows);
+    let port: Arc<dyn TeamMembershipRows> = Arc::new(MembershipRowsFake {
+        row: rows.membership.clone(),
+        failed: matches!(scenario.failure, FailureInput::Membership),
+        pending: matches!(scenario.failure, FailureInput::Pending),
+    });
+    let memberships = MembershipLookup {
+        cache: Arc::new(NoMembershipCache),
+        rows: scenario.database.then_some(port),
+        index: Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
+            MembershipLoad,
+        >::default()))),
+        tasks: TaskTracker::new(),
+    };
     let organizations = organization_lookup(scenario, rows);
     World {
         teams,
@@ -63,37 +74,17 @@ fn team_lookup(scenario: &Scenario, rows: &Rows) -> TeamLookup {
     }
 }
 
-fn membership_lookup(scenario: &Scenario, rows: &Rows) -> MembershipLookup {
-    let port: Arc<dyn TeamMembershipRows> = Arc::new(MembershipRowsFake {
-        row: rows.membership.clone(),
-        failed: matches!(scenario.failure, FailureInput::Membership),
-        pending: matches!(scenario.failure, FailureInput::Pending),
-    });
-    let cache: Arc<dyn MembershipCache> = Arc::new(NoMembershipCache);
-    let index = Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
-        MembershipLoad,
-    >::default())));
-    MembershipLookup {
-        cache,
-        rows: scenario.database.then_some(port),
-        index,
-        tasks: TaskTracker::new(),
-    }
-}
-
 fn organization_lookup(scenario: &Scenario, rows: &Rows) -> OrgLookup {
-    let cache: Arc<dyn OrgCache> = Arc::new(NoOrgCache);
-    let port: Arc<dyn OrgStore> = Arc::new(OrgStoreFake {
-        organization: rows.organization.clone(),
-        project: rows.project.clone(),
-        organization_failed: matches!(scenario.failure, FailureInput::Organization),
-        project_failed: matches!(scenario.failure, FailureInput::Project),
-    });
-    let store = scenario.database.then_some(port);
-    let in_memory_ttl = 60.0_f64;
     OrgLookup {
-        store,
-        cache,
-        in_memory_ttl,
+        store: scenario.database.then(|| -> Arc<dyn OrgStore> {
+            Arc::new(OrgStoreFake {
+                organization: rows.organization.clone(),
+                project: rows.project.clone(),
+                organization_failed: matches!(scenario.failure, FailureInput::Organization),
+                project_failed: matches!(scenario.failure, FailureInput::Project),
+            })
+        }),
+        cache: Arc::new(NoOrgCache),
+        in_memory_ttl: 60.0_f64,
     }
 }
