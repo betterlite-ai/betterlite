@@ -10,7 +10,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
+testing = ["betterlite-server-base/testing", "betterlite-server-inference/testing", "betterlite-server-management/testing", "betterlite-server-ops/testing", "betterlite-server-passthrough/testing", "betterlite-server-spend/testing"]
 
 [dependencies]
 aho-corasick = "1.1.5"
@@ -132,6 +132,7 @@ betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
