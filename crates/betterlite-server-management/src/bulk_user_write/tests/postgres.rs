@@ -210,15 +210,6 @@ async fn user_teams(pool: &Pool, user_id: &str) -> Vec<String> {
     row.get(0)
 }
 
-async fn budget_count(pool: &Pool, max_budget: f64) -> i64 {
-    let client = pool.get().await.expect("a fixture connection");
-    let row = client
-        .query_one(BUDGET_COUNT_SQL, &[&max_budget])
-        .await
-        .expect("the budget count");
-    row.get(0)
-}
-
 async fn budget_fields(pool: &Pool, budget_id: &str) -> (f64, Vec<String>, String, String) {
     let client = pool.get().await.expect("a fixture connection");
     let row = client
@@ -226,15 +217,6 @@ async fn budget_fields(pool: &Pool, budget_id: &str) -> (f64, Vec<String>, Strin
         .await
         .expect("the budget row");
     (row.get(0), row.get(1), row.get(2), row.get(3))
-}
-
-async fn created_budget_id(pool: &Pool, max_budget: f64) -> String {
-    let client = pool.get().await.expect("a fixture connection");
-    let row = client
-        .query_one(CREATED_BUDGET_SQL, &[&max_budget])
-        .await
-        .expect("the created budget");
-    row.get(0)
 }
 
 struct PinnedUser {
@@ -584,7 +566,12 @@ async fn pinned_rosters(pool: &Pool, created: &[PreparedUser]) {
             expected,
         ]
     );
-    let created_budget = created_budget_id(pool, 5.0).await;
+    let budget_client = pool.get().await.expect("a fixture connection");
+    let budget_row = budget_client
+        .query_one(CREATED_BUDGET_SQL, &[&5.0_f64])
+        .await
+        .expect("the created budget");
+    let created_budget: String = budget_row.get(0);
     assert_eq!(
         budget_fields(pool, &created_budget).await,
         (
@@ -718,7 +705,13 @@ async fn roster_rollback(pool: &Pool) {
     .await;
     assert_eq!(written.failed.len(), 2);
     assert_eq!(budgets.recorded().len(), 2);
-    assert_eq!(budget_count(pool, 2.0).await, 0);
+    let count_client = pool.get().await.expect("a fixture connection");
+    let count_row = count_client
+        .query_one(BUDGET_COUNT_SQL, &[&2.0_f64])
+        .await
+        .expect("the budget count");
+    let budget_total: i64 = count_row.get(0);
+    assert_eq!(budget_total, 0);
     assert_eq!(membership_count(pool, "t-roster").await, 0);
     assert!(roster(pool, "t-roster").await.is_empty());
 }

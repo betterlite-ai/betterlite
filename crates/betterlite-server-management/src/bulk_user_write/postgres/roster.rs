@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::team_repository::repository::TeamRepository;
 use betterlite_db::team_rows::member::Member;
@@ -11,7 +13,7 @@ use super::super::contracts::{MembershipData, RosterData, TeamAssignment, TeamWr
 use super::super::error::BulkWriteError;
 use super::super::ports::{BudgetRow, MemberBudgetResolver, RosterTransaction, TeamRosterSession};
 use super::super::roster::team_transaction;
-use super::{driver_error, fault_error, team_error};
+use super::{fault_error, team_error};
 use crate::access_group_sync::team::TEAM_ADVISORY_LOCK_SQL;
 
 const FIND_BUDGET_SQL: &str =
@@ -36,12 +38,18 @@ impl TeamRosterSession for PostgresTeamRoster {
             .session()
             .await
             .map_err(|error| fault_error(&error))?;
-        let transaction = client.transaction().await.map_err(driver_error)?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         let tables = PostgresRosterTx {
             session: &transaction,
         };
         let write = team_transaction(&tables, team, members, budgets).await?;
-        transaction.commit().await.map_err(driver_error)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(write)
     }
 }
@@ -56,7 +64,7 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         self.session
             .query(TEAM_ADVISORY_LOCK_SQL, &[&team_id])
             .await
-            .map_err(driver_error)?;
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(())
     }
 
@@ -71,11 +79,13 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
             .session
             .query_opt(FIND_BUDGET_SQL, &[&budget_id])
             .await
-            .map_err(driver_error)?;
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         let Some(found) = row else {
             return Ok(None);
         };
-        let budget_id: String = found.try_get(0).map_err(driver_error)?;
+        let budget_id: String = found
+            .try_get(0)
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(Some(BudgetRow { budget_id }))
     }
 
@@ -109,8 +119,10 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
             .session
             .query_one(&sql, &[&json])
             .await
-            .map_err(driver_error)?;
-        let budget_id: String = row.try_get(0).map_err(driver_error)?;
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
+        let budget_id: String = row
+            .try_get(0)
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(BudgetRow { budget_id })
     }
 
@@ -121,7 +133,7 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         self.session
             .execute(INSERT_MEMBERSHIPS_SQL, &[&json])
             .await
-            .map_err(driver_error)?;
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(())
     }
 
@@ -133,7 +145,7 @@ impl RosterTransaction for PostgresRosterTx<'_, '_> {
         self.session
             .execute(WRITE_ROSTER_SQL, &[&team_id, &roster.members_with_roles])
             .await
-            .map_err(driver_error)?;
+            .map_err(|source| fault_error(&backend::<Infallible>(source)))?;
         Ok(())
     }
 }

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::user_roles::UserRole;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::team_rows::member::BudgetLimitEntry;
 use betterlite_server_base::key_fields::values::Amount;
@@ -80,18 +79,6 @@ pub struct UserRow {
     pub organizations: Option<Vec<String>>,
 }
 
-impl UserRow {
-    pub fn from_value(value: &JsonValue) -> Result<Self, RowError> {
-        serde_json::from_value(value.clone()).map_err(RowError::Invalid)
-    }
-}
-
 fn default_spend() -> Option<Amount> {
     Some(Amount(Decimal::ZERO))
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RowError {
-    #[error("the user row did not validate")]
-    Invalid(#[source] serde_json::Error),
 }

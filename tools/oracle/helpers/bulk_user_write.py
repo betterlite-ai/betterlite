@@ -5,14 +5,14 @@ from fastapi import HTTPException
 from litellm.proxy._types import NewUserRequestTeam
 from litellm.proxy.management_helpers import bulk_user_creation
 from litellm.proxy.management_helpers.bulk_user_creation import (
-    _PendingUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L90-L95
-    _PreparedUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L142-L145
-    _TeamWrite,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L156-L163
-    _UserRow,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L98-L136
     _assignments_by_team,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L472-L484
     _error_message,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L185-L192
+    _PendingUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L90-L95
+    _PreparedUser,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L142-L145
     _row_teams,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L735-L745
+    _TeamWrite,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L156-L163
     _user_create_payload,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L375-L408
+    _UserRow,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L98-L136
 )
 from litellm.types.proxy.management_endpoints.internal_user_endpoints import BulkNewUserItem
 from pydantic import JsonValue, TypeAdapter
@@ -60,7 +60,7 @@ def frozen_reset_time(budget_duration: str) -> datetime:
     return RESET_AT
 
 
-bulk_user_creation.get_budget_reset_time = frozen_reset_time
+bulk_user_creation.get_budget_reset_time = frozen_reset_time  # type: ignore[attr-defined]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L33
 
 
 def prepared_user(input_user: UserInput) -> _PreparedUser:
@@ -114,23 +114,18 @@ def payload_answer(prepared: _PreparedUser) -> JsonValue:
 
 def assignments_answer(users: list[UserInput]) -> JsonValue:
     grouped = _assignments_by_team([prepared_user(user) for user in users])
-    return {
-        "teams": [
-            {
-                "team_id": team_id,
-                "members": [
-                    {
-                        "user_id": member.user_id,
-                        "user_email": member.user_email,
-                        "role": member.role,
-                        "max_budget_in_team": member.max_budget_in_team,
-                    }
-                    for member in members
-                ],
-            }
-            for team_id, members in grouped.items()
-        ]
-    }
+    teams: list[JsonValue] = []
+    for team_id, members in grouped.items():
+        entries: list[JsonValue] = []
+        for member in members:
+            entry: dict[str, JsonValue] = {}
+            entry["user_id"] = member.user_id
+            entry["user_email"] = member.user_email
+            entry["role"] = member.role
+            entry["max_budget_in_team"] = member.max_budget_in_team
+            entries.append(entry)
+        teams.append({"team_id": team_id, "members": entries})
+    return {"teams": teams}
 
 
 def row_teams_answer(input_value: Input) -> JsonValue:

@@ -128,7 +128,7 @@ pub(crate) fn blank(user_id: &str) -> UserRow {
 }
 
 pub(crate) fn row(document: JsonValue) -> UserRow {
-    UserRow::from_value(&document).expect("the test row is a user row")
+    serde_json::from_value(document).expect("the test row is a user row")
 }
 
 pub(crate) fn json_data(document: JsonValue) -> JsonData {
@@ -283,11 +283,10 @@ impl UserTableActions for FakeUsers {
 
     async fn create(&self, payload: &UserCreateData) -> Result<(), BulkWriteError> {
         self.log.push(format!("create:{}", payload.user_id));
-        let failure = lock(&self.create_failures).get(&payload.user_id).cloned();
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
+        if let Some(error) = lock(&self.create_failures).get(&payload.user_id) {
+            return Err(error.clone());
         }
+        Ok(())
     }
 
     async fn find_user_ids(&self, user_ids: &[String]) -> Result<BTreeSet<String>, BulkWriteError> {
@@ -428,12 +427,12 @@ impl FakeInvalidation {
 impl MemberSpendInvalidation for FakeInvalidation {
     async fn invalidate(&self, user_id: &str, team_id: &str) -> Result<(), BulkWriteError> {
         self.log.push(format!("invalidate:{user_id}:{team_id}"));
-        if lock(&self.failures).contains(user_id) {
-            return Err(BulkWriteError::Store {
-                message: format!("eviction failed for {user_id}"),
-            });
+        if !lock(&self.failures).contains(user_id) {
+            return Ok(());
         }
-        Ok(())
+        Err(BulkWriteError::Store {
+            message: format!("eviction failed for {user_id}"),
+        })
     }
 }
 

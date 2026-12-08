@@ -77,9 +77,9 @@ fn row_contract_defaults_and_ignored_extras() {
     }));
     assert_eq!(parsed, support::blank("u1"));
     assert_eq!(parsed.spend, Some(Amount(Decimal::ZERO)));
-    let error = UserRow::from_value(&json!({"user_email": "u@example.com"}))
+    let error = serde_json::from_value::<UserRow>(json!({"user_email": "u@example.com"}))
         .expect_err("a row without a user_id");
-    assert_eq!(error.to_string(), "the user row did not validate");
+    assert!(error.is_data());
 }
 
 #[test]

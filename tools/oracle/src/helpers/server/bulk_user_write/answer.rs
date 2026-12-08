@@ -91,12 +91,11 @@ fn payload_json(payload: &UserCreateData) -> Result<Value, Box<HelperError>> {
 }
 
 fn assignments(input: &Input) -> HelperResult {
-    let created = prepared_users(&input.users)?;
-    let grouped = assignments_by_team(&created);
-    let mut teams = Vec::with_capacity(grouped.len());
-    for (team_id, members) in grouped {
-        teams.push(json!({"team_id": team_id, "members": members}));
-    }
+    let grouped = assignments_by_team(&prepared_users(&input.users)?);
+    let teams: Vec<Value> = grouped
+        .into_iter()
+        .map(|(team_id, members)| json!({"team_id": team_id, "members": members}))
+        .collect();
     Ok(json!({"teams": teams}))
 }
 
@@ -148,7 +147,8 @@ fn prepared_users(users: &[UserInput]) -> Result<Vec<PreparedUser>, Box<HelperEr
 }
 
 fn prepared_user(user: &UserInput) -> Result<PreparedUser, Box<HelperError>> {
-    let row = UserRow::from_value(&user.row).map_err(|error| failure("ValueError", error))?;
+    let row = serde_json::from_value::<UserRow>(user.row.clone())
+        .map_err(|error| failure("ValueError", error))?;
     let request = BulkNewUserItem::from_value(&json!({"user_id": user.user_id}))
         .map_err(|error| failure("ValueError", error))?;
     Ok(PreparedUser {

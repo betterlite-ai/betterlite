@@ -1,9 +1,8 @@
-use std::convert::Infallible;
 use std::fmt::Display;
 
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_faults::native::is_native_transport_error;
-use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 
 use super::error::BulkWriteError;
@@ -32,10 +31,6 @@ fn fault_error<E: Display>(error: &DbError<E>) -> BulkWriteError {
         message: error.to_string(),
         error_type: fault_type(error),
     }
-}
-
-fn driver_error(source: tokio_postgres::Error) -> BulkWriteError {
-    fault_error(&backend::<Infallible>(source))
 }
 
 fn team_error(error: TeamQueryError) -> BulkWriteError {
