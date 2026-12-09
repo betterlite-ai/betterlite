@@ -40,8 +40,6 @@ use super::stream::{ExportRepository, PostgresExportRepository, chunks};
 mod headers;
 mod replies;
 
-const EXPORT_FUNCTION: &str = "export";
-
 // The export reads its rows from the shared database repository, or from a stub under the testing feature.
 #[derive(Clone)]
 pub enum ExportRepositorySource {
@@ -56,17 +54,6 @@ pub struct ExportState {
     pub database: Option<Arc<PostgresStore>>,
     pub users: Arc<UserLookup>,
     pub repository: ExportRepositorySource,
-}
-
-impl ExportState {
-    #[must_use]
-    pub const fn database(database: Option<Arc<PostgresStore>>, users: Arc<UserLookup>) -> Self {
-        Self {
-            database,
-            users,
-            repository: ExportRepositorySource::Database,
-        }
-    }
 }
 
 // One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
@@ -127,7 +114,7 @@ async fn wrapped(
     let effects = NoEffects;
     let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
     let call = ManagementCall {
-        function_name: EXPORT_FUNCTION,
+        function_name: "export",
         request_kwargs: JsonObject::new(),
         data: None,
         user_api_key_dict: Some(auth),

@@ -18,18 +18,6 @@ pub struct ExportFailure {
     pub message: String,
 }
 
-impl ExportFailure {
-    #[must_use]
-    pub const fn new(message: String) -> Self {
-        Self { message }
-    }
-
-    #[must_use]
-    pub fn into_io(self) -> io::Error {
-        io::Error::other(self.message)
-    }
-}
-
 pub type ExportRowStream = Pin<Box<dyn Stream<Item = Result<ExportRow, ExportFailure>> + Send>>;
 
 // DailyActivityRepository.export_rows behind a trait, so the route can stream from a stub in tests.
@@ -65,7 +53,9 @@ impl ExportRepository for PostgresExportRepository {
                     Ok(Some(row)) => yield Ok(row),
                     Ok(None) => break,
                     Err(error) => {
-                        yield Err(ExportFailure::new(error.to_string()));
+                        yield Err(ExportFailure {
+                            message: error.to_string(),
+                        });
                         break;
                     }
                 }
@@ -101,7 +91,7 @@ pub fn chunks(
                     Some(Ok(row)) => row,
                     Some(Err(failure)) => {
                         tracing::error!("Daily activity export stream failed: {}", failure.message);
-                        yield Err(failure.into_io());
+                        yield Err(io::Error::other(failure.message));
                         return;
                     }
                     None => break,

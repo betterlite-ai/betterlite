@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod logs;
+mod support;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,7 +17,7 @@ use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::daily_activity_contracts::{DailyActivityScope, ExportRow, ExportType};
+use betterlite_db::daily_activity_contracts::{ExportRow, ExportType};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
 use futures_util::stream;
@@ -35,12 +36,13 @@ use crate::daily_activity_scopes::resolvers::{
 use super::csv;
 use super::filename;
 use super::route::{ExportRepositorySource, ExportState, export_routes};
-use super::stream::{ExportFailure, ExportRepository, ExportRowStream, chunks};
+use super::stream::{ExportFailure, ExportRowStream, chunks};
 use super::testing::ScriptedRepository;
 use super::wire;
 use super::{EXPORT_MAX_ROWS, FileFormat};
 
 use self::logs::capture_logs;
+use self::support::CountingRepository;
 
 const HEADER_LINE: &str = "date,entity_id,entity_alias,api_key,key_alias,user_id,user_email,model,spend,flat_cost,prompt_tokens,completion_tokens,api_requests,successful_requests,failed_requests,cache_read_input_tokens,cache_creation_input_tokens\r\n";
 
@@ -78,7 +80,11 @@ fn connected(rows: Vec<Result<ExportRow, ExportFailure>>) -> ExportState {
 }
 
 fn disconnected() -> ExportState {
-    ExportState::database(None, users())
+    ExportState {
+        database: None,
+        users: users(),
+        repository: ExportRepositorySource::Database,
+    }
 }
 
 fn app(state: ExportState) -> Router {
@@ -193,30 +199,6 @@ fn header<'reply>(reply: &'reply Reply, name: &str) -> &'reply str {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .expect("the header")
-}
-
-struct CountingRepository {
-    counter: Arc<AtomicUsize>,
-    rows: usize,
-}
-
-impl ExportRepository for CountingRepository {
-    fn export_rows(
-        self: Arc<Self>,
-        _scope: DailyActivityScope,
-        _export_type: ExportType,
-    ) -> ExportRowStream {
-        let counter = Arc::clone(&self.counter);
-        let rows = self.rows;
-        Box::pin(async_stream::stream! {
-            let mut index = 0_usize;
-            while index < rows {
-                counter.fetch_add(1, Ordering::SeqCst);
-                yield Ok(sample_row(&format!("row-{index}")));
-                index += 1;
-            }
-        })
-    }
 }
 
 // Every prefix of the six resolvers routes the GET to the export handler; the entity query runs first.
@@ -836,9 +818,9 @@ fn encode_csv_integral_floats_print_the_shortest_text() {
 async fn failure_a_first_row_error_is_500_with_the_generic_detail_and_logged() {
     let (logs, _guard) = capture_logs();
     let reply = get(
-        app(connected(vec![Err(ExportFailure::new(
-            "first page failed".to_owned(),
-        ))])),
+        app(connected(vec![Err(ExportFailure {
+            message: "first page failed".to_owned(),
+        })])),
         Some(&admin()),
         USER_EXPORT,
     )
@@ -860,9 +842,9 @@ async fn failure_a_stream_error_ends_the_body_and_is_logged() {
     let stream = chunks(
         FileFormat::Json,
         Some(sample_row("2024-01-01")),
-        rows_stream(vec![Err(ExportFailure::new(
-            "later page failed".to_owned(),
-        ))]),
+        rows_stream(vec![Err(ExportFailure {
+            message: "later page failed".to_owned(),
+        })]),
         10,
     );
     let collected = collect_chunks(stream).await;
