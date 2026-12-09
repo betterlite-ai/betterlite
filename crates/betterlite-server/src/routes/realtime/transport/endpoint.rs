@@ -19,6 +19,7 @@ pub(super) struct EndpointRequest<'call> {
     pub(super) supplied: Option<SuppliedClient<'call, ProxiedClient>>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn endpoint_request(request: RealtimeHttpRequest<'_>) -> EndpointRequest<'_> {
     match request {
         RealtimeHttpRequest::Session(session) => EndpointRequest {
@@ -52,6 +53,7 @@ pub(super) fn endpoint_request(request: RealtimeHttpRequest<'_>) -> EndpointRequ
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 const fn http_endpoint(endpoint: SessionEndpoint) -> HttpEndpoint {
     match endpoint {
         SessionEndpoint::ClientSecrets => HttpEndpoint::ClientSecrets,

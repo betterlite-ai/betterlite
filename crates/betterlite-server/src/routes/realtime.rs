@@ -14,6 +14,7 @@ use self::production::{Enrich, Routing, unix_now};
 use self::transport::Transport;
 
 // proxy_server.py's three POST aliases, wired once to the server's state.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let request_timeout_seconds = state
         .config

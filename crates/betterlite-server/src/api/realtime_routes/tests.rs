@@ -100,6 +100,21 @@ async fn webrtc_sdp_aliases() {
         vec!["enrich", "pre_call", "route", "dispatch"]
     );
 
+    // The handler hands B1103 the request as it arrived.
+    let facts = fake.facts();
+    assert_eq!(facts.len(), 3);
+    let last = facts.last().unwrap();
+    assert_eq!(last.method, "POST");
+    assert_eq!(last.url, "http://localhost/v1/realtime/calls");
+    assert_eq!(last.route, "/v1/realtime/calls");
+    assert!(last.query.is_empty());
+    assert!(
+        last.headers
+            .get("authorization")
+            .unwrap()
+            .starts_with("Bearer v2:gcm:")
+    );
+
     // A text media type from the provider keeps Starlette's charset; an absent one falls back to SDP.
     fake.answer(UpstreamAnswer {
         status: 200,
@@ -246,6 +261,21 @@ async fn webrtc_authorization_failures() {
         )
         .await,
         "Token has expired",
+    )
+    .await;
+
+    // A ciphertext that decrypts to an empty string is not a token either.
+    authorization_error(
+        call(
+            &application,
+            "/v1/realtime/calls",
+            "",
+            Some(&format!("Bearer {}", mint(""))),
+            None,
+            SDP,
+        )
+        .await,
+        "Invalid or expired token",
     )
     .await;
 

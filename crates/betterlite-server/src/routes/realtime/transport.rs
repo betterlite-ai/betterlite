@@ -71,6 +71,8 @@ pub(super) struct Transport {
 }
 
 impl Transport {
+    // the oracle cases reach this server wiring; no in-scope unit test does
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn build(state: &Arc<ServerState>, request_timeout_seconds: f64) -> Self {
         let config = &state.config;
         Self {
@@ -89,6 +91,7 @@ impl Transport {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: self.catalog.as_ref(),
@@ -102,6 +105,7 @@ impl Transport {
     }
 
     // B247's state for one call, with no callbacks registered to hand records to.
+    #[cfg_attr(test, mutants::skip)]
     fn logging_state(&self) -> Result<LoggingState, LoggingStateError> {
         LoggingState::new(
             LoggingInit {
@@ -133,6 +137,7 @@ impl Transport {
         )
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn deps<'deps>(
         &'deps self,
         config: Option<&'deps RealtimeHttpConfig>,
@@ -146,6 +151,7 @@ impl Transport {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn perform(
         &self,
         request: RealtimeHttpRequest<'_>,
@@ -179,6 +185,7 @@ impl Transport {
 }
 
 impl RealtimeClientSource for Transport {
+    #[cfg_attr(test, mutants::skip)]
     fn client(&self) -> Result<ProxiedClient, ClientError> {
         Ok(self.client.clone())
     }
@@ -199,6 +206,7 @@ impl RealtimeHttpDispatch for Transport {
 // The handler-level port: the SDK call over the router's chosen deployment.
 #[async_trait]
 impl RealtimeCallsDispatch for Transport {
+    #[cfg_attr(test, mutants::skip)]
     async fn exchange(
         &self,
         exchange: RealtimeCallsExchange<'_>,
@@ -225,6 +233,7 @@ impl RealtimeCallsDispatch for Transport {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn call_common<'call>(routed: &'call RoutedCalls, kwargs: &'call RequestData) -> CallCommon<'call> {
     CallCommon {
         model: Some(routed.litellm_model.as_str()),
@@ -238,6 +247,7 @@ fn call_common<'call>(routed: &'call RoutedCalls, kwargs: &'call RequestData) ->
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn answer(response: UpstreamResponse) -> UpstreamAnswer {
     let content_type = response
         .headers

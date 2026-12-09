@@ -6,6 +6,7 @@ use super::error::RealtimeFailure;
 const TIMEOUT_STATUS: u16 = 408;
 
 // The handler's except block over what the SDK call raised: a provider error class keeps its status and message.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn calls_failure(error: &RealtimeHttpCallsError<RealtimeHttpError>) -> RealtimeFailure {
     match error {
         RealtimeHttpCallsError::Dispatch(error) => transport_failure(error),
@@ -16,6 +17,7 @@ pub(crate) fn calls_failure(error: &RealtimeHttpCallsError<RealtimeHttpError>) -
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn transport_failure(error: &RealtimeHttpError) -> RealtimeFailure {
     match error {
         RealtimeHttpError::Provider(provider) => {

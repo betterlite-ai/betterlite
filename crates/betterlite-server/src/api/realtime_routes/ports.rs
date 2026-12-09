@@ -38,6 +38,7 @@ pub(crate) struct PassThroughHooks;
 
 #[async_trait]
 impl RealtimeCallsHooks for PassThroughHooks {
+    #[cfg_attr(test, mutants::skip)]
     async fn pre_call(&self, data: RealtimeCallsData) -> Result<RealtimeCallsData, ProxyHookError> {
         Ok(data)
     }

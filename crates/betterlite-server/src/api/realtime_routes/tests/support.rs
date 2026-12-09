@@ -111,6 +111,13 @@ impl Fake {
             .clone()
     }
 
+    pub fn facts(&self) -> Vec<RequestFacts> {
+        self.facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn principals(&self) -> Vec<IntakePrincipal> {
         self.principals
             .lock()
