@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_cache::gateway_cache;
@@ -10,9 +10,7 @@ use betterlite_auth::auth_invalidation::ports::{
 };
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
-use betterlite_auth::auth_model_patterns::view::{
-    Deployment, DeploymentView, ModelAccessView, ModelGroupAlias,
-};
+use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelGroupAlias};
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -21,6 +19,9 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
@@ -51,7 +52,6 @@ pub(crate) struct TeamUpdateRouteState {
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) budget: Option<Arc<dyn BudgetStore>>,
     pub(super) access: Option<TeamAccess>,
-    pub(super) view: Arc<dyn ModelAccessView>,
     pub(super) global_model_aliases: BTreeMap<String, String>,
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) router_configured: bool,
@@ -92,7 +92,6 @@ impl TeamUpdateRouteState {
             store,
             budget,
             access,
-            view: router_view(state),
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
             catalog: Arc::clone(&state.shared.bundled_catalog),
             router_configured: !state.executor.deployments.is_empty(),
@@ -109,17 +108,21 @@ impl TeamUpdateRouteState {
     }
 }
 
-// the router facts an organization move's model check reads, as organization_create builds them
+// the router facts one request's organization move reads: the installed snapshot and the configured alias map
 #[cfg_attr(test, mutants::skip)]
-fn router_view(state: &Arc<ServerState>) -> Arc<dyn ModelAccessView> {
+pub(super) fn router_view(state: &Arc<ServerState>) -> DeploymentView {
     let mut view = DeploymentView::default();
-    for deployment in &state.executor.deployments {
-        view.deployments.push(Deployment {
-            model_name: deployment.model_group.clone(),
-            access_groups: Vec::new(),
-            team_id: None,
-            team_public_model_name: None,
-        });
+    let installed = state
+        .virtual_key_auth
+        .central_ports
+        .router
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(router) = installed.as_ref().and_then(|held| held.current()) {
+        for spec in &router.router.catalog_snapshot().models {
+            view.deployments.push(snapshot_deployment(spec));
+        }
     }
     for (name, alias) in &state.config.sections.deployment_catalog.model_group_alias {
         view.model_group_alias.insert(
@@ -130,7 +133,47 @@ fn router_view(state: &Arc<ServerState>) -> Arc<dyn ModelAccessView> {
             },
         );
     }
-    Arc::new(view)
+    view
+}
+
+// one snapshot row as the model checks read it: the access groups and team fields its model_info declares
+#[cfg_attr(test, mutants::skip)]
+fn snapshot_deployment(spec: &DeploymentSpec) -> Deployment {
+    Deployment {
+        model_name: spec.model_name.clone(),
+        access_groups: declared_access_groups(&spec.model_info),
+        team_id: info_text(&spec.model_info, "team_id"),
+        team_public_model_name: info_text(&spec.model_info, "team_public_model_name"),
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn declared_access_groups(info: &JsonObject) -> Vec<String> {
+    let Some(Json::List(declared)) = info.get("access_groups") else {
+        return Vec::new();
+    };
+    declared
+        .iter()
+        .filter_map(as_text)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn as_text(value: &Json) -> Option<&str> {
+    match value {
+        Json::Text(text) => Some(text),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn info_text(info: &JsonObject, field: &str) -> Option<String> {
+    match info.get(field) {
+        Some(Json::Text(value)) => Some(value.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
 }
 
 // litellm.max_internal_user_budget and default_internal_user_params, as organization_member_add reads them

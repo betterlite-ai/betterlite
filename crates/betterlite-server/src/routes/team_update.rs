@@ -8,6 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use betterlite_auth::auth_model_patterns::view::DeploymentView;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
@@ -31,7 +32,7 @@ use crate::error_body::unauthenticated;
 use crate::state::ServerState;
 
 use self::effects::UpdateEffects;
-use self::state::TeamUpdateRouteState;
+use self::state::{TeamUpdateRouteState, router_view};
 
 mod effects;
 mod error;
@@ -124,7 +125,8 @@ async fn respond(
         litellm_changed_by: presented.changed_by.as_deref(),
     };
     let settings = settings_of(state);
-    let effects = effects_of(state, presented);
+    let view = router_view(&state.server);
+    let effects = effects_of(state, presented, &view);
     let call = ManagementCall {
         function_name: "update_team",
         request_kwargs: JsonObject::new(),
@@ -191,11 +193,12 @@ fn settings_of(state: &TeamUpdateRouteState) -> TeamUpdateSettings<'_> {
 fn effects_of<'state>(
     state: &'state TeamUpdateRouteState,
     presented: &'state Presented,
+    view: &'state DeploymentView,
 ) -> UpdateEffects<'state> {
     UpdateEffects {
         store: state.store.as_ref(),
         access: state.access.as_ref(),
-        view: state.view.as_ref(),
+        view,
         global_model_aliases: &state.global_model_aliases,
         catalog: state.catalog.as_ref(),
         router_configured: state.router_configured,
