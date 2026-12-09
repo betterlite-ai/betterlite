@@ -28,16 +28,6 @@ pub struct QueryIssue {
     pub msg: &'static str,
 }
 
-impl QueryIssue {
-    const fn new(kind: &'static str, name: &'static str, msg: &'static str) -> Self {
-        Self {
-            kind,
-            loc: ["query", name],
-            msg,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportRequest {
     pub params: EntityQueryParams,
@@ -137,7 +127,11 @@ fn export_type(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) 
     if let Some(entry) = found {
         return entry.1;
     }
-    issues.push(QueryIssue::new("enum", "export_type", ENUM_MESSAGE));
+    issues.push(QueryIssue {
+        kind: "enum",
+        loc: ["query", "export_type"],
+        msg: ENUM_MESSAGE,
+    });
     ExportType::Daily
 }
 
@@ -150,7 +144,11 @@ fn file_format(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) 
         return FileFormat::Json;
     }
     if requested != "csv" {
-        issues.push(QueryIssue::new("literal_error", "format", FORMAT_MESSAGE));
+        issues.push(QueryIssue {
+            kind: "literal_error",
+            loc: ["query", "format"],
+            msg: FORMAT_MESSAGE,
+        });
     }
     FileFormat::Csv
 }
@@ -164,7 +162,11 @@ fn integer(
     match text.trim().parse::<i64>() {
         Ok(number) => Some(number),
         Err(_error) => {
-            issues.push(QueryIssue::new("int_parsing", name, INTEGER_MESSAGE));
+            issues.push(QueryIssue {
+                kind: "int_parsing",
+                loc: ["query", name],
+                msg: INTEGER_MESSAGE,
+            });
             None
         }
     }
@@ -189,6 +191,10 @@ fn boolean(
     if word == "0" || word == "f" || word == "n" || word == "off" || word == "no" {
         return false;
     }
-    issues.push(QueryIssue::new("bool_parsing", name, BOOLEAN_MESSAGE));
+    issues.push(QueryIssue {
+        kind: "bool_parsing",
+        loc: ["query", name],
+        msg: BOOLEAN_MESSAGE,
+    });
     false
 }
