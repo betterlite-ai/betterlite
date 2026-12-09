@@ -63,16 +63,20 @@ fn edit_request(
         mask: mask.map(|files| files.iter().cloned().map(Some).collect()),
         options: options.clone(),
     };
-    let form = transform_image_edit_request(family, &request)
-        .map_err(|source| error::edit_failure(&source))?;
-    let url = complete_url(&deployment.api_base).map_err(|source| error::edit_failure(&source))?;
+    let form = transform_image_edit_request(family, &request).map_err(|source| {
+        error::provider_failure(source.status().unwrap_or(500), error::edit_message(&source))
+    })?;
+    let url = complete_url(&deployment.api_base).map_err(|source| {
+        error::provider_failure(source.status().unwrap_or(500), error::edit_message(&source))
+    })?;
     let credentials = OpenAiCredentials {
         api_base: deployment.api_base.clone(),
         api_key: deployment.api_key.clone(),
         organization: deployment.organization.clone(),
     };
-    let headers = validate_environment(&Headers::default(), &credentials)
-        .map_err(|source| error::edit_failure(&source))?;
+    let headers = validate_environment(&Headers::default(), &credentials).map_err(|source| {
+        error::provider_failure(source.status().unwrap_or(500), error::edit_message(&source))
+    })?;
     let mut parts = Vec::new();
     for (name, value) in &form.data {
         push_field(&mut parts, name, value)?;
@@ -112,8 +116,11 @@ impl ImageCalls {
                 decode_replacing_invalid(&response.body),
             ));
         }
-        let reply = transform_image_edit_response(response.status, &response.body, now_seconds())
-            .map_err(|source| error::edit_failure(&source))?;
+        let transformed =
+            transform_image_edit_response(response.status, &response.body, now_seconds());
+        let reply = transformed.map_err(|source| {
+            error::provider_failure(source.status().unwrap_or(500), error::edit_message(&source))
+        })?;
         let body = original_response(&response.body)
             .map_err(|source| error::provider_failure(500, source.to_string()))?;
         Ok(ImageEditResult { reply, body })

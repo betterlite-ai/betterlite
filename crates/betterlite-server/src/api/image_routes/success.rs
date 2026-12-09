@@ -63,31 +63,21 @@ pub(super) async fn execute(
         deadline: None,
         privacy: false,
     });
-    let reply = match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::ImageGeneration(generated)) => generated.body,
-        Ok(CallResult::ImageEdit(edited)) => edited.body,
-        Ok(_other) => {
-            return dispatch_failed(
-                state,
-                answer,
-                DispatchError::NotBuilt {
-                    entry: answer.entry,
-                },
-            )
-            .await;
-        }
-        Err(source) => return dispatch_failed(state, answer, source).await,
+    let executed = match state.dispatch.execute(operation, &context).await {
+        Ok(CallResult::ImageGeneration(generated)) => Ok(generated.body),
+        Ok(CallResult::ImageEdit(edited)) => Ok(edited.body),
+        Ok(_other) => Err(DispatchError::NotBuilt {
+            entry: answer.entry,
+        }),
+        Err(source) => Err(source),
     };
-    complete(state, answer, reply).await
-}
-
-async fn dispatch_failed(
-    state: &ImageState,
-    answer: &Answer<'_>,
-    source: DispatchError,
-) -> Response {
-    let failure = error::dispatch_failure(source);
-    failure_response(state, &answer.data, &failure, answer.call_id).await
+    match executed {
+        Ok(reply) => complete(state, answer, reply).await,
+        Err(source) => {
+            let failure = error::dispatch_failure(source);
+            failure_response(state, &answer.data, &failure, answer.call_id).await
+        }
+    }
 }
 
 async fn complete(state: &ImageState, answer: &Answer<'_>, reply: Json) -> Response {

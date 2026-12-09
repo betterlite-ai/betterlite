@@ -231,10 +231,15 @@ impl GenerationPort for ImageCalls {
             delegate_async: false,
             now_seconds: now_seconds(),
         })
-        .map_err(|failure| error::generation_failure(&failure.source))?;
+        .map_err(|failure| {
+            let source = failure.source;
+            error::provider_failure(source.status().code().unwrap_or(500), source.to_string())
+        })?;
         let outcome = send_image_generation(&prepared, &self.executor.client)
             .await
-            .map_err(|source| error::generation_failure(&source))?;
+            .map_err(|source| {
+                error::provider_failure(source.status().code().unwrap_or(500), source.to_string())
+            })?;
         Ok(ImageGenerationResult {
             reply: outcome.reply,
             body: outcome.original_response,

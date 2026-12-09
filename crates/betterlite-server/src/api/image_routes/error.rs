@@ -9,7 +9,6 @@ use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
 use betterlite_openai::image_edits::error::ImageEditError;
-use betterlite_openai::image_generation::error::ImageGenerationSource;
 use betterlite_openai::image_generation::reply::ImageReplyError;
 
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -68,17 +67,34 @@ pub(super) fn provider_failure(status: u16, message: String) -> ImageRouteFailur
     }
 }
 
+// the error objects LiteLLM raises carry their own type, param and code, and the envelope copies them
+fn carried_failure(
+    status: u16,
+    error_type: &str,
+    param: Option<&str>,
+    code: &str,
+    message: String,
+) -> ImageRouteFailure {
+    ImageRouteFailure {
+        status,
+        error_type: (!error_type.is_empty()).then_some(error_type.to_owned()),
+        param: param.map(str::to_owned),
+        code: Some(code.to_owned()),
+        message,
+    }
+}
+
 pub(super) fn body_failure(error: &ImageRouteBodyError) -> ImageRouteFailure {
     match error {
         ImageRouteBodyError::Limit(limit) => {
             let fields = limit.fields();
-            ImageRouteFailure {
-                status: fields.status,
-                error_type: Some(fields.error_type.to_owned()),
-                param: Some(fields.param.to_owned()),
-                code: Some(fields.code.to_owned()),
-                message: limit.to_string(),
-            }
+            carried_failure(
+                fields.status,
+                fields.error_type,
+                Some(fields.param),
+                fields.code,
+                limit.to_string(),
+            )
         }
         ImageRouteBodyError::Decode(source) => provider_failure(500, source.to_string()),
     }
@@ -86,13 +102,13 @@ pub(super) fn body_failure(error: &ImageRouteBodyError) -> ImageRouteFailure {
 
 pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRouteFailure {
     let facts = error.facts();
-    ImageRouteFailure {
-        status: facts.status,
-        error_type: Some(facts.error_type.to_owned()),
-        param: facts.param.map(str::to_owned),
-        code: Some(facts.code.to_owned()),
-        message: error.to_string(),
-    }
+    carried_failure(
+        facts.status,
+        facts.error_type,
+        facts.param,
+        facts.code,
+        error.to_string(),
+    )
 }
 
 pub(super) fn missing_model() -> ImageRouteFailure {
@@ -152,27 +168,13 @@ pub(super) fn dispatch_failure(error: DispatchError) -> ImageRouteFailure {
             param,
             code,
             message,
-        } => ImageRouteFailure {
-            status,
-            error_type: (!error_type.is_empty()).then_some(error_type),
-            param,
-            code: Some(code),
-            message,
-        },
+        } => carried_failure(status, &error_type, param.as_deref(), &code, message),
         DispatchError::MissingDeployment { model_id } => unknown_model(&model_id),
         other => provider_failure(500, other.to_string()),
     }
 }
 
-pub(super) fn generation_failure(source: &ImageGenerationSource) -> ImageRouteFailure {
-    provider_failure(source.status().code().unwrap_or(500), source.to_string())
-}
-
-pub(super) fn edit_failure(error: &ImageEditError) -> ImageRouteFailure {
-    provider_failure(error.status().unwrap_or(500), edit_message(error))
-}
-
-fn edit_message(error: &ImageEditError) -> String {
+pub(super) fn edit_message(error: &ImageEditError) -> String {
     match error {
         ImageEditError::OpenAi(openai) => openai.message.clone(),
         ImageEditError::Reply(ImageReplyError::ResponseObject { message, .. }) => message.clone(),
