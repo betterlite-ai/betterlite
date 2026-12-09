@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
@@ -30,8 +29,8 @@ use betterlite_server_guardrails::guardrails::callback_caps::errors::{
 use tower::ServiceExt as _;
 
 use crate::search_call_routes::ports::{
-    SearchCallState, SearchPipeline, SearchTeamLookup, SearchToolChecks, SearchToolSource,
-    SearchToolSourceError,
+    DispatchCall, PreCallCall, PrepareCall, SearchCallState, SearchPipeline, SearchTeamLookup,
+    SearchToolChecks, SearchToolSource, SearchToolSourceError,
 };
 use crate::search_call_routes::routes;
 
@@ -156,42 +155,49 @@ impl SearchToolSource for FakeSource {
 }
 
 #[derive(Default)]
+struct FakeCheck {
+    denial: Mutex<Option<ProxyException>>,
+    names: Mutex<Vec<String>>,
+}
+
+impl FakeCheck {
+    fn record_and_answer(&self, name: &str) -> GrantResult {
+        self.names.lock().expect(FAKE_STATE).push(name.to_owned());
+        let denial = self.denial.lock().expect(FAKE_STATE);
+        match denial.as_ref() {
+            Some(exception) => Err(Box::new(exception.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct FakeChecks {
-    key_denial: Mutex<Option<ProxyException>>,
-    team_denial: Mutex<Option<ProxyException>>,
-    key_names: Mutex<Vec<String>>,
-    team_names: Mutex<Vec<String>>,
+    key: FakeCheck,
+    team: FakeCheck,
 }
 
 impl FakeChecks {
     pub(crate) fn deny_key(&self, exception: ProxyException) {
-        *self.key_denial.lock().expect(FAKE_STATE) = Some(exception);
+        *self.key.denial.lock().expect(FAKE_STATE) = Some(exception);
     }
 
     pub(crate) fn deny_team(&self, exception: ProxyException) {
-        *self.team_denial.lock().expect(FAKE_STATE) = Some(exception);
+        *self.team.denial.lock().expect(FAKE_STATE) = Some(exception);
     }
 
     pub(crate) fn key_names(&self) -> Vec<String> {
-        self.key_names.lock().expect(FAKE_STATE).clone()
+        self.key.names.lock().expect(FAKE_STATE).clone()
     }
 
     pub(crate) fn team_names(&self) -> Vec<String> {
-        self.team_names.lock().expect(FAKE_STATE).clone()
+        self.team.names.lock().expect(FAKE_STATE).clone()
     }
 }
 
 impl SearchToolChecks for FakeChecks {
     fn can_key_call_search_tool(&self, name: &str, _key: &UserAPIKeyAuth) -> GrantResult {
-        self.key_names
-            .lock()
-            .expect(FAKE_STATE)
-            .push(name.to_owned());
-        let denial = self.key_denial.lock().expect(FAKE_STATE);
-        match denial.as_ref() {
-            Some(exception) => Err(Box::new(exception.clone())),
-            None => Ok(()),
-        }
+        self.key.record_and_answer(name)
     }
 
     fn can_team_call_search_tool(
@@ -199,15 +205,7 @@ impl SearchToolChecks for FakeChecks {
         name: &str,
         _team: Option<&LiteLLMTeamTable>,
     ) -> GrantResult {
-        self.team_names
-            .lock()
-            .expect(FAKE_STATE)
-            .push(name.to_owned());
-        let denial = self.team_denial.lock().expect(FAKE_STATE);
-        match denial.as_ref() {
-            Some(exception) => Err(Box::new(exception.clone())),
-            None => Ok(()),
-        }
+        self.team.record_and_answer(name)
     }
 }
 
@@ -377,12 +375,7 @@ impl FakePipeline {
 
 #[async_trait]
 impl SearchPipeline for FakePipeline {
-    async fn prepare(
-        &self,
-        _key: &UserAPIKeyAuth,
-        _data: &mut JsonObject,
-        _request: &Parts,
-    ) -> Result<(), ProxyHookError> {
+    async fn prepare(&self, _call: PrepareCall<'_>) -> Result<(), ProxyHookError> {
         self.stages
             .lock()
             .expect(FAKE_STATE)
@@ -390,25 +383,18 @@ impl SearchPipeline for FakePipeline {
         self.fail_if(Stage::Prepare)
     }
 
-    async fn pre_call(
-        &self,
-        _key: &UserAPIKeyAuth,
-        _data: &mut JsonObject,
-        route_type: CallType,
-    ) -> Result<(), ProxyHookError> {
+    async fn pre_call(&self, call: PreCallCall<'_>) -> Result<(), ProxyHookError> {
         self.stages
             .lock()
             .expect(FAKE_STATE)
-            .push(StageCall::PreCall(route_type));
+            .push(StageCall::PreCall(call.route_type));
         self.fail_if(Stage::PreCall)
     }
 
-    async fn dispatch(
-        &self,
-        _key: &UserAPIKeyAuth,
-        data: &JsonObject,
-        route_type: CallType,
-    ) -> Result<Json, ProxyHookError> {
+    async fn dispatch(&self, call: DispatchCall<'_>) -> Result<Json, ProxyHookError> {
+        let DispatchCall {
+            data, route_type, ..
+        } = call;
         self.stages
             .lock()
             .expect(FAKE_STATE)

@@ -43,29 +43,35 @@ pub trait SearchTeamLookup: Send + Sync {
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError>;
 }
 
+// B1103's preparation reads the caller's key, the body and the request parts
+pub struct PrepareCall<'a> {
+    pub key: &'a UserAPIKeyAuth,
+    pub data: &'a mut JsonObject,
+    pub request: &'a Parts,
+}
+
+// B8393's pre-call hook reads the caller's key and the body, and edits the body
+pub struct PreCallCall<'a> {
+    pub key: &'a UserAPIKeyAuth,
+    pub data: &'a mut JsonObject,
+    pub route_type: CallType,
+}
+
+// the dispatch handle reads the caller's key and the finished body
+pub struct DispatchCall<'a> {
+    pub key: &'a UserAPIKeyAuth,
+    pub data: &'a JsonObject,
+    pub route_type: CallType,
+}
+
 // base_process_llm_request's steps: B1103's preparation, B8393's pre-call hook, the asearch dispatch and B8395's failure hook
 #[async_trait]
 pub trait SearchPipeline: Send + Sync {
-    async fn prepare(
-        &self,
-        key: &UserAPIKeyAuth,
-        data: &mut JsonObject,
-        request: &Parts,
-    ) -> Result<(), ProxyHookError>;
+    async fn prepare(&self, call: PrepareCall<'_>) -> Result<(), ProxyHookError>;
 
-    async fn pre_call(
-        &self,
-        key: &UserAPIKeyAuth,
-        data: &mut JsonObject,
-        route_type: CallType,
-    ) -> Result<(), ProxyHookError>;
+    async fn pre_call(&self, call: PreCallCall<'_>) -> Result<(), ProxyHookError>;
 
-    async fn dispatch(
-        &self,
-        key: &UserAPIKeyAuth,
-        data: &JsonObject,
-        route_type: CallType,
-    ) -> Result<Json, ProxyHookError>;
+    async fn dispatch(&self, call: DispatchCall<'_>) -> Result<Json, ProxyHookError>;
 
     async fn post_call_failure_hook(
         &self,

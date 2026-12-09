@@ -44,26 +44,25 @@ impl SearchAuthError {
 
 // get_team_object's HTTPException: {"error": message} for every status except the writer's 503 text
 fn lookup_answer(error: &TeamLookupError) -> Response {
-    match error.http() {
-        Some((status, Detail::Error)) => {
-            let mut detail = JsonObject::new();
-            detail.insert("error".to_owned(), Json::Text(error.to_string()));
-            detail_response(status, Json::Object(detail))
-        }
-        Some((status, Detail::Text)) => detail_response(status, Json::Text(error.to_string())),
-        None => unhandled_internal(),
-    }
-}
-
-// Starlette's HTTPException answer: the detail under its own key, at the exception's status
-pub(super) fn detail_response(status: u16, detail: Json) -> Response {
+    let Some((status, detail_kind)) = error.http() else {
+        return unhandled_internal();
+    };
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let detail = match detail_kind {
+        Detail::Error => {
+            let mut envelope = JsonObject::new();
+            envelope.insert("error".to_owned(), Json::Text(error.to_string()));
+            Json::Object(envelope)
+        }
+        Detail::Text => Json::Text(error.to_string()),
+    };
     (status_code, AxumJson(DetailBody { detail })).into_response()
 }
 
+// Starlette's HTTPException body: the detail under its own key, at the answer's status
 #[derive(Serialize)]
-struct DetailBody {
-    detail: Json,
+pub(super) struct DetailBody {
+    pub(super) detail: Json,
 }
 
 // otel_unhandled_exception_handler: a failure outside LiteLLM's typed handlers answers this generic 500
@@ -89,16 +88,11 @@ struct InternalError {
     error_type: &'static str,
 }
 
-// proxy_exception_from_http_exception: the detail text is the message and the status names the type
-pub(super) fn http_exception(status: u16, detail: String) -> ProxyException {
-    exception_with(status, detail)
-}
-
 // _handle_llm_api_exception: a ProxyException is answered as it is; every other hook error becomes one
 pub(super) fn exception_from_hook(error: &ProxyHookError) -> ProxyException {
     match error {
         ProxyHookError::Proxy(exception) => exception.as_ref().clone(),
-        ProxyHookError::Http { status, detail } => http_exception(*status, detail.clone()),
+        ProxyHookError::Http { status, detail } => exception_with(*status, detail.clone()),
         ProxyHookError::GuardrailRaised {
             message, status, ..
         } => exception_with(*status, message.clone()),
@@ -109,7 +103,8 @@ pub(super) fn exception_from_hook(error: &ProxyHookError) -> ProxyException {
     }
 }
 
-fn exception_with(status: u16, message: String) -> ProxyException {
+// proxy_exception_from_http_exception: the detail text is the message and the status names the type
+pub(super) fn exception_with(status: u16, message: String) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message,
         error_type: openai_error_type_for(status).to_owned(),

@@ -7,7 +7,7 @@ mod tests;
 use axum::Router;
 use axum::routing::{get, post};
 
-use self::call::{search, search_tools_tool};
+use self::call::search;
 use self::list::list_search_tools;
 use self::ports::SearchCallState;
 
@@ -18,13 +18,7 @@ pub fn routes(state: SearchCallState) -> Router {
         .route("/search/{search_tool_name}", post(search))
         .route("/v1/search", post(search))
         .route("/search", post(search))
-        .route(
-            "/v1/search/tools",
-            get(list_search_tools).post(search_tools_tool),
-        )
-        .route(
-            "/search/tools",
-            get(list_search_tools).post(search_tools_tool),
-        )
+        .route("/v1/search/tools", get(list_search_tools).post(search))
+        .route("/search/tools", get(list_search_tools).post(search))
         .with_state(state)
 }

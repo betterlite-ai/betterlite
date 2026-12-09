@@ -8,7 +8,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
 use serde::Serialize;
 
-use super::errors::detail_response;
+use super::errors::DetailBody;
 use super::ports::SearchCallState;
 
 pub(super) fn list_search_tools(
@@ -22,7 +22,13 @@ pub(super) fn list_search_tools(
         Ok(entries) => entries,
         Err(error) => {
             tracing::error!("Error listing search tools: {error}");
-            return detail_response(500, Json::Text(error.to_string()));
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AxumJson(DetailBody {
+                    detail: Json::Text(error.to_string()),
+                }),
+            )
+                .into_response();
         }
     };
     let data: Vec<SearchToolItem> = entries.iter().map(search_tool_item).collect();

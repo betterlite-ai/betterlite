@@ -16,9 +16,9 @@ use betterlite_server_management::management_effects::wrapper::default_managemen
 use serde::Deserialize;
 
 use super::errors::{
-    CallerFieldsError, SearchAuthError, exception_from_hook, http_exception, unhandled_internal,
+    CallerFieldsError, SearchAuthError, exception_from_hook, exception_with, unhandled_internal,
 };
-use super::ports::SearchCallState;
+use super::ports::{DispatchCall, PreCallCall, PrepareCall, SearchCallState};
 
 const REQUEST_BODY_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
 const SEARCH_TOOL_NAME: &str = "search_tool_name";
@@ -28,33 +28,30 @@ const MODEL_GROUP: &str = "model_group";
 const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 const TEAM_METADATA_KEY: &str = "user_api_key_team_metadata";
 const TEAM_ID_KEY: &str = "user_api_key_team_id";
-// Starlette matches a POST to the list path against the path-parameter route, so the name is its last segment
+// Starlette matches a POST to a list path against the path-parameter route, so the name is its last segment
 const TOOLS_PATH_NAME: &str = "tools";
+const TOOLS_PATH_SUFFIX: &str = "/tools";
 const ROUTE_TYPE: CallType = CallType::Asearch;
 
-// the two POST wrapper paths and the two POST body paths, all one handler: the path name is there only when the route has it
+// every POST path, all one handler: the tool name comes from the path only where the route has one
 pub(super) async fn search(
     State(state): State<SearchCallState>,
     search_tool_name: Option<Path<String>>,
     caller: Option<Extension<AuthContext>>,
     request: Request,
 ) -> Response {
-    search_with(
-        state,
-        caller,
-        request,
-        search_tool_name.map(|Path(name)| name),
-    )
-    .await
+    let path_name = search_tool_name
+        .map(|Path(name)| name)
+        .or_else(|| tools_path_name(request.uri().path()));
+    search_with(state, caller, request, path_name).await
 }
 
-// POST /v1/search/tools and POST /search/tools search the tool whose name is the literal last segment
-pub(super) async fn search_tools_tool(
-    State(state): State<SearchCallState>,
-    caller: Option<Extension<AuthContext>>,
-    request: Request,
-) -> Response {
-    search_with(state, caller, request, Some(TOOLS_PATH_NAME.to_owned())).await
+// a POST to /v1/search/tools or /search/tools reaches the list route, whose last segment names the tool as Starlette's match would
+fn tools_path_name(path: &str) -> Option<String> {
+    if path.ends_with(TOOLS_PATH_SUFFIX) {
+        return Some(TOOLS_PATH_NAME.to_owned());
+    }
+    None
 }
 
 // the key must be there before the body is read, as the auth dependency runs before LiteLLM's handler
@@ -88,7 +85,10 @@ async fn search_request(
             return unhandled_internal();
         }
     };
-    let fields = match caller_fields(&key) {
+    let fields: CallerFields = match serde_json::to_value(&key)
+        .map_err(CallerFieldsError::Json)
+        .and_then(|encoded| serde_json::from_value(encoded).map_err(CallerFieldsError::Json))
+    {
         Ok(fields) => fields,
         Err(error) => {
             tracing::error!(%error, "the caller's team fields could not be read");
@@ -220,9 +220,30 @@ async fn run_pipeline(
     mut data: JsonObject,
 ) -> Response {
     let outcome: Result<Json, ProxyHookError> = async {
-        state.pipeline.prepare(key, &mut data, parts).await?;
-        state.pipeline.pre_call(key, &mut data, ROUTE_TYPE).await?;
-        state.pipeline.dispatch(key, &data, ROUTE_TYPE).await
+        state
+            .pipeline
+            .prepare(PrepareCall {
+                key,
+                data: &mut data,
+                request: parts,
+            })
+            .await?;
+        state
+            .pipeline
+            .pre_call(PreCallCall {
+                key,
+                data: &mut data,
+                route_type: ROUTE_TYPE,
+            })
+            .await?;
+        state
+            .pipeline
+            .dispatch(DispatchCall {
+                key,
+                data: &data,
+                route_type: ROUTE_TYPE,
+            })
+            .await
     }
     .await;
     let error = match outcome {
@@ -234,7 +255,7 @@ async fn run_pipeline(
         .post_call_failure_hook(key, &mut data, &error)
         .await;
     let exception = match transformed {
-        Some(exception) => http_exception(exception.status, exception.detail),
+        Some(exception) => exception_with(exception.status, exception.detail),
         None => exception_from_hook(&error),
     };
     denial_response(&exception)
@@ -254,9 +275,4 @@ fn parse_body(body: &[u8]) -> Option<JsonObject> {
 struct CallerFields {
     team_id: Option<String>,
     team_metadata: Option<Json>,
-}
-
-fn caller_fields(key: &UserAPIKeyAuth) -> Result<CallerFields, CallerFieldsError> {
-    let encoded = serde_json::to_value(key).map_err(CallerFieldsError::Json)?;
-    serde_json::from_value(encoded).map_err(CallerFieldsError::Json)
 }
