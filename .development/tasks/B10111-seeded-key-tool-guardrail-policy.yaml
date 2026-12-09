@@ -7,6 +7,13 @@ description: >-
   The fixture already creates the metadata JSONB column on LiteLLM_VerificationToken and LiteLLM_TeamTable. Let a seeded key row and team row carry metadata in seed.rs, and insert it in seed_sql.rs. Then add HTTP cases under tools/oracle/cases/auth/auth-policy-support/: a key whose metadata.allowed_tools leaves out a requested tool answers 403 tool_access_denied with param tools and every disallowed name; a key without allowed_tools falls back to its team's metadata.allowed_tools and is denied the same way; a permitted tool reaches the upstream; and a request that sets guardrails for a key whose team metadata.guardrails.modify_guardrails is false answers 403 with detail.error 'Your team does not have permission to modify guardrails.'. No denied request reaches the upstream.
 scope:
   paths:
+  - "tools/postgres-fixture/src/tests.rs"
+  - "tools/postgres-fixture/src/pinned_schema/tests.rs"
+  - "tools/postgres-fixture/src/finops/tests/validation.rs"
+  - "tools/postgres-fixture/src/finops/tests/support.rs"
+  - "tools/postgres-fixture/src/error.rs"
+  - "tools/postgres-fixture/src/dashboard_governance/tests/support.rs"
+  - "tools/postgres-fixture/src/daily_usage/tests.rs"
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
   - tools/oracle/cases/auth/auth-policy-support/**
