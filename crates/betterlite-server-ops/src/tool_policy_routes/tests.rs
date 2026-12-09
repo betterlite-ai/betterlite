@@ -40,6 +40,7 @@ const TOKEN_ATTACH_FIXTURE_SQL: &str =
     r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1"#;
 const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#;
 const DROP_PERMISSION_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#;
+const DROP_TOOL_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ToolTable""#;
 
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
 use crate::tool_policy_routes::routes::routes;
@@ -401,6 +402,58 @@ async fn refresh_failure_keeps_write() {
     assert_eq!(row.get::<_, String>(0), "blocked");
     assert_eq!(row.get::<_, String>(1), "untrusted");
     assert_eq!(row.get::<_, Option<String>>(2).as_deref(), Some("user-7"));
+    harness.close().await;
+}
+
+// LiteLLM allocates the scope's permission before the change helper rejects the empty tool name.
+#[tokio::test]
+async fn empty_tool_name_allocates_then_fails() {
+    let harness = Harness::start().await;
+    harness
+        .execute(TEAM_INSERT_SQL, &[&"team-empty-name"])
+        .await;
+    let reply = send(
+        harness.router(),
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"","input_policy":"blocked","team_id":"team-empty-name"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.detail(),
+        "Failed to update policy override for tool ''"
+    );
+    let permissions = harness.permissions().await;
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(
+        harness
+            .scope_permission(TEAM_PERMISSION_SQL, "team-empty-name")
+            .await
+            .as_deref(),
+        permissions.first().map(|(stored, _)| stored.as_str())
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn global_write_failure_answers_500() {
+    let harness = Harness::start().await;
+    harness.execute(DROP_TOOL_TABLE_SQL, &[]).await;
+    let reply = send(
+        harness.router(),
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.detail(),
+        "Failed to update policy for tool 'get_weather'"
+    );
     harness.close().await;
 }
 
