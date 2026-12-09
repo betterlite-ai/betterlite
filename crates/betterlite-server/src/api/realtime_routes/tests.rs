@@ -4,12 +4,17 @@ mod body;
 mod dispatch_errors;
 mod support;
 
+use std::net::SocketAddr;
+
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_core::api::realtime_ephemeral_ids::session::DEFAULT_REALTIME_MODEL;
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
+use tower::ServiceExt as _;
 
 use super::RealtimeCallsData;
 use super::ports::UpstreamAnswer;
@@ -164,6 +169,27 @@ async fn webrtc_sdp_aliases() {
             .unwrap()
             .starts_with("Bearer v2:gcm:")
     );
+}
+
+#[tokio::test]
+async fn intake_facts_carry_the_client_host_and_no_arrival_stamp() {
+    let (fake, application, authorization) = setup();
+    let address: SocketAddr = "192.0.2.7:41000".parse().unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/realtime/calls")
+        .header("authorization", authorization)
+        .extension(ConnectInfo(address))
+        .body(Body::from(SDP.to_vec()))
+        .unwrap();
+
+    let response = application.oneshot(request).await.unwrap();
+    assert_created(response).await;
+    let facts = fake.facts();
+    let last = facts.last().unwrap();
+    assert_eq!(last.client_host.as_deref(), Some("192.0.2.7"));
+    // No user_api_key_auth dependency stamps litellm_received_at on this route.
+    assert!(last.received_at.is_none());
 }
 
 #[tokio::test]
