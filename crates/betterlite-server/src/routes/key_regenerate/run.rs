@@ -36,7 +36,7 @@ use betterlite_server_management::key_rotation_write::effects::SupervisedRotatio
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
 use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use jiff::tz::TimeZoneDatabase;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use tokio_util::task::TaskTracker;
 
 use super::errors::plain_exception;
@@ -105,7 +105,7 @@ pub(super) async fn regenerate(
         .general_settings
         .master_key
         .as_ref()
-        .map(|secret| secret.expose_secret());
+        .map(ExposeSecret::expose_secret);
     let early = EarlyDeps {
         caller: &caller,
         principal: call.principal,
