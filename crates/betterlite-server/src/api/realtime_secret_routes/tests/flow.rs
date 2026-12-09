@@ -569,7 +569,8 @@ async fn pre_call_failure_runs_the_failure_hook() {
         pre_calls: Mutex::new(Vec::new()),
         failures: Mutex::new(Vec::new()),
     });
-    let handler_state = Arc::new(RouteState::new(&server, Arc::clone(&spy)));
+    let hooks: Arc<dyn RealtimeSecretHooks> = Arc::<SpyHooks>::clone(&spy);
+    let handler_state = Arc::new(RouteState::new(&server, hooks));
     let mut incoming = request(r#"{"model":"gpt-realtime"}"#);
     incoming.extensions_mut().insert(Arc::clone(&server));
     incoming.extensions_mut().insert(auth.clone());
@@ -606,7 +607,8 @@ async fn denied_transcription() -> (Json, Arc<SpyHooks>) {
         pre_calls: Mutex::new(Vec::new()),
         failures: Mutex::new(Vec::new()),
     });
-    let handler_state = Arc::new(RouteState::new(&server, Arc::clone(&spy)));
+    let hooks: Arc<dyn RealtimeSecretHooks> = Arc::<SpyHooks>::clone(&spy);
+    let handler_state = Arc::new(RouteState::new(&server, hooks));
     let mut incoming = Request::post(TRANSCRIPTION_SESSIONS_PATH)
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"speech-realtime"}"#))
