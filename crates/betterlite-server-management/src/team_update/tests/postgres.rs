@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::key_repository::table::TokenValue;
@@ -200,8 +201,7 @@ pub(crate) async fn pinned_rows() -> usize {
 pub(crate) async fn failure_effects() -> usize {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let data =
-        std::iter::once((TeamColumn::TeamAlias, TokenValue::Text("late".to_owned()))).collect();
+    let data = once((TeamColumn::TeamAlias, TokenValue::Text("late".to_owned()))).collect();
     let stale = MaxBudgetGuard {
         expected: Some(Amount(Decimal::from(5_i32))),
     };

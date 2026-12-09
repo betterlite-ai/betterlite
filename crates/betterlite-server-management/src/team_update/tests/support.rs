@@ -91,14 +91,7 @@ pub(crate) enum Recorded<T> {
     Captured(Option<T>),
 }
 
-// The derive would demand T: Default, which the recorded types do not implement.
-impl<T> Default for Recorded<T> {
-    fn default() -> Self {
-        Self::Unset
-    }
-}
-
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Records {
     pub calls: Vec<String>,
     pub written: Option<BTreeMap<String, JsonData>>,
@@ -124,6 +117,38 @@ pub(crate) struct Records {
     pub supplied: Option<BTreeSet<String>>,
     pub written_now: Option<DateTime<Utc>>,
     pub encrypted: Vec<JsonData>,
+}
+
+// The derive would demand T: Default from every recorded value, which the recorded types lack.
+impl Default for Records {
+    fn default() -> Self {
+        Self {
+            calls: Vec::new(),
+            written: None,
+            guard: Recorded::Unset,
+            validated_metadata: None,
+            validated_existing_metadata: Recorded::Unset,
+            validated_user_id: Recorded::Unset,
+            validated_user_email: Recorded::Unset,
+            validated_user_role: Recorded::Unset,
+            guarded_servers: Recorded::Unset,
+            guarded_existing_id: Recorded::Unset,
+            guarded_is_admin: None,
+            aliases: Recorded::Unset,
+            aliases_model_id: Recorded::Unset,
+            org_limits: None,
+            moves: Vec::new(),
+            model_authority: Recorded::Unset,
+            backfilled: None,
+            evicted: None,
+            refreshed: None,
+            audits: Vec::new(),
+            member_limits: None,
+            supplied: None,
+            written_now: None,
+            encrypted: Vec::new(),
+        }
+    }
 }
 
 pub(crate) struct Fake {
@@ -327,7 +352,7 @@ impl TeamUpdateEffects for Fake {
         self.records
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .model_authority = Some(existing_model_max_budget.cloned());
+            .model_authority = Recorded::Captured(existing_model_max_budget.cloned());
         Ok(())
     }
 
