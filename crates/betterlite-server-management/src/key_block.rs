@@ -1,5 +1,4 @@
 pub mod access;
-pub mod caller;
 pub mod error;
 pub mod health;
 pub mod ports;

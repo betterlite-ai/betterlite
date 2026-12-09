@@ -18,9 +18,9 @@ use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
 use rust_decimal::Decimal;
 use serde_json::json;
 
-use super::super::caller::BlockCaller;
 use super::super::error::KeyBlockError;
 use super::super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation};
+use crate::key_create_caller::CreateCaller;
 use crate::key_events::audit::{KeyAuditScheduler, KeyEventAudit};
 
 pub(super) fn now() -> DateTime<Utc> {
@@ -32,7 +32,7 @@ pub(super) fn token(hash: &str, team_id: Option<&str>) -> LiteLLMVerificationTok
         .expect("a key row")
 }
 
-pub(super) fn caller(user_id: &str, role: Option<&str>, api_key: &str) -> BlockCaller {
+pub(super) fn caller(user_id: &str, role: Option<&str>, api_key: &str) -> CreateCaller {
     serde_json::from_value(json!({
         "user_id": user_id,
         "user_role": role,

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use betterlite_server_base::team_access::access::{OrgRoles, TEAM_OR_ORG_ADMIN, TeamAccess};
 use betterlite_server_base::team_access::caller::TeamCaller;
 
-use super::caller::BlockCaller;
 use super::error::KeyBlockError;
 use super::ports::{KeyBlockStore, KeyBlockTeams};
+use crate::key_create_caller::CreateCaller;
 
 // the collaborators _check_key_admin_access reads after the proxy-admin early return
 pub struct AccessDependencies<'deps> {
@@ -16,7 +16,7 @@ pub struct AccessDependencies<'deps> {
 
 // _check_key_admin_access: proxy admin, then the target's team admins, then its org admins
 pub async fn check_key_admin_access(
-    caller: &BlockCaller,
+    caller: &CreateCaller,
     team_caller: &TeamCaller,
     hashed_token: &str,
     route: &str,
@@ -46,10 +46,16 @@ pub async fn check_key_admin_access(
     Err(denied(route, caller))
 }
 
-fn denied(route: &str, caller: &BlockCaller) -> KeyBlockError {
+// Python's f-string writes None for an absent role or user id
+fn denied(route: &str, caller: &CreateCaller) -> KeyBlockError {
     KeyBlockError::Forbidden {
         route: route.to_owned(),
-        user_role: caller.user_role_text(),
-        user_id: caller.user_id_text(),
+        user_role: caller
+            .user_role
+            .map_or_else(|| String::from("None"), |role| role.to_string()),
+        user_id: caller
+            .user_id
+            .clone()
+            .unwrap_or_else(|| String::from("None")),
     }
 }

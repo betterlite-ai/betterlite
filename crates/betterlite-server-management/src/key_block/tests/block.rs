@@ -9,7 +9,6 @@ use secrecy::ExposeSecret as _;
 use serde_json::json;
 
 use super::super::access::check_key_admin_access;
-use super::super::caller::BlockCaller;
 use super::super::error::{ExceptionClass, KeyBlockError};
 use super::super::ports::KeyBlockStore;
 use super::super::request::{BlockKeyRequest, is_valid_api_key};
@@ -18,6 +17,7 @@ use super::support::{
     AuditHarness, FakeInvalidation, FakeOrgRoles, FakeTeams, ScriptedStore, audit_harness, caller,
     now, team, team_caller, token,
 };
+use crate::key_create_caller::CreateCaller;
 
 struct Fixture {
     store: ScriptedStore,
@@ -66,7 +66,7 @@ impl Fixture {
     async fn set(
         &self,
         request: &BlockRequest<'_>,
-        caller: &BlockCaller,
+        caller: &CreateCaller,
         team_caller: &TeamCaller,
     ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
         let deps = BlockDependencies {
@@ -83,7 +83,7 @@ impl Fixture {
     async fn set_without_database(
         &self,
         request: &BlockRequest<'_>,
-        caller: &BlockCaller,
+        caller: &CreateCaller,
         team_caller: &TeamCaller,
     ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
         let deps = BlockDependencies {

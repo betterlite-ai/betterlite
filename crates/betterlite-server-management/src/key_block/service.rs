@@ -10,10 +10,10 @@ use chrono::{DateTime, Utc};
 use tracing::warn;
 
 use super::access::{AccessDependencies, check_key_admin_access};
-use super::caller::BlockCaller;
 use super::error::KeyBlockError;
 use super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation};
 use super::request::is_valid_api_key;
+use crate::key_create_caller::CreateCaller;
 use crate::key_events::audit::{KeyAuditEntry, KeyEventAudit};
 use crate::key_management::flow::DATABASE_MESSAGE;
 
@@ -37,7 +37,7 @@ pub struct BlockRequest<'request> {
 // block_key and unblock_key: DB check, format, hash, access, second read, audit, update, cache delete
 pub async fn set_blocked(
     request: &BlockRequest<'_>,
-    caller: &BlockCaller,
+    caller: &CreateCaller,
     team_caller: &TeamCaller,
     deps: &BlockDependencies<'_>,
 ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
@@ -87,7 +87,7 @@ pub async fn set_blocked(
 // create_audit_log_for_update before the write; the row dump is the source's model_dump_json text
 fn schedule_audit(
     audit: &KeyEventAudit,
-    caller: &BlockCaller,
+    caller: &CreateCaller,
     hashed_token: &str,
     existing: &LiteLLMVerificationToken,
     blocked: bool,
