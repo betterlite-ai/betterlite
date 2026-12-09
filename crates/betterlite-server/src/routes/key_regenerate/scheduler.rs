@@ -43,11 +43,11 @@ pub(super) fn install(collabs: &Collaborators) {
     let Some(store) = collabs.database.as_ref().map(Arc::clone) else {
         return;
     };
-    let runtime = wiring::spend_runtime(collabs.server.as_ref());
-    let (tasks, shutdown) = match runtime.as_ref() {
-        Some(runtime) => (runtime.tasks.clone(), runtime.shutdown_signal.clone()),
-        None => (TaskTracker::new(), CancellationToken::new()),
-    };
+    let installed = wiring::spend_runtime(collabs.server.as_ref());
+    let (tasks, shutdown) = installed.as_ref().map_or_else(
+        || (TaskTracker::new(), CancellationToken::new()),
+        |running| (running.tasks.clone(), running.shutdown_signal.clone()),
+    );
     let job_tasks = tasks.clone();
     let server = Arc::clone(&collabs.server);
     let job = move || {
@@ -67,10 +67,10 @@ async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>, task
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
     let due = PostgresRotationStore { store: &store };
-    let runtime = wiring::spend_runtime(&server);
-    let lock: Option<&dyn RotationLock> = runtime
+    let installed = wiring::spend_runtime(&server);
+    let lock: Option<&dyn RotationLock> = installed
         .as_ref()
-        .map(|runtime| -> &dyn RotationLock { runtime.leases.as_ref() });
+        .map(|running| -> &dyn RotationLock { running.leases.as_ref() });
     let regenerator = ScheduledRegenerator {
         server: Arc::clone(&server),
         store: Arc::clone(&store),

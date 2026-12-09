@@ -222,7 +222,7 @@ impl RotationLock for Fake {
 
     async fn release(&self, cronjob_id: &str) {
         let mut state = self.recorded();
-        state.releases += 1;
+        state.releases = state.releases.saturating_add(1);
         state.release_ids.push(cronjob_id.to_owned());
     }
 }

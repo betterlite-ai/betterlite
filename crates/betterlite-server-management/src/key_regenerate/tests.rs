@@ -117,9 +117,15 @@ impl RecorderState {
     }
 }
 
+// whether the fake row read answers or surfaces a database failure
+enum RowLookup {
+    Answers,
+    Fails,
+}
+
 struct World {
     row: Option<LiteLLMVerificationToken>,
-    lookup_fails: bool,
+    lookup: RowLookup,
     master_key: Option<String>,
     has_database: bool,
     changed_by: Option<String>,
@@ -141,7 +147,7 @@ impl World {
     fn new(row: Option<LiteLLMVerificationToken>) -> Self {
         Self {
             row,
-            lookup_fails: false,
+            lookup: RowLookup::Answers,
             master_key: None,
             has_database: true,
             changed_by: None,
@@ -211,7 +217,7 @@ impl World {
 impl KeyRows for World {
     async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError> {
         self.state().note_lookup(hashed);
-        if self.lookup_fails {
+        if matches!(self.lookup, RowLookup::Fails) {
             return Err(KeyRowError::Read(DbError::<Infallible>::NoDbConnected));
         }
         Ok(self.row.clone())
@@ -666,7 +672,7 @@ async fn route_exception_shapes() {
         .expect("the master rotation failure surfaces");
     assert_eq!(http(&error), (418, String::from("teapot")));
     let mut lookup_world = World::new(None);
-    lookup_world.lookup_fails = true;
+    lookup_world.lookup = RowLookup::Fails;
     let lookup_error = lookup_world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
