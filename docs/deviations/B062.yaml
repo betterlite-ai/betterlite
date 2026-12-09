@@ -13,6 +13,18 @@ deviations:
       task limits the dispatcher it builds to the /overrides arm so B1607 can add the GET suffixes
       without a second route owner.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
+  - what: >-
+      A stored verification-token row whose models column is NULL still resolves here: the key
+      resolver reads the raw token record and takes only object_permission_id, so the strict
+      token-model decode never sees the NULL array. LiteLLM's key read rejects a NULL models
+      column, which is why the oracle harness fills models for every seeded key on both databases
+      before a case runs, and betterlite answers 200 or 404 where LiteLLM's read would fail.
+    why: >-
+      The scope resolution needs one column, and the raw record is what the token repository's
+      table method returns; decoding the whole token model fails on a column this route never
+      reads. A working LiteLLM setup cannot rely on that failure because the harness repairs the
+      same row before any request is made.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L532-L535
 kept_bugs:
   - what: >-
       A scoped policy update decides add versus remove only from input_policy == "blocked", so an
