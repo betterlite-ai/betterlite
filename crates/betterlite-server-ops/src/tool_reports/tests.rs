@@ -53,6 +53,12 @@ fn input_policy_filter_reads_the_literal_values() {
             .map(|policy| policy.as_str()),
         Some("blocked")
     );
+    assert_eq!(
+        input_policy_filter(b"input_policy=untrusted")
+            .unwrap()
+            .map(|policy| policy.as_str()),
+        Some("untrusted")
+    );
     let issues = match input_policy_filter(b"input_policy=dual_llm") {
         Err(ToolReportError::Validation { issues }) => issues.0,
         Ok(_) => panic!("a rejected literal"),
@@ -151,6 +157,14 @@ fn spend_window_parses_the_end_before_the_start() {
     assert!(parse_day_text("2026-13-01").is_none());
     assert!(parse_day_text("2026-01-01T00:00:00").is_none());
     assert!(parse_day_text("2026-001-01").is_none());
+}
+
+// strptime("%Y") reads exactly four year digits, so a short or long numeric year is not a date.
+#[test]
+fn parse_day_text_requires_a_four_digit_year() {
+    assert!(parse_day_text("26-01-01").is_none());
+    assert!(parse_day_text("026-01-01").is_none());
+    assert!(parse_day_text("20260-01-01").is_none());
 }
 
 #[test]
