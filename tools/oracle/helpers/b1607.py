@@ -218,9 +218,8 @@ class App(FastAPI):
     def __init__(self, caller: UserAPIKeyAuth) -> None:
         super().__init__()
         self.caller = caller
-        self.dependency_overrides = {
-            cast(AuthCheck, user_api_key_auth): self.auth  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
-        }
+        override: AuthCheck = cast(AuthCheck, user_api_key_auth)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
+        self.dependency_overrides = {override: self.auth}
         self.include_router(tool_management_endpoints.router)
 
     def auth(self) -> UserAPIKeyAuth:
