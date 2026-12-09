@@ -2,6 +2,7 @@
 
 mod alerting;
 mod heartbeat;
+mod ids;
 mod model_info;
 mod order;
 mod register;

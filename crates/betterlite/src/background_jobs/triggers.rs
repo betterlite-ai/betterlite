@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime as CivilDateTime};
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
 
 use crate::scheduled_job_stagger::Trigger;
 
@@ -13,8 +13,13 @@ pub(crate) struct LocalTimeCron {
 }
 
 impl LocalTimeCron {
-    pub(crate) fn daily(zone: &str, hour: i8, minute: i8) -> Result<Self, jiff::Error> {
-        let resolved = TimeZone::get(zone)?;
+    pub(crate) fn daily(
+        database: &TimeZoneDatabase,
+        zone: &str,
+        hour: i8,
+        minute: i8,
+    ) -> Result<Self, jiff::Error> {
+        let resolved = database.get(zone)?;
         // DateTime::new checks the hour and minute ranges the way CronTrigger's field validation does.
         let slot = CivilDateTime::new(2000, 1, 1, hour, minute, 0, 0)?;
         Ok(Self {

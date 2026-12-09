@@ -122,17 +122,17 @@ fn db_flag(value: Option<&JsonValue>) -> bool {
 fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobError> {
     let value = match inputs.general_settings.get(RELOAD_KEY) {
         None | Some(JsonValue::Null) => {
-            return positive_reload_interval(
+            return Ok(positive_reload_interval(
                 env_parsed::<i64>(&inputs.environment, RELOAD_ENV, betterlite_env::number)?
                     .unwrap_or(DEFAULT_RELOAD_SECONDS),
-            );
+            ));
         }
         Some(JsonValue::Number(number)) => {
             let Some(seconds) = number.as_i64() else {
                 tracing::warn!(
                     "proxy_config_reload_interval_seconds={number} must be a positive integer; falling back to 30s"
                 );
-                return positive_reload_interval(DEFAULT_RELOAD_SECONDS);
+                return Ok(positive_reload_interval(DEFAULT_RELOAD_SECONDS));
             };
             seconds
         }
@@ -146,20 +146,20 @@ fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobErr
                 "proxy_config_reload_interval_seconds={} must be a positive integer; falling back to 30s",
                 json_text(value)
             );
-            return positive_reload_interval(DEFAULT_RELOAD_SECONDS);
+            return Ok(positive_reload_interval(DEFAULT_RELOAD_SECONDS));
         }
     };
-    positive_reload_interval(value)
+    Ok(positive_reload_interval(value))
 }
 
-fn positive_reload_interval(value: i64) -> Result<u64, BackgroundJobError> {
+fn positive_reload_interval(value: i64) -> u64 {
     if let Ok(seconds) = u64::try_from(value)
         && seconds > 0
     {
-        return Ok(seconds);
+        return seconds;
     }
     tracing::warn!(
         "proxy_config_reload_interval_seconds={value} must be a positive integer; falling back to 30s"
     );
-    super::interval_seconds(DEFAULT_RELOAD_SECONDS, RELOAD_KEY)
+    DEFAULT_RELOAD_SECONDS.unsigned_abs()
 }

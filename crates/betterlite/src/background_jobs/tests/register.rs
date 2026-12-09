@@ -342,6 +342,18 @@ async fn store_model_in_db_comes_from_the_database_row_with_its_log() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn store_model_in_db_comes_from_a_boolean_database_row() {
+    let harness = harness();
+    harness
+        .config_params
+        .return_row(serde_json::from_str(r#"{"store_model_in_db": true}"#).unwrap());
+    let scheduler = registered(&harness, 0).await;
+    assert!(scheduler.inner.get_job(ADD_DEPLOYMENT_JOB_ID).is_some());
+    assert!(harness.events.position("deployment:add").is_some());
+    assert_eq!(None, harness.events.position("db:init_mcp"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn another_stored_value_leaves_store_model_in_db_off() {
     let harness = harness();
     harness

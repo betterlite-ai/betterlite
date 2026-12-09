@@ -88,7 +88,7 @@ async fn register_fallback_stats(
         name: "PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS".to_owned(),
         value: hour.to_string(),
     })?;
-    let trigger = LocalTimeCron::daily("America/Los_Angeles", local_hour, 0)?;
+    let trigger = LocalTimeCron::daily(&inputs.timezones, "America/Los_Angeles", local_hour, 0)?;
     let factory = Arc::clone(&inputs.handles.fallback_stats);
     let tick: JobFn = factory(Arc::clone(&inputs.spend_lock));
     scheduler.insert_job(JobSpec {

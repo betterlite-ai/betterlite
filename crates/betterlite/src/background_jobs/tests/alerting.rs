@@ -3,15 +3,20 @@ use betterlite_server::alerting::spend_report_jobs::{
     MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, USER_SPEND_ALERTS_JOB_ID,
     WEEKLY_SPEND_REPORT_JOB_ID,
 };
+use chrono::TimeDelta;
 
 use crate::background_jobs::error::BackgroundJobError;
-use crate::scheduled_job_stagger::{FALLBACK_STATS_JOB_ID, NextRunTime};
+use crate::scheduled_job_stagger::{FALLBACK_STATS_JOB_ID, NextRunTime, Trigger as _};
 
-use super::support::{assert_before, harness, harness_with, period, register, registered};
+use super::support::{assert_before, harness, harness_with, origin, period, register, registered};
 
 #[tokio::test(start_paused = true)]
 async fn slack_alerting_is_skipped_without_the_configuration() {
-    let harness = harness();
+    let mut harness = harness();
+    harness.environment.insert(
+        "PROMETHEUS_URL".to_owned(),
+        "http://prometheus:9090".to_owned(),
+    );
     let scheduler = registered(&harness, 0).await;
     assert!(harness.spawner.jobs().is_empty());
     assert_eq!(
@@ -135,6 +140,7 @@ async fn an_empty_prometheus_url_registers_no_fallback_stats_job() {
 async fn the_fallback_stats_hour_comes_from_the_environment() {
     let mut harness = harness();
     harness.slack_enabled = true;
+    harness.stagger.enabled = false;
     harness.environment.insert(
         "PROMETHEUS_URL".to_owned(),
         "http://prometheus:9090".to_owned(),
@@ -144,7 +150,21 @@ async fn the_fallback_stats_hour_comes_from_the_environment() {
         "23".to_owned(),
     );
     let scheduler = registered(&harness, 0).await;
-    assert!(scheduler.inner.get_job(FALLBACK_STATS_JOB_ID).is_some());
+    let trigger = scheduler
+        .inner
+        .get_job(FALLBACK_STATS_JOB_ID)
+        .unwrap()
+        .trigger;
+    // 2026-05-31T23:00 America/Los_Angeles, six hours after origin at 17:00 local.
+    let first = origin()
+        .checked_add_signed(TimeDelta::seconds(21_600))
+        .unwrap();
+    assert_eq!(Some(first), trigger.next_fire_time(None, origin()));
+    // 2026-06-01T23:00 America/Los_Angeles, the next daily slot.
+    let second = origin()
+        .checked_add_signed(TimeDelta::seconds(108_000))
+        .unwrap();
+    assert_eq!(Some(second), trigger.next_fire_time(Some(first), first));
 }
 
 #[tokio::test(start_paused = true)]

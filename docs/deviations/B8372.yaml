@@ -6,4 +6,10 @@ deviations:
   - what: "refresh_model_info starts a non-running proxy scheduler in LiteLLM; betterlite adds the job to the proxy scheduler it is given and starts only the private scheduler it creates."
     why: "The proxy scheduler is started by register_background_jobs before this job is registered, so LiteLLM's start branch only runs in a state no working setup reaches, and starting the shared scheduler from a job registration would hide a startup ordering bug."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1550-L1564
+  - what: "A negative proxy_batch_write_at, proxy_budget_rescheduler_min_time or Prometheus budget refresh interval is refused with an InvalidInterval error that stops startup, where LiteLLM hands the value to APScheduler's IntervalTrigger and the scheduler's run-time walk never advances past that job."
+    why: "A startup that never finishes is not a behavior a working setup can rely on, so betterlite refuses the value and names the setting it came from."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10562-L10676
+  - what: "A negative LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS or LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS logs a warning and skips only that job, where LiteLLM registers the job and its scheduler start then hangs on the negative interval."
+    why: "LiteLLM's try/except around each add_job catches no exception for a negative interval, so its startup never gets past the job; a working setup cannot rely on that hang, and the rest of the startup still has to run."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11097-L11163
 kept_bugs: []

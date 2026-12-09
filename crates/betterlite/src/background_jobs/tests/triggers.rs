@@ -1,4 +1,5 @@
 use chrono::{DateTime, TimeDelta, Utc};
+use jiff::tz::TimeZoneDatabase;
 
 use crate::background_jobs::triggers::LocalTimeCron;
 use crate::scheduled_job_stagger::Trigger as _;
@@ -8,7 +9,13 @@ fn instant(seconds: i64) -> DateTime<Utc> {
 }
 
 fn pacific_daily(hour: i8, minute: i8) -> LocalTimeCron {
-    LocalTimeCron::daily("America/Los_Angeles", hour, minute).unwrap()
+    LocalTimeCron::daily(
+        &TimeZoneDatabase::from_env(),
+        "America/Los_Angeles",
+        hour,
+        minute,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -69,12 +76,13 @@ fn local_cron_fires_at_its_own_slot_when_now_lies_exactly_on_it() {
 
 #[test]
 fn local_cron_rejects_an_unusable_hour() {
-    let invalid_hour = LocalTimeCron::daily("America/Los_Angeles", 24, 0);
+    let invalid_hour =
+        LocalTimeCron::daily(&TimeZoneDatabase::from_env(), "America/Los_Angeles", 24, 0);
     let _error = invalid_hour.err().unwrap();
 }
 
 #[test]
 fn local_cron_rejects_an_unknown_zone() {
-    let unknown_zone = LocalTimeCron::daily("Not/AZone", 9, 0);
+    let unknown_zone = LocalTimeCron::daily(&TimeZoneDatabase::from_env(), "Not/AZone", 9, 0);
     let _error = unknown_zone.err().unwrap();
 }

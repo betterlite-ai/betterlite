@@ -20,17 +20,20 @@ struct LockedJobNames {
     enabled_env: &'static str,
     interval_env: &'static str,
     id: &'static str,
+    label: &'static str,
 }
 
 const KEY_ROTATION: LockedJobNames = LockedJobNames {
     enabled_env: "LITELLM_KEY_ROTATION_ENABLED",
     interval_env: "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS",
     id: KEY_ROTATION_JOB_ID,
+    label: "key rotation",
 };
 const UI_CLEANUP: LockedJobNames = LockedJobNames {
     enabled_env: "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED",
     interval_env: "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS",
     id: CLEANUP_JOB_NAME,
+    label: "expired UI session key cleanup",
 };
 
 pub(super) async fn register(
@@ -100,7 +103,7 @@ fn locked_env_job(
     if !enabled {
         return Ok(());
     }
-    let seconds = interval_seconds(
+    let seconds = match interval_seconds(
         env_parsed::<i64>(
             &inputs.environment,
             names.interval_env,
@@ -108,7 +111,13 @@ fn locked_env_job(
         )?
         .unwrap_or(86_400),
         names.interval_env,
-    )?;
+    ) {
+        Ok(seconds) => seconds,
+        Err(error) => {
+            tracing::warn!("Failed to setup {} job: {error}", names.label);
+            return Ok(());
+        }
+    };
     scheduler.insert_job(JobSpec {
         id: names.id.to_owned(),
         trigger: Box::new(IntervalTrigger { seconds }),
