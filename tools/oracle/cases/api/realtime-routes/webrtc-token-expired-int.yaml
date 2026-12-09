@@ -4,22 +4,22 @@ config: |
     - model_name: gpt-4o-realtime-preview
       litellm_params:
         model: openai/gpt-4o-realtime-preview
-        api_base: "{{upstream}}/v1"
+        api_base: "{{upstream}}/v1/models"
         api_key: sk-realtime-default
     - model_name: allowed
       litellm_params:
         model: openai/gpt-4o-realtime-preview
-        api_base: "{{upstream}}/allowed/v1"
+        api_base: "{{upstream}}/v1"
         api_key: sk-realtime-allowed
     - model_name: other
       litellm_params:
         model: openai/gpt-4o-realtime-preview
-        api_base: "{{upstream}}/other/v1"
+        api_base: "{{upstream}}/v1/models"
         api_key: sk-realtime-other
     - model_name: transcribed
       litellm_params:
         model: openai/gpt-realtime-whisper
-        api_base: "{{upstream}}/transcribed/v1"
+        api_base: "{{upstream}}/v1/models"
         api_key: sk-realtime-transcribed
   general_settings:
     master_key: oracle-master
