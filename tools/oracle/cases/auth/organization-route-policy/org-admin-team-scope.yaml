@@ -3,6 +3,9 @@
 # access check all admit her and the membership is removed. The seed stamps each membership
 # row from its own clock, so the row's two timestamps are the only ignored fields.
 name: organization-route-policy-org-admin-team-scope
+# The organization router's enterprise dependency needs premium eligibility, which the oracle
+# sets on the LiteLLM child through the premium startup hook.
+native_feature_eligibility: true
 config: |
   general_settings:
     master_key: oracle-master
