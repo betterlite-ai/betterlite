@@ -1,0 +1,18 @@
+kind: helper
+name: raw_routes_permission_before_license
+call:
+  b779:
+    caller: {role: internal_user, api_key: sk-caller, user_id: user-1}
+    key: null
+    data: {key: sk-target, allowed_routes: []}
+calls:
+  - b779:
+      caller: {role: internal_user, api_key: sk-caller, user_id: user-1}
+      key: null
+      data: {key: sk-target, allowed_passthrough_routes: ["/v1/chat"]}
+  - b779:
+      caller: {role: internal_user, api_key: sk-caller, user_id: user-1}
+      key: null
+      data: {key: sk-target, permissions: {}}
+env: {}
+compare: {ignore: []}
