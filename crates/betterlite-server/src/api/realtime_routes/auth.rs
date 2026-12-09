@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::realtime_ephemeral_ids::session::{
     DEFAULT_REALTIME_MODEL, RealtimeSessionType, set_transcription_model,
@@ -15,6 +15,8 @@ use betterlite_secrets::secret_codec::decrypt_if_encrypted_with;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::api::request_intake::request::query_pairs;
 
 use super::RealtimeCallsData;
 
@@ -81,11 +83,11 @@ pub(crate) fn decrypt(
 // _decode_realtime_token_payload and the model/session/principal choices after the body was read.
 pub(crate) fn prepare(
     decrypted: &SecretString,
-    query: Option<&str>,
+    uri: &Uri,
     sdp_body: Bytes,
     now: f64,
 ) -> Result<PreparedCalls, AuthRejection> {
-    let pairs = query_pairs(query);
+    let pairs = query_pairs(uri);
     let decoded = decode_realtime_token_payload(
         decrypted.expose_secret().as_bytes(),
         TokenDecodeLimits {
@@ -232,15 +234,6 @@ fn text_of(value: &DecisionsJson) -> Option<&str> {
 
 fn non_empty(text: &str) -> Option<&str> {
     if text.is_empty() { None } else { Some(text) }
-}
-
-// Starlette's QueryParams: '+' and percent escapes decode, and a repeated name keeps its last value.
-pub(super) fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
-    query.map_or_else(Vec::new, |text| {
-        form_urlencoded::parse(text.as_bytes())
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect()
-    })
 }
 
 fn query_value<'pairs>(pairs: &'pairs [(String, String)], name: &str) -> Option<&'pairs str> {

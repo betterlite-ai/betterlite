@@ -1,22 +1,22 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
-use axum::http::header::{CONTENT_TYPE, HOST};
+use axum::extract::State;
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_core::api::request_intake::input::RequestFacts;
-use indexmap::IndexMap;
 
+use crate::api::request_intake::IntakeCaller;
+use crate::api::request_intake::request::request_facts;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::error_body::denial_response;
 
 use super::RealtimeCallsData;
-use super::auth::{self, AuthRejection, PreparedCalls, query_pairs};
+use super::auth::{self, AuthRejection, PreparedCalls};
 use super::error::RealtimeFailure;
 use super::hook_error::hook_failure;
 use super::ports::{RealtimeCallsExchange, RealtimeCallsServices, UpstreamAnswer};
@@ -36,15 +36,15 @@ pub(crate) fn router(services: Arc<RealtimeCallsServices>) -> Router {
 // proxy_realtime_calls: open the request, then enrich, hook, route and call the provider.
 async fn calls(
     State(services): State<Arc<RealtimeCallsServices>>,
+    caller: IntakeCaller,
     request: Request<Body>,
 ) -> Response {
-    let arrived_at = (services.now)();
     let limit = (services.body_limit)(&request);
-    let facts = request_facts(&request, arrived_at);
     let prepared = match open_request(&services, request, limit).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
+    let facts = request_facts(&caller, &prepared.data.fields);
     dispatch_calls(&services, prepared, &facts).await
 }
 
@@ -68,8 +68,7 @@ async fn open_request(
     };
     // time.time() is read at the expiry check, after the body read, not when the request arrived.
     let checked_at = (services.now)();
-    auth::prepare(&decrypted, parts.uri.query(), sdp_body, checked_at)
-        .map_err(AuthRejection::response)
+    auth::prepare(&decrypted, &parts.uri, sdp_body, checked_at).map_err(AuthRejection::response)
 }
 
 // The try block: enrichment, the pre-call hook, routing and the SDK call, in that order.
@@ -140,39 +139,5 @@ fn media_type(upstream: Option<&str>) -> String {
         format!("{value}{TEXT_CHARSET_SUFFIX}")
     } else {
         value.to_owned()
-    }
-}
-
-// The request facts B1103 reads off the HTTP request, built before the body is consumed.
-fn request_facts(request: &Request<Body>, now: f64) -> RequestFacts {
-    let host = request
-        .headers()
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map_or_else(|| request.uri().path().to_owned(), ToString::to_string);
-    let mut headers = IndexMap::new();
-    for (name, value) in request.headers() {
-        if let Ok(text) = value.to_str() {
-            headers.insert(name.as_str().to_owned(), text.to_owned());
-        }
-    }
-    RequestFacts {
-        method: request.method().as_str().to_owned(),
-        url: format!("http://{host}{path_and_query}"),
-        route: request.uri().path().to_owned(),
-        query: query_pairs(request.uri().query()),
-        query_unavailable: false,
-        headers,
-        excluded_header_names: Vec::new(),
-        client_host: request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip().to_string()),
-        received_at: Some(now),
-        parent_span: None,
     }
 }
