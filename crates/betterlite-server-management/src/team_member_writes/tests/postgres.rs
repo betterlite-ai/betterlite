@@ -235,6 +235,8 @@ pub(crate) async fn failure_effects() {
         timeout: Duration::from_secs(5),
     };
     let error = session.update(&plan, &FailingBudget).await.unwrap_err();
+    // the role rewrite ran before the budget write, and only the budget's failure surfaced
+    assert!(matches!(&error, MemberWriteError::Budget(_)));
     assert_eq!(error.status(), 500);
     assert_eq!(harness.roster_roles("t1").await, vec![String::from("user")]);
     harness.close().await;
