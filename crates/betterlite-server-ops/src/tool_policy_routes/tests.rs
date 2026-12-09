@@ -460,6 +460,9 @@ async fn composed_paths_are_unique() {
     ));
     let policy = send(router.clone(), Method::POST, "/v1/tool/policy", None, None).await;
     assert_eq!(policy.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // The static write path keeps its POST-only handler; LiteLLM would route this GET into get_tool (B1607).
+    let policy_get = send(router.clone(), Method::GET, "/v1/tool/policy", None, None).await;
+    assert_eq!(policy_get.status, StatusCode::METHOD_NOT_ALLOWED);
     let overrides = send(
         router.clone(),
         Method::DELETE,
