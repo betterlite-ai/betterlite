@@ -235,17 +235,20 @@ pub fn fill_model_max_budget(updated_kv: &mut BTreeMap<String, JsonData>) {
     }
 }
 
+// _encrypt_callback_vars logs and keeps the plaintext values when the cipher cannot seal one.
 pub fn encrypt_metadata(
     updated_kv: &mut BTreeMap<String, JsonData>,
     effects: &dyn TeamUpdateEffects,
-) -> Result<(), TeamUpdateError> {
+) {
     let Some(metadata) = updated_kv.get_mut("metadata") else {
-        return Ok(());
+        return;
     };
     if matches!(metadata, JsonData::Null) {
-        return Ok(());
+        return;
     }
-    effects.encrypt_callback_vars(metadata)
+    if let Err(error) = effects.encrypt_callback_vars(metadata) {
+        tracing::warn!(%error, "Error encrypting callback vars - proceeding with unencrypted values");
+    }
 }
 
 pub fn dump_router_settings(

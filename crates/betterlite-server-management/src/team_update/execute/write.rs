@@ -50,7 +50,7 @@ pub(super) async fn update_after_guards(
     .await?;
     apply_object_permission(&mut updated_kv, &existing, &request, session).await?;
     steps::move_metadata_fields(&mut updated_kv)?;
-    steps::encrypt_metadata(&mut updated_kv, session.effects)?;
+    steps::encrypt_metadata(&mut updated_kv, session.effects);
     apply_model_aliases(&mut updated_kv, &request, &existing, session).await?;
     steps::dump_router_settings(&mut updated_kv)?;
     let stored = steps::write::jsonify_team_object(&updated_kv);
