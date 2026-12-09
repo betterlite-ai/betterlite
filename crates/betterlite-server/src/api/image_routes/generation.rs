@@ -54,10 +54,10 @@ pub(super) async fn handle(
         bytes,
         call_id,
         auth,
-        tasks,
+        tasks: tracker,
     } = incoming;
-    let mut data = match decode_image_routes(&bytes, &state.limits) {
-        Ok(data) => data,
+    let mut payload = match decode_image_routes(&bytes, &state.limits) {
+        Ok(payload) => payload,
         Err(source) => {
             let failure = error::body_failure(&source);
             return failure_response(state, JsonMap::new(), &failure, &call_id).await;
@@ -65,24 +65,24 @@ pub(super) async fn handle(
     };
     // the trusted header is merged over the body, so a client cannot forge the logging identifier
     let trusted_call_id = JsonValue::String(call_id.clone());
-    data.insert(String::from("litellm_call_id"), trusted_call_id);
+    payload.insert(String::from("litellm_call_id"), trusted_call_id);
     if let Some(model) = &path_model
         && let Err(source) = reject_url_valued_destination(DestinationField::Model, model, &[])
     {
         let failure = error::destination_failure(&source);
-        return failure_response(state, data, &failure, &call_id).await;
+        return failure_response(state, payload, &failure, &call_id).await;
     }
     let resolved = resolve_inference_model(
-        data.get("model").and_then(JsonValue::as_str),
+        payload.get("model").and_then(JsonValue::as_str),
         &state.model_defaults,
         None,
         path_model.as_deref(),
         InferenceModelKind::ImageGeneration,
     );
     let resolved_model = resolved.map_or(JsonValue::Null, JsonValue::String);
-    data.insert(String::from("model"), resolved_model);
+    payload.insert(String::from("model"), resolved_model);
     // image_endpoints wraps a non-None prompt as one user message so the pre-call hook can inspect it
-    if let Some(prompt) = data
+    if let Some(prompt) = payload
         .get("prompt")
         .filter(|value| !matches!(value, JsonValue::Null))
         .cloned()
@@ -95,10 +95,10 @@ pub(super) async fn handle(
             (String::from("content"), prompt),
         ]);
         let messages = JsonValue::Array(vec![JsonValue::Object(message)]);
-        data.insert(String::from("messages"), messages);
+        payload.insert(String::from("messages"), messages);
     }
     let input = PreCallInput {
-        data,
+        data: payload,
         request: &parts,
         key: &auth,
         route_type: RouteType::ImageGeneration,
@@ -148,7 +148,7 @@ pub(super) async fn handle(
             deployment,
             data,
             call_id: &call_id,
-            tasks: &tasks,
+            tasks: &tracker,
             entry: "image_generation",
         },
     )

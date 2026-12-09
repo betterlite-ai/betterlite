@@ -58,7 +58,7 @@ pub(super) async fn handle(
         bytes,
         call_id,
         auth,
-        tasks,
+        tasks: tracker,
     } = incoming;
     let content_type = parts
         .headers
@@ -123,7 +123,7 @@ pub(super) async fn handle(
             deployment,
             data,
             call_id: &call_id,
-            tasks: &tasks,
+            tasks: &tracker,
             entry: "image_edit",
         },
     )

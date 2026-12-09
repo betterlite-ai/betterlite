@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
@@ -19,8 +19,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::api::response_tail::header_input;
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::KeyHeaderView;
+use crate::custom_headers::{custom_headers, input::KeyHeaderView};
 
 use super::ImageState;
 use super::error;
@@ -110,7 +109,7 @@ pub(super) async fn execute(
     let callback_headers = hooks.response_headers(&answer.data, &final_body).await;
     headers.extend(callback_headers);
     let value = serde_json::to_value(&final_body).unwrap_or(JsonValue::Null);
-    (StatusCode::OK, headers, Json(value)).into_response()
+    (StatusCode::OK, headers, AxumJson(value)).into_response()
 }
 
 pub(super) async fn failure_response(

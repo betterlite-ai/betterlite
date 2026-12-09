@@ -28,6 +28,7 @@ use crate::state::ServerState;
 use self::success::{ImageHooks, PassthroughHooks};
 
 mod edit;
+mod edit_form;
 mod error;
 mod generation;
 mod incoming;
