@@ -654,8 +654,10 @@ async fn route_validates_before_the_feature_check() {
 #[case::upper_true("?health_check=TRUE")]
 #[case::one("?health_check=1")]
 #[case::off("?health_check=off")]
+#[case::top_k_min("?top_k=1")]
+#[case::top_k_max("?top_k=100")]
 #[tokio::test]
-async fn route_accepts_the_python_bool_spellings(#[case] suffix: &str) {
+async fn route_accepts_the_python_spellings_and_top_k_bounds(#[case] suffix: &str) {
     let world = World::empty();
     let uri = format!("{LIST_PATH}{suffix}");
     let reply = get(world.state(), &uri, Some(&caller("internal_user"))).await;
@@ -793,7 +795,10 @@ async fn flow_runs_the_steps_in_litellm_order() {
 #[tokio::test]
 async fn flow_skips_the_joins_without_a_database() {
     let mut world = World::empty();
-    world.grant(vec![policy_agent("agent-1", "{}")]);
+    world.grant(vec![policy_agent(
+        "agent-1",
+        r#"{"url":"https://agent-1.example/health"}"#,
+    )]);
     let reply = get(world.state(), LIST_PATH, Some(&caller("internal_user"))).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(world.steps(), vec![String::from("access")]);
