@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use crate::auth_user_lookup::error::UserLookupError;
+use crate::identity_grants::records::IdentityLoadError;
+use crate::jwt_provisioning::error::ProvisioningError;
 use crate::jwt_provisioning::fixtures::rows::{
     end_user_row, jwt_auth_settings, membership_row, organization_row, user_row,
 };
@@ -377,4 +380,16 @@ async fn empty_end_user_id_skips_read() {
         .unwrap();
     assert!(objects.end_user.is_none());
     assert_eq!(recorded(&log), ["user:user-1:None:user-1:false"]);
+}
+
+// A database that could not answer keeps _as_proxy_exception's 503 no_db_connection shape.
+#[test]
+fn unavailable_user_read_is_503() {
+    let error = ProvisioningError::Identity(IdentityLoadError::User(Box::new(
+        UserLookupError::Unavailable(Box::new(UserLookupError::NoDatabase)),
+    )));
+    let exception = error.into_proxy_exception();
+    assert_eq!(exception.code, "503");
+    assert_eq!(exception.error_type, "no_db_connection");
+    assert_eq!(exception.param.as_deref(), Some("None"));
 }
