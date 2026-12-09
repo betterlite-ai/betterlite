@@ -18,6 +18,7 @@ use betterlite_core::api::request_form::file_size::UploadErrorFacts;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media_type;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -151,9 +152,11 @@ async fn success_response(
             }
         }
     }
-    let requested = text_field(data, "response_format");
-    let media_type = media_type(served.content_type.as_deref(), requested);
-    ensure_content_type(&mut response_headers, &media_type);
+    let media_type = resolve_speech_media_type(
+        served.content_type.as_deref(),
+        text_field(data, "response_format"),
+    );
+    ensure_content_type(&mut response_headers, media_type.as_str());
     (
         response_headers,
         speech_body(served.body, sections.audio_routes.audio_speech_chunk_size),
@@ -162,9 +165,7 @@ async fn success_response(
 }
 fn speech_options(data: &JsonObject) -> SpeechOptions {
     SpeechOptions {
-        response_format: text_field(data, "response_format")
-            .and_then(requested_media_type)
-            .and_then(|(_mime, format)| format),
+        response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
             Some(Json::Number(number)) => number.to_string().parse::<Decimal>().ok(),
             Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
@@ -184,38 +185,17 @@ fn missing_argument(argument: &str, call_id: &str, include_call_id: bool) -> Res
     ));
     render::failure(AudioCallType::Speech, failure, call_id, include_call_id)
 }
-fn media_type(upstream: Option<&str>, requested: Option<&str>) -> String {
-    let served_type = upstream
-        .unwrap_or_default()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    if served_type.starts_with("audio/") {
-        return served_type;
-    }
-    requested.and_then(requested_media_type).map_or_else(
-        || String::from("audio/mpeg"),
-        |(mime, _format)| String::from(mime),
-    )
-}
-const SPEECH_MEDIA_TYPES: [(&str, &str, Option<SpeechFormat>); 8] = [
-    ("aac", "audio/aac", Some(SpeechFormat::Aac)),
-    ("flac", "audio/flac", Some(SpeechFormat::Flac)),
-    ("mp3", "audio/mpeg", Some(SpeechFormat::Mp3)),
-    ("mpa", "audio/m4a", None),
-    ("mpga", "audio/mpga", None),
-    ("opus", "audio/opus", Some(SpeechFormat::Opus)),
-    ("pcm", "audio/pcm", Some(SpeechFormat::Pcm)),
-    ("wav", "audio/wav", Some(SpeechFormat::Wav)),
-];
-fn requested_media_type(text: &str) -> Option<(&'static str, Option<SpeechFormat>)> {
+fn speech_format(text: &str) -> Option<SpeechFormat> {
     let lowered = text.to_lowercase();
-    SPEECH_MEDIA_TYPES
-        .iter()
-        .find(|(format, _mime, _format)| *format == lowered.as_str())
-        .map(|(_format, mime, format)| (*mime, *format))
+    match lowered.as_str() {
+        "aac" => Some(SpeechFormat::Aac),
+        "flac" => Some(SpeechFormat::Flac),
+        "mp3" => Some(SpeechFormat::Mp3),
+        "opus" => Some(SpeechFormat::Opus),
+        "pcm" => Some(SpeechFormat::Pcm),
+        "wav" => Some(SpeechFormat::Wav),
+        _other => None,
+    }
 }
 fn speech_body(
     mut source: BoxStream<'static, Result<Vec<u8>, HttpError>>,
