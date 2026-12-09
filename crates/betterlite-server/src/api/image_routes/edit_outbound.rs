@@ -42,48 +42,34 @@ impl EditPort for ImageCalls {
                 "aimage_edit() missing 1 required positional argument: 'image'",
             ));
         };
-        let request = EditCall {
-            deployment: &deployment,
-            prompt,
-            files: image,
-            mask: files.mask,
-            options,
-        };
-        let outbound = edit_request(request)?;
+        let outbound = edit_request(&deployment, prompt, image, files.mask, options)?;
         self.send_edit(outbound).await
     }
 }
 
-// the deployment and the form values one edit call forwards; every field is a borrow, so the bundle copies freely
-#[derive(Clone, Copy)]
-struct EditCall<'call> {
-    deployment: &'call ChatDeployment,
-    prompt: Option<&'call str>,
-    files: &'call [ImageEditFile],
-    mask: Option<&'call [ImageEditFile]>,
-    options: &'call ImageParams,
-}
-
-fn edit_request(call: EditCall<'_>) -> Result<OutboundRequest, ImageRouteFailure> {
-    let model = provider_model(call.deployment);
+fn edit_request(
+    deployment: &ChatDeployment,
+    prompt: Option<&str>,
+    files: &[ImageEditFile],
+    mask: Option<&[ImageEditFile]>,
+    options: &ImageParams,
+) -> Result<OutboundRequest, ImageRouteFailure> {
+    let model = provider_model(deployment);
     let family = select_image_edit_family(&model);
     let request = SdkEditRequest {
         model,
-        prompt: call.prompt.map(str::to_owned),
-        image: Some(call.files.iter().cloned().map(Some).collect()),
-        mask: call
-            .mask
-            .map(|files| files.iter().cloned().map(Some).collect()),
-        options: call.options.clone(),
+        prompt: prompt.map(str::to_owned),
+        image: Some(files.iter().cloned().map(Some).collect()),
+        mask: mask.map(|files| files.iter().cloned().map(Some).collect()),
+        options: options.clone(),
     };
     let form = transform_image_edit_request(family, &request)
         .map_err(|source| error::edit_failure(&source))?;
-    let url =
-        complete_url(&call.deployment.api_base).map_err(|source| error::edit_failure(&source))?;
+    let url = complete_url(&deployment.api_base).map_err(|source| error::edit_failure(&source))?;
     let credentials = OpenAiCredentials {
-        api_base: call.deployment.api_base.clone(),
-        api_key: call.deployment.api_key.clone(),
-        organization: call.deployment.organization.clone(),
+        api_base: deployment.api_base.clone(),
+        api_key: deployment.api_key.clone(),
+        organization: deployment.organization.clone(),
     };
     let headers = validate_environment(&Headers::default(), &credentials)
         .map_err(|source| error::edit_failure(&source))?;
@@ -101,7 +87,7 @@ fn edit_request(call: EditCall<'_>) -> Result<OutboundRequest, ImageRouteFailure
             boundary: Uuid::new_v4().to_string(),
             parts,
         },
-        deadline: call.deployment.timeout,
+        deadline: deployment.timeout,
     })
 }
 
@@ -140,33 +126,29 @@ fn push_field(
     name: &str,
     value: &Json,
 ) -> Result<(), ImageRouteFailure> {
-    match value {
-        Json::List(items) => {
-            for item in items {
-                push_field(parts, name, item)?;
-            }
-            Ok(())
+    if let Json::List(items) = value {
+        for item in items {
+            push_field(parts, name, item)?;
         }
-        Json::Null => {
-            parts.push(field_part(name, String::new()));
-            Ok(())
-        }
-        Json::Bool(flag) => {
-            parts.push(field_part(name, flag.to_string()));
-            Ok(())
-        }
-        Json::Number(number) => {
-            parts.push(field_part(name, number.to_string()));
-            Ok(())
-        }
-        Json::Text(text) => {
-            parts.push(field_part(name, text.clone()));
-            Ok(())
-        }
-        Json::Object(_fields) => Err(error::provider_failure(
+        return Ok(());
+    }
+    let Some(text) = field_text(value) else {
+        return Err(error::provider_failure(
             500,
             String::from("a nested image edit field has no multipart spelling"),
-        )),
+        ));
+    };
+    parts.push(field_part(name, text));
+    Ok(())
+}
+
+fn field_text(value: &Json) -> Option<String> {
+    match value {
+        Json::Null => Some(String::new()),
+        Json::Bool(flag) => Some(flag.to_string()),
+        Json::Number(number) => Some(number.to_string()),
+        Json::Text(text) => Some(text.clone()),
+        Json::List(_) | Json::Object(_) => None,
     }
 }
 

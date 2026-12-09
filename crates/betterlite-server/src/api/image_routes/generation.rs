@@ -30,11 +30,11 @@ use tokio_util::task::TaskTracker;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
-use crate::routing::simple_shuffle::pick_deployment;
 
-use super::incoming::{self, Incoming};
-use super::success::{Answer, execute, failure_response, now_seconds, optional_fields};
-use super::{Caller, ImageCalls, ImageState, error, provider_model};
+use super::success::{
+    Answer, deployment_or_failure, execute, failure_response, now_seconds, optional_fields,
+};
+use super::{ImageCalls, ImageState, Incoming, error, provider_model, read};
 
 pub(super) async fn handle(
     state: &ImageState,
@@ -43,66 +43,51 @@ pub(super) async fn handle(
     request: Request,
     path_model: Option<String>,
 ) -> Response {
-    let incoming = match incoming::read(caller, tasks, request, state.limits.max_json_bytes).await {
+    let incoming = match read(caller, tasks, request, state.limits.max_json_bytes).await {
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
-    let Incoming {
-        parts,
-        bytes,
-        call_id,
-        auth,
-        tasks: tracker,
-    } = incoming;
-    let call = Caller {
-        parts: &parts,
-        auth: &auth,
-        call_id: &call_id,
-        tasks: &tracker,
-    };
-    let data = match payload(state, &bytes, path_model.as_deref(), &call).await {
+    let data = match payload(state, &incoming.bytes, path_model.as_deref(), &incoming).await {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let checked = match run_pre_call(state, data, &call).await {
+    let mut resolved = match run_pre_call(state, data, &incoming).await {
         Ok(checked) => checked,
         Err(response) => return *response,
     };
-    let mut resolved = checked;
     let prompt = match prompt_after_messages(&mut resolved) {
         Ok(prompt) => prompt,
         Err(failure) => {
-            return failure_response(state, &resolved, &failure, call.call_id).await;
+            return failure_response(state, &resolved, &failure, &incoming.call_id).await;
         }
     };
-    finish(state, resolved, prompt, call).await
+    finish(state, resolved, prompt, incoming).await
 }
 
-// the body, the trusted call id, the deployment model and the prompt message the pre-call hook inspects
 async fn payload(
     state: &ImageState,
     bytes: &[u8],
     path_model: Option<&str>,
-    call: &Caller<'_>,
+    incoming: &Incoming,
 ) -> Result<JsonMap, Box<Response>> {
     let mut payload = match decode_image_routes(bytes, &state.limits) {
         Ok(payload) => payload,
         Err(source) => {
             let failure = error::body_failure(&source);
-            let response = failure_response(state, &JsonMap::new(), &failure, call.call_id);
+            let response = failure_response(state, &JsonMap::new(), &failure, &incoming.call_id);
             return Err(Box::new(response.await));
         }
     };
     // the trusted header is merged over the body, so a client cannot forge the logging identifier
     payload.insert(
         String::from("litellm_call_id"),
-        JsonValue::String(call.call_id.to_owned()),
+        JsonValue::String(incoming.call_id.clone()),
     );
     if let Some(model) = path_model
         && let Err(source) = reject_url_valued_destination(DestinationField::Model, model, &[])
     {
         let failure = error::destination_failure(&source);
-        let response = failure_response(state, &payload, &failure, call.call_id);
+        let response = failure_response(state, &payload, &failure, &incoming.call_id);
         return Err(Box::new(response.await));
     }
     let resolved = resolve_inference_model(
@@ -144,12 +129,12 @@ fn with_prompt_message(mut payload: JsonMap) -> JsonMap {
 async fn run_pre_call(
     state: &ImageState,
     payload: JsonMap,
-    call: &Caller<'_>,
+    incoming: &Incoming,
 ) -> Result<JsonMap, Box<Response>> {
     let input = PreCallInput {
         data: payload,
-        request: call.parts,
-        key: call.auth,
+        request: &incoming.parts,
+        key: &incoming.auth,
         route_type: RouteType::ImageGeneration,
         version: Some(env!("CARGO_PKG_VERSION")),
         model: None,
@@ -159,34 +144,21 @@ async fn run_pre_call(
         Ok(output) => Ok(output.data),
         Err(source) => {
             let failure = error::pre_call_failure(&source);
-            let response = failure_response(state, &source.data, &failure, call.call_id);
+            let response = failure_response(state, &source.data, &failure, &incoming.call_id);
             Err(Box::new(response.await))
         }
     }
 }
 
-async fn finish(
-    state: &ImageState,
-    data: JsonMap,
-    prompt: GenerationPrompt,
-    call: Caller<'_>,
-) -> Response {
-    let Some(model) = data
-        .get("model")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-    else {
-        let failure = error::missing_model();
-        return failure_response(state, &data, &failure, call.call_id).await;
-    };
-    let Ok(deployment) = pick_deployment(&state.calls.executor, &model) else {
-        let failure = error::unknown_model(&model);
-        return failure_response(state, &data, &failure, call.call_id).await;
+async fn finish(state: &ImageState, data: JsonMap, prompt: Json, incoming: Incoming) -> Response {
+    let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
     let (prompt_text, optional_params) = prompt_parts(&data, prompt);
     let calls: Arc<dyn GenerationPort> = Arc::clone(&state.calls);
     let operation = Operation::ImageGeneration(ImageGenerationRequest {
-        call_id: call.call_id.to_owned(),
+        call_id: incoming.call_id.clone(),
         model_id: deployment.model_id.clone(),
         prompt: prompt_text,
         optional_params,
@@ -194,24 +166,26 @@ async fn finish(
         calls,
     });
     let answer = Answer {
-        auth: call.auth,
+        incoming: &incoming,
         deployment,
         data,
-        call_id: call.call_id,
-        tasks: call.tasks,
+        call_id: incoming.call_id.as_str(),
         entry: "image_generation",
     };
     execute(state, operation, &answer).await
 }
 
 // a nonempty messages list becomes the prompt through get_str_from_messages; messages always leave the data
-fn prompt_after_messages(data: &mut JsonMap) -> Result<GenerationPrompt, ImageRouteFailure> {
-    let messages = data.get("messages").cloned();
-    if let Some(JsonValue::Array(items)) = messages
+fn prompt_after_messages(data: &mut JsonMap) -> Result<Json, ImageRouteFailure> {
+    if let Some(JsonValue::Array(items)) = data.get("messages").cloned()
         && !items.is_empty()
     {
-        let text = messages_text(&JsonValue::Array(items))?;
-        data.insert(String::from("prompt"), JsonValue::String(text));
+        let messages: Vec<Message> = serde_json::from_value(JsonValue::Array(items))
+            .map_err(|source| error::provider_failure(500, source.to_string()))?;
+        data.insert(
+            String::from("prompt"),
+            JsonValue::String(get_str_from_messages(&messages)),
+        );
     }
     data.remove("messages");
     match data.get("prompt") {
@@ -220,35 +194,18 @@ fn prompt_after_messages(data: &mut JsonMap) -> Result<GenerationPrompt, ImageRo
             Some("internal_server_error"),
             "Router.aimage_generation() missing 1 required positional argument: 'prompt'",
         )),
-        Some(JsonValue::Null) => Ok(GenerationPrompt::Value(Json::Null)),
-        Some(JsonValue::String(text)) => Ok(GenerationPrompt::Text(text.clone())),
-        Some(other) => Ok(GenerationPrompt::Value(
-            serde_json::from_value(other.clone()).unwrap_or(Json::Null),
-        )),
+        Some(value) => Ok(serde_json::from_value(value.clone()).unwrap_or(Json::Null)),
     }
 }
 
-fn messages_text(value: &JsonValue) -> Result<String, ImageRouteFailure> {
-    let encoded = serde_json::to_string(value)
-        .map_err(|source| error::provider_failure(500, source.to_string()))?;
-    let messages: Vec<Message> = serde_json::from_str(&encoded)
-        .map_err(|source| error::provider_failure(500, source.to_string()))?;
-    Ok(get_str_from_messages(&messages))
-}
-
-enum GenerationPrompt {
-    Text(String),
-    Value(Json),
-}
-
 // the prompt the SDK call forwards: text as its own field, anything else through optional_params
-fn prompt_parts(data: &JsonMap, prompt: GenerationPrompt) -> (String, IndexMap<String, Json>) {
+fn prompt_parts(data: &JsonMap, prompt: Json) -> (String, IndexMap<String, Json>) {
     let mut optional = optional_fields(data);
     match prompt {
-        GenerationPrompt::Text(text) => (text, optional),
+        Json::Text(text) => (text, optional),
         // a null or non-string prompt travels through the SDK's optional params, which override its own field
-        GenerationPrompt::Value(value) => {
-            optional.insert(String::from("prompt"), value);
+        other => {
+            optional.insert(String::from("prompt"), other);
             (String::new(), optional)
         }
     }

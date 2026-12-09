@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderValue};
@@ -17,21 +18,22 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
+use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call::rewrites::CliOverrides;
+use crate::auth::body_buffering::{BufferError, read_body};
+use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::pre_call::rewrites::{CliOverrides, resolve_call_id};
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 
 use self::success::ImageHooks;
 
 mod edit;
-mod edit_form;
 mod edit_outbound;
 mod error;
 mod generation;
-mod incoming;
 pub(crate) mod success;
 mod tests;
 
@@ -51,13 +53,45 @@ pub(crate) struct ImageCalls {
     pub(crate) executor: Arc<ChatExecutor>,
 }
 
-// the caller facts both handlers thread through their steps; every field is a borrow, so the bundle copies freely
-#[derive(Clone, Copy)]
-pub(super) struct Caller<'call> {
-    pub(super) parts: &'call Parts,
-    pub(super) auth: &'call UserAPIKeyAuth,
-    pub(super) call_id: &'call str,
-    pub(super) tasks: &'call TaskTracker,
+pub(super) struct Incoming {
+    pub(super) parts: Parts,
+    pub(super) bytes: Bytes,
+    pub(super) call_id: String,
+    pub(super) auth: UserAPIKeyAuth,
+    pub(super) tasks: TaskTracker,
+}
+
+async fn read(
+    caller: Option<Extension<AuthContext>>,
+    tasks: Extension<TaskTracker>,
+    request: Request,
+    limit: usize,
+) -> Result<Incoming, Box<Response>> {
+    let Some(auth) =
+        caller.and_then(|Extension(context)| context.principal.source_key.0.as_ref().cloned())
+    else {
+        return Err(Box::new(missing_key_response()));
+    };
+    let (parts, body) = request.into_parts();
+    let call_id = resolve_call_id(
+        parts
+            .headers
+            .get("x-litellm-call-id")
+            .and_then(|value| value.to_str().ok()),
+    );
+    let bytes = read_body(body, limit).await.map_err(|error| {
+        Box::new(match error {
+            BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
+            BufferError::Unreadable(_reason) => unreadable_body_response(),
+        })
+    })?;
+    Ok(Incoming {
+        parts,
+        bytes,
+        call_id,
+        auth,
+        tasks: tasks.0,
+    })
 }
 
 // the model the provider receives: the deployment's resolved name, stripped of the litellm provider prefix
@@ -70,19 +104,17 @@ fn provider_model(deployment: &ChatDeployment) -> String {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn mount(state: Arc<ImageState>) -> Router {
     let mut router = Router::new();
-    for path in ["/v1/images/generations", "/images/generations"] {
-        router = router.route(path, post(dispatch).fallback(method_not_allowed));
-    }
-    for path in ["/v1/images/edits", "/images/edits"] {
-        router = router.route(path, post(dispatch).fallback(method_not_allowed));
-    }
     // {model:path} is greedy up to the literal suffix, so the catch-all carries the model's slashes too
-    router
-        .route(
-            "/openai/deployments/{model}/{*rest}",
-            post(dispatch).fallback(method_not_allowed),
-        )
-        .with_state(state)
+    for path in [
+        "/v1/images/generations",
+        "/images/generations",
+        "/v1/images/edits",
+        "/images/edits",
+        "/openai/deployments/{model}/{*rest}",
+    ] {
+        router = router.route(path, post(dispatch).fallback(method_not_allowed));
+    }
+    router.with_state(state)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,7 +123,6 @@ pub(super) enum ImageOperation {
     Edit(Option<String>),
 }
 
-// one handler serves all six paths: the trailing suffix names the operation, and only the deployment paths carry a model
 async fn dispatch(
     State(state): State<Arc<ImageState>>,
     caller: Option<Extension<AuthContext>>,
@@ -109,68 +140,28 @@ async fn dispatch(
     }
 }
 
-#[derive(Clone, Copy)]
-enum ImageKind {
-    Generation,
-    Edit,
-}
-
-impl ImageKind {
-    const fn suffix(self) -> &'static str {
-        match self {
-            Self::Generation => "/images/generations",
-            Self::Edit => "/images/edits",
-        }
-    }
-
-    const fn alias(self) -> ImageOperation {
-        match self {
-            Self::Generation => ImageOperation::Generation(None),
-            Self::Edit => ImageOperation::Edit(None),
-        }
-    }
-
-    // the deployment path names its model, and an empty one is no route at all
-    fn deployment(self, rest: &str) -> Option<ImageOperation> {
-        let model = rest.strip_suffix(self.suffix())?;
-        if model.is_empty() {
-            return None;
-        }
-        Some(self.named(model))
-    }
-
-    fn named(self, model: &str) -> ImageOperation {
-        match self {
-            Self::Generation => ImageOperation::Generation(Some(model.to_owned())),
-            Self::Edit => ImageOperation::Edit(Some(model.to_owned())),
-        }
-    }
-}
-
 fn operation(path: &str) -> Option<ImageOperation> {
-    let kind = image_kind(path)?;
-    match path.strip_prefix("/openai/deployments/") {
-        Some(rest) => kind.deployment(rest),
-        None => Some(kind.alias()),
+    let stripped = path.strip_prefix("/openai/deployments/");
+    let rest = stripped.unwrap_or(path);
+    if let Some(model) = rest.strip_suffix("/images/generations") {
+        if stripped.is_none() {
+            return Some(ImageOperation::Generation(None));
+        }
+        // an empty deployment model is no route at all
+        return (!model.is_empty()).then(|| ImageOperation::Generation(Some(model.to_owned())));
     }
-}
-
-fn image_kind(path: &str) -> Option<ImageKind> {
-    if path.ends_with("/images/generations") {
-        Some(ImageKind::Generation)
-    } else if path.ends_with("/images/edits") {
-        Some(ImageKind::Edit)
-    } else {
-        None
+    let model = rest.strip_suffix("/images/edits")?;
+    if stripped.is_none() {
+        return Some(ImageOperation::Edit(None));
     }
+    (!model.is_empty()).then(|| ImageOperation::Edit(Some(model.to_owned())))
 }
 
 async fn method_not_allowed() -> Response {
     let status = StatusCode::METHOD_NOT_ALLOWED.as_u16();
+    let allow = HeaderValue::from_static("POST");
     let mut response = detail_response(status, "Method Not Allowed");
-    response
-        .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static("POST"));
+    response.headers_mut().insert(ALLOW, allow);
     response
 }
 
