@@ -119,7 +119,7 @@ impl UserTeamRow for PostgresUserTeams<'_> {
     }
 }
 
-// _fetch_user_team_ids: the row's teams, or an empty tuple when the user row is missing
+// ast-grep-ignore: no-padded-one-line-functions - owned _fetch_user_team_ids: the row's teams or an empty list, behind the UserTeamRow seam the new-user flow and the oracle helper inject
 pub async fn fetch_user_team_ids(
     lookup: &dyn UserTeamRow,
     user_id: &str,
