@@ -68,7 +68,6 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.budgets, BUDGET_INSERT, budget_id, max_budget, soft_budget, user_id, user_id);
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
-    seed_metadata(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
@@ -81,6 +80,11 @@ async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), Fixtu
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
     insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
+    for row in &seed.teams {
+        if let Some(metadata) = &row.metadata {
+            set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, metadata).await?;
+        }
+    }
     Ok(())
 }
 
@@ -202,26 +206,14 @@ async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureErr
         if let Some(role) = row.role {
             execute(client, ROLE_UPDATE, &[&role.as_wire(), &row.user_id]).await?;
         }
-    }
-    Ok(())
-}
-
-// only a row that sets metadata writes it, so every other row keeps the column's empty default
-async fn seed_metadata(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
-    for row in &seed.teams {
         if let Some(metadata) = &row.metadata {
-            set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, metadata).await?;
-        }
-    }
-    for row in &seed.keys {
-        if let Some(metadata) = &row.metadata {
-            let hash = FixtureSeed::key_hash(row.token.expose_secret());
             set_metadata(client, KEY_METADATA_UPDATE, &hash, metadata).await?;
         }
     }
     Ok(())
 }
 
+// only a row that sets metadata writes it, so every other row keeps the column's empty default
 async fn set_metadata(
     client: &Client,
     statement: &str,
