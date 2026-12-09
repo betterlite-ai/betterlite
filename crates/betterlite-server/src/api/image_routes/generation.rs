@@ -205,11 +205,8 @@ fn prompt_parts(data: &JsonMap, prompt: Json) -> (String, IndexMap<String, Json>
     match prompt {
         Json::Text(text) => (text, optional),
         // a null or non-string prompt travels through the SDK's optional params, which override its own field
-        other @ Json::Null
-        | other @ Json::Bool(_)
-        | other @ Json::Number(_)
-        | other @ Json::List(_)
-        | other @ Json::Object(_) => {
+        other
+        @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             optional.insert(String::from("prompt"), other);
             (String::new(), optional)
         }

@@ -180,11 +180,11 @@ pub(super) fn edit_message(error: &ImageEditError) -> String {
     match error {
         ImageEditError::OpenAi(openai) => openai.message.clone(),
         ImageEditError::Reply(ImageReplyError::ResponseObject { message, .. }) => message.clone(),
-        other @ ImageEditError::ApiBase(_)
-        | other @ ImageEditError::HeaderName(_)
-        | other @ ImageEditError::HeaderValue(_)
-        | other @ ImageEditError::Authorization(_)
-        | other @ ImageEditError::MultipleImages
-        | other @ ImageEditError::Reply(_) => other.to_string(),
+        other @ (ImageEditError::ApiBase(_)
+        | ImageEditError::HeaderName(_)
+        | ImageEditError::HeaderValue(_)
+        | ImageEditError::Authorization(_)
+        | ImageEditError::MultipleImages
+        | ImageEditError::Reply(_)) => other.to_string(),
     }
 }
