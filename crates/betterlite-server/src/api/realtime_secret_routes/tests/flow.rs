@@ -242,14 +242,14 @@ async fn client_secret_route_reaches_the_provider() {
     request.extensions_mut().insert(auth.clone());
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
-    let (response, served) = tokio::join!(
+    let (response, provider_reply) = tokio::join!(
         route_flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
             serve_once(listener, r#"{"value":"eph_abc","expires_at":1234}"#)
         )
     );
-    let (head, sent) = served.unwrap();
+    let (head, sent) = provider_reply.unwrap();
     assert!(head.contains("/v1/realtime/client_secrets"), "{head}");
     let sent_json: Json = serde_json::from_str(&sent).unwrap();
     assert_eq!(text(at(&sent_json, &["session", "type"])), Some("realtime"));
@@ -284,7 +284,7 @@ async fn transcription_route_reaches_the_provider() {
     request.extensions_mut().insert(auth.clone());
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
-    let (response, served) = tokio::join!(
+    let (response, provider_reply) = tokio::join!(
         route_flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -294,7 +294,7 @@ async fn transcription_route_reaches_the_provider() {
             )
         )
     );
-    let (head, sent) = served.unwrap();
+    let (head, sent) = provider_reply.unwrap();
     assert!(
         head.contains("/v1/realtime/transcription_sessions"),
         "{head}"
@@ -345,14 +345,14 @@ async fn transcription_empty_model_uses_the_default() {
     request.extensions_mut().insert(auth.clone());
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
-    let (response, served) = tokio::join!(
+    let (response, provider_reply) = tokio::join!(
         route_flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
             serve_once(listener, r#"{"client_secret":{"value":"eph_w"}}"#)
         )
     );
-    let (_head, sent) = served.unwrap();
+    let (_head, sent) = provider_reply.unwrap();
     let sent_json: Json = serde_json::from_str(&sent).unwrap();
     assert_eq!(at(&sent_json, &["model"]), &Json::Null);
     assert_eq!(
@@ -376,7 +376,7 @@ async fn client_secret_provider_error_is_the_mapped_exception() {
     request.extensions_mut().insert(auth.clone());
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
-    let (response, served) = tokio::join!(
+    let (response, provider_reply) = tokio::join!(
         route_flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -387,7 +387,7 @@ async fn client_secret_provider_error_is_the_mapped_exception() {
             )
         )
     );
-    let (head, _sent) = served.unwrap();
+    let (head, _sent) = provider_reply.unwrap();
     assert!(head.contains("/v1/realtime/client_secrets"), "{head}");
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

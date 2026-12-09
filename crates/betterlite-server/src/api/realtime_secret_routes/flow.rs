@@ -130,7 +130,10 @@ async fn attempt(
                 token: call.auth.principal.source_key.0.as_ref(),
                 max_recurse_depth: call.state.max_recurse_depth,
             };
-            grants.authorize_model(&model).await?;
+            grants
+                .authorize_model(&model)
+                .await
+                .map_err(|exception| Raised::Proxy(Box::new(exception)))?;
             *data = transcription::data(&body, &model);
             exchange(call, data, model, RealtimeSessionType::Transcription).await
         }
