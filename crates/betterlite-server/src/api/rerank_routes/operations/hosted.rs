@@ -16,7 +16,6 @@ use betterlite_provider::api::rerank_contracts::{
     BaseLlmException, BaseRerankConfig, EnvironmentRequest, HeaderMap, Headers,
     MapCohereRerankParams, OptionalRerankParams, ResponseTransform, get_optional_rerank_params,
 };
-use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 // B8151's hosted_vllm rerank config, driven through B1079's operations contract
@@ -45,9 +44,13 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
         _headers: &Headers,
         _litellm_params: Option<&Params>,
     ) -> Result<Params, Self::Error> {
-        let mapped: MappedRerankParams = transcode(optional_rerank_params)?;
+        let mapped: MappedRerankParams = serde_json::from_value(
+            serde_json::to_value(optional_rerank_params).map_err(HostedVllmRerankError::Encode)?,
+        )
+        .map_err(HostedVllmRerankError::Encode)?;
         let body = rerank::transform_rerank_request(model, &mapped)?;
-        transcode(&body)
+        serde_json::from_value(serde_json::to_value(&body).map_err(HostedVllmRerankError::Encode)?)
+            .map_err(HostedVllmRerankError::Encode)
     }
 
     fn transform_rerank_response(
@@ -74,8 +77,9 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
     }
 
     fn supported_rerank_params(&self, _model: &str) -> Vec<String> {
-        rerank::get_supported_cohere_rerank_params()
-            .into_iter()
+        rerank::COHERE_RERANK_PARAMS
+            .iter()
+            .copied()
             .map(str::to_owned)
             .collect()
     }
@@ -84,7 +88,11 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
         &self,
         request: MapCohereRerankParams<'_>,
     ) -> Result<Params, Self::Error> {
-        let non_default: Object = transcode(&*request.non_default_params)?;
+        let non_default: Object = serde_json::from_value(
+            serde_json::to_value(&*request.non_default_params)
+                .map_err(HostedVllmRerankError::Encode)?,
+        )
+        .map_err(HostedVllmRerankError::Encode)?;
         let call = CohereRerankCall {
             model: request.model,
             query: request.query,
@@ -98,7 +106,10 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
             non_default_params: &non_default,
         };
         let mapped = rerank::map_cohere_rerank_params(&call)?;
-        transcode(&mapped)
+        serde_json::from_value(
+            serde_json::to_value(&mapped).map_err(HostedVllmRerankError::Encode)?,
+        )
+        .map_err(HostedVllmRerankError::Encode)
     }
 
     fn get_error_class(
@@ -150,16 +161,6 @@ pub(super) fn mapping_failure(
         | HostedVllmRerankError::Encode(_)
         | HostedVllmRerankError::Score(_) => Box::new(value_failure(&message, model, provider)),
     }
-}
-
-// LiteLLM hands the mapped parameters to the provider as one dict and gets the RerankRequest dict back
-fn transcode<T, U>(value: &T) -> Result<U, HostedVllmRerankError>
-where
-    T: serde::Serialize + ?Sized,
-    U: DeserializeOwned,
-{
-    let encoded = serde_json::to_value(value).map_err(HostedVllmRerankError::Encode)?;
-    serde_json::from_value(encoded).map_err(HostedVllmRerankError::Encode)
 }
 
 fn together_documents(return_documents: Option<bool>) -> ReturnDocuments {
