@@ -232,6 +232,33 @@ async fn no_claim_preserves_db() {
     assert_eq!(user.unwrap().teams, ["db-team"]);
 }
 
+// Without the fallback, a token with no team claim at all removes every stored team.
+#[tokio::test]
+async fn no_fallback_removes_db() {
+    let log = log();
+    let writes = RecordingWrites::new(log.clone());
+    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let mut settings = jwt_settings(None);
+    settings.sync.sync_user_role_and_teams = true;
+    let auth = team_auth();
+    let token = claims(r#"{"sub":"user-1"}"#, &auth);
+    let mut user = Some(user_row(r#"{"user_id":"user-1","teams":["db-team"]}"#));
+    let context = SyncContext {
+        settings: &settings,
+        database_connected: true,
+        writes: &writes,
+        cache: &cache,
+    };
+    sync_user_role_and_teams(&token, &context, &mut user)
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded(&log),
+        ["patch:user-1:[]:[\"db-team\"]", "cache:user-1:60::"]
+    );
+    assert!(user.unwrap().teams.is_empty());
+}
+
 // The cache write takes the TTL its owner reports.
 #[tokio::test]
 async fn cache_ttl_from_owner() {

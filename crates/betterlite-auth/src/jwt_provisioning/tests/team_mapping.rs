@@ -16,6 +16,35 @@ async fn missing_objects_skip_add() {
     assert!(recorded(&log).is_empty());
 }
 
+// A roster member with another id is not the user, so the add still runs.
+#[tokio::test]
+async fn different_member_still_added() {
+    let log = log();
+    let writes = RecordingWrites::new(log.clone());
+    let user = user_row(r#"{"user_id":"user-1"}"#);
+    let team = team_row(
+        r#"{"team_id":"team-1","members_with_roles":[{"user_id":"user-2","role":"user"}]}"#,
+    );
+    map_user_to_teams(Some(&user), Some(&team), &writes)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&log), ["add:user-1:team-1:proxy_admin"]);
+}
+
+// `member.user_id` is falsy when empty, so an empty-id user is not matched by an empty-id member.
+#[tokio::test]
+async fn empty_ids_still_added() {
+    let log = log();
+    let writes = RecordingWrites::new(log.clone());
+    let user = user_row(r#"{"user_id":""}"#);
+    let team =
+        team_row(r#"{"team_id":"team-1","members_with_roles":[{"user_id":"","role":"user"}]}"#);
+    map_user_to_teams(Some(&user), Some(&team), &writes)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&log), ["add::team-1:proxy_admin"]);
+}
+
 // A roster that already lists the user, even behind an empty member id, is left alone.
 #[tokio::test]
 async fn existing_member_skip_add() {

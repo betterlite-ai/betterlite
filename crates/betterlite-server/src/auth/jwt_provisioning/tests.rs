@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -19,15 +19,25 @@ use betterlite_auth::jwt_provisioning::ProvisioningRequest;
 use betterlite_auth::jwt_provisioning::error::ProvisioningError;
 use betterlite_auth::jwt_provisioning::objects::{IdentityReader, OrgReader};
 use betterlite_auth::jwt_provisioning::ports::{EndUserRead, ProvisioningWrites};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::user_roles::UserRole;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_paths::paths::Document;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_management::scim_access_reconciliation::membership::RosterWrite;
+use betterlite_server_management::scim_access_reconciliation::membership::error::RosterWriteError;
+use betterlite_server_management::scim_access_reconciliation::membership::ports::TeamMembershipWrite;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use secrecy::SecretString;
+use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::rule::{JwtProvisioningClaims, JwtProvisioningRule};
@@ -37,7 +47,7 @@ use crate::auth::{prefetch_stage, resolver_for, stage_input};
 use crate::auth_context::testing::{MASTER_TEXT, master_caller};
 use crate::routes;
 use crate::routes::tests::state_for;
-use crate::state::jwt_provisioning::Services;
+use crate::state::jwt_provisioning::{ServerWrites, Services};
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 
@@ -321,4 +331,167 @@ async fn rendered(response: Response) -> (StatusCode, String) {
         .expect("the response body is readable");
     let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
     (status, text)
+}
+
+// ServerState holds this slot, so its Debug marker names the type without printing the ports.
+#[test]
+fn services_debug_names_the_type() {
+    let debugged = services(Arc::new(ProbedIdentity {
+        reached: Arc::new(AtomicBool::new(false)),
+    }));
+    assert_eq!(format!("{debugged:?}"), "Services");
+}
+
+// The add runs through B808's service with the team the stage selected.
+#[tokio::test]
+async fn member_add_delegates_to_the_service() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let writes = unpooled_writes(&events);
+    let team: LiteLLMTeamTable =
+        serde_json::from_str(r#"{"team_id":"team-1"}"#).expect("the team decodes");
+    writes
+        .add_team_member("user-1", &team, &service_principal())
+        .await
+        .unwrap();
+    assert_eq!(recorded_events(&events), ["add user-1 to team-1"]);
+}
+
+// raise_on_error=False: the roster patch attempts every add and remove and reports nothing.
+#[tokio::test]
+async fn roster_patch_attempts_every_write() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let writes = unpooled_writes(&events);
+    let add = vec![String::from("team-1")];
+    let remove = vec![String::from("team-2")];
+    writes.patch_team_membership("user-1", &add, &remove).await;
+    assert_eq!(
+        recorded_events(&events),
+        ["add user-1 to team-1", "remove user-1 from team-2"]
+    );
+}
+
+// The role write lands in the one column and answers Ok.
+#[tokio::test]
+async fn role_write_updates_the_column() {
+    let (fixture, pool) = role_database().await;
+    let writes = pooled_writes(&pool);
+    writes
+        .update_user_role("user-1", "proxy_admin")
+        .await
+        .unwrap();
+    let client = pool.get().await.expect("the pool connects");
+    let row = client
+        .query_one(
+            r#"SELECT user_role FROM "LiteLLM_UserTable" WHERE user_id = 'user-1'"#,
+            &[],
+        )
+        .await
+        .expect("the row reads");
+    let role: Option<String> = row.get(0);
+    assert_eq!(role.as_deref(), Some("proxy_admin"));
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+// A role update that matched no row is the 401 auth_error _as_proxy_exception gives an untyped failure.
+#[tokio::test]
+async fn role_write_missing_user_fails() {
+    let (fixture, pool) = role_database().await;
+    let writes = pooled_writes(&pool);
+    let error = writes
+        .update_user_role("missing", "proxy_admin")
+        .await
+        .unwrap_err();
+    let exception = error.into_proxy_exception();
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert!(
+        exception.message.contains("no user row for missing"),
+        "{}",
+        exception.message
+    );
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+async fn role_database() -> (PostgresFixture, Pool) {
+    let configured = Environment::parse_from(["jwt-provisioning-writes"])
+        .url
+        .map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(
+        configured.as_ref(),
+        vec![
+            String::from(
+                r#"CREATE TABLE "LiteLLM_UserTable" (user_id text PRIMARY KEY, user_role text)"#,
+            ),
+            String::from(
+                r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_role) VALUES ('user-1', NULL)"#,
+            ),
+        ],
+    )
+    .resolve()
+    .await
+    .unwrap();
+    let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+        .max_size(2)
+        .build()
+        .unwrap();
+    (fixture, pool)
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+fn pooled_writes(pool: &Pool) -> ServerWrites {
+    ServerWrites {
+        members: Arc::new(RecordingMembers::new(Arc::new(Mutex::new(Vec::new())))),
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+    }
+}
+
+fn unpooled_writes(events: &Arc<Mutex<Vec<String>>>) -> ServerWrites {
+    ServerWrites {
+        members: Arc::new(RecordingMembers::new(Arc::clone(events))),
+        store: Arc::new(PostgresStore { pool: None }),
+    }
+}
+
+fn service_principal() -> UserAPIKeyAuth {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        String::from("user_role"),
+        JsonData::String(UserRole::ProxyAdmin.to_string()),
+    );
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the service principal builds")
+}
+
+struct RecordingMembers {
+    writes: Arc<Mutex<Vec<String>>>,
+}
+
+impl RecordingMembers {
+    fn new(writes: Arc<Mutex<Vec<String>>>) -> Self {
+        Self { writes }
+    }
+}
+
+#[async_trait]
+impl TeamMembershipWrite for RecordingMembers {
+    async fn write_member(
+        &self,
+        write: &RosterWrite,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<(), RosterWriteError> {
+        self.writes.lock().unwrap().push(write.label());
+        Ok(())
+    }
+}
+
+fn recorded_events(events: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    events.lock().unwrap().clone()
 }

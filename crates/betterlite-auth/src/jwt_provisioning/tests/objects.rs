@@ -346,3 +346,35 @@ async fn end_user_after_identity() {
         ["user:user-1:None:user-1:false", "end_user:eu-1"]
     );
 }
+
+// A present but empty end-user id is falsey, so the read never runs even with a row scripted.
+#[tokio::test]
+async fn empty_end_user_id_skips_read() {
+    let log = log();
+    let world =
+        IdentityWorld::new(log.clone()).with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
+    let end_users = RecordingEndUsers::new(log.clone())
+        .with_row(end_user_row(r#"{"user_id":"eu-1","blocked":false}"#));
+    let resolver = world.resolver();
+    let reads = ObjectReads {
+        orgs: &lookup,
+        identity: &resolver,
+        end_users: &end_users,
+    };
+    let request = ObjectRequest {
+        user_id: Some("user-1".to_owned()),
+        user_email: None,
+        org_id: None,
+        org_alias: None,
+        end_user_id: Some(String::new()),
+        team_id: None,
+        valid_user_email: None,
+        user_id_upsert: None,
+    };
+    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+        .await
+        .unwrap();
+    assert!(objects.end_user.is_none());
+    assert_eq!(recorded(&log), ["user:user-1:None:user-1:false"]);
+}
