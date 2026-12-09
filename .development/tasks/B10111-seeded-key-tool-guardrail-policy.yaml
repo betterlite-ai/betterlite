@@ -17,6 +17,7 @@ scope:
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
   - tools/oracle/cases/auth/auth-policy-support/**
+  - tools/oracle/src/http_scenarios/tests/postgres.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/schema.prisma#L504
