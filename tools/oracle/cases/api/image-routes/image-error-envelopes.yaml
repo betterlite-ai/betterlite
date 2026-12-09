@@ -1,0 +1,60 @@
+kind: http_scenario
+name: image-error-envelopes
+config: |-
+  model_list:
+    - model_name: image-model
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}/errors/v1"
+        api_key: sk-upstream
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: malformed-generation-json
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test}
+      body_kind: bytes
+      body:
+        fixture: binary-response.bin
+        content_type: application/json
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: each proxy words the JSON parse failure its own way}
+  - name: a-json-array-body-is-not-an-object
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: [1, 2, 3]
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: each proxy words the body type failure its own way}
+  - name: a-provider-400-keeps-only-its-status
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body:
+          error:
+            message: the provider refused the prompt
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: the provider text is wrapped with each proxy's own prefix}

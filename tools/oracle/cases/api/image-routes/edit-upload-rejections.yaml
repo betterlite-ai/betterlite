@@ -1,0 +1,77 @@
+kind: http_scenario
+name: edit-upload-rejections
+config: |-
+  model_list:
+    - model_name: gpt-image-1
+      litellm_params:
+        model: openai/gpt-image-1
+        api_base: "{{upstream}}/gpt-image/v1"
+        api_key: sk-upstream
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: both-image-spellings-are-refused
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+          - {name: "image[]", filename: b.png, content_type: image/png, text: def}
+          - {name: model, text: gpt-image-1}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: both-mask-spellings-are-refused
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: mask, filename: m.png, content_type: image/png, text: ghi}
+          - {name: "mask[]", filename: n.png, content_type: image/png, text: jkl}
+          - {name: model, text: gpt-image-1}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-string-image-is-refused
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: image, text: not-a-file}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: a-string-mask-is-refused
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: gpt-image-1}
+          - {name: prompt, text: paint}
+          - {name: mask, text: not-a-file}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - name: the-image-conflict-wins-when-both-conflicts-are-present
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+          - {name: "image[]", filename: b.png, content_type: image/png, text: def}
+          - {name: mask, filename: m.png, content_type: image/png, text: ghi}
+          - {name: "mask[]", filename: n.png, content_type: image/png, text: jkl}
+          - {name: model, text: gpt-image-1}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
