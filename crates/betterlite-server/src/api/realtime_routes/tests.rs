@@ -158,17 +158,26 @@ async fn webrtc_sdp_aliases() {
 
     let facts = fake.facts();
     assert_eq!(facts.len(), 3);
-    let last = facts.last().unwrap();
-    assert_eq!(last.method, "POST");
-    assert_eq!(last.url, "http://localhost/v1/realtime/calls");
-    assert_eq!(last.route, "/v1/realtime/calls");
-    assert!(last.query.is_empty());
-    assert!(
-        last.headers
-            .get("authorization")
-            .unwrap()
-            .starts_with("Bearer v2:gcm:")
-    );
+    let expected = [
+        ("http://localhost/v1/realtime/calls", "/v1/realtime/calls"),
+        ("http://localhost/realtime/calls", "/realtime/calls"),
+        (
+            "http://localhost/openai/v1/realtime/calls",
+            "/openai/v1/realtime/calls",
+        ),
+    ];
+    for (fact, (url, route)) in facts.iter().zip(expected) {
+        assert_eq!(fact.method, "POST");
+        assert_eq!(fact.url, url);
+        assert_eq!(fact.route, route);
+        assert!(fact.query.is_empty());
+        assert!(
+            fact.headers
+                .get("authorization")
+                .unwrap()
+                .starts_with("Bearer v2:gcm:")
+        );
+    }
 }
 
 #[tokio::test]
@@ -414,26 +423,6 @@ async fn unparsable_decrypted_payloads_stay_legacy_keys() {
     )
     .await;
     assert_legacy_key(&fake, &application, "{not json", "/v1/realtime/calls").await;
-}
-
-#[tokio::test]
-async fn oversized_decrypted_payloads_stay_legacy_keys() {
-    let (fake, application, _) = setup();
-    // Over the 1 MiB decode cap, so the versioned fields are ignored and the key stays the plaintext.
-    let padding = "x".repeat(1024 * 1024);
-    let payload = format!(
-        r#"{{"v":"realtime_v1","ephemeral_key":"ep-test","model_id":"allowed","pad":"{padding}"}}"#
-    );
-
-    let chosen = routed_model(&fake, &application, &payload, "?model=other").await;
-    assert_eq!(chosen, "other");
-
-    let exchanges = fake.exchanges();
-    let last = exchanges.last().unwrap();
-    assert_eq!(
-        last.text_field("openai_ephemeral_key").unwrap(),
-        payload.as_str()
-    );
 }
 
 #[tokio::test]

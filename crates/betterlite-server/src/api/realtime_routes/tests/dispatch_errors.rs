@@ -228,7 +228,8 @@ async fn a_dispatch_failure_maps_the_envelope() {
         Json::Text(String::from("500"))
     );
     assert_eq!(fake.post_failures().len(), 1);
-    assert_eq!(fake.exchanges().len(), 0);
+    // The fake records the exchange before it raises, so one attempt reached the SDK and no retry followed.
+    assert_eq!(fake.exchanges().len(), 1);
 }
 
 #[tokio::test]
