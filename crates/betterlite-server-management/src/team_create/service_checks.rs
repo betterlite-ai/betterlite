@@ -235,9 +235,10 @@ pub(super) fn schedule_audit(
     if !audit.is_enabled() {
         return Ok(());
     }
-    let after_value = snapshot
-        .with_roster(&team.fields.base.members_with_roles)
-        .encode()?;
+    let roster = snapshot.with_roster(&team.fields.base.members_with_roles);
+    let text = serde_json::to_string(&roster.fields).map_err(TeamCreateError::Encode)?;
+    let after_value =
+        serde_json::to_string(&JsonData::String(text)).map_err(TeamCreateError::Encode)?;
     let logging = LoggingCaller::from_auth(call.caller).map_err(TeamCreateError::Encode)?;
     let identity = logging.identity();
     audit.schedule(&TeamCreateAuditEntry {

@@ -96,11 +96,6 @@ impl Snapshot {
         fields.insert("members_with_roles".to_owned(), JsonData::Array(members));
         Self { fields }
     }
-
-    pub fn encode(&self) -> Result<String, TeamCreateError> {
-        let text = serde_json::to_string(&self.fields).map_err(TeamCreateError::Encode)?;
-        serde_json::to_string(&JsonData::String(text)).map_err(TeamCreateError::Encode)
-    }
 }
 
 // budget_reset_at, the budget windows' reset_at, the empty roster and the router_settings object, then metadata encryption.
