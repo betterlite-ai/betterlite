@@ -139,10 +139,10 @@ fn versioned_model(decoded: &DecodedRealtimeToken, pairs: &[(String, String)]) -
 
 // The minimal UserAPIKeyAuth: only the token's two IDs, each kept only when it is a nonempty string.
 fn principal_facts(fields: &IndexMap<String, DecisionsJson>) -> PrincipalFacts {
-    // ast-grep-ignore: no-default-struct-update - the minimal UserAPIKeyAuth sets only the token's two IDs
     PrincipalFacts {
         user_id: principal_id(fields, "user_id"),
         team_id: principal_id(fields, "team_id"),
+        // ast-grep-ignore: no-default-struct-update - the minimal UserAPIKeyAuth sets only the token's two IDs
         ..PrincipalFacts::default()
     }
 }
