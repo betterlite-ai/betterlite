@@ -5,10 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
+use axum::routing::post;
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
@@ -52,6 +54,7 @@ async fn call(body: Bytes, token: Option<UserAPIKeyAuth>) -> Response {
     let engine = Arc::new(super::engine::build(&state));
     Box::pin(new_team(
         State(engine),
+        Method::POST,
         None,
         token.map(Extension),
         HeaderMap::new(),
@@ -99,6 +102,55 @@ async fn registered_route_answers_without_a_caller() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let text = text_of(response).await;
     assert!(text.contains("the API key is not valid"), "got {text}");
+}
+
+#[tokio::test]
+async fn non_post_method_is_not_allowed() {
+    let state = state_for(&empty_config());
+    let response = routes(&state)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/team/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|value| value.to_str().ok()),
+        Some("POST")
+    );
+    assert!(
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn caller_route_for_the_same_path_wins_the_merge() {
+    let state = state_for(&empty_config());
+    let application = Router::new()
+        .route("/team/new", post(|| async { "caller" }))
+        .merge(routes(&state));
+    let response = application
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/team/new")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text_of(response).await, "caller");
 }
 
 #[tokio::test]

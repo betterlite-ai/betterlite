@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::post;
+use axum::routing::any;
 use axum::{Json, Router};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::AuthMethod;
@@ -46,9 +46,11 @@ use crate::management_effects::wrapper::{
 };
 use crate::state::ServerState;
 
+// the application merges this router into a caller-supplied chat router that may already serve POST /team/new,
+// and axum rejects two explicit method routes for one path, so the handler filters the method itself
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
-        .route("/team/new", post(new_team))
+        .route("/team/new", any(new_team))
         .with_state(Arc::new(engine::build(state)))
 }
 
@@ -74,11 +76,15 @@ fn caller_identity(
 
 async fn new_team(
     State(engine): State<Arc<Engine>>,
+    method: Method,
     caller: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if method != Method::POST {
+        return ([(header::ALLOW, "POST")], StatusCode::METHOD_NOT_ALLOWED).into_response();
+    }
     let Some((principal, presented)) = caller_identity(caller, token) else {
         return unauthenticated();
     };
