@@ -29,8 +29,7 @@ pub enum PasswordFieldError {
     Hash(#[from] UiSessionError),
 }
 
-// _hash_password_in_dict: a present non-null password is checked, hashed and marked for a reset; an empty
-// password still reaches the policy and fails it unless the caller prevalidated the batch.
+// _hash_password_in_dict: a present non-null password is checked, hashed and marked for a reset; an empty password still reaches the policy unless the caller prevalidated the batch.
 pub async fn hash_password_in_dict(
     deps: &PasswordDeps<'_>,
     data: &mut BTreeMap<String, JsonData>,

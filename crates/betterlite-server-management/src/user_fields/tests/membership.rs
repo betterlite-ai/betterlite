@@ -27,14 +27,14 @@ async fn org_member_shape() {
     .await;
     let calls = adder.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    for recorded in calls.iter() {
-        assert_eq!(recorded.organization_id, "org-1");
-        assert_eq!(recorded.member_user_id.as_deref(), Some("user-1"));
-        assert_eq!(recorded.member_user_email, None);
-        assert_eq!(recorded.role, UserRole::InternalUser);
-        assert_eq!(recorded.caller.as_deref(), Some("caller-1"));
-        assert_eq!(recorded.path, "/user/new");
-    }
+    assert!(calls.iter().all(|recorded| {
+        recorded.organization_id == "org-1"
+            && recorded.member_user_id.as_deref() == Some("user-1")
+            && recorded.member_user_email.is_none()
+            && recorded.role == UserRole::InternalUser
+            && recorded.caller.as_deref() == Some("caller-1")
+            && recorded.path == "/user/new"
+    }));
 }
 
 #[tokio::test]

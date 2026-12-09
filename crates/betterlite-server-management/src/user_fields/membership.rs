@@ -30,8 +30,7 @@ pub trait OrganizationMemberAdder: Send + Sync {
     async fn add_member(&self, call: OrganizationAddCall<'_>) -> Result<(), OrganizationAddError>;
 }
 
-// _add_user_to_organizations: one call per supplied id, duplicates included, with the caller's identity
-// and the /user/new request path; every per-organization failure is discarded without a log.
+// _add_user_to_organizations: one call per supplied id, duplicates included, with the caller's identity and the /user/new path; failures are discarded without a log.
 pub async fn add_user_to_organizations(
     adder: &dyn OrganizationMemberAdder,
     user_id: &str,
@@ -81,8 +80,7 @@ pub trait TeamMemberAdder: Send + Sync {
     async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError>;
 }
 
-// _add_user_to_team: a known duplicate logs debug, every other HTTP failure logs error and is swallowed,
-// and only an unrelated exception is logged and rethrown.
+// _add_user_to_team: a known duplicate logs debug, every other HTTP failure logs error and is swallowed, and an unrelated exception is logged and rethrown.
 pub async fn add_user_to_team(
     adder: &dyn TeamMemberAdder,
     user_id: &str,

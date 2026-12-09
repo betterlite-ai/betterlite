@@ -4,8 +4,7 @@ use crate::user_fields::password::PASSWORD_FIELD;
 
 pub const DATA_FIELD: &str = "data";
 
-// _strip_password_from_response: only a response object, and one object nested under data, lose the field;
-// deeper nesting and every non-object value stay untouched.
+// _strip_password_from_response: only the response object and one object nested under data lose the field; deeper nesting and non-objects stay untouched.
 pub fn strip_password_from_response(response: &mut JsonData) {
     let JsonData::Object(fields) = response else {
         return;

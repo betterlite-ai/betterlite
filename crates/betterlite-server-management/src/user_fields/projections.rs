@@ -124,5 +124,8 @@ pub async fn fetch_user_team_ids(
     lookup: &dyn UserTeamRow,
     user_id: &str,
 ) -> Result<Vec<String>, TeamIdsError> {
-    Ok(lookup.teams_of(user_id).await?.unwrap_or_default())
+    match lookup.teams_of(user_id).await? {
+        Some(teams) => Ok(teams),
+        None => Ok(Vec::new()),
+    }
 }

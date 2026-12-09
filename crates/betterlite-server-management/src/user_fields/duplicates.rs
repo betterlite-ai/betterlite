@@ -119,11 +119,10 @@ pub async fn check_duplicate_user_field(
         value: value.trim(),
     };
     match lookup.existing_value(&query).await? {
-        Some(existing) => Err(DuplicateConflict {
+        Some(existing) => Err(DuplicateError::Conflict(DuplicateConflict {
             label: field.label(),
             existing,
-        }
-        .into()),
+        })),
         None => Ok(()),
     }
 }
