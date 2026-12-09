@@ -35,23 +35,29 @@ pub enum MemberWriteError {
 }
 
 impl MemberWriteError {
-    fn from_status(status: Option<u16>, message: String) -> Self {
+    const fn from_status(status: Option<u16>, message: String) -> Self {
         match status {
-            Some(status) => Self::Text { status, message },
+            Some(code) => Self::Text {
+                status: code,
+                message,
+            },
             None => Self::Internal { message },
         }
     }
 
-    fn from_detail(status: u16, detail: Detail, message: String) -> Self {
+    const fn from_detail(status: u16, detail: Detail, message: String) -> Self {
         match detail {
             Detail::Error => Self::Detail { status, message },
             Detail::Text => Self::Text { status, message },
         }
     }
 
-    fn from_detail_status(status: Option<u16>, message: String) -> Self {
+    const fn from_detail_status(status: Option<u16>, message: String) -> Self {
         match status {
-            Some(status) => Self::Detail { status, message },
+            Some(code) => Self::Detail {
+                status: code,
+                message,
+            },
             None => Self::Internal { message },
         }
     }
@@ -104,7 +110,21 @@ impl From<TeamMemberIdentityError> for MemberWriteError {
     fn from(error: TeamMemberIdentityError) -> Self {
         match error {
             TeamMemberIdentityError::Access(access) => Self::from(access),
-            other => from_team_member_identity(other),
+            other @ (TeamMemberIdentityError::NoDbConnected
+            | TeamMemberIdentityError::MissingTeamId
+            | TeamMemberIdentityError::MissingMember
+            | TeamMemberIdentityError::AlreadyInTeam(_)
+            | TeamMemberIdentityError::NotAllowed { .. }
+            | TeamMemberIdentityError::SelfJoinControls
+            | TeamMemberIdentityError::SelfJoinAdmin
+            | TeamMemberIdentityError::SelfJoinIdentity
+            | TeamMemberIdentityError::TeamMissing { .. }
+            | TeamMemberIdentityError::MemberMissing { .. }
+            | TeamMemberIdentityError::Database(_)
+            | TeamMemberIdentityError::Roster(_)
+            | TeamMemberIdentityError::RosterWrite(_)
+            | TeamMemberIdentityError::Payload(_)
+            | TeamMemberIdentityError::Audit(_)) => from_team_member_identity(&other),
         }
     }
 }
@@ -113,7 +133,14 @@ impl From<MemberIdentityError> for MemberWriteError {
     fn from(error: MemberIdentityError) -> Self {
         match error {
             MemberIdentityError::Caller(access) => Self::from(access),
-            other => from_member_identity(other),
+            other @ (MemberIdentityError::MissingIdentity
+            | MemberIdentityError::MultipleUsers { .. }
+            | MemberIdentityError::IdentityMismatch { .. }
+            | MemberIdentityError::ProvisioningForbidden { .. }
+            | MemberIdentityError::AddMember { .. }
+            | MemberIdentityError::Store(_)
+            | MemberIdentityError::UserQuery(_)
+            | MemberIdentityError::UserRead(_)) => from_member_identity(&other),
         }
     }
 }
@@ -122,7 +149,11 @@ impl From<MemberAddError> for MemberWriteError {
     fn from(error: MemberAddError) -> Self {
         match error {
             MemberAddError::Member(inner) => Self::from(inner),
-            other => from_member_add(other),
+            other @ (MemberAddError::TeamDeleted { .. }
+            | MemberAddError::Database(_)
+            | MemberAddError::Roster(_)
+            | MemberAddError::Payload(_)
+            | MemberAddError::Timeout { .. }) => from_member_add(&other),
         }
     }
 }
@@ -181,11 +212,11 @@ impl From<serde_json::Error> for MemberWriteError {
     }
 }
 
-fn from_team_member_identity(error: TeamMemberIdentityError) -> MemberWriteError {
+fn from_team_member_identity(error: &TeamMemberIdentityError) -> MemberWriteError {
     if let Some(exception) = error.proxy_exception() {
         return MemberWriteError::Proxy(Box::new(exception.clone()));
     }
-    from_failure_facts(&error)
+    from_failure_facts(error)
 }
 
 fn from_failure_facts(error: &TeamMemberIdentityError) -> MemberWriteError {
@@ -207,7 +238,7 @@ fn from_error_detail(status: u16, detail: ErrorDetail) -> MemberWriteError {
     }
 }
 
-fn from_member_identity(error: MemberIdentityError) -> MemberWriteError {
+fn from_member_identity(error: &MemberIdentityError) -> MemberWriteError {
     let internal = error.status() == 500 && !matches!(error, MemberIdentityError::AddMember { .. });
     if internal {
         return MemberWriteError::Internal {
@@ -220,7 +251,7 @@ fn from_member_identity(error: MemberIdentityError) -> MemberWriteError {
     }
 }
 
-fn from_member_add(error: MemberAddError) -> MemberWriteError {
+fn from_member_add(error: &MemberAddError) -> MemberWriteError {
     if matches!(error, MemberAddError::TeamDeleted { .. }) {
         return MemberWriteError::Detail {
             status: 404_u16,

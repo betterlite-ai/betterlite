@@ -155,16 +155,10 @@ async fn postgres_failure_effects() {
 #[test]
 fn add_required_fields() {
     let missing_member: Json = serde_json::from_str(r#"{"team_id":"t1"}"#).unwrap();
-    assert!(matches!(
-        TeamMemberAddRequest::from_value(&missing_member),
-        Err(_)
-    ));
+    assert!(TeamMemberAddRequest::from_value(&missing_member).is_err());
     let missing_team: Json =
         serde_json::from_str(r#"{"member":{"user_id":"u1","role":"user"}}"#).unwrap();
-    assert!(matches!(
-        TeamMemberAddRequest::from_value(&missing_team),
-        Err(_)
-    ));
+    assert!(TeamMemberAddRequest::from_value(&missing_team).is_err());
 }
 
 #[tokio::test]
@@ -565,9 +559,10 @@ async fn membership_budget_from_matching_row() {
 #[tokio::test]
 async fn role_budget_rollback() {
     let fixture = seeded_update(&[plain_user("u1")]);
-    fixture
-        .session
-        .fail(SessionFailure::Detail(500, String::from("boom")));
+    fixture.session.fail(SessionFailure {
+        status: 500,
+        message: String::from("boom"),
+    });
     let error = run_update(
         &fixture,
         r#"{"team_id":"t1","user_id":"u1","role":"admin","max_budget_in_team":10}"#,
@@ -632,6 +627,10 @@ async fn budget_only_invalidation() {
     )
     .await
     .unwrap();
+    let plan = fixture.session.captured_plan().unwrap();
+    assert_eq!(plan.team_id, "t1");
+    assert_eq!(plan.actor, "admin");
+    assert_eq!(plan.provided, ["max_budget_in_team", "team_id", "user_id"]);
     assert_step_order(
         &fixture.log.events(),
         &["update:t1:u1", "membership-evict:u1:t1"],
@@ -715,9 +714,10 @@ async fn echoed_request_limits() {
 #[tokio::test]
 async fn error_passthrough() {
     let fixture = seeded_update(&[plain_user("u1")]);
-    fixture
-        .session
-        .fail(SessionFailure::Detail(402, String::from("budget exceeded")));
+    fixture.session.fail(SessionFailure {
+        status: 402,
+        message: String::from("budget exceeded"),
+    });
     let error = run_update(
         &fixture,
         r#"{"team_id":"t1","user_id":"u1","max_budget_in_team":10}"#,

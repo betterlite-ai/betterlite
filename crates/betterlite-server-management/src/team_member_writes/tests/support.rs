@@ -13,6 +13,7 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::member::{Member, MemberRole};
@@ -199,9 +200,12 @@ pub(crate) fn user(user_id: &str, email: Option<&str>, teams: &[&str]) -> LiteLL
 
 #[derive(Serialize)]
 struct MembershipJson<'row> {
-    user_id: &'row str,
-    team_id: &'row str,
-    budget_id: Option<&'row str>,
+    #[serde(rename = "user_id")]
+    user: &'row str,
+    #[serde(rename = "team_id")]
+    team: &'row str,
+    #[serde(rename = "budget_id")]
+    budget: Option<&'row str>,
 }
 
 pub(crate) fn membership(
@@ -210,9 +214,9 @@ pub(crate) fn membership(
     budget_id: Option<&str>,
 ) -> LiteLLMTeamMembership {
     from_json(MembershipJson {
-        user_id,
-        team_id,
-        budget_id,
+        user: user_id,
+        team: team_id,
+        budget: budget_id,
     })
 }
 
@@ -344,12 +348,15 @@ impl FakeResetTeams {
 impl ResetTeams for FakeResetTeams {
     async fn team(&self, team_id: &str) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
         self.log.push(format!("lookup:{team_id}"));
-        match lock(&self.team).clone() {
-            Some(team) => Ok(team),
-            None => Err(TeamLookupError::TeamNotFound {
-                team_id: team_id.to_owned(),
-            }),
-        }
+        let stored = lock(&self.team).clone();
+        stored.map_or_else(
+            || {
+                Err(TeamLookupError::TeamNotFound {
+                    team_id: team_id.to_owned(),
+                })
+            },
+            Ok,
+        )
     }
 }
 
@@ -408,9 +415,9 @@ impl MemberIdentityTables for FakeIdentity {
 }
 
 #[derive(Clone)]
-pub(crate) enum SessionFailure {
-    Detail(u16, String),
-    Internal(String),
+pub(crate) struct SessionFailure {
+    pub(crate) status: u16,
+    pub(crate) message: String,
 }
 
 pub(crate) struct FakeAddSession {
@@ -419,7 +426,6 @@ pub(crate) struct FakeAddSession {
     pub(crate) updated_users: Mutex<Vec<LiteLLMUserTable>>,
     pub(crate) memberships: Mutex<Vec<LiteLLMTeamMembership>>,
     pub(crate) request: Mutex<Option<TeamMemberAddRequest>>,
-    pub(crate) failure: Mutex<Option<SessionFailure>>,
 }
 
 impl FakeAddSession {
@@ -432,10 +438,6 @@ impl FakeAddSession {
         *lock(&self.roster) = roster;
         *lock(&self.updated_users) = users;
         *lock(&self.memberships) = memberships;
-    }
-
-    pub(crate) fn fail(&self, failure: SessionFailure) {
-        *lock(&self.failure) = Some(failure);
     }
 
     pub(crate) fn recorded_request(&self) -> Option<TeamMemberAddRequest> {
@@ -453,14 +455,6 @@ impl MemberAddSession for FakeAddSession {
     ) -> Result<MemberAdditionResult, MemberWriteError> {
         self.log.push(format!("add:{}", request.team_id));
         *lock(&self.request) = Some(request.clone());
-        if let Some(failure) = lock(&self.failure).clone() {
-            return Err(match failure {
-                SessionFailure::Detail(status, message) => {
-                    MemberWriteError::Detail { status, message }
-                }
-                SessionFailure::Internal(message) => MemberWriteError::Internal { message },
-            });
-        }
         team.fields.base.members_with_roles = lock(&self.roster).clone();
         Ok(MemberAdditionResult {
             team: team.clone(),
@@ -560,7 +554,6 @@ pub(crate) struct AddFixture {
     pub(crate) session: FakeAddSession,
     pub(crate) identity: FakeIdentity,
     pub(crate) lookup: FakeResetTeams,
-    pub(crate) org_admins: Arc<OrgAdmins>,
     pub(crate) access: TeamAccess,
     pub(crate) available_teams: Option<Vec<String>>,
     pub(crate) created_audit: FakeCreatedAudit,
@@ -576,7 +569,7 @@ pub(crate) struct AddFixture {
 
 pub(crate) fn add_fixture() -> AddFixture {
     let log = EventLog::default();
-    let (org_admins, access) = org_access();
+    let (_, access) = org_access();
     AddFixture {
         session: fake_add_session(&log),
         identity: FakeIdentity {
@@ -587,7 +580,6 @@ pub(crate) fn add_fixture() -> AddFixture {
             log: log.clone(),
             team: Mutex::new(None),
         },
-        org_admins,
         access,
         available_teams: None,
         created_audit: FakeCreatedAudit { log: log.clone() },
@@ -616,7 +608,6 @@ fn fake_add_session(log: &EventLog) -> FakeAddSession {
         updated_users: Mutex::new(Vec::new()),
         memberships: Mutex::new(Vec::new()),
         request: Mutex::new(None),
-        failure: Mutex::new(None),
     }
 }
 
@@ -724,12 +715,11 @@ impl MemberUpdateSession for FakeUpdateSession {
             actor: plan.actor.to_owned(),
             provided: plan.provided.keys().cloned().collect(),
         });
-        if let Some(failure) = lock(&self.failure).clone() {
-            return Err(match failure {
-                SessionFailure::Detail(status, message) => {
-                    MemberWriteError::Detail { status, message }
-                }
-                SessionFailure::Internal(message) => MemberWriteError::Internal { message },
+        let pending = lock(&self.failure).clone();
+        if let Some(failure) = pending {
+            return Err(MemberWriteError::Detail {
+                status: failure.status,
+                message: failure.message,
             });
         }
         Ok(lock(&self.outcome).clone())
@@ -742,7 +732,7 @@ pub(crate) struct NoopBudget;
 impl MemberBudgetWrite for NoopBudget {
     async fn upsert(
         &self,
-        _session: &betterlite_db::postgres_store::session::DbSession<'_>,
+        _session: &DbSession<'_>,
         _request: &MemberBudgetUpsert<'_>,
     ) -> Result<(), MemberWriteError> {
         Ok(())
@@ -903,7 +893,7 @@ impl UpdateFixture {
     pub(crate) fn new() -> Self {
         let log = EventLog::default();
         let (org_admins, access) = org_access();
-        UpdateFixture {
+        Self {
             session: FakeUpdateSession {
                 log: log.clone(),
                 team: Mutex::new(None),
@@ -948,8 +938,8 @@ impl UpdateFixture {
         team: LiteLLMTeamTable,
         memberships: Vec<LiteLLMTeamMembership>,
     ) {
-        self.session.set_team(team.clone());
         self.info.set_team(&team, memberships);
+        self.session.set_team(team);
     }
 
     pub(crate) async fn update(
@@ -981,11 +971,4 @@ impl UpdateFixture {
             .update_member(input, auth)
             .await
     }
-}
-
-pub(crate) fn provided(fields: &[(&str, JsonData)]) -> BTreeMap<String, JsonData> {
-    fields
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
 }

@@ -23,8 +23,8 @@ use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
 use crate::team_member_writes::error::MemberWriteError;
 use crate::team_member_writes::ports::{
-    MemberAddSession, MemberAdditionResult, MemberBudgetUpsert, MemberBudgetWrite,
-    MemberUpdatePlan, MemberUpdateSession,
+    MemberAddSession as _, MemberAdditionResult, MemberBudgetUpsert, MemberBudgetWrite,
+    MemberUpdatePlan, MemberUpdateSession as _,
 };
 use crate::team_member_writes::postgres::{PostgresMemberAdd, PostgresMemberUpdate};
 

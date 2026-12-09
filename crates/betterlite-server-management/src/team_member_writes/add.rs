@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::slice;
 
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -69,7 +70,7 @@ struct PreparedAdd {
     pre_existing: BTreeSet<String>,
 }
 
-impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
+impl<Gauge: Collector + Send + Sync> TeamMemberAdd<'_, Gauge> {
     pub async fn add_members(
         &self,
         request: &TeamMemberAddRequest,
@@ -94,7 +95,6 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
         );
         let caller_identity = caller.identity();
         self.audit(
-            &request.team_id,
             &members_before,
             &addition,
             &caller_identity,
@@ -217,7 +217,6 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
     // _schedule_team_member_add_audit_logs: created users first, then the roster record
     fn audit(
         &self,
-        team_id: &str,
         members_before: &[Member],
         addition: &MemberAdditionResult,
         caller: &CallerIdentity,
@@ -232,7 +231,7 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
         }
         self.membership_audit
             .schedule(&TeamMembershipAudit {
-                team_id,
+                team_id: addition.team.fields.base.team_id.as_str(),
                 team_alias: addition.team.fields.base.team_alias.as_deref(),
                 before_members: members_before,
                 after_members: &addition.team.fields.base.members_with_roles,
@@ -260,7 +259,7 @@ async fn populate_request(
 ) -> Result<TeamMemberAddRequest, MemberWriteError> {
     let mut populated = request.clone();
     let population = match &mut populated.member {
-        OneOrMany::One(member) => std::slice::from_mut(member),
+        OneOrMany::One(member) => slice::from_mut(member),
         OneOrMany::Many(members) => members.as_mut_slice(),
     };
     for member in population.iter_mut() {

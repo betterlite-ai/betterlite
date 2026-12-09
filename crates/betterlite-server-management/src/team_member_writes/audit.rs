@@ -40,7 +40,7 @@ impl CreatedUserAudit for SinkCreatedUserAudit {
             message: source.to_string(),
         })?;
         let sink = Arc::clone(&self.sink);
-        let caller = caller.clone();
+        let event_caller = caller.clone();
         let object_id = user.user_id.clone();
         let owned_admin = admin_name.map(str::to_owned);
         let task: AuditCallbackFuture = Box::pin(async move {
@@ -48,7 +48,7 @@ impl CreatedUserAudit for SinkCreatedUserAudit {
                 object_id: &object_id,
                 action: AuditAction::Created,
                 litellm_changed_by: None,
-                caller: &caller,
+                caller: &event_caller,
                 litellm_proxy_admin_name: owned_admin.as_deref(),
                 table_name: AuditTable::User,
                 before_value: None,
