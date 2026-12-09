@@ -5,15 +5,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_server_base::error_body::ModelError;
 use betterlite_server_base::model_query::read_query;
+use betterlite_server_management::key_list::query::values::{IntegerBounds, integer_param};
 use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
 
 use crate::agent_endpoints::search::DEFAULT_AGENT_SEARCH_TOP_K;
 
 const BOOL_PARSING: &str = "Input should be a valid boolean, unable to interpret input";
-const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
 const STRING_TOO_SHORT: &str = "String should have at least 1 character";
-const TOP_K_MIN: i64 = 1;
-const TOP_K_MAX: i64 = 100;
+// B4783's DEFAULT_AGENT_SEARCH_TOP_K is 5, and IntegerBounds carries the default as an i64.
+const TOP_K_BOUNDS: IntegerBounds = IntegerBounds {
+    name: "top_k",
+    default: 5,
+    minimum: 1,
+    maximum: 100,
+};
 
 // The typed query parameters of GET /v1/agents, after FastAPI's validation passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,31 +60,13 @@ fn query_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) 
     Some(query.clone())
 }
 
-// Query(ge=1, le=100) with the default of DEFAULT_AGENT_SEARCH_TOP_K.
+// Query(ge=1, le=100): the shared integer_param pushes the issues and answers the default.
 fn top_k_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> usize {
-    let Some(text) = values.get("top_k") else {
-        return DEFAULT_AGENT_SEARCH_TOP_K;
-    };
-    let Ok(value) = text.parse::<i64>() else {
-        issues.push(issue("int_parsing", "top_k", INT_PARSING));
-        return DEFAULT_AGENT_SEARCH_TOP_K;
-    };
-    if value < TOP_K_MIN {
-        issues.push(issue(
-            "greater_than_equal",
-            "top_k",
-            "Input should be greater than or equal to 1",
-        ));
-        return DEFAULT_AGENT_SEARCH_TOP_K;
-    }
-    if value > TOP_K_MAX {
-        issues.push(issue(
-            "less_than_equal",
-            "top_k",
-            "Input should be less than or equal to 100",
-        ));
-        return DEFAULT_AGENT_SEARCH_TOP_K;
-    }
+    let value = integer_param(
+        values.get("top_k").map(String::as_str),
+        TOP_K_BOUNDS,
+        issues,
+    );
     usize::try_from(value).unwrap_or(DEFAULT_AGENT_SEARCH_TOP_K)
 }
 
