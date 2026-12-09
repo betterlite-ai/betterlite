@@ -7,6 +7,11 @@ config: |-
         model: openai/gpt-4o-transcribe
         api_key: sk-upstream
         api_base: "{{upstream}}"
+    - model_name: gpt-4o-transcribe
+      litellm_params:
+        model: openai/gpt-4o-transcribe
+        api_key: sk-upstream
+        api_base: "{{upstream}}"
   general_settings:
     master_key: sk-test
 env: {}
