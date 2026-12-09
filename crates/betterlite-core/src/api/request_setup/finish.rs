@@ -206,3 +206,5 @@ fn text_map(value: Option<&Json>) -> IndexMap<String, String> {
         })
         .collect()
 }
+
+mod tests;
