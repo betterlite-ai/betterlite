@@ -9,4 +9,10 @@ deviations:
   - what: "A request to a served path with a trailing slash, such as POST /systemone/, answers betterlite's 404 Not Found; LiteLLM's Starlette router answers a 307 redirect to the slashless path because redirect_slashes is on."
     why: "betterlite's axum routers perform no slash redirects, and adding redirect routes would serve four more paths than the four decorated routes the task lists."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L173-L233
+  - what: "The cost headers (`x-litellm-response-cost`, `x-litellm-key-spend`) carry the dispatch response's `response_cost` as the dispatch hid it; LiteLLM adds the recorded guardrail cost and recovers a cost from the logging object before it builds them."
+    why: "That recomputation is betterlite-server's shared response tail (`response_tail::header_cost`); this route reaches the cost only through its dispatch and post-call ports, so the mount that implements them owns the recomputation."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2902-L2922
+  - what: "A decisions success answers with the post-call hook's body minus `_hidden_params`; the client-requested-model override, the guardrail-information attach and the response-size check LiteLLM also runs in its success tail are not done in this module."
+    why: "Those steps read the pipeline's logging object, guardrail metadata and server settings, which live in betterlite-server behind the dispatch and post-call ports the module declares; B8634 mounts the module and wires that pipeline."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2924-L2970
 kept_bugs: []
