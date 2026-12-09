@@ -10,6 +10,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::model_info_v2::overlay::ConfigOverlayPort;
+use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
@@ -94,8 +95,10 @@ impl World {
     }
 }
 
-// One request's view of the shared world: the server tracker its secret reads register with, so shutdown drains them.
+// One request's view of the shared world: the server tracker its secret reads register with, so shutdown
+// drains them, and the agent services the /v2/model/info handler appends agent rows from.
 pub(super) struct RequestWorld {
     pub(super) world: Arc<World>,
     pub(super) tasks: TaskTracker,
+    pub(super) agents: Option<AgentModelRows>,
 }

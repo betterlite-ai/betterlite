@@ -19,6 +19,7 @@ use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use betterlite_server_management::model_info_v2::pipeline::{
     Effects, InfoFilters, Page, PageCall, SearchCall,
 };
+use betterlite_server_mcp::agent_endpoints::agent_models::{agent_model_infos, json_row};
 use futures_util::FutureExt as _;
 
 use super::world::RequestWorld;
@@ -263,6 +264,22 @@ impl Effects for RequestWorld {
         sort_order: Option<&str>,
     ) -> Vec<JsonObject> {
         sort_models(&models, Some(sort_by), sort_order)
+    }
+
+    async fn agent_rows(
+        &self,
+        models: Vec<JsonObject>,
+        caller: &UserAPIKeyAuth,
+    ) -> Vec<JsonObject> {
+        let Some(agents) = self.agents.as_ref() else {
+            return models;
+        };
+        let infos =
+            agent_model_infos(agents.access.as_ref(), agents.registry.as_ref(), caller).await;
+        models
+            .into_iter()
+            .chain(infos.into_iter().map(json_row))
+            .collect()
     }
 
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {

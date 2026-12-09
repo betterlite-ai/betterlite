@@ -1,0 +1,178 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_auth::agent_access::error::AgentAccessError;
+use betterlite_auth::agent_access_groups::access::AgentAccess;
+use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
+use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
+use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
+    AgentAccessPolicy, AgentRegistryAccess,
+};
+use tower::ServiceExt as _;
+
+use super::routes;
+use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+const CONFIG: &str = "
+model_list:
+  - model_name: first
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: second
+    litellm_params: {model: openai/gpt-4o-mini}
+";
+
+fn state_of() -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(CONFIG)
+    .expect("config");
+    state_for(&config)
+}
+
+struct FakeAccess {
+    resolver_fails: bool,
+}
+
+#[async_trait]
+impl AgentAccessPolicy for FakeAccess {
+    async fn accessible(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<Vec<PolicyAgent>, AgentAccessError> {
+        Ok(Vec::new())
+    }
+
+    async fn allowed(
+        &self,
+        _agent_id: &str,
+        _auth: &UserAPIKeyAuth,
+    ) -> Result<bool, AgentAccessError> {
+        Ok(false)
+    }
+
+    async fn resolved(&self, _auth: &UserAPIKeyAuth) -> Result<AgentAccess, AgentAccessError> {
+        if self.resolver_fails {
+            return Err(AgentAccessError::Rejected {
+                status: 500,
+                detail: String::from("the resolver failed"),
+            });
+        }
+        Ok(AgentAccess::Restricted(BTreeSet::from([String::from(
+            "agent-1",
+        )])))
+    }
+}
+
+struct FakeRegistry;
+
+impl AgentRegistryAccess for FakeRegistry {
+    fn ids_for_agent(&self, agent_id: &str) -> BTreeSet<String> {
+        BTreeSet::from([String::from(agent_id)])
+    }
+
+    fn get_agent_by_id(&self, agent_id: &str) -> Option<PolicyAgent> {
+        if agent_id != "agent-1" {
+            return None;
+        }
+        serde_json::from_str(
+            r#"{"agent_id":"agent-1","agent_name":"planner","agent_card_params":{}}"#,
+        )
+        .ok()
+    }
+}
+
+fn agent_sources(resolver_fails: bool) -> AgentModelRows {
+    AgentModelRows {
+        access: Arc::new(FakeAccess { resolver_fails }),
+        registry: Arc::new(FakeRegistry),
+    }
+}
+
+fn row_name(row: &Json) -> String {
+    let Json::Object(fields) = row else {
+        panic!("row object");
+    };
+    let Some(Json::Text(name)) = fields.get("model_group") else {
+        panic!("model_group text");
+    };
+    name.clone()
+}
+
+fn names(body: &Json) -> Vec<String> {
+    let Json::Object(fields) = body else {
+        panic!("body object");
+    };
+    let Some(Json::List(rows)) = fields.get("data") else {
+        panic!("data list");
+    };
+    rows.iter().map(row_name).collect()
+}
+
+async fn call_with_agents(
+    state: &Arc<ServerState>,
+    caller: Option<&AuthContext>,
+    uri: &str,
+    agents: Option<AgentModelRows>,
+) -> (StatusCode, Json) {
+    let mut request = Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("request");
+    if let Some(context) = caller {
+        request.extensions_mut().insert(context.clone());
+    }
+    if let Some(sources) = agents {
+        request.extensions_mut().insert(sources);
+    }
+    let response = routes(state).oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (status, serde_json::from_slice(&bytes).expect("json body"))
+}
+
+#[tokio::test]
+async fn agent_rows_append_after_the_model_group_filter() {
+    let state = state_of();
+    let master = master_caller();
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master),
+        "/model_group/info?model_group=first",
+        Some(agent_sources(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), vec!["first", "a2a/planner"]);
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master),
+        "/model_group/info?model_group=missing",
+        Some(agent_sources(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), vec!["a2a/planner"]);
+    let (status, body) = call_with_agents(
+        &state,
+        Some(&master),
+        "/model_group/info?model_group=first",
+        Some(agent_sources(true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), vec!["first"]);
+}
