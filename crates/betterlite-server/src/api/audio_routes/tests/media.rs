@@ -8,7 +8,6 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::speech::request::SpeechFormat;
 use futures_util::StreamExt as _;
-use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::AudioCallType;
 

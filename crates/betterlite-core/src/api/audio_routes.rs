@@ -15,7 +15,7 @@ pub fn decode_speech_request(
             limit: limits.max_json_bytes,
         });
     }
-    serde_json::from_slice(bytes).map_err(SpeechRequestError::Json)
+    serde_json::from_slice(bytes).map_err(|source| SpeechRequestError::Json { source })
 }
 
 #[derive(Debug, Error)]

@@ -3,7 +3,6 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use tower::ServiceExt as _;
 
 use super::support::{
     FakeCalls, FakeHooks, WHISPER_CONFIG, audio_state, body_json, config_with, header_map,
@@ -61,7 +60,8 @@ async fn text_formats() {
     let srt = "1\n00:00:00,000 --> 00:00:01,000\nHello\n";
     let vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n";
     for document in [srt, vtt] {
-        let provider = serde_json::to_string(&JsonValue::from(document)).expect("the reply");
+        let encoded = serde_json::to_string(&JsonValue::from(document)).expect("the reply");
+        let provider = format!("{{\"text\":{encoded}}}");
         let (status, content_type, body) = transcription_reply(&provider).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type, Some(String::from("application/json")));

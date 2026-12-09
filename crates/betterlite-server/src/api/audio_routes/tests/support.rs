@@ -233,10 +233,10 @@ impl FakeCalls {
     }
 
     pub(super) fn transcription_headers(&self, headers: AdditionalHeaders) {
-        let Ok(answer) = self.transcription_plan.lock().unwrap().as_mut() else {
-            return;
-        };
-        answer.additional_headers = headers;
+        let mut plan = self.transcription_plan.lock().unwrap();
+        if let Ok(answer) = plan.as_mut() {
+            answer.additional_headers = headers;
+        }
     }
 
     pub(super) fn transcription_failure(&self, failure: AudioFailure) {

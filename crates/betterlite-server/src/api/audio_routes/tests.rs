@@ -13,7 +13,6 @@ use std::path::PathBuf;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::decode_speech_request;
-use rstest::rstest;
 
 #[tokio::test]
 async fn audio_route_aliases() {
@@ -46,8 +45,15 @@ async fn compatibility_deviations() {
 }
 
 // this corpus replay runs under the gate's replays_corpus filter, as the sibling modules' replays do
-#[rstest]
-fn replays_corpus(#[files("fuzz/corpus/audio_routes/*")] path: PathBuf) {
-    let bytes = fs::read(&path).expect("a corpus seed reads");
-    let _outcome = decode_speech_request(&bytes, &ApiLimits::default());
+#[test]
+fn replays_corpus() {
+    let seeds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/audio_routes");
+    let replayed = fs::read_dir(seeds)
+        .expect("the corpus directory exists")
+        .map(|entry| {
+            let seed = fs::read(entry.expect("an entry is readable").path()).expect("a seed reads");
+            let _outcome = decode_speech_request(&seed, &ApiLimits::default());
+        })
+        .count();
+    assert!(replayed >= 6);
 }
