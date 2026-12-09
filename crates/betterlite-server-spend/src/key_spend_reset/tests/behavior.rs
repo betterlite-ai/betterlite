@@ -2,6 +2,7 @@ use betterlite_auth::auth_invalidation::{SPEND_COUNTER_TTL_SECONDS, SPEND_DB_FLO
 use betterlite_db::key_user_writes::hash::hash_token;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 
 use super::support::{call, capture_logs, decimal, internal_user, json, proxy_admin};
@@ -9,7 +10,6 @@ use crate::key_spend_reset::error::KeySpendResetError;
 use crate::key_spend_reset::fixtures::fakes::{FakeClock, ResetEvent};
 use crate::key_spend_reset::fixtures::harness::Harness;
 use crate::key_spend_reset::fixtures::rows::{key_record, team_object, updated_key};
-use crate::key_spend_reset::service::ResetCall;
 use crate::key_spend_reset::value::reset_request;
 
 fn admin_harness() -> Harness {
@@ -92,7 +92,7 @@ fn position(events: &[ResetEvent], wanted: &ResetEvent) -> usize {
 
 #[test]
 fn reset_required_field() {
-    let error = reset_request(&json(r#"{}"#)).expect_err("a missing reset_to");
+    let error = reset_request(&json("{}")).expect_err("a missing reset_to");
     assert!(matches!(
         error,
         KeySpendResetError::RequestValidation { .. }

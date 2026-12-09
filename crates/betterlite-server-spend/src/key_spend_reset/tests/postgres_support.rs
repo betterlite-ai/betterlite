@@ -6,7 +6,6 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, SecondsFormat, TimeDelta};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use tokio_postgres::NoTls;

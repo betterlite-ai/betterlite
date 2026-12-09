@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_base::error_body::denial_response;

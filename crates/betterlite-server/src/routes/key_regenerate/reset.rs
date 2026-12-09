@@ -117,7 +117,7 @@ async fn reset_handler(
     let clock = SystemClock;
     let timezone = TimeZoneDatabase::from_env();
     let reset = KeySpendReset {
-        rows: rows.as_ref().map(|rows| rows as &dyn KeyRows),
+        rows: rows.as_ref().map(|row| -> &dyn KeyRows { row }),
         teams: &lookup,
         spend: collabs.invalidation.spend.as_ref(),
         transport: collabs.invalidation.transport.as_ref(),

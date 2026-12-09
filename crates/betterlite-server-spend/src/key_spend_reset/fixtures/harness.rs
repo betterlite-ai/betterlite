@@ -6,7 +6,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::caches::{FakeSpend, FakeTransport};
 use super::fakes::{EventLog, FakeClock, FakeEviction, FakeRows, FakeTeams, ResetEvent};
-use crate::key_spend_reset::ports::KeyRows;
 use crate::key_spend_reset::record::KeyRecord;
 use crate::key_spend_reset::service::KeySpendReset;
 
@@ -20,7 +19,7 @@ pub struct Harness {
     pub clock: FakeClock,
     pub database: bool,
     pub timezone: TimeZoneDatabase,
-    log: Arc<EventLog>,
+    pub log: Arc<EventLog>,
 }
 
 impl Harness {
@@ -66,7 +65,7 @@ impl Harness {
     #[must_use]
     pub fn service(&self) -> KeySpendReset<'_> {
         KeySpendReset {
-            rows: self.database.then_some(&self.rows as &dyn KeyRows),
+            rows: self.database.then_some(&self.rows),
             teams: &self.teams,
             spend: &self.spend,
             transport: &self.transport,

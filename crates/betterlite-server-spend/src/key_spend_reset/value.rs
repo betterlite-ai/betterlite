@@ -53,7 +53,9 @@ pub fn validate_reset_value(
 
 // ResetSpendRequest's before-validator runs on the decoded body, before the handler and its checks.
 pub fn reset_request(body: &JsonData) -> Result<Decimal, KeySpendResetError> {
-    ResetSpendRequest::from_value(body)
+    // the contract reads the decoded JSON document, which JsonData also models, key for key
+    let document = serde_json::to_value(body)?;
+    ResetSpendRequest::from_value(&document)
         .map(|request| request.reset_to.0)
         .map_err(|error| KeySpendResetError::RequestValidation {
             message: error.to_string(),
@@ -72,14 +74,16 @@ pub fn advance_windows(
     }
     let mut durations = Vec::new();
     for window in &mut windows {
-        let Some(JsonData::String(duration)) = window.get("budget_duration") else {
+        let Some(JsonData::String(configured)) = window.get("budget_duration") else {
             continue;
         };
-        if duration.is_empty() {
+        if configured.is_empty() {
             continue;
         }
+        // the clone ends the read borrow before reset_at is inserted into the same map
+        let duration = configured.clone();
         let now = clock.now();
-        let budget = duration_in_seconds(duration, now, None, timezone)?;
+        let budget = duration_in_seconds(duration.as_str(), now, None, timezone)?;
         let delta =
             TimeDelta::try_seconds(budget.seconds).ok_or(KeySpendResetError::WindowOverflow)?;
         let reset_at = now
@@ -87,7 +91,7 @@ pub fn advance_windows(
             .ok_or(KeySpendResetError::WindowOverflow)?;
         let text = reset_at.to_rfc3339_opts(SecondsFormat::Micros, false);
         let _replaced = window.insert(String::from("reset_at"), JsonData::String(text));
-        durations.push(duration.clone());
+        durations.push(duration);
     }
     let storage = serde_json::to_string(&windows)?;
     Ok(Some(AdvancedWindows { storage, durations }))

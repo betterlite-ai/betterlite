@@ -21,7 +21,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct FakeClock {
     pub base: DateTime<Utc>,
     pub step_seconds: i64,
-    calls: Mutex<i64>,
+    pub calls: Mutex<i64>,
 }
 
 impl FakeClock {

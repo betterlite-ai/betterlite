@@ -3,7 +3,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::de::DeserializeOwned;
-use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use crate::key_spend_reset::error::{KeySpendResetError, ResetDatabaseError};
@@ -23,11 +22,14 @@ pub struct PostgresKeyRows<'store> {
 
 impl PostgresKeyRows<'_> {
     // Both reads decode row_to_json's text the way Prisma does; only the statement and its parameters differ.
-    async fn json_row<T: DeserializeOwned>(
+    async fn json_row<T>(
         &self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Option<T>, KeySpendResetError> {
+    ) -> Result<Option<T>, KeySpendResetError>
+    where
+        T: DeserializeOwned,
+    {
         let client = self
             .store
             .session()

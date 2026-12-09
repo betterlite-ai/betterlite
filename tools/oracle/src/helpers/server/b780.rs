@@ -82,7 +82,7 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     };
     let timezone = TimeZoneDatabase::from_env();
     let reset = KeySpendReset {
-        rows: input.database.then_some(&rows as &dyn KeyRows),
+        rows: input.database.then_some(&rows),
         teams: &teams,
         spend: invalidation.spend.as_ref(),
         transport: invalidation.transport.as_ref(),
