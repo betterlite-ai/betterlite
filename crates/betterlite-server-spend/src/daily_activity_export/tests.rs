@@ -1,18 +1,17 @@
 #![cfg(test)]
 
+mod http;
 mod logs;
 mod support;
 
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Bytes, to_bytes};
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::response::Response;
+use axum::http::{Method, StatusCode};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -20,11 +19,12 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::{ExportRow, ExportType};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
+use futures_util::StreamExt as _;
 use futures_util::stream;
-use futures_util::{Stream, StreamExt as _};
 use rust_decimal::Decimal;
-use tower::ServiceExt as _;
 
+use crate::daily_activity_entities::query::EntityQueryParams;
 use crate::daily_activity_entities::resolvers::{
     AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER,
 };
@@ -34,13 +34,16 @@ use crate::daily_activity_scopes::resolvers::{
 };
 
 use super::csv;
+use super::error::ExportError;
 use super::filename;
+use super::query;
 use super::route::{ExportRepositorySource, ExportState, export_routes};
 use super::stream::{ExportFailure, ExportRowStream, chunks};
 use super::testing::ScriptedRepository;
 use super::wire;
 use super::{EXPORT_MAX_ROWS, FileFormat};
 
+use self::http::{collect_chunks, get, header, send};
 use self::logs::capture_logs;
 use self::support::CountingRepository;
 
@@ -143,62 +146,6 @@ fn sample_row(date: &str) -> ExportRow {
 
 fn rows_stream(rows: Vec<Result<ExportRow, ExportFailure>>) -> ExportRowStream {
     Box::pin(stream::iter(rows))
-}
-
-async fn collect_chunks<S>(stream: S) -> Vec<Result<String, String>>
-where
-    S: Stream<Item = Result<Bytes, io::Error>>,
-{
-    let mut stream = Box::pin(stream);
-    let mut collected = Vec::new();
-    while let Some(item) = stream.next().await {
-        let text = match item {
-            Ok(bytes) => Ok(String::from_utf8(bytes.to_vec()).expect("the chunk text")),
-            Err(error) => Err(error.to_string()),
-        };
-        collected.push(text);
-    }
-    collected
-}
-
-async fn send(app: Router, caller: Option<&AuthContext>, method: Method, uri: &str) -> Response {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("the request builds");
-    if let Some(context) = caller {
-        request.extensions_mut().insert(context.clone());
-    }
-    app.oneshot(request).await.expect("the router answers")
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: String,
-}
-
-async fn get(app: Router, caller: Option<&AuthContext>, uri: &str) -> Reply {
-    let response = send(app, caller, Method::GET, uri).await;
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("the response body");
-    Reply {
-        status,
-        headers,
-        body: String::from_utf8(body.to_vec()).expect("the response is UTF-8"),
-    }
-}
-
-fn header<'reply>(reply: &'reply Reply, name: &str) -> &'reply str {
-    reply
-        .headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .expect("the header")
 }
 
 // Every prefix of the six resolvers routes the GET to the export handler; the entity query runs first.
@@ -364,6 +311,22 @@ async fn route_a_malformed_boolean_is_422() {
         reply.body,
         r#"{"detail":[{"type":"bool_parsing","loc":["query","include_current_utc_day"],"msg":"Input should be a valid boolean, unable to interpret input"}]}"#
     );
+    let with_true = query::decode(
+        Entity::User,
+        Some("include_current_utc_day=true&timezone=480"),
+    )
+    .expect("the true boolean");
+    let EntityQueryParams::User(true_params) = with_true.params else {
+        panic!("a user export has the user query");
+    };
+    assert!(true_params.include_current_utc_day);
+    assert_eq!(true_params.timezone, Some(480));
+    let with_false = query::decode(Entity::User, Some("include_current_utc_day=false"))
+        .expect("the false boolean");
+    let EntityQueryParams::User(false_params) = with_false.params else {
+        panic!("a user export has the user query");
+    };
+    assert!(!false_params.include_current_utc_day);
 }
 
 #[tokio::test]
@@ -812,6 +775,20 @@ fn encode_csv_integral_floats_print_the_shortest_text() {
     let mut row = sample_row("2024-01-01");
     row.spend = Decimal::new(20, 1);
     assert!(csv::row(&row).contains(",2,2.75,"));
+}
+
+#[test]
+fn failure_status_code_is_the_http_status_or_500() {
+    assert_eq!(
+        ExportError::http(403, "denied".to_owned()).status_code(),
+        403
+    );
+    assert_eq!(ExportError::failed("boom".to_owned()).status_code(), 500);
+    let check = ExportError::from_check(ProxyCheckError::Database {
+        message: "read failed".to_owned(),
+    });
+    assert_eq!(check.status_code(), 500);
+    assert_eq!(check.to_string(), "read failed");
 }
 
 #[tokio::test]
