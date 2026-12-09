@@ -178,7 +178,7 @@ async fn numeric_code_wins_over_status() {
     let caller = bare_caller(&server);
     let view = ExceptionView {
         message: String::from("conflict"),
-        error_type: WireField::MISSING,
+        error_type: WireField::Text(String::from("my_error")),
         param: WireField::MISSING,
         code: WireField::Text(String::from("409")),
         status: Some(502),
@@ -188,7 +188,7 @@ async fn numeric_code_wins_over_status() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(response).await,
-        json!({"error": {"message": "conflict", "type": "None", "param": "None", "code": "409"}})
+        json!({"error": {"message": "conflict", "type": "my_error", "param": "None", "code": "409"}})
     );
 }
 
