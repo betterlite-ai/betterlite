@@ -22,6 +22,7 @@ steps:
       method: GET
       path: /v1/assistants?limit=1&order=asc&after=asst_old&before=asst_new
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -55,6 +56,7 @@ steps:
       method: GET
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -86,6 +88,7 @@ steps:
       method: DELETE
       path: /v1/assistants/asst_a
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -109,6 +112,7 @@ steps:
       method: DELETE
       path: /assistants/asst_a
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:

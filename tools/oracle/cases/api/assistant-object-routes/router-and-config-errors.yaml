@@ -16,6 +16,7 @@ steps:
       method: GET
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream: []
     compare:
@@ -28,6 +29,7 @@ steps:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -44,6 +46,7 @@ steps:
       method: DELETE
       path: /v1/assistants/asst_a
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream: []
     compare:

@@ -17,11 +17,14 @@ config: |-
     master_key: sk-test
 env: {}
 steps:
+  # LiteLLM's failure hook raises on the non-dict body after Starlette wrote the 500, and uvicorn
+  # then closes that keep-alive connection, so each step asks for its own connection instead.
   - name: v1-create-empty-body
     request:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
     upstream: []
@@ -35,6 +38,7 @@ steps:
       method: POST
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
     upstream: []
@@ -48,6 +52,7 @@ steps:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body: []
@@ -62,6 +67,7 @@ steps:
       method: POST
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body: []
@@ -76,6 +82,7 @@ steps:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body: '"{"'

@@ -22,6 +22,7 @@ steps:
       method: GET
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream:
       - status: 200
@@ -49,6 +50,7 @@ steps:
       method: GET
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream:
       - status: 200
@@ -76,6 +78,7 @@ steps:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -108,6 +111,7 @@ steps:
       method: POST
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -140,6 +144,7 @@ steps:
       method: DELETE
       path: /v1/assistants/asst_a
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream:
       - status: 200
@@ -160,6 +165,7 @@ steps:
       method: DELETE
       path: /assistants/asst_a
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream:
       - status: 200

@@ -22,6 +22,7 @@ steps:
       method: POST
       path: /v1/assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
         content-type: application/json
       body:
@@ -49,6 +50,7 @@ steps:
       method: GET
       path: /assistants
       headers:
+        connection: close
         authorization: Bearer sk-test
     upstream:
       - status: 200
