@@ -51,6 +51,9 @@ pub enum KeyBlockError {
     Patch(#[source] KeyPatchError),
     #[error("the key row could not be serialized")]
     Encode(#[source] serde_json::Error),
+    // the route could not read the caller off the resolved key
+    #[error(transparent)]
+    Caller(serde_json::Error),
 }
 
 // the three exception classes FastAPI renders differently
@@ -93,7 +96,8 @@ impl KeyBlockError {
             | Self::Database(_)
             | Self::Decode(_)
             | Self::Patch(_)
-            | Self::Encode(_) => None,
+            | Self::Encode(_)
+            | Self::Caller(_) => None,
         }
     }
 
@@ -115,7 +119,8 @@ impl KeyBlockError {
             | Self::Database(_)
             | Self::Decode(_)
             | Self::Patch(_)
-            | Self::Encode(_) => None,
+            | Self::Encode(_)
+            | Self::Caller(_) => None,
         }
     }
 
