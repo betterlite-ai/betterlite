@@ -268,6 +268,23 @@ async fn a_master_key_is_not_an_encrypted_token() {
 }
 
 #[tokio::test]
+async fn an_encrypted_empty_token_is_invalid() {
+    let (fake, application, _) = setup();
+    let token = mint("");
+    let authorization = format!("Bearer {token}");
+    let response = sdp_call(
+        &application,
+        "/v1/realtime/calls",
+        Some(&authorization),
+        None,
+    )
+    .await;
+
+    assert_unauthorized(response, "Invalid or expired token").await;
+    assert!(fake.exchanges().is_empty());
+}
+
+#[tokio::test]
 async fn webrtc_authorization_failures() {
     let (fake, application, _) = setup();
 
