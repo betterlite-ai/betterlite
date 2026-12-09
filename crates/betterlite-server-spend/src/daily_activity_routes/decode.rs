@@ -4,11 +4,11 @@ use betterlite_db::daily_activity_repository::{
     USAGE_CACHE_LEAKAGE_KEYS_MAX, USAGE_MODEL_TOP_KEYS_MAX,
 };
 use betterlite_db::daily_activity_sql::USAGE_KEY_PAGE_MAX;
-use betterlite_server_management::user_activity::query::QueryIssue;
+use betterlite_server_management::user_activity::query::{QueryIssue, issue};
 
 use crate::daily_activity_routes::entity_query::entity_query;
 use crate::daily_activity_routes::error::FailureLine;
-use crate::daily_activity_routes::pydantic::{flag, integer, issue};
+use crate::daily_activity_routes::pydantic::{flag, integer};
 use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
