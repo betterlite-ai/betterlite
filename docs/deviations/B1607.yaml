@@ -1,13 +1,14 @@
 task: B1607
 deviations:
   - what: >-
-      A request for /v1/tool with no trailing slash answers 404 Not Found. Starlette redirects
-      the same request with 307 to /v1/tool/, where LiteLLM's bare route resolves tool_name to
-      the empty string.
+      A request for /v1/tool with no trailing slash or for the bare /v1/tool/ answers 404 Not
+      Found. Starlette redirects the first with 307 to /v1/tool/, and it serves the second with
+      tool_name set to the empty string, which reads the tool table and answers Tool '' not found
+      or the missing-database 500.
     why: >-
-      The suffix dispatcher is an axum wildcard, which matches /v1/tool/ and everything under it
-      but not /v1/tool itself, and routes owned by other tasks never register the slashless
-      spelling, so no handler can answer the redirect.
+      The suffix dispatcher is an axum wildcard, which matches every path under /v1/tool/ but
+      neither the slashless spelling nor the bare prefix, and routes owned by other tasks never
+      register a slashless spelling, so no handler can answer the redirect or the empty name.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
   - what: >-
       A 405 from a tool report route carries Allow: GET, while the route's method set in
