@@ -266,6 +266,10 @@ pub(super) struct FakeBudgetWrites {
 }
 
 impl FakeBudgetWrites {
+    pub(super) fn recorded(&self) -> Vec<BudgetNewRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
     pub(super) fn created(id: &str) -> Self {
         Self {
             id: id.to_owned(),

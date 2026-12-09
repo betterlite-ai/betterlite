@@ -548,11 +548,9 @@ async fn member_budget() {
         metadata.get("team_member_budget_id"),
         Some(&JsonData::String(String::from("member-budget-id")))
     );
-    {
-        let requests = fakes.writes.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10_i32))));
-    }
+    let requests = fakes.writes.recorded();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10_i32))));
     fixture.close().await;
 }
 
