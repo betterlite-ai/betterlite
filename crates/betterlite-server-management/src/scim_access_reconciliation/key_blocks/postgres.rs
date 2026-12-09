@@ -64,7 +64,7 @@ impl ScimKeyRows for PostgresScimKeyRows<'_> {
         metadata: &Payload,
     ) -> Result<(), ScimKeyRowError> {
         let encoded = serde_json::to_string(metadata).map_err(ScimKeyRowError::Encode)?;
-        let hashed_token = token.expose_secret().as_str();
+        let hashed_token = token.expose_secret();
         let client = self
             .store
             .session()

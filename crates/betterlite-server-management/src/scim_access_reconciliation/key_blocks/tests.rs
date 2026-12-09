@@ -20,7 +20,7 @@ use self::support::{
     lock,
 };
 use super::error::ScimKeyBlockError;
-use super::ports::AuthStoreKeyEviction;
+use super::ports::{AuthStoreKeyEviction, ScimKeyEviction as _};
 use super::{SCIM_BLOCKED_METADATA_KEY, key_was_scim_blocked, set_user_keys_blocked};
 
 fn payload(json: &str) -> Payload {

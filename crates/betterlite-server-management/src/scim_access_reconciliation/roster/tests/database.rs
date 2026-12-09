@@ -17,11 +17,12 @@ const INSERT_MEMBERSHIP: &str =
 const DELETE_MEMBERSHIP: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1 AND "team_id" = $2"#;
 const SELECT_MEMBERS: &str = r#"SELECT COALESCE(array_agg("user_id" ORDER BY "user_id"), ARRAY[]::TEXT[]) FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1"#;
-const FAILURE_FUNCTION: &str = r#"CREATE OR REPLACE FUNCTION test_fail_membership_insert() RETURNS TRIGGER AS $$
+const FAILURE_FUNCTION: &str =
+    "CREATE OR REPLACE FUNCTION test_fail_membership_insert() RETURNS TRIGGER AS $$
 BEGIN
     RAISE EXCEPTION 'injected failure at membership insert';
 END;
-$$ LANGUAGE plpgsql;"#;
+$$ LANGUAGE plpgsql;";
 const FAILURE_TRIGGER: &str = r#"CREATE TRIGGER test_fail_membership BEFORE INSERT ON "LiteLLM_TeamMembership" FOR EACH ROW WHEN (NEW."user_id" = 'test-user-fail') EXECUTE FUNCTION test_fail_membership_insert()"#;
 
 struct PostgresMembershipWrites<'deps> {

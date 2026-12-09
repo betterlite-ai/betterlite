@@ -12,11 +12,12 @@ const SELECT_BLOCKED: &str =
     r#"SELECT "blocked" FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 const SELECT_METADATA: &str =
     r#"SELECT "metadata"::TEXT FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
-const FAILURE_FUNCTION: &str = r#"CREATE OR REPLACE FUNCTION test_fail_key_update() RETURNS TRIGGER AS $$
+const FAILURE_FUNCTION: &str =
+    "CREATE OR REPLACE FUNCTION test_fail_key_update() RETURNS TRIGGER AS $$
 BEGIN
     RAISE EXCEPTION 'injected failure at key update';
 END;
-$$ LANGUAGE plpgsql;"#;
+$$ LANGUAGE plpgsql;";
 const FAILURE_TRIGGER: &str = r#"CREATE TRIGGER test_fail_key BEFORE UPDATE ON "LiteLLM_VerificationToken" FOR EACH ROW WHEN (OLD."token" = 'key-b') EXECUTE FUNCTION test_fail_key_update()"#;
 
 async fn seed_key(harness: &Harness, token: &str, blocked: Option<bool>, metadata: &str) {

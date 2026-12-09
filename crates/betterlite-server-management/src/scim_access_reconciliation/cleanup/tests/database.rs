@@ -17,11 +17,12 @@ const COUNT_ORGANIZATION_MEMBERSHIPS: &str =
 const COUNT_TEAM_MEMBERSHIPS: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1"#;
 const DELETE_USER: &str = r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
-const FAILURE_FUNCTION: &str = r#"CREATE OR REPLACE FUNCTION test_fail_membership_delete() RETURNS TRIGGER AS $$
+const FAILURE_FUNCTION: &str =
+    "CREATE OR REPLACE FUNCTION test_fail_membership_delete() RETURNS TRIGGER AS $$
 BEGIN
     RAISE EXCEPTION 'injected failure at organization membership delete';
 END;
-$$ LANGUAGE plpgsql;"#;
+$$ LANGUAGE plpgsql;";
 const FAILURE_TRIGGER: &str = r#"CREATE TRIGGER test_fail_membership BEFORE DELETE ON "LiteLLM_OrganizationMembership" FOR EACH ROW EXECUTE FUNCTION test_fail_membership_delete()"#;
 
 async fn count(harness: &Harness, sql: &str, user_id: &str) -> i64 {
