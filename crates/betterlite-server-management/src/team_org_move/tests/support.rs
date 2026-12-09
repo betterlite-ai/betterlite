@@ -516,7 +516,7 @@ pub(super) fn cache_harness() -> CacheHarness {
     }
 }
 
-const NOW: &str = "2024-05-06T07:08:09.123+00:00";
+pub(super) const NOW: &str = "2024-05-06T07:08:09.123+00:00";
 
 struct FixedClock;
 

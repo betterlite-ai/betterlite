@@ -21,7 +21,9 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
+use chrono::DateTime;
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 use crate::team_org_move::audit::{TeamUpdateAudit, team_update_before_value};
@@ -32,8 +34,9 @@ use crate::team_org_move::fetch::{OrganizationFetch, fetch_and_validate_organiza
 use crate::team_org_move::model_table::{ModelAliasWrite, update_model_table};
 use crate::team_org_move::validate::{member_user_ids, validate_team_org_change};
 use support::{
-    ADMIN, EmptyRouter, FakeOrganizations, RecordingEviction, RecordingMemberAdd, RecordingRows,
-    RowEvent, audit_harness, cache_harness, caller, member, organization, patch_value, team,
+    ADMIN, EmptyRouter, FakeOrganizations, NOW, RecordingEviction, RecordingMemberAdd,
+    RecordingRows, RowEvent, audit_harness, cache_harness, caller, member, organization,
+    patch_value, team,
 };
 
 fn expected_status(error: &TeamOrgMoveError, status: u16) {
@@ -662,6 +665,17 @@ async fn audit_before_double_json() {
     assert_eq!(record.object_id, "team-a");
     assert_eq!(record.id, "test-audit-id");
     assert_eq!(record.changed_by.as_deref(), Some("caller-user"));
+    assert_eq!(
+        record.updated_at,
+        DateTime::parse_from_rfc3339(NOW).expect("the harness timestamp")
+    );
+    assert_eq!(
+        record
+            .changed_by_api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("sk-test-key")
+    );
     assert_eq!(record.before_value, Some(image));
     assert_eq!(record.updated_values, Some(patch));
 }
