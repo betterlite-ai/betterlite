@@ -390,7 +390,7 @@ async fn serialization_failure() {
     let entry = RunEntry::preopened(source);
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
-        Arc::clone(&hooks),
+        hooks.clone(),
         steps,
     );
     let response = send(server_with(""), run, post(STREAM_URI, STREAM_BODY)).await;

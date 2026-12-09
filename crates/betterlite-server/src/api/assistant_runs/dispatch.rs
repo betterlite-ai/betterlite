@@ -78,11 +78,11 @@ pub(crate) struct ProductionDispatch {
 }
 
 impl ProductionDispatch {
-    fn resolution<'a>(
-        &'a self,
-        known_model_names: &'a BTreeSet<String>,
-        custom_providers: &'a BTreeSet<String>,
-    ) -> ResolutionContext<'a> {
+    fn resolution<'server>(
+        &'server self,
+        known_model_names: &'server BTreeSet<String>,
+        custom_providers: &'server BTreeSet<String>,
+    ) -> ResolutionContext<'server> {
         ResolutionContext {
             catalog: self.server.shared.bundled_catalog.as_ref(),
             known_model_names,

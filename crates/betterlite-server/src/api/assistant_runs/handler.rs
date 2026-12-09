@@ -79,10 +79,10 @@ async fn run_thread(
 }
 
 // The failure report every path of the route shares: the hook, then the route's except.
-struct RunCall<'a> {
-    server: &'a ServerState,
-    caller: &'a IntakeCaller,
-    run: &'a Arc<RunRouteState>,
+struct RunCall<'route> {
+    server: &'route ServerState,
+    caller: &'route IntakeCaller,
+    run: &'route Arc<RunRouteState>,
 }
 
 impl RunCall<'_> {
@@ -181,7 +181,7 @@ fn hook_data_of(data: &BTreeMap<String, Json>) -> JsonMap {
             | JsonValue::String(_)
             | JsonValue::Array(_),
         )
-        | Err(_error) => JsonMap::new(),
+        | Err(_) => JsonMap::new(),
     }
 }
 
@@ -279,8 +279,9 @@ pub(super) fn keepalive_interval(
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let current = views.as_ref().and_then(|views| views.current());
-    let lookup: Option<&dyn DeploymentLookup> =
-        current.as_ref().map(|view| view as &dyn DeploymentLookup);
+    let lookup: Option<&dyn DeploymentLookup> = current
+        .as_ref()
+        .map(|view| -> &dyn DeploymentLookup { view });
     ttft_interval_for(lookup, &request, global.as_ref())
         .map(|interval| PingSetting::Seconds(interval.as_secs_f64()))
 }

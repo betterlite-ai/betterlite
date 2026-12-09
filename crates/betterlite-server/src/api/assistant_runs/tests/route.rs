@@ -14,7 +14,6 @@ use tower::ServiceExt as _;
 use super::super::errors::ExceptionView;
 use super::super::generator::PlainSteps;
 use super::super::handler::routes_with;
-use super::super::hooks::RunHooks;
 use super::super::state::RunRouteState;
 use super::support::{
     DispatchCall, FakeDispatch, FakeHooks, KEY_FIELDS, body_json, named, ok_events, post,
