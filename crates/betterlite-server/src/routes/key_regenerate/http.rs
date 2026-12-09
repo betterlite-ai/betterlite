@@ -21,7 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use super::errors;
 use super::run;
-use super::wiring::{Collaborators, KeyCache, RouteState};
+use super::wiring::{Collaborators, KeyCache};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
@@ -39,7 +39,7 @@ const FUNCTION_NAME: &str = "regenerate_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn mount(state: Arc<RouteState>) -> Router {
+pub(super) fn mount(state: Arc<Collaborators>) -> Router {
     Router::new()
         .route(REGENERATE_PATH, post(regenerate))
         .route(TAIL_PATH, post(regenerate_at_key))
@@ -63,7 +63,7 @@ struct Call<'call> {
 // POST /key/regenerate reads the target from the body, else FastAPI's optional key query parameter.
 #[cfg_attr(test, mutants::skip)]
 async fn regenerate(
-    State(state): State<Arc<RouteState>>,
+    State(state): State<Arc<Collaborators>>,
     (context, Extension(tasks), Query(query), headers): (
         Option<Extension<AuthContext>>,
         Extension<TaskTracker>,
@@ -88,7 +88,7 @@ async fn regenerate(
 // POST /key/{key:path}/regenerate: the tail minus its /regenerate suffix is the path target.
 #[cfg_attr(test, mutants::skip)]
 async fn regenerate_at_key(
-    State(state): State<Arc<RouteState>>,
+    State(state): State<Arc<Collaborators>>,
     (context, Extension(tasks), Path(tail), headers): (
         Option<Extension<AuthContext>>,
         Extension<TaskTracker>,
@@ -115,7 +115,7 @@ async fn regenerate_at_key(
 
 #[cfg_attr(test, mutants::skip)]
 async fn respond(
-    state: &Arc<RouteState>,
+    state: &Arc<Collaborators>,
     context: Option<Extension<AuthContext>>,
     call: &Call<'_>,
 ) -> Response {
@@ -142,7 +142,7 @@ async fn respond(
         data: data.as_mut(),
         changed_by,
     };
-    let future = regenerate_handler(&state.collabs, state.collabs.server.as_ref(), run_call);
+    let future = regenerate_handler(state, state.server.as_ref(), run_call);
     let handler = async move { future.await.map_err(|failure| *failure) };
     match Box::pin(management_endpoint_wrapper::<
         JsonData,
@@ -180,7 +180,7 @@ fn management_call(auth: &UserAPIKeyAuth) -> ManagementCall<'_> {
 
 #[cfg_attr(test, mutants::skip)]
 fn management_deps<'state>(
-    state: &'state RouteState,
+    state: &'state Collaborators,
     auth: &'state UserAPIKeyAuth,
     body_settings: &'state RequestBodySettings,
     limits: &'state ApiLimits,
@@ -193,7 +193,7 @@ fn management_deps<'state>(
             body_settings,
             limits,
         },
-        cache: state.collabs.cache.as_ref(),
+        cache: state.cache.as_ref(),
         default_auth: auth,
         clock: Arc::new(SystemClock),
     }

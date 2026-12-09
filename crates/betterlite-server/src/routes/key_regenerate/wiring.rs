@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
@@ -25,11 +25,10 @@ use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::RwLock;
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
+use crate::spend::runtime::SpendRuntime;
 use crate::state::ServerState;
 
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
@@ -46,26 +45,15 @@ pub(crate) struct Collaborators {
     pub(crate) registry: SharedRegistry,
 }
 
-pub(crate) struct RouteState {
-    pub(crate) collabs: Collaborators,
-    pub(crate) scheduler: Scheduler,
-}
-
-// The tracker and cancellation token that keep the rotation job alive as long as the router is mounted.
-pub(crate) struct Scheduler {
-    pub(crate) tasks: TaskTracker,
-    pub(crate) shutdown: CancellationToken,
-}
-
+// The spend runtime the server drains; the rotation job and its event deliveries join its tracker when it is installed.
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn build(state: &Arc<ServerState>) -> Option<RouteState> {
-    Some(RouteState {
-        collabs: collaborators(state, cli_writer_store(state))?,
-        scheduler: Scheduler {
-            tasks: TaskTracker::new(),
-            shutdown: CancellationToken::new(),
-        },
-    })
+pub(crate) fn spend_runtime(state: &ServerState) -> Option<Arc<SpendRuntime>> {
+    let slot = state
+        .spend_runtime
+        .runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    slot.clone()
 }
 
 // The scheduled job keeps the writer pool it already holds, so the pool is an input here.

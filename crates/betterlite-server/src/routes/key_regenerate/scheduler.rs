@@ -14,60 +14,67 @@ use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_regenerate::ports::Regenerated;
 use betterlite_server_management::key_rotation::INTERNAL_JOBS_SERVICE_ACCOUNT;
 use betterlite_server_management::key_rotation::manager::KeyRotationManager;
-use betterlite_server_management::key_rotation::ports::{KeyRegenerator, SystemRotationClock};
+use betterlite_server_management::key_rotation::ports::{
+    KeyRegenerator, RotationLock, SystemRotationClock,
+};
 use betterlite_server_management::key_rotation::postgres::PostgresRotationStore;
 use betterlite_server_management::key_rotation::registration::{
     Registration, register, spawn_rotation,
 };
 use jiff::tz::TimeZoneDatabase;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::events::RotatedSink;
 use super::run;
-use super::wiring::{self, RouteState};
+use super::wiring::{self, Collaborators};
 use crate::state::ServerState;
 
 // proxy_server's KEY ROTATION block: true registers the job, a missing database or a bad interval registers nothing.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn install(route: &RouteState) {
-    let settings = route.collabs.server.key_rotation.settings.clone();
-    match register(&settings, route.collabs.database.is_some()) {
+pub(super) fn install(collabs: &Collaborators) {
+    let settings = collabs.server.key_rotation.settings.clone();
+    match register(&settings, collabs.database.is_some()) {
         Registration::Ready => {}
         Registration::Disabled | Registration::MissingDatabase | Registration::Failed(_) => {
             return;
         }
     }
-    let Some(store) = route.collabs.database.as_ref().map(Arc::clone) else {
+    let Some(store) = collabs.database.as_ref().map(Arc::clone) else {
         return;
     };
-    let server = Arc::clone(&route.collabs.server);
+    let runtime = wiring::spend_runtime(collabs.server.as_ref());
+    let (tasks, shutdown) = match runtime.as_ref() {
+        Some(runtime) => (runtime.tasks.clone(), runtime.shutdown_signal.clone()),
+        None => (TaskTracker::new(), CancellationToken::new()),
+    };
+    let job_tasks = tasks.clone();
+    let server = Arc::clone(&collabs.server);
     let job = move || {
         let job_server = Arc::clone(&server);
         let job_store = Arc::clone(&store);
-        rotation_once(job_server, job_store)
+        rotation_once(job_server, job_store, job_tasks.clone())
     };
-    if spawn_rotation(
-        job,
-        settings.check_interval_seconds,
-        &route.scheduler.tasks,
-        &route.scheduler.shutdown,
-    )
-    .is_none()
-    {
+    if spawn_rotation(job, settings.check_interval_seconds, &tasks, &shutdown).is_none() {
         tracing::warn!("the key rotation job could not be scheduled");
     }
 }
 
 // One rotation cycle: the due keys, their regenerations and the hook, over the production store.
 #[cfg_attr(test, mutants::skip)]
-async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>) {
+async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>, tasks: TaskTracker) {
     let job_settings = server.key_rotation.settings.clone();
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
     let due = PostgresRotationStore { store: &store };
+    let runtime = wiring::spend_runtime(&server);
+    let lock: Option<&dyn RotationLock> = runtime
+        .as_ref()
+        .map(|runtime| -> &dyn RotationLock { runtime.leases.as_ref() });
     let regenerator = ScheduledRegenerator {
         server: Arc::clone(&server),
         store: Arc::clone(&store),
+        tasks,
     };
     let hook = RotatedSink;
     let clock = SystemRotationClock;
@@ -75,7 +82,7 @@ async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>) {
         due_keys: &due,
         deprecated: &due,
         schedule: &due,
-        lock: None,
+        lock,
         regenerator: &regenerator,
         hook: &hook,
         clock: &clock,
@@ -90,6 +97,7 @@ async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>) {
 struct ScheduledRegenerator {
     server: Arc<ServerState>,
     store: Arc<PostgresStore>,
+    tasks: TaskTracker,
 }
 
 #[async_trait]
@@ -108,7 +116,6 @@ impl KeyRegenerator for ScheduledRegenerator {
                 message: error.to_string(),
             })?;
         let principal = jobs_principal();
-        let tasks = TaskTracker::new();
         let Some(collabs) = wiring::collaborators(&self.server, Some(Arc::clone(&self.store)))
         else {
             return Err(CaughtFailure::Failure {
@@ -120,7 +127,7 @@ impl KeyRegenerator for ScheduledRegenerator {
         let response = run::regenerate(
             &collabs,
             run::Call {
-                tasks: &tasks,
+                tasks: &self.tasks,
                 auth: &auth,
                 principal: &principal,
                 key: None,
