@@ -91,21 +91,28 @@ pub(crate) struct DetailBody {
     pub(crate) detail: String,
 }
 
-pub(crate) fn detail_response(status: StatusCode, detail: String) -> Response {
-    (status, Json(DetailBody { detail })).into_response()
-}
-
 impl IntoResponse for ToolPolicyError {
     fn into_response(self) -> Response {
         match self {
             Self::Body(error) => error.into_response(),
-            Self::NoDatabase => detail_response(
+            Self::NoDatabase => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                String::from(CommonProxyErrors::DbNotConnectedError.as_str()),
-            ),
-            Self::BadRequest { detail } => detail_response(StatusCode::BAD_REQUEST, detail),
-            Self::NotFound { detail } => detail_response(StatusCode::NOT_FOUND, detail),
-            Self::Failed { detail } => detail_response(StatusCode::INTERNAL_SERVER_ERROR, detail),
+                Json(DetailBody {
+                    detail: String::from(CommonProxyErrors::DbNotConnectedError.as_str()),
+                }),
+            )
+                .into_response(),
+            Self::BadRequest { detail } => {
+                (StatusCode::BAD_REQUEST, Json(DetailBody { detail })).into_response()
+            }
+            Self::NotFound { detail } => {
+                (StatusCode::NOT_FOUND, Json(DetailBody { detail })).into_response()
+            }
+            Self::Failed { detail } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(DetailBody { detail }),
+            )
+                .into_response(),
         }
     }
 }

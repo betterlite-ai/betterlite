@@ -1,6 +1,8 @@
 use betterlite_db::tool_records::records::ToolPolicyUpdateRequest;
-use betterlite_server_base::json_body::{BodyError, decode_body};
+use betterlite_server_base::json_body::decode_body;
 use betterlite_server_management::list_api::plan::query::decode_list_query;
+
+use crate::tool_policy_routes::error::ToolPolicyError;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverrideQuery {
@@ -8,8 +10,11 @@ pub struct OverrideQuery {
     pub key_hash: Option<String>,
 }
 
-pub fn decode_tool_policy(bytes: &[u8]) -> Result<ToolPolicyUpdateRequest, BodyError> {
-    decode_body(bytes)
+pub fn decode_tool_policy(bytes: &[u8]) -> Result<ToolPolicyUpdateRequest, ToolPolicyError> {
+    match decode_body::<ToolPolicyUpdateRequest>(bytes) {
+        Ok(request) => Ok(request),
+        Err(error) => Err(ToolPolicyError::from(error)),
+    }
 }
 
 // FastAPI reads a Query parameter through Starlette's multidict, which keeps the last occurrence of a repeated name.

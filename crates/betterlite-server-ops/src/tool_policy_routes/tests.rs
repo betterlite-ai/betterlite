@@ -25,8 +25,19 @@ use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
-use tokio_postgres::NoTls;
+use tokio_postgres::{NoTls, ToSql};
 use tower::ServiceExt as _;
+
+const TEAM_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ($1)"#;
+const TOKEN_INSERT_SQL: &str =
+    r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id) VALUES ($1, $2)"#;
+const PERMISSION_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, blocked_tools) VALUES ($1, $2)"#;
+const TEAM_PERMISSION_SQL: &str =
+    r#"SELECT object_permission_id FROM "LiteLLM_TeamTable" WHERE team_id = $1"#;
+const TOKEN_PERMISSION_SQL: &str =
+    r#"SELECT object_permission_id FROM "LiteLLM_VerificationToken" WHERE token = $1"#;
+const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#;
+const DROP_PERMISSION_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#;
 
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
 use crate::tool_policy_routes::routes::routes;
@@ -71,65 +82,30 @@ impl Harness {
         }
     }
 
-    fn state(&self) -> ToolPolicyState {
-        ToolPolicyState {
-            store: Some(Arc::new(PostgresStore {
+    fn router(&self) -> Router {
+        routes(policy_state(
+            Some(Arc::new(PostgresStore {
                 pool: Some(self.pool.clone()),
             })),
-            registry: Arc::clone(&self.registry),
-            canceller: Box::new(TlsCanceller { tls: NoTls }),
-            deadline: Duration::from_secs(5),
-            now: Utc::now,
-        }
+            Arc::clone(&self.registry),
+        ))
     }
 
-    fn router(&self) -> Router {
-        routes(self.state())
-    }
-
-    async fn batch(&self, sql: &str) {
-        let client = self.pool.get().await.expect("a fixture connection");
-        client
-            .batch_execute(sql)
+    async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
+        self.pool
+            .get()
             .await
-            .expect("the statement batch runs");
-    }
-
-    async fn insert_team(&self, team_id: &str) {
-        let client = self.pool.get().await.expect("a fixture connection");
-        client
-            .execute(
-                r#"INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ($1)"#,
-                &[&team_id],
-            )
+            .expect("a fixture connection")
+            .execute(sql, params)
             .await
-            .expect("the team row inserts");
+            .expect("the statement runs");
     }
 
     async fn insert_token(&self, token: &str) -> String {
         let hashed = hash_token(token);
         let user_id = "user-1";
-        let client = self.pool.get().await.expect("a fixture connection");
-        client
-            .execute(
-                r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id) VALUES ($1, $2)"#,
-                &[&hashed, &user_id],
-            )
-            .await
-            .expect("the token row inserts");
+        self.execute(TOKEN_INSERT_SQL, &[&hashed, &user_id]).await;
         hashed
-    }
-
-    async fn insert_permission(&self, permission_id: &str) {
-        let blocked: Vec<String> = Vec::new();
-        let client = self.pool.get().await.expect("a fixture connection");
-        client
-            .execute(
-                r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, blocked_tools) VALUES ($1, $2)"#,
-                &[&permission_id, &blocked],
-            )
-            .await
-            .expect("the permission row inserts");
     }
 
     async fn permissions(&self) -> Vec<(String, Vec<String>)> {
@@ -144,40 +120,10 @@ impl Harness {
         rows.iter().map(|row| (row.get(0), row.get(1))).collect()
     }
 
-    async fn team_permission(&self, team_id: &str) -> Option<String> {
+    async fn scope_permission(&self, sql: &str, key: &str) -> Option<String> {
         let client = self.pool.get().await.expect("a fixture connection");
-        let row = client
-            .query_opt(
-                r#"SELECT object_permission_id FROM "LiteLLM_TeamTable" WHERE team_id = $1"#,
-                &[&team_id],
-            )
-            .await
-            .expect("the team row reads");
+        let row = client.query_opt(sql, &[&key]).await.expect("a scope id");
         row.and_then(|found| found.get::<_, Option<String>>(0))
-    }
-
-    async fn token_permission(&self, hashed: &str) -> Option<String> {
-        let client = self.pool.get().await.expect("a fixture connection");
-        let row = client
-            .query_opt(
-                r#"SELECT object_permission_id FROM "LiteLLM_VerificationToken" WHERE token = $1"#,
-                &[&hashed],
-            )
-            .await
-            .expect("the token row reads");
-        row.and_then(|found| found.get::<_, Option<String>>(0))
-    }
-
-    async fn tool_row(&self, tool_name: &str) -> Option<(String, String, Option<String>)> {
-        let client = self.pool.get().await.expect("a fixture connection");
-        let row = client
-            .query_opt(
-                r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#,
-                &[&tool_name],
-            )
-            .await
-            .expect("the tool row reads");
-        row.map(|found| (found.get(0), found.get(1), found.get(2)))
     }
 
     async fn close(self) {
@@ -189,10 +135,13 @@ impl Harness {
     }
 }
 
-fn empty_state() -> ToolPolicyState {
+fn policy_state(
+    store: Option<Arc<PostgresStore>>,
+    registry: Arc<Mutex<ToolPolicyRegistry>>,
+) -> ToolPolicyState {
     ToolPolicyState {
-        store: None,
-        registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
+        store,
+        registry,
         canceller: Box::new(TlsCanceller { tls: NoTls }),
         deadline: Duration::from_secs(5),
         now: Utc::now,
@@ -274,7 +223,7 @@ async fn send(
 }
 
 // The insert trigger plays the competing writer: it attaches the winner row before the conditional update runs.
-const RACE_TRIGGER: &str = r#"
+const RACE_FUNCTION_SQL: &str = r#"
 CREATE FUNCTION b062_attach_race() RETURNS trigger AS $$
 BEGIN
     UPDATE "LiteLLM_TeamTable" SET object_permission_id = 'winner'
@@ -282,16 +231,20 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-CREATE TRIGGER b062_attach_race BEFORE INSERT ON "LiteLLM_ObjectPermissionTable"
-    FOR EACH ROW EXECUTE FUNCTION b062_attach_race();
 "#;
+
+const RACE_TRIGGER_SQL: &str = r#"CREATE TRIGGER b062_attach_race BEFORE INSERT ON "LiteLLM_ObjectPermissionTable" FOR EACH ROW EXECUTE FUNCTION b062_attach_race()"#;
 
 #[tokio::test]
 async fn attach_race_cleans_orphan() {
     let harness = Harness::start().await;
-    harness.insert_permission("winner").await;
-    harness.insert_team("team-race").await;
-    harness.batch(RACE_TRIGGER).await;
+    let blocked: Vec<String> = Vec::new();
+    harness
+        .execute(PERMISSION_INSERT_SQL, &[&"winner", &blocked])
+        .await;
+    harness.execute(TEAM_INSERT_SQL, &[&"team-race"]).await;
+    harness.execute(RACE_FUNCTION_SQL, &[]).await;
+    harness.execute(RACE_TRIGGER_SQL, &[]).await;
     let reply = send(
         harness.router(),
         Method::POST,
@@ -306,7 +259,10 @@ async fn attach_race_cleans_orphan() {
         vec![(String::from("winner"), vec![String::from("get_weather")],)]
     );
     assert_eq!(
-        harness.team_permission("team-race").await.as_deref(),
+        harness
+            .scope_permission(TEAM_PERMISSION_SQL, "team-race")
+            .await
+            .as_deref(),
         Some("winner")
     );
     harness.close().await;
@@ -315,7 +271,7 @@ async fn attach_race_cleans_orphan() {
 #[tokio::test]
 async fn delete_allocates_permission() {
     let harness = Harness::start().await;
-    harness.insert_team("team-empty").await;
+    harness.execute(TEAM_INSERT_SQL, &[&"team-empty"]).await;
     let reply = send(
         harness.router(),
         Method::DELETE,
@@ -331,11 +287,14 @@ async fn delete_allocates_permission() {
     );
     let permissions = harness.permissions().await;
     assert_eq!(permissions.len(), 1);
-    let (permission_id, blocked) = permissions.first().expect("one permission row");
+    let (stored, blocked) = permissions.first().expect("one permission row");
     assert!(blocked.is_empty());
     assert_eq!(
-        harness.team_permission("team-empty").await.as_deref(),
-        Some(permission_id.as_str())
+        harness
+            .scope_permission(TEAM_PERMISSION_SQL, "team-empty")
+            .await
+            .as_deref(),
+        Some(stored.as_str())
     );
     harness.close().await;
 }
@@ -353,13 +312,13 @@ async fn key_scope_resolves_a_raw_sk_key() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
-    let permission_id = harness
-        .token_permission(&hashed)
+    let attached = harness
+        .scope_permission(TOKEN_PERMISSION_SQL, &hashed)
         .await
         .expect("the token carries a permission");
     assert_eq!(
         harness.permissions().await,
-        vec![(permission_id, vec![String::from("get_weather")])]
+        vec![(attached, vec![String::from("get_weather")])]
     );
     harness.close().await;
 }
@@ -368,9 +327,7 @@ async fn key_scope_resolves_a_raw_sk_key() {
 async fn refresh_failure_keeps_write() {
     let harness = Harness::start().await;
     harness.registry.lock().expect("the registry").initialized = true;
-    harness
-        .batch(r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#)
-        .await;
+    harness.execute(DROP_PERMISSION_TABLE_SQL, &[]).await;
     let context = caller("user-7");
     let reply = send(
         harness.router(),
@@ -381,19 +338,23 @@ async fn refresh_failure_keeps_write() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    let (input_policy, output_policy, updated_by) = harness
-        .tool_row("get_weather")
+    let client = harness.pool.get().await.expect("a fixture connection");
+    let row = client
+        .query_opt(TOOL_ROW_SQL, &[&"get_weather"])
         .await
         .expect("the policy write persists");
-    assert_eq!(input_policy, "blocked");
-    assert_eq!(output_policy, "untrusted");
-    assert_eq!(updated_by.as_deref(), Some("user-7"));
+    assert_eq!(row.get::<_, String>(0), "blocked");
+    assert_eq!(row.get::<_, String>(1), "untrusted");
+    assert_eq!(row.get::<_, Option<String>>(2).as_deref(), Some("user-7"));
     harness.close().await;
 }
 
 #[tokio::test]
 async fn composed_paths_are_unique() {
-    let router = routes(empty_state());
+    let router = routes(policy_state(
+        None,
+        Arc::new(Mutex::new(ToolPolicyRegistry::default())),
+    ));
     let policy = send(router.clone(), Method::POST, "/v1/tool/policy", None, None).await;
     assert_eq!(policy.status, StatusCode::UNPROCESSABLE_ENTITY);
     let overrides = send(

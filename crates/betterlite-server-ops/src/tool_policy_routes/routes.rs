@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{any, post};
 
 use crate::tool_policy_routes::handlers::update_policy;
 use crate::tool_policy_routes::state::ToolPolicyState;
@@ -14,6 +14,6 @@ pub const POLICY_PATH: &str = "/v1/tool/policy";
 pub fn routes(state: ToolPolicyState) -> Router {
     Router::new()
         .route(POLICY_PATH, post(update_policy))
-        .merge(tool_reports::routes())
+        .route(tool_reports::TOOL_REPORTS_PATH, any(tool_reports::dispatch))
         .with_state(Arc::new(state))
 }

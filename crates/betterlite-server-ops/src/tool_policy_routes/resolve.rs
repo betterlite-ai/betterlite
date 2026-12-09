@@ -51,11 +51,15 @@ async fn key_to_object_permission_id(
     let Some(token) = read_token(database, &hashed).await? else {
         return Ok(None);
     };
-    if let Some(existing) = non_empty(&token.object_permission_id) {
+    if let Some(existing) = token
+        .object_permission_id
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
         return Ok(Some(existing.to_owned()));
     }
     let created = create_permission(database).await?;
-    if attach_token(database, &hashed, &created).await? {
+    if attach(database, TOKEN_ATTACH_SQL, &hashed, &created).await? {
         return Ok(Some(created));
     }
     delete_permission(database, &created).await?;
@@ -81,11 +85,16 @@ async fn team_to_object_permission_id(
     let Some(team) = repository.find_by_id(clean).await.map_err(failure)? else {
         return Ok(None);
     };
-    if let Some(existing) = non_empty(&team.fields.object_permission_id) {
+    if let Some(existing) = team
+        .fields
+        .object_permission_id
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
         return Ok(Some(existing.to_owned()));
     }
     let created = create_permission(database).await?;
-    if attach_team(database, clean, &created).await? {
+    if attach(database, TEAM_ATTACH_SQL, clean, &created).await? {
         return Ok(Some(created));
     }
     delete_permission(database, &created).await?;
@@ -152,32 +161,16 @@ async fn delete_permission(
     Ok(())
 }
 
-async fn attach_token(
+async fn attach(
     database: &PostgresStore,
-    hashed: &str,
+    sql: &str,
+    key: &str,
     permission_id: &str,
 ) -> Result<bool, ToolPolicyError> {
     let client = database.session().await.map_err(failure)?;
     let updated = client
-        .execute(TOKEN_ATTACH_SQL, &[&hashed, &permission_id])
+        .execute(sql, &[&key, &permission_id])
         .await
         .map_err(failure)?;
     Ok(updated > 0)
-}
-
-async fn attach_team(
-    database: &PostgresStore,
-    team_id: &str,
-    permission_id: &str,
-) -> Result<bool, ToolPolicyError> {
-    let client = database.session().await.map_err(failure)?;
-    let updated = client
-        .execute(TEAM_ATTACH_SQL, &[&team_id, &permission_id])
-        .await
-        .map_err(failure)?;
-    Ok(updated > 0)
-}
-
-fn non_empty(value: &Option<String>) -> Option<&str> {
-    value.as_deref().filter(|text| !text.is_empty())
 }
