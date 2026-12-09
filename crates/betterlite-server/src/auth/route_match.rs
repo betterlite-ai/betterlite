@@ -75,12 +75,9 @@ const BUDGET_ROUTES: [&str; 6] = [
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
 
-// tool_management_endpoints registers both writes, absent from LiteLLM's route tables; :path also matches an empty name
-const TOOL_WRITE_ROUTE_PATTERNS: [&str; 3] = [
-    "/v1/tool/policy",
-    "/v1/tool/{tool_name:path}/overrides",
-    "/v1/tool//overrides",
-];
+// tool_management_endpoints registers every tool route under one path converter, and the suffix dispatcher answers
+// them all; the converter keeps a slash, so an empty tool name needs the double slash (/v1/tool//overrides).
+const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
@@ -153,7 +150,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
-        || check_route_access(route, &TOOL_WRITE_ROUTE_PATTERNS)
+        || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
