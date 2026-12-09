@@ -75,7 +75,7 @@ impl DecisionPreparation for Ports {
         if let Some(error) = &self.prepare_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        Ok(self.prepared.clone().unwrap_or(input.data.clone()))
+        Ok(self.prepared.clone().unwrap_or_else(|| input.data.clone()))
     }
 
     async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Reply<RequestData> {
@@ -83,7 +83,7 @@ impl DecisionPreparation for Ports {
         if let Some(error) = &self.hook_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        Ok(self.hooked.clone().unwrap_or(input.data.clone()))
+        Ok(self.hooked.clone().unwrap_or_else(|| input.data.clone()))
     }
 }
 
