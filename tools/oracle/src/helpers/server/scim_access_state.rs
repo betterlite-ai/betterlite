@@ -28,16 +28,11 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        match input {
-            Input::Active { metadata } => active_answer(metadata.as_ref()),
-            Input::UserActive { user } => active_answer(user.metadata.as_ref()),
-            Input::KeyWasScimBlocked { metadata } => {
-                serde_json::to_value(key_was_scim_blocked(metadata.as_ref())).or_config_error()
-            }
-        }
+        let answer = match input {
+            Input::Active { metadata } => scim_active_value(metadata.as_ref()),
+            Input::UserActive { user } => scim_active_value(user.metadata.as_ref()),
+            Input::KeyWasScimBlocked { metadata } => Some(key_was_scim_blocked(metadata.as_ref())),
+        };
+        serde_json::to_value(answer).or_config_error()
     }
-}
-
-fn active_answer(metadata: Option<&Payload>) -> HelperResult {
-    serde_json::to_value(scim_active_value(metadata)).or_config_error()
 }
