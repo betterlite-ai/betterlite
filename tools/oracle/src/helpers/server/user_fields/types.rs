@@ -5,6 +5,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use serde::Deserialize;
+use serde_json::Number;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +46,7 @@ pub(crate) enum Call {
         data: BTreeMap<String, JsonData>,
         user_role: Option<UserRole>,
         defaults: Option<BTreeMap<String, JsonData>>,
-        max_budget: Option<f64>,
+        max_budget: Option<Number>,
         budget_duration: Option<String>,
     },
     Duplicate {

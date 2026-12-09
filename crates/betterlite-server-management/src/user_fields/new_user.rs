@@ -12,9 +12,8 @@ pub const TABLE_NAME_FIELD: &str = "table_name";
 pub const USER_TABLE: &str = "user";
 pub const TEAMS_FIELD: &str = "teams";
 
-// _update_internal_new_user_params: an existing null user_id is generated, auto_create_key is consumed,
-// the configured defaults apply to every non-proxy-admin role, and teams are removed last.
-pub fn update_internal_new_user_params(
+// _update_internal_new_user_params: an existing null user_id is generated, auto_create_key is consumed, defaults apply to non-proxy-admin roles, and teams are removed last.
+pub fn update_new_user_params(
     settings: &Settings,
     defaults: Option<&DefaultUserParams>,
     data: &mut BTreeMap<String, JsonData>,

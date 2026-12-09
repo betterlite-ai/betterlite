@@ -4,18 +4,18 @@ use betterlite_db::budget_permission_rows::JsonData;
 use uuid::Uuid;
 
 use super::support::{budget_settings, defaults, fields, number, text};
-use crate::user_fields::new_user::update_internal_new_user_params;
+use crate::user_fields::new_user::update_new_user_params;
 
 #[test]
 fn new_id_absent_vs_null() {
     let settings = Settings::default();
 
     let mut absent = fields(&[("user_email", text("a@example.com"))]);
-    update_internal_new_user_params(&settings, None, &mut absent, None);
+    update_new_user_params(&settings, None, &mut absent, None);
     assert!(!absent.contains_key("user_id"));
 
     let mut explicit_null = fields(&[("user_id", JsonData::Null)]);
-    update_internal_new_user_params(&settings, None, &mut explicit_null, None);
+    update_new_user_params(&settings, None, &mut explicit_null, None);
     match explicit_null.get("user_id") {
         Some(JsonData::String(generated)) => {
             Uuid::parse_str(generated).unwrap();
@@ -24,7 +24,7 @@ fn new_id_absent_vs_null() {
     }
 
     let mut given = fields(&[("user_id", text("given-user"))]);
-    update_internal_new_user_params(&settings, None, &mut given, None);
+    update_new_user_params(&settings, None, &mut given, None);
     assert_eq!(given.get("user_id"), Some(&text("given-user")));
 }
 
@@ -33,22 +33,22 @@ fn auto_key_exact_false() {
     let settings = Settings::default();
 
     let mut disabled = fields(&[("auto_create_key", JsonData::Bool(false))]);
-    update_internal_new_user_params(&settings, None, &mut disabled, None);
+    update_new_user_params(&settings, None, &mut disabled, None);
     assert_eq!(disabled.get("table_name"), Some(&text("user")));
     assert!(!disabled.contains_key("auto_create_key"));
 
     let mut enabled = fields(&[("auto_create_key", JsonData::Bool(true))]);
-    update_internal_new_user_params(&settings, None, &mut enabled, None);
+    update_new_user_params(&settings, None, &mut enabled, None);
     assert!(!enabled.contains_key("table_name"));
     assert!(!enabled.contains_key("auto_create_key"));
 
     let mut zero = fields(&[("auto_create_key", number(0.0))]);
-    update_internal_new_user_params(&settings, None, &mut zero, None);
+    update_new_user_params(&settings, None, &mut zero, None);
     assert!(!zero.contains_key("table_name"));
     assert!(!zero.contains_key("auto_create_key"));
 
     let mut absent = fields(&[("user_alias", text("kept"))]);
-    update_internal_new_user_params(&settings, None, &mut absent, None);
+    update_new_user_params(&settings, None, &mut absent, None);
     assert!(!absent.contains_key("table_name"));
 }
 
@@ -61,7 +61,7 @@ fn defaults_skip_admin() {
     ]);
 
     let mut admin = fields(&[("user_role", text("proxy_admin"))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut admin,
@@ -71,7 +71,7 @@ fn defaults_skip_admin() {
     assert!(!admin.contains_key("user_email"));
 
     let mut viewer = fields(&[("user_role", text("internal_user_viewer"))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut viewer,
@@ -83,7 +83,7 @@ fn defaults_skip_admin() {
     );
 
     let mut without_role = fields(&[("user_alias", text("kept"))]);
-    update_internal_new_user_params(&settings, Some(&params), &mut without_role, None);
+    update_new_user_params(&settings, Some(&params), &mut without_role, None);
     assert_eq!(
         without_role.get("user_email"),
         Some(&text("default@example.com"))
@@ -99,7 +99,7 @@ fn defaults_null_and_empty_models() {
     ]);
 
     let mut empty_models = fields(&[("models", JsonData::Array(Vec::new()))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut empty_models,
@@ -111,7 +111,7 @@ fn defaults_null_and_empty_models() {
     );
 
     let mut null_models = fields(&[("models", JsonData::Null)]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut null_models,
@@ -123,7 +123,7 @@ fn defaults_null_and_empty_models() {
     );
 
     let mut kept_models = fields(&[("models", JsonData::Array(vec![text("kept-model")]))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut kept_models,
@@ -135,7 +135,7 @@ fn defaults_null_and_empty_models() {
     );
 
     let mut missing = fields(&[("user_email", JsonData::Null)]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut missing,
@@ -162,7 +162,7 @@ fn defaults_preserve_falsey() {
         ("metadata", JsonData::Bool(false)),
         ("user_alias", text("")),
     ]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut data,
@@ -174,7 +174,7 @@ fn defaults_preserve_falsey() {
     assert!(!data.contains_key("available_teams"));
 
     let empty_defaults = defaults(&[]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&empty_defaults),
         &mut data,
@@ -189,7 +189,7 @@ fn internal_role_budget_defaults() {
     let params = defaults(&[]);
 
     let mut missing = fields(&[("user_role", text("internal_user"))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &configured,
         Some(&params),
         &mut missing,
@@ -202,7 +202,7 @@ fn internal_role_budget_defaults() {
         ("max_budget", JsonData::Null),
         ("budget_duration", JsonData::Null),
     ]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &configured,
         Some(&params),
         &mut nulls,
@@ -212,7 +212,7 @@ fn internal_role_budget_defaults() {
     assert_eq!(nulls.get("budget_duration"), Some(&text("30d")));
 
     let mut explicit = fields(&[("max_budget", number(0.0)), ("budget_duration", text(""))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &configured,
         Some(&params),
         &mut explicit,
@@ -222,7 +222,7 @@ fn internal_role_budget_defaults() {
     assert_eq!(explicit.get("budget_duration"), Some(&text("")));
 
     let mut viewer = fields(&[("user_role", text("internal_user_viewer"))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &configured,
         Some(&params),
         &mut viewer,
@@ -233,7 +233,7 @@ fn internal_role_budget_defaults() {
 
     let unconfigured = Settings::default();
     let mut empty_globals = fields(&[("user_role", text("internal_user"))]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &unconfigured,
         Some(&params),
         &mut empty_globals,
@@ -248,7 +248,7 @@ fn teams_removed_last() {
     let settings = Settings::default();
 
     let mut supplied = fields(&[("teams", JsonData::Array(vec![text("team-a")]))]);
-    update_internal_new_user_params(&settings, None, &mut supplied, None);
+    update_new_user_params(&settings, None, &mut supplied, None);
     assert!(!supplied.contains_key("teams"));
 
     let params = defaults(&[
@@ -256,7 +256,7 @@ fn teams_removed_last() {
         ("models", JsonData::Array(vec![text("gpt-4o")])),
     ]);
     let mut filled = fields(&[("teams", JsonData::Null)]);
-    update_internal_new_user_params(
+    update_new_user_params(
         &settings,
         Some(&params),
         &mut filled,

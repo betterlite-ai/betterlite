@@ -7,7 +7,6 @@ use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::password_policy;
 use betterlite_config::sections::user_fields::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::password_policy::breach::BreachChecker;
@@ -15,7 +14,7 @@ use betterlite_server_management::user_fields::duplicates::{
     DuplicateConflict, DuplicateError, DuplicateField, check_duplicate_user_field,
 };
 use betterlite_server_management::user_fields::membership::add_user_to_team;
-use betterlite_server_management::user_fields::new_user::update_internal_new_user_params;
+use betterlite_server_management::user_fields::new_user::update_new_user_params;
 use betterlite_server_management::user_fields::password::{
     PasswordDeps, PasswordFieldError, hash_password_in_dict,
 };
@@ -56,7 +55,7 @@ async fn outcome(call: &Call) -> HelperResult {
             data,
             *user_role,
             defaults.as_ref(),
-            *max_budget,
+            max_budget.as_ref(),
             budget_duration.as_deref(),
         )),
         Call::Duplicate {
@@ -73,7 +72,10 @@ async fn outcome(call: &Call) -> HelperResult {
         } => team_add_outcome(user_id, caller, team_id, *failure).await,
         Call::FetchTeams { user_id, teams } => fetch_teams_outcome(user_id, teams.as_ref()).await,
         Call::TeamFromList { teams, team_id } => {
-            Ok(team_from_list_outcome(teams.as_ref(), team_id))
+            let listed = teams.as_ref().map(Vec::as_slice);
+            Ok(json!(
+                get_team_from_list(listed, team_id).map(|team| team.fields.base.team_alias.clone())
+            ))
         }
         Call::OrgAdmin {
             user,
@@ -106,11 +108,11 @@ fn new_user_outcome(
     data: &BTreeMap<String, JsonData>,
     user_role: Option<UserRole>,
     defaults: Option<&BTreeMap<String, JsonData>>,
-    max_budget: Option<f64>,
+    max_budget: Option<&Number>,
     budget_duration: Option<&str>,
 ) -> Value {
     let settings = Settings {
-        max_internal_user_budget: max_budget.and_then(Number::from_f64),
+        max_internal_user_budget: max_budget.cloned(),
         internal_user_budget_duration: budget_duration.map(str::to_owned),
     };
     let values = defaults
@@ -124,7 +126,7 @@ fn new_user_outcome(
     let params = DefaultUserParams { values };
     let mut prepared = data.clone();
     let generated = matches!(prepared.get("user_id"), Some(JsonData::Null));
-    update_internal_new_user_params(&settings, Some(&params), &mut prepared, user_role);
+    update_new_user_params(&settings, Some(&params), &mut prepared, user_role);
     if generated {
         prepared.insert(
             "user_id".to_owned(),
@@ -205,9 +207,4 @@ async fn fetch_teams_outcome(user_id: &str, teams: Option<&Vec<String>>) -> Help
         .await
         .or_value_error()?;
     Ok(json!(found))
-}
-
-fn team_from_list_outcome(teams: Option<&Vec<LiteLLMTeamTable>>, team_id: &str) -> Value {
-    let matched = get_team_from_list(teams.map(Vec::as_slice), team_id);
-    json!(matched.map(|team| team.fields.base.team_alias.clone()))
 }
