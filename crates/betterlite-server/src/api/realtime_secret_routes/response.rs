@@ -183,9 +183,6 @@ fn normalize_public_expiry(fields: &mut JsonObject) {
 
 fn integral(number: &Number) -> Option<Json> {
     let value = number.as_f64()?;
-    if !value.is_finite() {
-        return None;
-    }
     if value.fract() != 0.0_f64 {
         return None;
     }
