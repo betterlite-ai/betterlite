@@ -1,0 +1,11 @@
+kind: helper
+name: scim-roster-writes-write-status-from-error
+call:
+  b10024: {http_status: 403}
+calls:
+  - b10024: {http_status: 500}
+  - b10024: {proxy_code: "403"}
+  - b10024: {proxy_code: "bad"}
+  - b10024: {}
+env: {}
+compare: {ignore: []}
