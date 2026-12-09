@@ -994,6 +994,7 @@ dependencies = [
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
+ "betterlite-openai",
  "betterlite-postgres-fixture",
  "betterlite-prompts",
  "betterlite-pyhost",
