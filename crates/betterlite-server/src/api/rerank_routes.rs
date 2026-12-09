@@ -23,6 +23,7 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::chat::ChatRequest;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::api::request_setup;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::state::ServerState;
@@ -105,7 +106,7 @@ impl RerankPreparation for ProxyPreparation {
     fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, RerankFailure> {
         let original = serde_json::from_str::<ChatRequest>(PLACEHOLDER_REQUEST)
             .map_err(|error| RerankFailure::internal(&error))?;
-        let outcome = crate::api::request_setup::prepare(&self.server, caller, &original, body)
+        let outcome = request_setup::prepare(&self.server, caller, &original, body)
             .map_err(RerankFailure::from_intake)?;
         Ok(outcome.result.data)
     }

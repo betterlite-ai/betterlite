@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
@@ -10,13 +10,6 @@ use betterlite_core::api::rerank_provider_plan::plan::{
     CatalogIdentity, RerankException, RerankPlan,
 };
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -24,10 +17,8 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use chrono::Utc;
-use indexmap::IndexMap;
+use betterlite_provider::api::rerank_operations::logging::logging_state;
 use secrecy::ExposeSecret as _;
-use uuid::Uuid;
 
 use crate::state::ServerState;
 
@@ -80,46 +71,6 @@ impl DirectRerank {
             globals: GlobalCredentials::from(config),
         }
     }
-
-    // LiteLLM builds its logging object before the provider runs, so update_from_kwargs sees the call's kwargs
-    fn logging(
-        &self,
-        model: &str,
-        call_id: &str,
-        kwargs: &IndexMap<String, Json>,
-    ) -> Result<LoggingState, RerankException> {
-        let init = LoggingInit {
-            model: model.to_owned(),
-            call_type: String::from("arerank"),
-            start_time: Utc::now().fixed_offset(),
-            litellm_call_id: call_id.to_owned(),
-            function_id: String::new(),
-            messages: None,
-            stream: None,
-            litellm_trace_id: None,
-            kwargs: kwargs.clone(),
-            litellm_params: IndexMap::new(),
-            callback_dynamic_params: IndexMap::new(),
-            trusted_callback_vars: Vec::new(),
-            standard_built_in_tools_params: IndexMap::new(),
-            dynamic_callbacks: DynamicCallbacks::default(),
-            applied_guardrails: None,
-            request_logging: RequestLoggingFlags::default(),
-            callback_policy: CallbackPolicy::default(),
-        };
-        let mut context = CorrelationContext::default();
-        LoggingState::new(
-            init,
-            CorrelationSetup {
-                context: &mut context,
-                settings: CorrelationSettings::default(),
-            },
-            &self.server.executor.redactor,
-            || Uuid::new_v4().to_string(),
-            Duration::default,
-        )
-        .map_err(|error| logging_failure(model, &error))
-    }
 }
 
 #[async_trait]
@@ -141,7 +92,8 @@ impl RerankRouter for DirectRerank {
             .get("litellm_call_id")
             .and_then(json_text)
             .unwrap_or_default();
-        let mut logging = self.logging(&args.model, &call_id, &args.kwargs)?;
+        let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
+            .map_err(|error| logging_failure(&args.model, &error))?;
         let operations = ProxyOperations::new(
             &self.environment,
             &self.cohere,
@@ -191,7 +143,7 @@ fn json_text(value: &Json) -> Option<String> {
 
 fn logging_failure<T>(model: &str, error: &T) -> RerankException
 where
-    T: std::fmt::Display + ?Sized,
+    T: Display + ?Sized,
 {
     let message = error.to_string();
     RerankException {

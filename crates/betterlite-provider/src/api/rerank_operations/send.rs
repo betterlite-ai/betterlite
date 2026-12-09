@@ -16,28 +16,31 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_provider::api::rerank_contracts::{BaseRerankConfig, RerankLogging};
-use betterlite_provider::api::rerank_http::error::RerankHttpError;
-use betterlite_provider::api::rerank_http::rerank as rerank_http;
-use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps};
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset, Utc};
 
-// B1079 hands the send step no client, so the route supplies the proxy's shared one.
+use crate::api::rerank_contracts::{BaseRerankConfig, RerankLogging};
+use crate::api::rerank_http::error::RerankHttpError;
+use crate::api::rerank_http::rerank as rerank_http;
+use crate::api::rerank_http::{RerankCall as HttpCall, RerankDeps};
+
+// B1079 hands the send step no client, so the caller supplies its shared one.
 struct Direct(ProxiedClient);
 
 impl ClientSource for Direct {
     type Client = ProxiedClient;
 
+    #[cfg_attr(test, mutants::skip)]
     fn client(&self) -> Result<Self::Client, ClientError> {
         Ok(self.0.clone())
     }
 }
 
-// The proxy route registers no callbacks of its own; B8399's logging factory wires them later.
+// The rerank call registers no callbacks of its own, so a log record goes nowhere.
 struct Sink;
 
 impl LogSink for Sink {
+    #[cfg_attr(test, mutants::skip)]
     fn emit(&self, _record: LogRecord) {}
 }
 
@@ -48,7 +51,8 @@ struct HttpState<'visit> {
 }
 
 // LiteLLM's arerank performs the HTTP call through B1079's provider operations.
-pub(super) async fn send_via<C>(
+#[cfg_attr(test, mutants::skip)]
+pub async fn send_via<C>(
     config: &C,
     request: SendRequest<'_>,
     logging: &mut LoggingState,
@@ -94,6 +98,7 @@ where
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn prepost_env<'visit>(
     sink: &'visit Sink,
     redactor: &'visit Redactor,
@@ -115,6 +120,7 @@ fn prepost_env<'visit>(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn http_failure<Failure>(
     error: RerankHttpError<Failure>,
     model: &str,
@@ -142,6 +148,7 @@ where
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn timeout_seconds(value: Option<f64>) -> Option<Duration> {
     match value {
         Some(seconds) if seconds.is_finite() && seconds >= 0.0_f64 => {

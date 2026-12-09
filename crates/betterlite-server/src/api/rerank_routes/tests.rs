@@ -252,7 +252,7 @@ pub(super) async fn exchange_as(
         .expect("the route answers");
     let status = response.status();
     let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 1_048_576)
+    let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the body reads");
     (status, headers, bytes.to_vec())

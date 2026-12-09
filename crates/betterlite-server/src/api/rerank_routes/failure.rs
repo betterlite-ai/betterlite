@@ -39,7 +39,7 @@ impl RerankFailure {
         }
     }
 
-    fn raised(message: String) -> Self {
+    const fn raised(message: String) -> Self {
         Self {
             status_code: None,
             code: None,
@@ -129,8 +129,9 @@ impl RerankFailure {
             },
             ProxyHookError::SensitiveDataRoute(failure) => Self::raised(failure.to_string()),
             ProxyHookError::ModifyResponse(failure) => Self::raised(failure.to_string()),
-            ProxyHookError::RejectedRequest { message, .. } => Self::raised(message.clone()),
-            ProxyHookError::Other(message) => Self::raised(message.clone()),
+            ProxyHookError::RejectedRequest { message, .. } | ProxyHookError::Other(message) => {
+                Self::raised(message.clone())
+            }
         }
     }
 

@@ -99,7 +99,9 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
             documents: request.documents,
             top_n: request.top_n,
             rank_fields: request.rank_fields,
-            return_documents: together_documents(request.return_documents),
+            return_documents: request
+                .return_documents
+                .map_or(ReturnDocuments::Null, ReturnDocuments::Value),
             max_chunks_per_doc: request.max_chunks_per_doc,
             max_tokens_per_doc: request.max_tokens_per_doc,
             instruction: request.instruction,
@@ -134,12 +136,12 @@ pub(super) fn map_hosted(
     provider: &str,
 ) -> Result<Params, Box<RawException>> {
     get_optional_rerank_params(config, request)
-        .map_err(|error| mapping_failure(error, model, provider))
+        .map_err(|error| mapping_failure(&error, model, provider))
 }
 
 // B8151 answers every invalid truncation parameter with UnsupportedParamsError(status_code=400).
 pub(super) fn mapping_failure(
-    error: HostedVllmRerankError,
+    error: &HostedVllmRerankError,
     model: &str,
     provider: &str,
 ) -> Box<RawException> {
@@ -160,13 +162,6 @@ pub(super) fn mapping_failure(
         | HostedVllmRerankError::Shape(_)
         | HostedVllmRerankError::Encode(_)
         | HostedVllmRerankError::Score(_) => Box::new(value_failure(&message, model, provider)),
-    }
-}
-
-fn together_documents(return_documents: Option<bool>) -> ReturnDocuments {
-    match return_documents {
-        Some(value) => ReturnDocuments::Value(value),
-        None => ReturnDocuments::Null,
     }
 }
 

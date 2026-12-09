@@ -10,34 +10,34 @@ use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_provider::api::rerank_operations::choice::{
+    FamilyChoice, family_choice, map_with, optional_params, refusal,
+};
+use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_redact::secret::Redactor;
 
-use self::choice::{FamilyChoice, family_choice, map_with, optional_params, refusal};
 use self::hosted::{HostedVllmConfig, map_hosted};
-use self::send::send_via;
 
-mod choice;
 mod hosted;
-mod send;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
-pub(crate) struct ProxyOperations<'a> {
-    environment: &'a BTreeMap<String, String>,
-    cohere: &'a cohere_rerank_settings::Settings,
-    host: &'a jina_infinity_rerank::Settings,
+pub(crate) struct ProxyOperations<'call> {
+    environment: &'call BTreeMap<String, String>,
+    cohere: &'call cohere_rerank_settings::Settings,
+    host: &'call jina_infinity_rerank::Settings,
     client: ProxiedClient,
-    redactor: &'a Redactor,
+    redactor: &'call Redactor,
 }
 
-impl<'a> ProxyOperations<'a> {
+impl<'call> ProxyOperations<'call> {
     pub(crate) const fn new(
-        environment: &'a BTreeMap<String, String>,
-        cohere: &'a cohere_rerank_settings::Settings,
-        host: &'a jina_infinity_rerank::Settings,
+        environment: &'call BTreeMap<String, String>,
+        cohere: &'call cohere_rerank_settings::Settings,
+        host: &'call jina_infinity_rerank::Settings,
         client: ProxiedClient,
-        redactor: &'a Redactor,
+        redactor: &'call Redactor,
     ) -> Self {
         Self {
             environment,
@@ -57,7 +57,7 @@ impl<'a> ProxyOperations<'a> {
         }
     }
 
-    fn hosted(&self) -> HostedVllmConfig<'_> {
+    const fn hosted(&self) -> HostedVllmConfig<'_> {
         HostedVllmConfig {
             environment: self.environment,
         }

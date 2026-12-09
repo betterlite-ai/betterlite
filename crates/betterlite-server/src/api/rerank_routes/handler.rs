@@ -19,6 +19,9 @@ use super::failure::RerankFailure;
 use super::success::answered;
 use super::{RerankRouteState, decode::decode_rerank_route};
 
+// The failure hook gets the body data the route held when the call failed; boxed to keep the route's Result small
+type RouteFailure = Box<(RerankFailure, RequestData)>;
+
 pub(crate) async fn rerank(
     State(state): State<RerankRouteState>,
     caller: IntakeCaller,
@@ -36,7 +39,7 @@ pub(crate) async fn rerank(
     };
     match execute(&state, &caller, &key, &body, &call_id).await {
         Ok(response) => response,
-        Err((failure, data)) => failure_response(&state, &key, &call_id, &failure, &data).await,
+        Err(failure) => failure_response(&state, &key, &call_id, &failure).await,
     }
 }
 
@@ -58,27 +61,12 @@ async fn execute(
     key: &UserAPIKeyAuth,
     body: &[u8],
     call_id: &str,
-) -> Result<Response, (RerankFailure, RequestData)> {
-    let mut initial = RequestData::new();
-    initial.insert(
-        String::from("litellm_call_id"),
-        Json::Text(call_id.to_owned()),
-    );
-    let decoded = decode_rerank_route(body, state.limits)
-        .map_err(|error| (RerankFailure::from_decode(error), initial.clone()))?;
-    let mut attached = decoded;
-    // the trusted call id wins over a client-supplied one, as `data = orjson.loads(body) | data` does
-    attached.insert(
-        String::from("litellm_call_id"),
-        Json::Text(call_id.to_owned()),
-    );
-    let encoded = serde_json::to_vec(&attached)
-        .map_err(|error| (RerankFailure::internal(&error), attached.clone()))?;
-    let held = attached;
+) -> Result<Response, RouteFailure> {
+    let (attached, encoded) = decoded_body(state, body, call_id)?;
     let prepared = state
         .preparation
         .prepare(caller, &encoded)
-        .map_err(|failure| (failure, held.clone()))?;
+        .map_err(|failure| Box::new((failure, attached.clone())))?;
     let hook_input = prepared.clone();
     let hooked = match state
         .hooks
@@ -86,15 +74,16 @@ async fn execute(
         .await
     {
         Ok(data) => data,
-        Err(error) => return Err((RerankFailure::from_hook(&error), hook_input)),
+        Err(error) => return Err(Box::new((RerankFailure::from_hook(&error), hook_input))),
     };
-    let args = rerank_args(&hooked).map_err(|failure| (failure, hooked.clone()))?;
+    let args = rerank_args(&hooked).map_err(|failure| Box::new((failure, hooked.clone())))?;
     let outcome = match &state.router {
         Some(router) => router.arerank(args).await,
         None => state.sdk.arerank(args).await,
     };
-    let response =
-        outcome.map_err(|exception| (RerankFailure::from_exception(exception), hooked.clone()))?;
+    let response = outcome.map_err(|exception| {
+        Box::new((RerankFailure::from_exception(exception), hooked.clone()))
+    })?;
     state
         .hooks
         .update_request_status(call_id, RequestStatus::Success)
@@ -102,13 +91,37 @@ async fn execute(
     Ok(answered(state, key, &hooked, call_id, response))
 }
 
+// The decoded body with the trusted call id on top, and the data a later failure reports
+fn decoded_body(
+    state: &RerankRouteState,
+    body: &[u8],
+    call_id: &str,
+) -> Result<(RequestData, Vec<u8>), RouteFailure> {
+    let mut initial = RequestData::new();
+    initial.insert(
+        String::from("litellm_call_id"),
+        Json::Text(call_id.to_owned()),
+    );
+    let decoded = decode_rerank_route(body, state.limits)
+        .map_err(|error| Box::new((RerankFailure::from_decode(error), initial.clone())))?;
+    let mut attached = decoded;
+    // the trusted call id wins over a client-supplied one, as `data = orjson.loads(body) | data` does
+    attached.insert(
+        String::from("litellm_call_id"),
+        Json::Text(call_id.to_owned()),
+    );
+    let encoded = serde_json::to_vec(&attached)
+        .map_err(|error| Box::new((RerankFailure::internal(&error), attached.clone())))?;
+    Ok((attached, encoded))
+}
+
 async fn failure_response(
     state: &RerankRouteState,
     key: &UserAPIKeyAuth,
     call_id: &str,
-    failure: &RerankFailure,
-    data: &RequestData,
+    held: &(RerankFailure, RequestData),
 ) -> Response {
+    let (failure, data) = held;
     // the route ignores the hook's return value, as LiteLLM's except block does
     let _transformed = state.hooks.post_call_failure_hook(key, data, failure).await;
     tracing::error!("{}", failure.message);

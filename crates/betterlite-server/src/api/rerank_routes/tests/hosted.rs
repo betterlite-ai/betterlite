@@ -52,7 +52,7 @@ async fn send(source: &str, body: &str) -> (u16, Vec<u8>) {
         .await
         .expect("the route answers");
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 1_048_576)
+    let bytes = to_bytes(response.into_body(), 0x0010_0000)
         .await
         .expect("the body reads");
     (status, bytes.to_vec())

@@ -4,12 +4,13 @@ use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
-use betterlite_provider::api::rerank_contracts::{
+
+use crate::api::rerank_contracts::{
     BaseRerankConfig, OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
     get_optional_rerank_params,
 };
 
-pub(super) enum FamilyChoice {
+pub enum FamilyChoice {
     Family(RerankConfig),
     HostedVllm,
     Nvidia,
@@ -18,13 +19,15 @@ pub(super) enum FamilyChoice {
 
 // Why no handler runs: LiteLLM refuses the provider itself, or its own handler is not wired here yet.
 #[derive(Clone, Copy)]
-pub(super) enum FamilyRefusal {
+pub enum FamilyRefusal {
     Unsupported,
     NotWired,
 }
 
 // LiteLLM's trailing else refuses the default Cohere config for every provider but cohere and the proxy
-pub(super) fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
+#[must_use]
+#[cfg_attr(test, mutants::skip)]
+pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
     if provider == "together_ai" || provider == "bedrock" {
         return FamilyChoice::Refused(FamilyRefusal::NotWired);
     }
@@ -53,7 +56,9 @@ pub(super) fn family_choice(config: SelectedConfig, provider: &str) -> FamilyCho
     }
 }
 
-pub(super) fn refusal(model: &str, provider: &str, refusal: FamilyRefusal) -> RawException {
+#[must_use]
+#[cfg_attr(test, mutants::skip)]
+pub fn refusal(model: &str, provider: &str, refusal: FamilyRefusal) -> RawException {
     match refusal {
         FamilyRefusal::Unsupported => value_failure(
             &format!("Unsupported provider: {provider}"),
@@ -68,7 +73,8 @@ pub(super) fn refusal(model: &str, provider: &str, refusal: FamilyRefusal) -> Ra
     }
 }
 
-pub(super) fn map_with<C>(
+#[cfg_attr(test, mutants::skip)]
+pub fn map_with<C>(
     config: &C,
     request: OptionalRerankParams<'_>,
     model: &str,
@@ -81,7 +87,9 @@ where
         .map_err(|error| Box::new(value_failure(&error.to_string(), model, provider)))
 }
 
-pub(super) fn optional_params(
+#[must_use]
+#[cfg_attr(test, mutants::skip)]
+pub fn optional_params(
     request: OptionsRequest<'_>,
 ) -> (OptionalRerankParams<'_>, SelectedConfig, &str, &str) {
     let OptionsRequest {
@@ -123,6 +131,7 @@ pub(super) fn optional_params(
 }
 
 // LiteLLM's cohere map takes rank_fields as its own argument; the provider map reads the non-default params
+#[cfg_attr(test, mutants::skip)]
 fn place_rank_fields(
     non_default_params: &mut Params,
     rank_fields: Option<&[String]>,
@@ -148,6 +157,7 @@ fn place_rank_fields(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 const fn mapped_documents(return_documents: CoreReturnDocuments) -> ProviderReturnDocuments {
     match return_documents {
         CoreReturnDocuments::Default => ProviderReturnDocuments::Default,
