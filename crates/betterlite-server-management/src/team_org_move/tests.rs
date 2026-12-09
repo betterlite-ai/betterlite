@@ -9,6 +9,7 @@ mod postgres;
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::auth_cache::keys::{CacheKey, NO_TEAM_MEMBERSHIP};
@@ -578,8 +579,8 @@ async fn auto_add_failure_continues() {
     let mut team_row = team("team-a");
     team_row.members = vec![member(Some("u-bad"), None), member(Some("u-good"), None)];
     let add = RecordingMemberAdd {
+        calls: Mutex::new(Vec::new()),
         fail_for: vec!["u-bad".to_owned()],
-        ..RecordingMemberAdd::default()
     };
     let row = team_row.build();
     let (result, _) = fetch_with(Some(org.build()), &row, Some(UserRole::ProxyAdmin), &add).await;
@@ -741,9 +742,9 @@ fn string_member_ids() {
 #[tokio::test]
 async fn parallel_eviction_error() {
     let eviction = RecordingEviction {
+        calls: Mutex::new(Vec::new()),
         fail_for: vec!["u-bad".to_owned()],
         slow_for: vec!["u-slow".to_owned()],
-        ..RecordingEviction::default()
     };
     let user_ids = vec!["u-bad".to_owned(), "u-slow".to_owned()];
     let error = evict_created_membership_caches(&user_ids, "team-a", &eviction)
