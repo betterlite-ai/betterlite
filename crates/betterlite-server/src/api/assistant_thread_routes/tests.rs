@@ -510,22 +510,14 @@ async fn thread_and_message_aliases(
     let seen = recorder.seen();
     assert_eq!(seen.len(), 1, "{method} {path}");
     assert_eq!(seen[0].method, method, "{method} {path}");
+    assert_eq!(seen[0].url, upstream, "{method} {path}");
     if object == "list" {
-        assert!(
-            seen[0].url.starts_with(upstream.as_str()),
-            "{method} {path}: {}",
-            seen[0].url
-        );
         assert_eq!(
             parsed["has_more"],
             JsonValue::Bool(false),
             "{method} {path}"
         );
         assert_eq!(parsed["data"][0]["id"], "msg_a", "{method} {path}");
-        assert!(seen[0].url.contains("order=desc"), "{method} {path}");
-        assert!(seen[0].url.contains("limit=20"), "{method} {path}");
-    } else {
-        assert_eq!(seen[0].url, upstream, "{method} {path}");
     }
     if object == "thread" {
         assert_eq!(parsed.get("tool_resources"), None, "{method} {path}");
@@ -585,7 +577,7 @@ async fn message_requires_role() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    assert_envelope(&answer, "None", Some("None"), "500");
     assert!(
         message(&answer).contains("missing 1 required positional argument: 'role'"),
         "{answer}"
@@ -673,16 +665,10 @@ async fn message_list_drops_query() {
     assert_eq!(status, StatusCode::OK);
     let seen = recorder.seen();
     assert_eq!(seen.len(), 2);
-    assert!(
-        seen[0]
-            .url
-            .starts_with("https://mock.test/v1/threads/thread_a/messages?")
+    assert_eq!(
+        seen[0].url,
+        "https://mock.test/v1/threads/thread_a/messages"
     );
-    assert!(seen[0].url.contains("order=desc"), "{}", seen[0].url);
-    assert!(seen[0].url.contains("limit=20"), "{}", seen[0].url);
-    assert!(!seen[0].url.contains("after="), "{}", seen[0].url);
-    assert!(!seen[0].url.contains("before="), "{}", seen[0].url);
-    assert!(!seen[0].url.contains("order=asc"), "{}", seen[0].url);
     assert_eq!(seen[1].url, "https://mock.test/v1/threads/thread_a");
 }
 
@@ -696,7 +682,7 @@ async fn collision_body_answers_thread_id_conflict(state: &Arc<ThreadRouteState>
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    assert_envelope(&answer, "None", Some("None"), "500");
     assert!(
         message(&answer).contains("got multiple values for keyword argument 'thread_id'"),
         "{answer}"
@@ -781,7 +767,7 @@ async fn message_body_and_path_collision() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
+    assert_envelope(&answer, "invalid_request_error", None, "400");
     let (status, _, answer) = send(
         Arc::clone(&state),
         "POST",
@@ -791,7 +777,7 @@ async fn message_body_and_path_collision() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
+    assert_envelope(&answer, "invalid_request_error", None, "400");
     assert_eq!(recorder.seen().len(), 0);
     let bodies = prepare.bodies();
     assert_eq!(bodies.len(), 4);
@@ -823,7 +809,7 @@ async fn thread_route_failure_envelopes() {
         message(&answer),
         "{'error': 'No models configured on proxy'}"
     );
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    assert_envelope(&answer, "None", Some("None"), "500");
     assert!(no_router.calls().is_empty());
 
     let calls = Arc::new(ScriptedCalls::default());
@@ -865,7 +851,7 @@ async fn thread_route_failure_envelopes() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(message(&answer), "denied");
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"403\"");
+    assert_envelope(&answer, "None", Some("None"), "403");
 
     let (status, _, answer) = send(
         Arc::clone(&state),
@@ -877,7 +863,7 @@ async fn thread_route_failure_envelopes() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(message(&answer), "conflict");
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"409\"");
+    assert_envelope(&answer, "None", Some("None"), "409");
 
     let (status, _, answer) = send(
         Arc::clone(&state),
@@ -888,7 +874,7 @@ async fn thread_route_failure_envelopes() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"502\"");
+    assert_envelope(&answer, "None", Some("None"), "502");
 
     let (status, _, answer) = send(
         Arc::clone(&state),
@@ -900,7 +886,7 @@ async fn thread_route_failure_envelopes() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(message(&answer), "plain failure");
-    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    assert_envelope(&answer, "None", Some("None"), "500");
     let hook_messages = hooks.failures();
     assert_eq!(hook_messages.len(), 4);
     assert_eq!(hook_messages[0].0, "upstream exploded");
