@@ -23,7 +23,7 @@ use crate::finops::FinOpsSeed;
 use crate::finops::model::OrganizationRow;
 use crate::fixtures::http_scenarios::{ScenarioSetup, apply_setup};
 use crate::seed::{
-    AccessGroupRow, BudgetRow, CallerRole, FixtureSeed, KeyRow, Membership,
+    AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, KeyRow, Membership,
     OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
 };
 use secrecy::{ExposeSecret as _, SecretString};
@@ -325,6 +325,22 @@ fn metadata_seed() -> FixtureSeed {
     seed.keys[0].metadata = metadata_payload();
     seed.keys.push(KeyRow::new("plain-token", "metadata-user"));
     seed
+}
+
+#[test]
+fn seeds_without_metadata_parse_to_the_empty_default() {
+    let fixture: DatabaseFixture = serde_json::from_str(
+        r#"{
+            "seed": {
+                "users": [{"user_id": "metadata-user"}],
+                "keys": [{"token": "plain-token", "user_id": "metadata-user"}],
+                "teams": [{"team_id": "plain-team"}]
+            }
+        }"#,
+    )
+    .unwrap();
+    assert!(fixture.seed.keys[0].metadata.is_empty());
+    assert!(fixture.seed.teams[0].metadata.is_empty());
 }
 
 #[tokio::test]
