@@ -143,6 +143,34 @@ async fn image_edit_form() {
     assert_eq!(fixture.edit.records().len(), before + 1);
 }
 
+#[tokio::test]
+async fn edit_reply_that_is_not_json_keeps_its_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    let config = load(&config_source(&base));
+    let fixture = Fixture::new(&config, executor(&config));
+
+    let request = edit_request(
+        "/v1/images/edits",
+        &[
+            ("model", None, "gpt-image-1"),
+            ("prompt", None, "paint"),
+            ("image", Some("a.png"), "abc"),
+        ],
+    );
+    let (served, response) = tokio::join!(
+        provider(&listener, (200, "not json")),
+        fixture.router.clone().oneshot(request)
+    );
+    let answered = answer(response.expect("the route answers")).await;
+    // a 200 that is not JSON becomes litellm.aimage_edit's own openai error, and its raw body is the message
+    assert_eq!(answered.status, 500);
+    assert_eq!(error_field(&answered, "type"), "internal_server_error");
+    assert_eq!(error_field(&answered, "code"), "500");
+    assert_eq!(error_field(&answered, "message"), "not json");
+    assert!(served.is_some());
+}
+
 async fn rejection(
     fixture: &Fixture,
     listener: &TcpListener,
