@@ -8,12 +8,13 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
+use crate::routes::model_info_shared::build_router;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -34,7 +35,7 @@ pub(crate) struct RouteState {
 impl RouteState {
     pub(crate) fn from_state(state: &Arc<ServerState>) -> Self {
         let settings = &state.config.sections.model_management;
-        let router = build_router(&state.config);
+        let router = build_router(&state.config, prepare_management);
         let internal_to_public = router
             .as_deref()
             .map(internal_to_public_names)
@@ -59,21 +60,13 @@ impl RouteState {
 }
 
 // load_config's Router.set_model_list: each config deployment as a row, with an id and without its api key.
-fn build_router(config: &Config) -> Option<Arc<ProxyRouter>> {
-    let mut parts = RouterParts::from_config(config, false);
-    for entry in &mut parts.entries {
+fn prepare_management(_config: &Config, entries: &mut [ModelEntry]) {
+    for entry in entries {
         if !entry.model_info.contains_key("id") {
             let id = generate_model_id(&entry.model_name, &entry.litellm_params);
             entry.model_info.insert("id".to_owned(), Json::Text(id));
         }
         entry.litellm_params.shift_remove("api_key");
-    }
-    match ProxyRouter::build(parts) {
-        Ok(router) => Some(Arc::new(router)),
-        Err(error) => {
-            tracing::error!(%error, "the model management routes could not build the router");
-            None
-        }
     }
 }
 
