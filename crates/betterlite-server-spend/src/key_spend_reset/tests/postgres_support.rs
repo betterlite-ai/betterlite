@@ -169,6 +169,12 @@ pub(super) async fn pinned_rows() {
         store: database.store.as_ref(),
     };
     let reset = service(&rows, &fakes);
+    assert_budget_edges(&reset, &database).await;
+    assert_pinned_reset(&reset, &database, &fakes, base).await;
+    database.close().await;
+}
+
+async fn assert_budget_edges(reset: &KeySpendReset<'_>, database: &Database) {
     let rejected = reset
         .reset(&proxy_admin(), &call("key-pinned", decimal("5")))
         .await
@@ -176,7 +182,6 @@ pub(super) async fn pinned_rows() {
     assert_eq!(rejected.to_string(), "reset_to (5) must be <= budget (4)");
     assert_eq!(rejected.status(), Some(400));
     assert_eq!(database.token_state("key-pinned").await.0, decimal("7.5"));
-    assert_pinned_reset(&reset, &database, &fakes, base).await;
     let plain = reset
         .reset(&proxy_admin(), &call("key-plain", decimal("0")))
         .await
@@ -184,7 +189,6 @@ pub(super) async fn pinned_rows() {
     assert_eq!(plain.previous_spend, decimal("1"));
     assert_eq!(plain.max_budget, None);
     assert_eq!(database.token_state("key-plain").await.0, decimal("0"));
-    database.close().await;
 }
 
 async fn assert_pinned_reset(

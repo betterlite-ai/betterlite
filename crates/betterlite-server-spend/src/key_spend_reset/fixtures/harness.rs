@@ -46,7 +46,7 @@ impl Harness {
     }
 
     #[must_use]
-    pub fn with_clock(mut self, now: DateTime<Utc>) -> Self {
+    pub const fn with_clock(mut self, now: DateTime<Utc>) -> Self {
         self.clock = FakeClock::new(now);
         self
     }

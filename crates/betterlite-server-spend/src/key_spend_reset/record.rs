@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 // The columns find_unique reads off LiteLLM_VerificationToken, plus its included litellm_budget_table relation.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct KeyRecord {
     #[serde(default, with = "rust_decimal::serde::float_option")]
     pub spend: Option<Decimal>,
