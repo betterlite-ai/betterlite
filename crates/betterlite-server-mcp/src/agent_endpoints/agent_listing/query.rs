@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_server_base::error_body::ModelError;
+use betterlite_server_base::model_query::read_query;
 use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
 
 use crate::agent_endpoints::search::DEFAULT_AGENT_SEARCH_TOP_K;
@@ -21,13 +23,6 @@ pub struct AgentListQuery {
     pub top_k: usize,
 }
 
-// Starlette's query decoding: a repeated scalar keeps its last value.
-fn query_values(raw: Option<&str>) -> BTreeMap<String, String> {
-    form_urlencoded::parse(raw.unwrap_or_default().as_bytes())
-        .into_owned()
-        .collect()
-}
-
 fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {
     QueryIssue {
         kind,
@@ -36,20 +31,17 @@ fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {
     }
 }
 
-// LiteLLM's Query(False) accepts the strings pydantic reads as a boolean, without trimming.
-fn health_check_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> bool {
-    let Some(text) = values.get("health_check") else {
-        return false;
-    };
-    match text.to_ascii_lowercase().as_str() {
-        // ast-grep-ignore: no-python-habits - pydantic's bool_parsing spells out these literals; betterlite_env::flag drops t, f, y and n and reads an empty value as unset
-        "0" | "off" | "f" | "false" | "n" | "no" => false,
-        // ast-grep-ignore: no-python-habits - the same bool_parsing list for true values
-        "1" | "on" | "t" | "true" | "y" | "yes" => true,
-        _ => {
-            issues.push(issue("bool_parsing", "health_check", BOOL_PARSING));
+// LiteLLM's Query(False): read_query reads pydantic's spellings and names each rejected value.
+fn health_check_param(raw: Option<&str>, issues: &mut Vec<QueryIssue>) -> bool {
+    match read_query::<1>(raw, ["health_check"]) {
+        Ok((_, [health_check])) => health_check,
+        Err(ModelError::InvalidFlags(names)) => {
+            for name in names {
+                issues.push(issue("bool_parsing", name, BOOL_PARSING));
+            }
             false
         }
+        Err(ModelError::Detail(_, _) | ModelError::Unsupported(_)) => false,
     }
 }
 
@@ -93,9 +85,10 @@ fn top_k_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) 
 
 // The three parameters in signature order, each issue collected the way FastAPI collects all of them.
 pub fn parse_list_query(raw: Option<&str>) -> Result<AgentListQuery, Vec<QueryIssue>> {
-    let values = query_values(raw);
+    // with no flag names read_query cannot reject a query, so its error reads as no parameters
+    let values = read_query::<0>(raw, []).unwrap_or_default();
     let mut issues = Vec::new();
-    let health_check = health_check_param(&values, &mut issues);
+    let health_check = health_check_param(raw, &mut issues);
     let query = query_param(&values, &mut issues);
     let top_k = top_k_param(&values, &mut issues);
     if !issues.is_empty() {
