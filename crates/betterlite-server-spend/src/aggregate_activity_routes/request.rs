@@ -25,12 +25,12 @@ pub(super) fn prepare<'state>(
     entity: Entity,
     state: &'state AggregateActivityState,
     raw: Option<&str>,
-) -> Result<Prepared<'state>, Response> {
+) -> Result<Prepared<'state>, Box<Response>> {
     // Starlette's QueryParams keeps the last value of a repeated parameter, so only that one is validated
     let values = decode_list_query(raw.unwrap_or_default().as_bytes()).last_value;
     let mut issues = Vec::new();
     let params = entity_params(entity, &values, &mut issues);
-    let (reports, lookup) = dependencies(state).map_err(|error| render(&error))?;
+    let (reports, lookup) = dependencies(state).map_err(|error| Box::new(render(&error)))?;
     Ok(Prepared {
         query: parse_entity_query(params),
         reports,

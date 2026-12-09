@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
@@ -39,11 +40,11 @@ pub(super) async fn aggregated(
     };
     let mut prepared = match prepare(entity, &state, raw_query.as_deref()) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
-    let limit = limit_value(&mut prepared.issues, &prepared.values, API_KEY_LIMIT);
+    let limit = limit_value(&mut prepared.issues, &prepared.values, &API_KEY_LIMIT);
     if !prepared.issues.is_empty() {
-        return validation(std::mem::take(&mut prepared.issues));
+        return validation(mem::take(&mut prepared.issues));
     }
     Box::pin(wrapped(&state, entity, auth, &prepared, limit)).await
 }
@@ -71,7 +72,7 @@ async fn wrapped(
     let database = state.database.clone();
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
-        report(entity, auth, &database, prepared, api_key_limit)
+        report(entity, auth, database.as_ref(), prepared, api_key_limit)
             .await
             .map_err(management_failure)
     };
@@ -89,14 +90,14 @@ async fn wrapped(
 async fn report(
     entity: Entity,
     auth: &UserAPIKeyAuth,
-    database: &Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     prepared: &Prepared<'_>,
     api_key_limit: i64,
 ) -> Result<DailySpendPage, RouteError> {
     let context = EntityScopeContext {
         auth,
         lookup: prepared.lookup,
-        database: database.clone(),
+        database: database.cloned(),
     };
     let resolved = resolved_scope(entity, &context, &prepared.query, entity == Entity::User)
         .await

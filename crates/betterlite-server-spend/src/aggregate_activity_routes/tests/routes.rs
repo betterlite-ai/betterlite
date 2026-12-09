@@ -541,80 +541,27 @@ async fn route_timezone_reads_pydantic_integer_text() {
     let reports = Arc::new(FakeReports::default());
     let app = app(Entity::User, &reports);
     let identity = caller(None, Some("proxy_admin"));
-    let calls = resolved_calls(&app, &reports, &identity, "timezone", "480").await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(480)
-    );
-    let calls = resolved_calls(&app, &reports, &identity, "timezone", "-60").await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(-60)
-    );
-    let calls = resolved_calls(&app, &reports, &identity, "timezone", "+60").await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(60)
-    );
-    let calls = resolved_calls(&app, &reports, &identity, "timezone", "480.0").await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(480)
-    );
-    let calls = resolved_calls(&app, &reports, &identity, "timezone", "4_8_0").await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(480)
-    );
-    let calls = resolved_calls(
-        &app,
-        &reports,
-        &identity,
-        "timezone",
-        "99999999999999999999999999",
-    )
-    .await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(i64::MAX)
-    );
-    let calls = resolved_calls(
-        &app,
-        &reports,
-        &identity,
-        "timezone",
-        "-99999999999999999999999999",
-    )
-    .await;
-    assert_eq!(
-        calls.unwrap()[0].scope.as_ref().timezone_offset_minutes,
-        Some(i64::MIN)
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "timezone", "480.5")
-            .await
-            .is_none()
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "timezone", "_480")
-            .await
-            .is_none()
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "timezone", "480_")
-            .await
-            .is_none()
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "timezone", "")
-            .await
-            .is_none()
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "timezone", "abc")
-            .await
-            .is_none()
-    );
+    for (text, expected) in [
+        ("480", Some(480)),
+        ("-60", Some(-60)),
+        ("+60", Some(60)),
+        ("480.0", Some(480)),
+        ("4_8_0", Some(480)),
+        ("99999999999999999999999999", Some(i64::MAX)),
+        ("-99999999999999999999999999", Some(i64::MIN)),
+    ] {
+        assert_eq!(
+            resolved_timezone(&app, &reports, &identity, text).await,
+            expected
+        );
+    }
+    for text in ["480.5", "_480", "480_", "", "abc"] {
+        assert!(
+            resolved_timezone(&app, &reports, &identity, text)
+                .await
+                .is_none()
+        );
+    }
 }
 
 #[tokio::test]
@@ -622,57 +569,25 @@ async fn route_include_current_utc_day_reads_every_pydantic_literal() {
     let reports = Arc::new(FakeReports::default());
     let app = app(Entity::User, &reports);
     let identity = caller(None, Some("proxy_admin"));
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "0").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "off").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "f").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(
-        &app,
-        &reports,
-        &identity,
-        "include_current_utc_day",
-        "false",
-    )
-    .await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "n").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "no").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "Off").await;
-    assert!(!calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "1").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "on").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "t").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "true").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "y").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "yes").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    let calls = resolved_calls(&app, &reports, &identity, "include_current_utc_day", "yEs").await;
-    assert!(calls.unwrap()[0].scope.as_ref().include_current_utc_day);
-    assert!(
-        resolved_calls(
-            &app,
-            &reports,
-            &identity,
-            "include_current_utc_day",
-            "perhaps"
-        )
-        .await
-        .is_none()
-    );
-    assert!(
-        resolved_calls(&app, &reports, &identity, "include_current_utc_day", "")
-            .await
-            .is_none()
-    );
+    for text in ["0", "off", "f", "false", "n", "no", "Off"] {
+        assert_eq!(
+            resolved_user_flag(&app, &reports, &identity, text).await,
+            Some(false)
+        );
+    }
+    for text in ["1", "on", "t", "true", "y", "yes", "yEs"] {
+        assert_eq!(
+            resolved_user_flag(&app, &reports, &identity, text).await,
+            Some(true)
+        );
+    }
+    for text in ["perhaps", ""] {
+        assert!(
+            resolved_user_flag(&app, &reports, &identity, text)
+                .await
+                .is_none()
+        );
+    }
 }
 
 #[tokio::test]
@@ -724,102 +639,118 @@ async fn route_team_aggregated_passes_the_resolved_metadata() {
 // every entity's own query fields, read from one query string into its own params struct
 #[test]
 fn route_entity_parameters_reach_their_query_structs() {
-    let mut values = BTreeMap::new();
-    values.insert(String::from("start_date"), String::from("2026-09-01"));
-    values.insert(String::from("end_date"), String::from("2026-09-02"));
-    values.insert(String::from("model"), String::from("gpt-4"));
-    values.insert(String::from("api_key"), String::from("sk-key"));
-    values.insert(String::from("timezone"), String::from("60"));
-    values.insert(String::from("user_id"), String::from("user-1"));
-    values.insert(
-        String::from("include_current_utc_day"),
-        String::from("true"),
+    let values = entity_query_values();
+    assert_eq!(params_for(Entity::User, &values), expected_user());
+    assert_eq!(params_for(Entity::Team, &values), expected_team());
+    assert_eq!(params_for(Entity::Tag, &values), expected_tag());
+    assert_eq!(
+        params_for(Entity::Organization, &values),
+        expected_organization()
     );
-    values.insert(String::from("team_ids"), String::from("team-a"));
-    values.insert(String::from("exclude_team_ids"), String::from("team-b"));
-    values.insert(String::from("tags"), String::from("tag-a"));
-    values.insert(String::from("organization_ids"), String::from("org-a"));
-    values.insert(
-        String::from("exclude_organization_ids"),
-        String::from("org-b"),
-    );
-    values.insert(String::from("end_user_ids"), String::from("end-a"));
-    values.insert(String::from("exclude_end_user_ids"), String::from("end-b"));
-    values.insert(String::from("agent_ids"), String::from("agent-a"));
-    values.insert(String::from("exclude_agent_ids"), String::from("agent-b"));
+    assert_eq!(params_for(Entity::Customer, &values), expected_customer());
+    assert_eq!(params_for(Entity::Agent, &values), expected_agent());
+}
+
+fn entity_query_values() -> BTreeMap<String, String> {
+    [
+        ("start_date", "2026-09-01"),
+        ("end_date", "2026-09-02"),
+        ("model", "gpt-4"),
+        ("api_key", "sk-key"),
+        ("timezone", "60"),
+        ("user_id", "user-1"),
+        ("include_current_utc_day", "true"),
+        ("team_ids", "team-a"),
+        ("exclude_team_ids", "team-b"),
+        ("tags", "tag-a"),
+        ("organization_ids", "org-a"),
+        ("exclude_organization_ids", "org-b"),
+        ("end_user_ids", "end-a"),
+        ("exclude_end_user_ids", "end-b"),
+        ("agent_ids", "agent-a"),
+        ("exclude_agent_ids", "agent-b"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (String::from(name), String::from(text)))
+    .collect()
+}
+
+fn params_for(entity: Entity, values: &BTreeMap<String, String>) -> EntityQueryParams {
     let mut issues = Vec::new();
-    assert_eq!(
-        entity_params(Entity::User, &values, &mut issues),
-        EntityQueryParams::User(UserQueryParams {
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            user_id: Some(String::from("user-1")),
-            timezone: Some(60),
-            include_current_utc_day: true,
-        })
-    );
-    assert_eq!(
-        entity_params(Entity::Team, &values, &mut issues),
-        EntityQueryParams::Team(TeamQueryParams {
-            team_ids: Some(String::from("team-a")),
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            exclude_team_ids: Some(String::from("team-b")),
-            timezone: Some(60),
-        })
-    );
-    assert_eq!(
-        entity_params(Entity::Tag, &values, &mut issues),
-        EntityQueryParams::Tag(TagQueryParams {
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            tags: Some(String::from("tag-a")),
-            timezone: Some(60),
-        })
-    );
-    assert_eq!(
-        entity_params(Entity::Organization, &values, &mut issues),
-        EntityQueryParams::Organization(OrganizationQueryParams {
-            organization_ids: Some(String::from("org-a")),
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            exclude_organization_ids: Some(String::from("org-b")),
-            timezone: Some(60),
-        })
-    );
-    assert_eq!(
-        entity_params(Entity::Customer, &values, &mut issues),
-        EntityQueryParams::Customer(CustomerQueryParams {
-            end_user_ids: Some(String::from("end-a")),
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            exclude_end_user_ids: Some(String::from("end-b")),
-            timezone: Some(60),
-        })
-    );
-    assert_eq!(
-        entity_params(Entity::Agent, &values, &mut issues),
-        EntityQueryParams::Agent(AgentQueryParams {
-            agent_ids: Some(String::from("agent-a")),
-            start_date: Some(String::from("2026-09-01")),
-            end_date: Some(String::from("2026-09-02")),
-            model: Some(String::from("gpt-4")),
-            api_key_hash: Some(String::from("sk-key")),
-            exclude_agent_ids: Some(String::from("agent-b")),
-            timezone: Some(60),
-        })
-    );
+    let params = entity_params(entity, values, &mut issues);
     assert!(issues.is_empty());
+    params
+}
+
+fn expected_user() -> EntityQueryParams {
+    EntityQueryParams::User(UserQueryParams {
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        user_id: Some(String::from("user-1")),
+        timezone: Some(60),
+        include_current_utc_day: true,
+    })
+}
+
+fn expected_team() -> EntityQueryParams {
+    EntityQueryParams::Team(TeamQueryParams {
+        team_ids: Some(String::from("team-a")),
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        exclude_team_ids: Some(String::from("team-b")),
+        timezone: Some(60),
+    })
+}
+
+fn expected_tag() -> EntityQueryParams {
+    EntityQueryParams::Tag(TagQueryParams {
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        tags: Some(String::from("tag-a")),
+        timezone: Some(60),
+    })
+}
+
+fn expected_organization() -> EntityQueryParams {
+    EntityQueryParams::Organization(OrganizationQueryParams {
+        organization_ids: Some(String::from("org-a")),
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        exclude_organization_ids: Some(String::from("org-b")),
+        timezone: Some(60),
+    })
+}
+
+fn expected_customer() -> EntityQueryParams {
+    EntityQueryParams::Customer(CustomerQueryParams {
+        end_user_ids: Some(String::from("end-a")),
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        exclude_end_user_ids: Some(String::from("end-b")),
+        timezone: Some(60),
+    })
+}
+
+fn expected_agent() -> EntityQueryParams {
+    EntityQueryParams::Agent(AgentQueryParams {
+        agent_ids: Some(String::from("agent-a")),
+        start_date: Some(String::from("2026-09-01")),
+        end_date: Some(String::from("2026-09-02")),
+        model: Some(String::from("gpt-4")),
+        api_key_hash: Some(String::from("sk-key")),
+        exclude_agent_ids: Some(String::from("agent-b")),
+        timezone: Some(60),
+    })
 }
 
 // LiteLLM sets these two texts on the aggregated route functions; the schema reads them from B3094

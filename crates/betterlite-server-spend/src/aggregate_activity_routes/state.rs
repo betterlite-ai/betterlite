@@ -133,6 +133,6 @@ fn report_source(state: &AggregateActivityState) -> Result<ReportSource<'_>, Rou
     );
     let daily =
         daily_activity_dependencies(state.database.as_ref(), store, Arc::clone(&state.history))
-            .map_err(dependency_failure)?;
+            .map_err(|error| dependency_failure(&error))?;
     Ok(ReportSource::Database(daily))
 }

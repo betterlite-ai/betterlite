@@ -19,7 +19,7 @@ use tracing::subscriber::set_default;
 
 use crate::aggregate_activity_routes::fold::{MetricsError, search_rows, sum_metrics};
 use crate::aggregate_activity_routes::query::entity_params;
-use crate::aggregate_activity_routes::state::ActivityReports;
+use crate::aggregate_activity_routes::state::ActivityReports as _;
 use crate::aggregate_activity_routes::{TEAM_AGGREGATED_DESCRIPTION, USER_AGGREGATED_DESCRIPTION};
 use crate::daily_activity_common::dependencies::daily_activity_dependencies;
 use crate::daily_activity_entities::query::{
@@ -34,7 +34,8 @@ use support::{
     SEARCH_SEED, SearchBody, TEAM_SEED, a_page, aggregated_replies, aggregated_reply, amount, app,
     app_without_database, caller, capture_logs, daily, database_app, error_message, get,
     key_metadata, keyless_caller, merged_app, numbered_metrics, page_of, post, resolved_calls,
-    search_replies, search_reply, unauthenticated_statuses, validation_issues,
+    resolved_timezone, resolved_user_flag, search_replies, search_reply, unauthenticated_statuses,
+    validation_issues, zero_metrics,
 };
 
 include!("tests/routes.rs");

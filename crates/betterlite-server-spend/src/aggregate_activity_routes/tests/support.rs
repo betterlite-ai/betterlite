@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::io;
+use std::mem;
 use std::str;
 use std::sync::{Arc, Mutex};
 
@@ -138,11 +140,11 @@ impl FakeReports {
     }
 
     pub(super) fn aggregated_calls(&self) -> Vec<AggregatedCall> {
-        std::mem::take(&mut *self.aggregated_calls.lock().unwrap())
+        mem::take(&mut *self.aggregated_calls.lock().unwrap())
     }
 
     pub(super) fn search_calls(&self) -> Vec<SearchCall> {
-        std::mem::take(&mut *self.search_calls.lock().unwrap())
+        mem::take(&mut *self.search_calls.lock().unwrap())
     }
 }
 
@@ -161,7 +163,8 @@ impl ActivityReports for FakeReports {
             include_entity_breakdown,
             api_key_limit,
         });
-        if let Some(error) = self.aggregate_error.lock().unwrap().clone() {
+        let aggregate_error = self.aggregate_error.lock().unwrap().clone();
+        if let Some(error) = aggregate_error {
             return Err(error);
         }
         Ok(self.page.lock().unwrap().clone().unwrap_or_else(empty_page))
@@ -178,7 +181,8 @@ impl ActivityReports for FakeReports {
             search: search.to_owned(),
             limit,
         });
-        if let Some(error) = self.search_error.lock().unwrap().take() {
+        let search_error = self.search_error.lock().unwrap().take();
+        if let Some(error) = search_error {
             return Err(error);
         }
         Ok(self.keys.lock().unwrap().clone())
@@ -196,7 +200,7 @@ fn aggregate_state(
     database: Option<Arc<PostgresStore>>,
     reports: &Arc<FakeReports>,
 ) -> AggregateActivityState {
-    let reporter: Arc<dyn ActivityReports> = reports.clone();
+    let reporter: Arc<dyn ActivityReports> = Arc::clone(reports);
     let lookup = Arc::new(user_lookup().unwrap());
     AggregateActivityState::new(database, Some(lookup)).with_reporter(reporter)
 }
@@ -388,6 +392,11 @@ pub(super) fn amount(value: i64) -> Decimal {
     Decimal::from(value)
 }
 
+// a zero SpendMetrics a test then sets the fields it reads, the shape the spend crate's other tests use
+pub(super) fn zero_metrics() -> SpendMetrics {
+    SpendMetrics::default()
+}
+
 // every field set, and a different multiple of base in each, so a sum that drops, doubles or renames a field changes the total
 pub(super) fn numbered_metrics(base: i64) -> SpendMetrics {
     SpendMetrics {
@@ -470,6 +479,28 @@ pub(super) async fn resolved_calls(
     Some(reports.aggregated_calls())
 }
 
+// the parsed timezone the route handed the resolver, or None when it answered 422
+pub(super) async fn resolved_timezone(
+    app: &Router,
+    reports: &FakeReports,
+    identity: &AuthContext,
+    text: &str,
+) -> Option<i64> {
+    let calls = resolved_calls(app, reports, identity, "timezone", text).await?;
+    calls[0].scope.as_ref().timezone_offset_minutes
+}
+
+// the parsed include_current_utc_day the route handed the resolver, or None when it answered 422
+pub(super) async fn resolved_user_flag(
+    app: &Router,
+    reports: &FakeReports,
+    identity: &AuthContext,
+    text: &str,
+) -> Option<bool> {
+    let calls = resolved_calls(app, reports, identity, "include_current_utc_day", text).await?;
+    Some(calls[0].scope.as_ref().include_current_utc_day)
+}
+
 #[derive(Clone, Default)]
 pub(super) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
@@ -479,16 +510,16 @@ impl LogBuffer {
     }
 }
 
-impl std::io::Write for LogBuffer {
-    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+impl io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
-            .map_err(|error| std::io::Error::other(error.to_string()))?
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }

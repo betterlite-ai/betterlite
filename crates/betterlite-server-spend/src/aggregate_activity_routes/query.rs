@@ -149,7 +149,7 @@ pub(super) const SEARCH_LIMIT: LimitSpec = LimitSpec {
 pub(super) fn limit_value(
     issues: &mut Vec<QueryIssue>,
     values: &BTreeMap<String, String>,
-    spec: LimitSpec,
+    spec: &LimitSpec,
 ) -> i64 {
     let text = values.get(spec.name).map(String::as_str);
     let limit = integer(issues, spec.name, text).unwrap_or(spec.default);
@@ -179,7 +179,7 @@ pub(super) struct SearchBounds {
 pub(super) fn search_text(value: Option<&str>) -> Result<String, QueryIssue> {
     match value {
         None => Err(issue("missing", "search", "Field required")),
-        Some(text) if text.is_empty() => Err(short_search()),
+        Some("") => Err(short_search()),
         Some(text) => Ok(text.to_owned()),
     }
 }
@@ -196,28 +196,24 @@ fn user_flag(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) ->
     let Some(text) = values.get("include_current_utc_day") else {
         return false;
     };
-    match boolean(text) {
-        Some(parsed) => parsed,
-        None => {
-            issues.push(issue(
-                "bool_parsing",
-                "include_current_utc_day",
-                BOOL_MESSAGE,
-            ));
-            false
-        }
-    }
+    let Some(parsed) = boolean(text) else {
+        issues.push(issue(
+            "bool_parsing",
+            "include_current_utc_day",
+            BOOL_MESSAGE,
+        ));
+        return false;
+    };
+    parsed
 }
 
 fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: Option<&str>) -> Option<i64> {
     let text = value?;
-    match parse_int_text(text) {
-        Some(parsed) => Some(parsed),
-        None => {
-            issues.push(issue("int_parsing", name, INT_MESSAGE));
-            None
-        }
-    }
+    let Some(parsed) = parse_int_text(text) else {
+        issues.push(issue("int_parsing", name, INT_MESSAGE));
+        return None;
+    };
+    Some(parsed)
 }
 
 // pydantic trims the text and takes a zero fraction past the dot; the digits before it follow Python's int()

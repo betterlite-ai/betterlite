@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
@@ -42,7 +43,7 @@ pub(super) async fn search(
     };
     let mut prepared = match prepare(entity, &state, raw_query.as_deref()) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let search = match search_text(prepared.values.get("search").map(String::as_str)) {
         Ok(text) => text,
@@ -53,10 +54,10 @@ pub(super) async fn search(
     };
     let bounds = SearchBounds {
         search,
-        limit: limit_value(&mut prepared.issues, &prepared.values, SEARCH_LIMIT),
+        limit: limit_value(&mut prepared.issues, &prepared.values, &SEARCH_LIMIT),
     };
     if !prepared.issues.is_empty() {
-        return validation(std::mem::take(&mut prepared.issues));
+        return validation(mem::take(&mut prepared.issues));
     }
     Box::pin(wrapped(&state, entity, auth, &prepared, &bounds)).await
 }
@@ -84,7 +85,7 @@ async fn wrapped(
     let database = state.database.clone();
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
-        report(entity, auth, &database, prepared, bounds)
+        report(entity, auth, database.as_ref(), prepared, bounds)
             .await
             .map_err(management_failure)
     };
@@ -102,14 +103,14 @@ async fn wrapped(
 async fn report(
     entity: Entity,
     auth: &UserAPIKeyAuth,
-    database: &Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     prepared: &Prepared<'_>,
     bounds: &SearchBounds,
 ) -> Result<DailyActivityKeySearchResponse, RouteError> {
     let context = EntityScopeContext {
         auth,
         lookup: prepared.lookup,
-        database: database.clone(),
+        database: database.cloned(),
     };
     let resolved = resolved_scope(entity, &context, &prepared.query, false)
         .await

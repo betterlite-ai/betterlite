@@ -21,9 +21,9 @@ fn sum_metrics_of_one_metric_is_that_metric() {
 
 #[test]
 fn sum_metrics_with_an_overflowing_count_is_an_error() {
-    let mut high = SpendMetrics::default();
+    let mut high = zero_metrics();
     high.prompt_tokens = i64::MAX;
-    let mut one = SpendMetrics::default();
+    let mut one = zero_metrics();
     one.prompt_tokens = 1;
     let error = sum_metrics(&[&high, &one]).err().unwrap();
     assert_eq!(error, MetricsError::Overflow);
@@ -31,9 +31,9 @@ fn sum_metrics_with_an_overflowing_count_is_an_error() {
 
 #[test]
 fn sum_metrics_with_an_underflowing_count_is_an_error() {
-    let mut low = SpendMetrics::default();
+    let mut low = zero_metrics();
     low.failed_requests = i64::MIN;
-    let mut minus_one = SpendMetrics::default();
+    let mut minus_one = zero_metrics();
     minus_one.failed_requests = -1;
     let error = sum_metrics(&[&low, &minus_one]).err().unwrap();
     assert_eq!(error, MetricsError::Overflow);
@@ -41,7 +41,7 @@ fn sum_metrics_with_an_underflowing_count_is_an_error() {
 
 #[test]
 fn sum_metrics_with_an_overflowing_amount_is_an_error() {
-    let mut high = SpendMetrics::default();
+    let mut high = zero_metrics();
     high.spend = Decimal::MAX;
     let error = sum_metrics(&[&high, &high]).err().unwrap();
     assert_eq!(error, MetricsError::Overflow);

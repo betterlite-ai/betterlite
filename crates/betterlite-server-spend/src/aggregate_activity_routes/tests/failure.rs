@@ -136,9 +136,9 @@ async fn failure_team_user_not_found_passes_through_unlogged() {
 async fn failure_metrics_overflow_is_500_and_logged() {
     let reports = Arc::new(FakeReports::default());
     reports.set_keys(&["sk-a"]);
-    let mut high = SpendMetrics::default();
+    let mut high = zero_metrics();
     high.prompt_tokens = i64::MAX;
-    let mut one = SpendMetrics::default();
+    let mut one = zero_metrics();
     one.prompt_tokens = 1;
     reports.set_page(page_of(vec![
         daily("2026-09-01", vec![("sk-a", high, key_metadata("A"))]),

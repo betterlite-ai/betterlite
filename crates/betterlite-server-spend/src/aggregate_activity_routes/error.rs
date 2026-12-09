@@ -29,7 +29,7 @@ pub(super) struct RouteError {
 }
 
 // the 500 a dependency raises before any parameter is checked: the missing database, rendered as LiteLLM's detail
-pub(super) fn dependency_failure(error: ProxyCheckError) -> RouteError {
+pub(super) fn dependency_failure(error: &ProxyCheckError) -> RouteError {
     RouteError {
         status: error.status_code(),
         message: error.to_string(),
@@ -66,7 +66,7 @@ pub(super) fn internal_failure(kind: RouteKind, source: &dyn Display) -> RouteEr
 
 pub(super) fn scope_failure(kind: RouteKind, error: DailyActivityScopeError) -> RouteError {
     match error {
-        DailyActivityScopeError::Database(proxy) => dependency_failure(proxy),
+        DailyActivityScopeError::Database(proxy) => dependency_failure(&proxy),
         DailyActivityScopeError::Public(public) => public_failure(public),
         DailyActivityScopeError::Resolver(resolver) => resolver_failure(kind, resolver),
     }
@@ -74,16 +74,14 @@ pub(super) fn scope_failure(kind: RouteKind, error: DailyActivityScopeError) -> 
 
 fn resolver_failure(kind: RouteKind, error: EntityScopeError) -> RouteError {
     match error {
-        EntityScopeError::Scopes(ScopesError::Caller(caller)) => caller_failure(kind, caller),
-        EntityScopeError::Scopes(ScopesError::Team(team)) => team_failure(kind, team),
+        EntityScopeError::Scopes(ScopesError::Caller(caller)) => caller_failure(kind, &caller),
+        EntityScopeError::Scopes(ScopesError::Team(team)) => team_failure(kind, &team),
         EntityScopeError::Scopes(ScopesError::Scope(scope)) => internal_failure(kind, &scope),
-        EntityScopeError::Scopes(ScopesError::Denied(denied)) => {
+        EntityScopeError::Scopes(ScopesError::Denied(denied))
+        | EntityScopeError::Denied(denied) => {
             public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
         }
-        EntityScopeError::Organization(organization) => organization_failure(kind, organization),
-        EntityScopeError::Denied(denied) => {
-            public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
-        }
+        EntityScopeError::Organization(organization) => organization_failure(kind, &organization),
         raw @ (EntityScopeError::Tag(_)
         | EntityScopeError::Customer(_)
         | EntityScopeError::NotBuilt { .. }) => internal_failure(kind, &raw),
@@ -91,9 +89,9 @@ fn resolver_failure(kind: RouteKind, error: EntityScopeError) -> RouteError {
 }
 
 // the guard errors that carry a status are the HTTPException LiteLLM raises; the rest reach the route raw
-fn caller_failure(kind: RouteKind, error: ManagementGuardError) -> RouteError {
+fn caller_failure(kind: RouteKind, error: &ManagementGuardError) -> RouteError {
     let Some(status) = error.status_code() else {
-        return internal_failure(kind, &error);
+        return internal_failure(kind, error);
     };
     RouteError {
         status,
@@ -102,9 +100,9 @@ fn caller_failure(kind: RouteKind, error: ManagementGuardError) -> RouteError {
 }
 
 // the user 404s are _daily_activity_error HTTPExceptions; a failed read is raw
-fn team_failure(kind: RouteKind, error: TeamActivityError) -> RouteError {
+fn team_failure(kind: RouteKind, error: &TeamActivityError) -> RouteError {
     if let TeamActivityError::Internal { .. } = error {
-        return internal_failure(kind, &error);
+        return internal_failure(kind, error);
     }
     RouteError {
         status: error.status_code(),
@@ -113,14 +111,14 @@ fn team_failure(kind: RouteKind, error: TeamActivityError) -> RouteError {
 }
 
 // resolve_organization_daily_activity_scope raises the 403 itself; every other failure is a raw read error
-fn organization_failure(kind: RouteKind, error: OrganizationActivityError) -> RouteError {
+fn organization_failure(kind: RouteKind, error: &OrganizationActivityError) -> RouteError {
     if let OrganizationActivityError::Forbidden { .. } = error {
         return RouteError {
             status: StatusCode::FORBIDDEN,
             message: error.to_string(),
         };
     }
-    internal_failure(kind, &error)
+    internal_failure(kind, error)
 }
 
 pub(super) fn management_failure(error: RouteError) -> ManagementFailure<RouteError> {

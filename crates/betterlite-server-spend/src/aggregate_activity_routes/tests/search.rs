@@ -1,8 +1,8 @@
 #[test]
 fn search_rows_keep_the_found_order_and_drop_a_key_without_data() {
-    let mut b_metrics = SpendMetrics::default();
+    let mut b_metrics = zero_metrics();
     b_metrics.api_requests = 2;
-    let mut a_metrics = SpendMetrics::default();
+    let mut a_metrics = zero_metrics();
     a_metrics.api_requests = 1;
     let page = page_of(vec![daily(
         "2026-09-01",
@@ -27,11 +27,11 @@ fn search_rows_keep_the_found_order_and_drop_a_key_without_data() {
 
 #[test]
 fn search_rows_sum_every_day_that_holds_the_key() {
-    let mut first = SpendMetrics::default();
+    let mut first = zero_metrics();
     first.spend = amount(1);
     first.prompt_tokens = 10;
     first.successful_requests = 2;
-    let mut second = SpendMetrics::default();
+    let mut second = zero_metrics();
     second.spend = amount(2);
     second.prompt_tokens = 20;
     second.successful_requests = 3;
@@ -41,7 +41,7 @@ fn search_rows_sum_every_day_that_holds_the_key() {
     ]);
     let rows = search_rows(&[String::from("sk-a")], &page).unwrap();
     assert_eq!(rows.len(), 1);
-    let mut expected = SpendMetrics::default();
+    let mut expected = zero_metrics();
     expected.spend = amount(3);
     expected.prompt_tokens = 30;
     expected.successful_requests = 5;
@@ -56,9 +56,9 @@ fn search_rows_of_no_keys_are_empty() {
 
 #[test]
 fn search_rows_report_an_overflow() {
-    let mut high = SpendMetrics::default();
+    let mut high = zero_metrics();
     high.prompt_tokens = i64::MAX;
-    let mut one = SpendMetrics::default();
+    let mut one = zero_metrics();
     one.prompt_tokens = 1;
     let page = page_of(vec![
         daily("2026-09-01", vec![("sk-a", high, key_metadata("A"))]),
@@ -92,9 +92,9 @@ async fn search_route_answers_empty_without_reading_the_aggregate() {
 async fn search_route_answers_the_rows_of_the_found_keys() {
     let reports = Arc::new(FakeReports::default());
     reports.set_keys(&["sk-a", "sk-b"]);
-    let mut a_metrics = SpendMetrics::default();
+    let mut a_metrics = zero_metrics();
     a_metrics.spend = amount(2);
-    let mut b_metrics = SpendMetrics::default();
+    let mut b_metrics = zero_metrics();
     b_metrics.api_requests = 3;
     reports.set_page(page_of(vec![daily(
         "2026-09-01",
