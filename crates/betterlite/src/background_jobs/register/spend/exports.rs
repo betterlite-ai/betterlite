@@ -1,6 +1,8 @@
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::BackgroundJobInputs;
-use crate::background_jobs::ports::{BackgroundScheduler, ExportJob, SpendExportKind};
+use crate::background_jobs::ports::{
+    BackgroundScheduler, ExportJob, SpendExportKind, VantageSetup,
+};
 use crate::job_scheduler::JobSpec;
 use crate::scheduled_job_stagger::NextRunTime;
 
@@ -14,11 +16,15 @@ pub(super) async fn register(
         insert(scheduler, exports.job(SpendExportKind::CloudZero).await)?;
     }
     insert(scheduler, exports.job(SpendExportKind::Focus).await)?;
-    if setup.vantage {
-        if !setup.vantage_in_config && setup.vantage_in_db {
+    match setup.vantage {
+        VantageSetup::Absent => {}
+        VantageSetup::InDatabase => {
             exports.register_vantage_from_db().await;
+            insert(scheduler, exports.job(SpendExportKind::Vantage).await)?;
         }
-        insert(scheduler, exports.job(SpendExportKind::Vantage).await)?;
+        VantageSetup::InConfig | VantageSetup::InConfigAndDatabase => {
+            insert(scheduler, exports.job(SpendExportKind::Vantage).await)?;
+        }
     }
     insert(scheduler, exports.job(SpendExportKind::Mavvrik).await)?;
     Ok(())

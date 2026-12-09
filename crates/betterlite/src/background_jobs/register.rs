@@ -6,6 +6,9 @@ use rand::Rng;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::BackgroundJobInputs;
 use crate::background_jobs::ports::BackgroundScheduler;
+use crate::job_scheduler::triggers::IntervalTrigger;
+use crate::job_scheduler::{JobFn, JobSpec};
+use crate::scheduled_job_stagger::NextRunTime;
 
 mod alerting;
 mod finish;
@@ -110,8 +113,26 @@ pub(super) fn interval_seconds(value: i64, name: &str) -> Result<u64, Background
 }
 
 pub(super) fn json_text(value: &JsonValue) -> String {
-    match value {
-        JsonValue::String(text) => text.clone(),
-        other => other.to_string(),
+    if let JsonValue::String(text) = value {
+        return text.clone();
+    }
+    value.to_string()
+}
+
+// The shape every interval job LiteLLM adds at startup shares: replace_existing and no explicit first run.
+pub(super) fn interval_spec(
+    id: &str,
+    seconds: u64,
+    run: JobFn,
+    misfire_grace_seconds: Option<u64>,
+) -> JobSpec {
+    JobSpec {
+        id: id.to_owned(),
+        trigger: Box::new(IntervalTrigger { seconds }),
+        run,
+        replace_existing: true,
+        next_run_time: NextRunTime::Unset,
+        misfire_grace_seconds,
+        max_instances: None,
     }
 }

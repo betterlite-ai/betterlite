@@ -88,12 +88,19 @@ pub struct SlackAlerting {
     pub spawner: Arc<dyn SpendReportSpawner>,
 }
 
+// is_vantage_setup() is true when Vantage is set up in the config callbacks or in the DB, so these are all its states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VantageSetup {
+    Absent,
+    InConfig,
+    InDatabase,
+    InConfigAndDatabase,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpendExportSetup {
     pub cloudzero: bool,
-    pub vantage: bool,
-    pub vantage_in_config: bool,
-    pub vantage_in_db: bool,
+    pub vantage: VantageSetup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

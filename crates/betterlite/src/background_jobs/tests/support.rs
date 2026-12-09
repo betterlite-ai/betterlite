@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::io::{Result as IoResult, Write};
+use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -21,6 +21,8 @@ use betterlite_server_management::jobs::ptu::{
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture as FuturesBoxFuture;
 use jiff::tz::TimeZoneDatabase;
+use tokio::task::yield_now;
+use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -32,7 +34,8 @@ use crate::background_jobs::inputs::{
 use crate::background_jobs::ports::{
     AuthInvalidation, BackgroundScheduler, CaptureRateJobs, DbObjectReloads, DeploymentSyncSteps,
     ExportJob, GatewayFlush, PtuRollupJobs, SlackAlerting, SpendExportKind, SpendExportSetup,
-    SpendExports, SpendLockManager, SpendReportSpawner, StartTask, TuningGate, WorkerHeartbeat,
+    SpendExports, SpendLockManager, SpendReportSpawner, StartTask, TuningGate, VantageSetup,
+    WorkerHeartbeat,
 };
 use crate::background_jobs::register::register_on;
 use crate::cleanup_schedule::ports::CleanupScheduler;
@@ -147,7 +150,7 @@ pub(super) fn capture_logs() -> (LogBuffer, DefaultGuard) {
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
-        .with_max_level(tracing::Level::TRACE)
+        .with_max_level(Level::TRACE)
         .without_time()
         .with_ansi(false)
         .finish();
@@ -174,13 +177,13 @@ impl FakeHeartbeat {
 #[async_trait]
 impl WorkerHeartbeat for FakeHeartbeat {
     async fn beat(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.beats.fetch_add(1, Ordering::SeqCst);
         self.events.record("heartbeat:beat");
     }
 
     async fn deregister(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.deregisters.fetch_add(1, Ordering::SeqCst);
         self.events.record("heartbeat:deregister");
     }
@@ -219,11 +222,11 @@ impl FakeConfigParams {
 #[async_trait]
 impl ConfigParams for FakeConfigParams {
     async fn prefetch(&self, _names: &[&str]) {
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
 
     async fn read(&self, name: &str) -> Result<Option<JsonValue>, ConfigParamError> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("config:read");
         let response = self.response.lock().unwrap_or_else(PoisonError::into_inner);
         match &*response {
@@ -231,7 +234,7 @@ impl ConfigParams for FakeConfigParams {
             ConfigResponse::Row(value) => Ok(Some(value.clone())),
             ConfigResponse::Failure(text) => Err(ConfigParamError {
                 name: name.to_owned(),
-                source: Box::new(std::io::Error::other(text.clone())),
+                source: Box::new(IoError::other(text.clone())),
             }),
         }
     }
@@ -252,7 +255,7 @@ impl FakeDeploymentSync {
 #[async_trait]
 impl DeploymentSyncSteps for FakeDeploymentSync {
     async fn add_deployment(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("deployment:add");
     }
 
@@ -276,17 +279,17 @@ impl FakeDbObjectSync {
 #[async_trait]
 impl DbObjectReloads for FakeDbObjectSync {
     async fn init_mcp_servers(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("db:init_mcp");
     }
 
     async fn reload_search_tools(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("db:reload_search_tools");
     }
 
     async fn reload_mcp_servers(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("db:reload_mcp");
     }
 }
@@ -350,9 +353,7 @@ impl FakeExports {
             events: events.clone(),
             setup: Mutex::new(SpendExportSetup {
                 cloudzero: false,
-                vantage: false,
-                vantage_in_config: false,
-                vantage_in_db: false,
+                vantage: VantageSetup::Absent,
             }),
             offered: Mutex::new(offered.to_vec()),
         }
@@ -376,14 +377,14 @@ fn export_id(kind: SpendExportKind) -> &'static str {
 #[async_trait]
 impl SpendExports for FakeExports {
     async fn setup(&self) -> SpendExportSetup {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("exports:setup");
         let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
         *setup
     }
 
     async fn job(&self, kind: SpendExportKind) -> Option<ExportJob> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         let offered = self.offered.lock().unwrap_or_else(PoisonError::into_inner);
         if !offered.contains(&kind) {
             return None;
@@ -400,7 +401,7 @@ impl SpendExports for FakeExports {
     }
 
     async fn register_vantage_from_db(&self) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("exports:vantage_from_db");
     }
 }
@@ -441,7 +442,7 @@ impl CaptureRateJobs for FakeCapture {
         settings: Option<SpendCaptureRateCheckSettings>,
         lock: Arc<dyn SpendLockManager>,
     ) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("capture:run");
         self.runs
             .lock()
@@ -471,7 +472,7 @@ impl FakePtu {
 #[async_trait]
 impl PtuRollupJobs for FakePtu {
     async fn registration(&self) -> Option<PtuRollupRegistration> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("ptu:registration");
         if !self.enabled.load(Ordering::SeqCst) {
             return None;
@@ -509,7 +510,7 @@ impl FakeTuning {
 #[async_trait]
 impl TuningGate for FakeTuning {
     async fn enforce(&self) -> Result<(), StartupCheckError> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record("tuning:enforce");
         if self.fails.load(Ordering::SeqCst) {
             return Err(StartupCheckError::BudgetDurationNotSet);
@@ -530,13 +531,13 @@ impl SpendLockManager for FakeLock {
         _ttl: Option<i64>,
         _allow_reentrant: bool,
     ) -> Option<bool> {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record(&format!("lock:acquire:{cronjob_id}"));
         Some(true)
     }
 
     async fn release_lock(&self, cronjob_id: &str) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.events.record(&format!("lock:release:{cronjob_id}"));
     }
 }
@@ -607,8 +608,9 @@ pub(super) struct RecordingScheduler {
 }
 
 pub(super) fn recording(harness: &Harness) -> RecordingScheduler {
+    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
     RecordingScheduler {
-        inner: ProxyScheduler::new(harness.defaults, Arc::clone(&harness.clock)),
+        inner: ProxyScheduler::new(harness.defaults, clock),
         events: harness.events.clone(),
         specs: BTreeMap::new(),
         modified: Vec::new(),
@@ -752,42 +754,81 @@ pub(super) fn harness_with(pairs: &[(&str, JsonValue)]) -> Harness {
     harness
 }
 
+struct HarnessPorts {
+    auth_invalidation: Arc<dyn AuthInvalidation>,
+    clock: Arc<dyn Clock>,
+    config_params: Arc<dyn ConfigParams>,
+    db_object_sync: Arc<dyn DbObjectReloads>,
+    deployment_sync: Arc<dyn DeploymentSyncSteps>,
+    heartbeat: Arc<dyn WorkerHeartbeat>,
+    ptu_rollup: Arc<dyn PtuRollupJobs>,
+    spend_capture_rate: Arc<dyn CaptureRateJobs>,
+    spend_exports: Arc<dyn SpendExports>,
+    tuning: Arc<dyn TuningGate>,
+}
+
 impl Harness {
+    fn ports(&self) -> HarnessPorts {
+        let auth_invalidation: Arc<dyn AuthInvalidation> = Arc::clone(&self.auth_invalidation);
+        let clock: Arc<dyn Clock> = Arc::clone(&self.clock);
+        let config_params: Arc<dyn ConfigParams> = Arc::clone(&self.config_params);
+        let db_object_sync: Arc<dyn DbObjectReloads> = Arc::clone(&self.db_object_sync);
+        let deployment_sync: Arc<dyn DeploymentSyncSteps> = Arc::clone(&self.deployment_sync);
+        let heartbeat: Arc<dyn WorkerHeartbeat> = Arc::clone(&self.heartbeat);
+        let ptu_rollup: Arc<dyn PtuRollupJobs> = Arc::clone(&self.ptu);
+        let spend_capture_rate: Arc<dyn CaptureRateJobs> = Arc::clone(&self.capture);
+        let spend_exports: Arc<dyn SpendExports> = Arc::clone(&self.exports);
+        let tuning: Arc<dyn TuningGate> = Arc::clone(&self.tuning);
+        HarnessPorts {
+            auth_invalidation,
+            clock,
+            config_params,
+            db_object_sync,
+            deployment_sync,
+            heartbeat,
+            ptu_rollup,
+            spend_capture_rate,
+            spend_exports,
+            tuning,
+        }
+    }
+
     pub(super) fn inputs(&self) -> BackgroundJobInputs {
+        let ports = self.ports();
         BackgroundJobInputs {
-            auth_invalidation: Arc::clone(&self.auth_invalidation),
+            auth_invalidation: ports.auth_invalidation,
             cleanup_timezone: None,
-            clock: Arc::clone(&self.clock),
-            config_params: Arc::clone(&self.config_params),
+            clock: ports.clock,
+            config_params: ports.config_params,
             current_general_settings: self.live_general_settings(),
-            database: self.database(),
-            db_object_sync: Arc::clone(&self.db_object_sync),
+            database: Self::database(),
+            db_object_sync: ports.db_object_sync,
             defaults: self.defaults,
-            deployment_sync: Arc::clone(&self.deployment_sync),
+            deployment_sync: ports.deployment_sync,
             environment: self.environment.clone(),
             gateway_flush: self.gateway_flush(),
             gateway_requests: Arc::clone(&self.gateway_requests),
             general_settings: self.settings.clone(),
             handles: self.handles(),
-            heartbeat: Arc::clone(&self.heartbeat),
+            heartbeat: ports.heartbeat,
             prometheus_budget: PrometheusBudget {
                 settings: self.prometheus,
                 refresh: self.prometheus_refresh.clone(),
             },
-            ptu_rollup: Arc::clone(&self.ptu),
+            ptu_rollup: ports.ptu_rollup,
             router: RouterHandle::default(),
             slack_alerting: self.slack_alerting(),
-            spend_capture_rate: Arc::clone(&self.capture),
-            spend_exports: Arc::clone(&self.exports),
+            spend_capture_rate: ports.spend_capture_rate,
+            spend_exports: ports.spend_exports,
             spend_lock: Arc::clone(&self.lock),
             stagger: self.stagger.clone(),
             stagger_identity: "test-identity".to_owned(),
             timezones: TimeZoneDatabase::from_env(),
-            tuning: Arc::clone(&self.tuning),
+            tuning: ports.tuning,
         }
     }
 
-    pub(super) fn database(&self) -> DatabaseHandle {
+    pub(super) fn database() -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
@@ -822,9 +863,10 @@ impl Harness {
         if !self.slack_enabled {
             return None;
         }
+        let spawner: Arc<dyn SpendReportSpawner> = Arc::clone(&self.spawner);
         Some(SlackAlerting {
             args: SlackAlertingArgs::default(),
-            spawner: Arc::clone(&self.spawner),
+            spawner,
         })
     }
 
@@ -853,14 +895,11 @@ impl Harness {
     fn factory(&self, name: &'static str) -> LockedJobFactory {
         let events = self.events.clone();
         let locks = self.locks.clone();
+        let tick = self.tick(name);
         Arc::new(move |lock: Arc<dyn SpendLockManager>| -> JobFn {
             events.record(&format!("factory:{name}"));
             locks.record(name, &lock);
-            let job_events = events.clone();
-            Arc::new(move || -> BoxFuture<'static, ()> {
-                job_events.record(&format!("run:{name}"));
-                Box::pin(async {})
-            })
+            Arc::clone(&tick)
         })
     }
 

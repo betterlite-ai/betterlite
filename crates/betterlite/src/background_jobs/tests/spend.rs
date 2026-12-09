@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
@@ -12,7 +13,9 @@ use chrono::TimeDelta;
 use uuid::Uuid;
 
 use crate::background_jobs::error::BackgroundJobError;
-use crate::background_jobs::ports::{SpendExportKind, SpendExportSetup};
+use crate::background_jobs::ports::{
+    SpendExportKind, SpendExportSetup, SpendLockManager, VantageSetup,
+};
 use crate::background_jobs::register::register_on;
 use crate::background_jobs::{
     KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_JOB_ID, SPEND_CAPTURE_CHECK_JOB_ID,
@@ -31,28 +34,32 @@ struct FakeLockCache {
 }
 
 impl LockCache for FakeLockCache {
-    async fn get_owner(&self, key: &str) -> Result<Option<Vec<u8>>, LockCacheError> {
+    fn get_owner(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, LockCacheError>> + Send {
         let owners = self.owners.lock().unwrap();
-        Ok(owners.get(key).map(|owner| owner.as_bytes().to_vec()))
+        ready(Ok(owners.get(key).map(|owner| owner.as_bytes().to_vec())))
     }
 
-    async fn set_owner_if_absent(
+    fn set_owner_if_absent(
         &self,
         key: &str,
         owner: &str,
         _ttl_seconds: i64,
-    ) -> Result<bool, LockCacheError> {
+    ) -> impl Future<Output = Result<bool, LockCacheError>> + Send {
         let mut owners = self.owners.lock().unwrap();
         if owners.contains_key(key) {
-            return Ok(false);
+            return ready(Ok(false));
         }
         owners.insert(key.to_owned(), owner.to_owned());
-        Ok(true)
+        ready(Ok(true))
     }
 
-    async fn delete(&self, key: &str) -> Result<i64, LockCacheError> {
+    fn delete(&self, key: &str) -> impl Future<Output = Result<i64, LockCacheError>> + Send {
         let mut owners = self.owners.lock().unwrap();
-        Ok(owners.remove(key).map_or(0, |_owner| 1))
+        let removed = owners.remove(key).is_some();
+        ready(Ok(i64::from(removed)))
     }
 
     fn compare_and_delete_script(&self) -> Option<Arc<dyn LockScript>> {
@@ -126,9 +133,7 @@ async fn cloudzero_is_registered_before_focus_when_configured() {
     harness.exports.configure(
         SpendExportSetup {
             cloudzero: true,
-            vantage: false,
-            vantage_in_config: false,
-            vantage_in_db: false,
+            vantage: VantageSetup::Absent,
         },
         &[
             SpendExportKind::CloudZero,
@@ -151,9 +156,7 @@ async fn vantage_registers_from_the_database_when_only_stored_there() {
     harness.exports.configure(
         SpendExportSetup {
             cloudzero: false,
-            vantage: true,
-            vantage_in_config: false,
-            vantage_in_db: true,
+            vantage: VantageSetup::InDatabase,
         },
         &[
             SpendExportKind::Focus,
@@ -186,9 +189,7 @@ async fn vantage_in_the_configuration_skips_the_database_registration() {
     harness.exports.configure(
         SpendExportSetup {
             cloudzero: false,
-            vantage: true,
-            vantage_in_config: true,
-            vantage_in_db: true,
+            vantage: VantageSetup::InConfigAndDatabase,
         },
         &[
             SpendExportKind::Focus,
@@ -216,8 +217,13 @@ async fn the_prometheus_budget_job_needs_the_flag_and_a_refresh_job() {
         initialize_budget_metrics: true,
         refresh_interval_minutes: 5,
     };
-    let scheduler = registered(&flagged, 0).await;
-    assert!(scheduler.inner.get_job(PROMETHEUS_BUDGET_JOB_ID).is_none());
+    let flagged_scheduler = registered(&flagged, 0).await;
+    assert!(
+        flagged_scheduler
+            .inner
+            .get_job(PROMETHEUS_BUDGET_JOB_ID)
+            .is_none()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -335,12 +341,8 @@ async fn the_capture_rate_job_registers_with_its_cron_and_first_run() {
 async fn the_capture_rate_job_reads_the_settings_on_every_run() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let run = scheduler
-        .specs
-        .get(SPEND_CAPTURE_CHECK_JOB_ID)
-        .unwrap()
-        .run
-        .clone();
+    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let run = Arc::clone(&spec.run);
     run().await;
     let configured = store(&[(
         "spend_capture_rate_check",
@@ -363,12 +365,8 @@ async fn an_invalid_live_capture_rate_setting_is_logged_and_skipped() {
         serde_json::json!({ "threshold": 2 }),
     )]);
     *harness.live_settings.lock().unwrap() = invalid;
-    let run = scheduler
-        .specs
-        .get(SPEND_CAPTURE_CHECK_JOB_ID)
-        .unwrap()
-        .run
-        .clone();
+    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let run = Arc::clone(&spec.run);
     let (logs, _guard) = capture_logs();
     run().await;
     assert!(harness.capture.runs().is_empty());
@@ -402,7 +400,7 @@ async fn the_ptu_rollup_registers_its_cron_and_runs() {
     assert!(spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
     assert_eq!(None, period(&scheduler, PTU_ROLLUP_SCHEDULE.id));
-    let run = spec.run.clone();
+    let run = Arc::clone(&spec.run);
     run().await;
     assert!(harness.events.position("ptu:run").is_some());
 }
@@ -434,12 +432,8 @@ async fn every_locking_job_shares_the_one_lock() {
             .iter()
             .all(|(_name, lock)| Arc::ptr_eq(lock, &harness.lock))
     );
-    let run = scheduler
-        .specs
-        .get(SPEND_CAPTURE_CHECK_JOB_ID)
-        .unwrap()
-        .run
-        .clone();
+    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let run = Arc::clone(&spec.run);
     run().await;
     let runs = harness.capture.runs();
     assert_eq!(1, runs.len());

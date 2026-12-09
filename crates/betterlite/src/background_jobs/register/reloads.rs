@@ -9,11 +9,9 @@ use crate::background_jobs::{
     ADD_DEPLOYMENT_JOB_ID, PERIODIC_RELOAD_JOB_ID, RELOAD_MCP_SERVERS_JOB_ID,
     RELOAD_SEARCH_TOOLS_JOB_ID,
 };
-use crate::job_scheduler::triggers::IntervalTrigger;
-use crate::job_scheduler::{BoxFuture, JobFn, JobSpec};
-use crate::scheduled_job_stagger::NextRunTime;
+use crate::job_scheduler::{BoxFuture, JobFn};
 
-use super::{env_flag, env_integer, json_text, setting_flag};
+use super::{env_flag, env_integer, interval_spec, json_text, setting_flag};
 
 const RELOAD_KEY: &str = "proxy_config_reload_interval_seconds";
 const RELOAD_ENV: &str = "PROXY_CONFIG_RELOAD_INTERVAL_SECONDS";
@@ -32,61 +30,32 @@ pub(super) async fn register(
     let store_model_in_db = resolve_store_model_in_db(inputs).await?;
     let interval = reload_interval(inputs)?;
     let misfire = Some(inputs.defaults.misfire_grace_seconds);
-
-    scheduler.insert_job(JobSpec {
-        id: PERIODIC_RELOAD_JOB_ID.to_owned(),
-        trigger: Box::new(IntervalTrigger { seconds: interval }),
-        run: Arc::clone(&inputs.handles.periodic_reload),
-        replace_existing: true,
-        next_run_time: NextRunTime::Unset,
-        misfire_grace_seconds: misfire,
-        max_instances: None,
-    })?;
-
+    let periodic = Arc::clone(&inputs.handles.periodic_reload);
+    let reload_spec = interval_spec(PERIODIC_RELOAD_JOB_ID, interval, periodic, misfire);
+    scheduler.insert_job(reload_spec)?;
     inputs.auth_invalidation.start();
-
     if store_model_in_db {
         let sync = Arc::clone(&inputs.deployment_sync);
         let run: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
             let tick_sync = Arc::clone(&sync);
             Box::pin(async move { tick_sync.add_deployment().await })
         });
-        scheduler.insert_job(JobSpec {
-            id: ADD_DEPLOYMENT_JOB_ID.to_owned(),
-            trigger: Box::new(IntervalTrigger { seconds: interval }),
-            run,
-            replace_existing: true,
-            next_run_time: NextRunTime::Unset,
-            misfire_grace_seconds: misfire,
-            max_instances: None,
-        })?;
+        let deployment_spec = interval_spec(ADD_DEPLOYMENT_JOB_ID, interval, run, misfire);
+        scheduler.insert_job(deployment_spec)?;
         inputs.deployment_sync.add_deployment().await;
         inputs.deployment_sync.start_config_sync();
     } else {
         inputs.db_object_sync.init_mcp_servers().await;
         inputs.db_object_sync.reload_search_tools().await;
-        let search_tools = reload_job(Arc::clone(&inputs.db_object_sync), DbReload::SearchTools);
-        scheduler.insert_job(JobSpec {
-            id: RELOAD_SEARCH_TOOLS_JOB_ID.to_owned(),
-            trigger: Box::new(IntervalTrigger { seconds: interval }),
-            run: search_tools,
-            replace_existing: true,
-            next_run_time: NextRunTime::Unset,
-            misfire_grace_seconds: misfire,
-            max_instances: None,
-        })?;
-        let mcp_servers = reload_job(Arc::clone(&inputs.db_object_sync), DbReload::McpServers);
-        scheduler.insert_job(JobSpec {
-            id: RELOAD_MCP_SERVERS_JOB_ID.to_owned(),
-            trigger: Box::new(IntervalTrigger { seconds: interval }),
-            run: mcp_servers,
-            replace_existing: true,
-            next_run_time: NextRunTime::Unset,
-            misfire_grace_seconds: misfire,
-            max_instances: None,
-        })?;
+        for (id, reload) in [
+            (RELOAD_SEARCH_TOOLS_JOB_ID, DbReload::SearchTools),
+            (RELOAD_MCP_SERVERS_JOB_ID, DbReload::McpServers),
+        ] {
+            let run = reload_job(Arc::clone(&inputs.db_object_sync), reload);
+            let db_reload_spec = interval_spec(id, interval, run, misfire);
+            scheduler.insert_job(db_reload_spec)?;
+        }
     }
-
     inputs.tuning.enforce().await?;
     Ok(())
 }
@@ -120,14 +89,16 @@ async fn resolve_store_model_in_db(
                 return Ok(true);
             }
         }
-        Ok(Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_),
-        ))
-        | Ok(None) => {}
+        Ok(
+            Some(
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_),
+            )
+            | None,
+        ) => {}
         Err(error) => tracing::debug!("Failed to check DB for store_model_in_db: {error}"),
     }
     Ok(false)
@@ -179,13 +150,13 @@ fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobErr
 }
 
 fn positive_reload_interval(value: i64) -> Result<u64, BackgroundJobError> {
-    match u64::try_from(value) {
-        Ok(seconds) if seconds > 0 => Ok(seconds),
-        Ok(_non_positive) | Err(_negative) => {
-            tracing::warn!(
-                "proxy_config_reload_interval_seconds={value} must be a positive integer; falling back to 30s"
-            );
-            super::interval_seconds(DEFAULT_RELOAD_SECONDS, RELOAD_KEY)
-        }
+    if let Ok(seconds) = u64::try_from(value)
+        && seconds > 0
+    {
+        return Ok(seconds);
     }
+    tracing::warn!(
+        "proxy_config_reload_interval_seconds={value} must be a positive integer; falling back to 30s"
+    );
+    super::interval_seconds(DEFAULT_RELOAD_SECONDS, RELOAD_KEY)
 }

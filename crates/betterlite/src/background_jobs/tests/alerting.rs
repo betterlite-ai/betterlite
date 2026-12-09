@@ -1,6 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server::alerting::spend_report_jobs::{
-    MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, SpendJobSettings, USER_SPEND_ALERTS_JOB_ID,
+    MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, USER_SPEND_ALERTS_JOB_ID,
     WEEKLY_SPEND_REPORT_JOB_ID,
 };
 
@@ -28,33 +28,18 @@ async fn slack_alerting_spawns_the_three_reports_in_order() {
     let _scheduler = registered(&harness, 0).await;
     let jobs = harness.spawner.jobs();
     assert_eq!(3, jobs.len());
-    assert_eq!(
-        SpendJobSettings {
-            id: WEEKLY_SPEND_REPORT_JOB_ID,
-            schedule: SpendJobSchedule::EveryDays(7),
-            lock_ttl_seconds: 601_200,
-            first_run_delay_seconds: Some(10),
-        },
-        jobs[0]
-    );
-    assert_eq!(
-        SpendJobSettings {
-            id: MONTHLY_SPEND_REPORT_JOB_ID,
-            schedule: SpendJobSchedule::MonthlyOnFirstDay,
-            lock_ttl_seconds: 3_600,
-            first_run_delay_seconds: None,
-        },
-        jobs[1]
-    );
-    assert_eq!(
-        SpendJobSettings {
-            id: USER_SPEND_ALERTS_JOB_ID,
-            schedule: SpendJobSchedule::EverySeconds(3_600),
-            lock_ttl_seconds: 3_540,
-            first_run_delay_seconds: Some(10),
-        },
-        jobs[2]
-    );
+    assert_eq!(WEEKLY_SPEND_REPORT_JOB_ID, jobs[0].id);
+    assert_eq!(SpendJobSchedule::EveryDays(7), jobs[0].schedule);
+    assert_eq!(601_200, jobs[0].lock_ttl_seconds);
+    assert_eq!(Some(10), jobs[0].first_run_delay_seconds);
+    assert_eq!(MONTHLY_SPEND_REPORT_JOB_ID, jobs[1].id);
+    assert_eq!(SpendJobSchedule::MonthlyOnFirstDay, jobs[1].schedule);
+    assert_eq!(3_600, jobs[1].lock_ttl_seconds);
+    assert_eq!(None, jobs[1].first_run_delay_seconds);
+    assert_eq!(USER_SPEND_ALERTS_JOB_ID, jobs[2].id);
+    assert_eq!(SpendJobSchedule::EverySeconds(3_600), jobs[2].schedule);
+    assert_eq!(3_540, jobs[2].lock_ttl_seconds);
+    assert_eq!(Some(10), jobs[2].first_run_delay_seconds);
     assert_before(
         &harness.events,
         "spawn:weekly_spend_report_job",

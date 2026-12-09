@@ -41,12 +41,13 @@ impl ModelInfoRefresh {
                 Ok(())
             }
             Self::Private(private) => {
-                if private.state() == SchedulerState::Running {
-                    if private.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some() {
-                        private.remove_job(MODEL_INFO_REFRESH_JOB_ID)?;
-                    }
-                    private.shutdown();
+                if private.state() != SchedulerState::Running {
+                    return Ok(());
                 }
+                if private.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some() {
+                    private.remove_job(MODEL_INFO_REFRESH_JOB_ID)?;
+                }
+                private.shutdown();
                 Ok(())
             }
         }

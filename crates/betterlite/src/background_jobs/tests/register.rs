@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -156,7 +157,7 @@ async fn daily_tag_interval_truncates_and_logs_the_ratio() {
     let harness = harness();
     let (logs, _guard) = capture_logs();
     // 2^63 as the draw: the budget offset is 4 and the batch offset 3, so the tag interval is int(13 * 2.3).
-    let scheduler = registered(&harness, 9_223_372_036_854_775_808).await;
+    let scheduler = registered(&harness, 0x8000_0000_0000_0000).await;
     assert_eq!(Some(13), period(&scheduler, UPDATE_SPEND_JOB_ID));
     assert_eq!(Some(29), period(&scheduler, UPDATE_DAILY_TAG_SPEND_JOB_ID));
     assert!(
@@ -228,12 +229,8 @@ async fn the_heartbeat_beats_once_and_its_job_beats_again() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
     assert_eq!(1, harness.heartbeat.beats.load(Ordering::SeqCst));
-    let run = scheduler
-        .specs
-        .get(PROXY_WORKER_HEARTBEAT_JOB_ID)
-        .unwrap()
-        .run
-        .clone();
+    let spec = scheduler.specs.get(PROXY_WORKER_HEARTBEAT_JOB_ID).unwrap();
+    let run = Arc::clone(&spec.run);
     run().await;
     assert_eq!(2, harness.heartbeat.beats.load(Ordering::SeqCst));
 }
@@ -242,12 +239,8 @@ async fn the_heartbeat_beats_once_and_its_job_beats_again() {
 async fn the_gateway_job_flushes_the_shared_accumulator() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let run = scheduler
-        .specs
-        .get(GATEWAY_REQUESTS_JOB_NAME)
-        .unwrap()
-        .run
-        .clone();
+    let spec = scheduler.specs.get(GATEWAY_REQUESTS_JOB_NAME).unwrap();
+    let run = Arc::clone(&spec.run);
     run().await;
     assert!(harness.events.position("gateway:flush:shared").is_some());
 }

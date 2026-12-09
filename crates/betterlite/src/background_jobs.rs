@@ -58,7 +58,7 @@ pub fn register_model_info_refresh(
     inputs: ModelInfoRefreshInputs,
 ) -> Result<ModelInfoRefresh, BackgroundJobError> {
     if model_info::disabled(&inputs.general_settings)? {
-        return Ok(model_info::ModelInfoRefresh::Disabled);
+        return Ok(ModelInfoRefresh::Disabled);
     }
     let spec = JobSpec {
         id: MODEL_INFO_REFRESH_JOB_ID.to_owned(),
@@ -71,16 +71,12 @@ pub fn register_model_info_refresh(
         misfire_grace_seconds: None,
         max_instances: Some(1),
     };
-    match scheduler {
-        Some(proxy) => {
-            proxy.add_job(spec)?;
-            Ok(model_info::ModelInfoRefresh::Proxy)
-        }
-        None => {
-            let mut private = ProxyScheduler::new(inputs.defaults, inputs.clock);
-            private.add_job(spec)?;
-            private.start();
-            Ok(model_info::ModelInfoRefresh::Private(private))
-        }
-    }
+    let Some(proxy) = scheduler else {
+        let mut private = ProxyScheduler::new(inputs.defaults, inputs.clock);
+        private.add_job(spec)?;
+        private.start();
+        return Ok(ModelInfoRefresh::Private(private));
+    };
+    proxy.add_job(spec)?;
+    Ok(ModelInfoRefresh::Proxy)
 }

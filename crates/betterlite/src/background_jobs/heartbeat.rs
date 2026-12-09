@@ -28,9 +28,7 @@ impl PostgresHeartbeat {
             database,
         })
     }
-}
 
-impl PostgresHeartbeat {
     async fn run(&self, op: HeartbeatOp) {
         match self.database.store.session().await {
             Ok(client) => {

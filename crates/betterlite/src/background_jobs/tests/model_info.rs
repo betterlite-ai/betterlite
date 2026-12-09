@@ -7,14 +7,15 @@ use crate::background_jobs::model_info::ModelInfoRefreshInputs;
 use crate::background_jobs::{
     MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, register_model_info_refresh,
 };
-use crate::job_scheduler::{ProxyScheduler, SchedulerState};
+use crate::job_scheduler::{Clock, ProxyScheduler, SchedulerState};
 use crate::scheduled_job_stagger::NextRunTime;
 
 use super::support::{Harness, harness, harness_with, noop_job, origin};
 
 fn inputs(harness: &Harness) -> ModelInfoRefreshInputs {
+    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
     ModelInfoRefreshInputs {
-        clock: Arc::clone(&harness.clock),
+        clock,
         defaults: harness.defaults,
         general_settings: harness.settings.clone(),
         refresh: noop_job(),
@@ -22,7 +23,8 @@ fn inputs(harness: &Harness) -> ModelInfoRefreshInputs {
 }
 
 fn proxy(harness: &Harness) -> ProxyScheduler {
-    ProxyScheduler::new(harness.defaults, Arc::clone(&harness.clock))
+    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
+    ProxyScheduler::new(harness.defaults, clock)
 }
 
 #[tokio::test(start_paused = true)]

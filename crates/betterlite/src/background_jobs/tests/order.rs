@@ -77,7 +77,8 @@ async fn register_background_jobs_returns_a_running_scheduler_and_the_heartbeat(
             .get_job(PROXY_WORKER_HEARTBEAT_JOB_ID)
             .is_some()
     );
-    let expected: Arc<dyn WorkerHeartbeat> = harness.heartbeat.clone();
+    let heartbeat = Arc::clone(&harness.heartbeat);
+    let expected: Arc<dyn WorkerHeartbeat> = heartbeat;
     assert!(Arc::ptr_eq(&jobs.heartbeat, &expected));
     assert_eq!(1, harness.heartbeat.beats.load(Ordering::SeqCst));
     jobs.scheduler.shutdown();
