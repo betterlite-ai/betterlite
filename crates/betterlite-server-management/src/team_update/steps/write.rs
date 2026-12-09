@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::json_text::{
-    FAILED_TO_SERIALIZE_JSON, JsonEncoder as _, SerdeJsonEncoder,
+    FAILED_TO_SERIALIZE_JSON, JsonEncoder as _, SerdeJsonEncoder, jsonify_object,
 };
-use betterlite_db::team_rows::member::Member;
 
 use super::super::error::TeamUpdateError;
 use crate::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
@@ -28,15 +27,6 @@ pub fn backfill_budget_id(updated_kv: &BTreeMap<String, JsonData>) -> Option<Str
         )
         | None => None,
     }
-}
-
-// _member_user_ids: the string user ids, with duplicates and their order kept.
-#[must_use]
-pub fn roster_user_ids(roster: &[Member]) -> Vec<String> {
-    roster
-        .iter()
-        .filter_map(|member| member.base.user_id.clone())
-        .collect()
 }
 
 // The resolved object permission the MCP guard reads, as the list the caller sent.
@@ -65,12 +55,7 @@ pub fn requested_mcp_servers(permission: &JsonData) -> Option<Vec<String>> {
 
 // jsonify_team_object: top-level dicts, then the two list columns, become the stored JSON strings.
 pub fn jsonify_team_object(updated_kv: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
-    let mut converted = updated_kv.clone();
-    for value in converted.values_mut() {
-        if matches!(value, JsonData::Object(_)) {
-            *value = JsonData::String(dump(value));
-        }
-    }
+    let mut converted = jsonify_object(updated_kv, &ENCODER);
     for key in ["members_with_roles", "budget_limits"] {
         if let Some(value) = converted.get_mut(key)
             && matches!(value, JsonData::Array(_))

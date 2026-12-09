@@ -15,6 +15,7 @@ use crate::key_policy_fields::KeyClock;
 use crate::team_delete::audit::team_audit_value;
 use crate::team_limits::guard::MaxBudgetGuard;
 use crate::team_member_budgets::pure::{clean_team_member_fields, should_create_budget};
+use crate::team_org_move::validate::member_user_ids;
 use crate::team_patch::budget::set_budget_reset_at;
 use crate::team_request_contracts::shared::to_data;
 use crate::team_request_contracts::update::UpdateTeamRequest;
@@ -198,7 +199,7 @@ async fn backfill_roster(
         .effects
         .backfill_member_budgets(team_id, roster, &budget_id)
         .await?;
-    let user_ids = steps::write::roster_user_ids(roster);
+    let user_ids = member_user_ids(roster);
     session
         .effects
         .evict_member_caches(team_id, &user_ids)
