@@ -1,29 +1,37 @@
 task: B085
 deviations:
   - what: >-
-      A JSON body that is not an object (an array, a scalar or null) is answered
-      with the mapped internal error: status 500, error.type internal_server_error,
-      error.param null, error.code "500" and the request's x-litellm-call-id.
-      LiteLLM's auth pre-read returns whatever orjson parsed unchecked, so a list
-      or null reaches pre_db_read_auth_checks and request_data.get raises
-      AttributeError; it escapes the auth exception handler, uvicorn answers a
-      bare {"error":{"message":"Internal server error","type":"internal_server_error"}}
-      with no param, code or call id, and the connection closes.
+      A rerank request whose JSON body is not an object (an array, a scalar or
+      null) is answered by the shared auth body reader (B1100) before the rerank
+      route runs: status 400, error.type invalid_request_error, error.param
+      request_body, error.code "400" and no x-litellm-call-id. LiteLLM's auth
+      pre-read returns whatever orjson parsed unchecked, so a list or null
+      reaches pre_db_read_auth_checks and request_data.get raises
+      AttributeError; the proxy answers a bare 500
+      {"error":{"message":"Internal server error","type":"internal_server_error"}}
+      with no param or code, and the connection closes.
     why: >-
-      The rerank route decodes one JSON object at its own boundary and answers
-      the mapped internal error for every body it cannot decode, so the caller
-      gets the proxy envelope and its call id instead of a dropped connection.
-      The crash is not a behavior a working setup can rely on.
+      B1100's decoder rejects a non-object body for every route, so the rerank
+      route never sees it. The rerank route's own boundary decoder answers the
+      mapped internal error the task names (500, internal_server_error, param
+      null, code "500" and the request call id), proven by
+      api::rerank_routes::tests::arguments::json_array_is_not_a_rerank_body; the
+      400 is B1100's shared behavior already logged in docs/deviations/B3620.yaml.
+      The crash and the dropped connection are not behavior a working setup can
+      rely on.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L589
   - what: >-
-      A body that is not JSON is answered with the same mapped internal error:
-      status 500, internal_server_error, param null, code "500" and the request
-      call id. LiteLLM's auth pre-read rejects it earlier with 400
-      invalid_request_error, param request_body, code "400", and sets no
-      x-litellm-call-id header.
+      A rerank body that is not JSON is answered by the same shared auth body
+      reader with status 400, invalid_request_error, param request_body and code
+      "400", and its message text is B1100's "the request body is not valid
+      JSON". LiteLLM's auth pre-read answers the same status, type, param and
+      code and words the message "Invalid JSON payload: <decoder error>";
+      neither side sets x-litellm-call-id.
     why: >-
-      The task names the mapped 500 for a body the rerank route cannot decode,
-      so betterlite keeps one answer for a missing query, malformed JSON and a
-      non-object body; neither side reaches a provider either way.
+      B1100 owns the text and the two peers' parser prose differs; status, type,
+      param and code match. The task's mapped 500 for a body the rerank route
+      cannot decode applies to the route's own decoder when the body reaches it
+      (api::rerank_routes::tests::arguments::malformed_json_answers_internal_error_without_dispatch),
+      which the auth pre-read never lets it do on the booted proxy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L262-L267
 kept_bugs: []
