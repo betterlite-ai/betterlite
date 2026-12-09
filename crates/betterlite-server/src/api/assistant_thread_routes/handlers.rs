@@ -1,7 +1,8 @@
+use std::backtrace::Backtrace;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{FromRequestParts, MatchedPath, Path, State};
@@ -9,7 +10,7 @@ use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::api_boundaries::ApiLimitError;
+use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_models::decisions::Json;
 use betterlite_openai::threads::records::ThreadRecord;
 use serde::Serialize;
@@ -106,10 +107,6 @@ impl FailureKind {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the four handlers share one linear pipeline: decode, prepare, router check, call, answer"
-)]
 async fn serve(
     state: Arc<ThreadRouteState>,
     caller: IntakeCaller,
@@ -117,28 +114,11 @@ async fn serve(
     thread_id: Option<String>,
     input: BodyInput,
 ) -> Response {
-    let mut data: BTreeMap<String, Json> = BTreeMap::new();
-    let prep_body: &[u8] = match &input {
-        BodyInput::Discard | BodyInput::Empty => &[],
-        BodyInput::Json(bytes) => {
-            match body::decode(bytes, &state.limits) {
-                Ok(Json::Object(fields)) => data = fields.into_iter().collect(),
-                Ok(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                ) => {
-                    data = BTreeMap::new();
-                }
-                Err(BodyFailure::Plain(failure)) => {
-                    return failure_answer(&state, FailureKind::Call(failure), &data).await;
-                }
-                Err(BodyFailure::Limited(limit)) => {
-                    return failure_answer(&state, FailureKind::Limited(limit), &data).await;
-                }
-            }
-            bytes
-        }
+    let (mut data, prep_body) = match decoded_body(input, &state.limits) {
+        Ok(decoded) => decoded,
+        Err(failure) => return failure_answer(&state, failure, &BTreeMap::new()).await,
     };
-    match state.prepare.decorate(&caller, prep_body) {
+    match state.prepare.decorate(&caller, &prep_body) {
         Ok(decorated) => data = decorated,
         Err(failure) => {
             return failure_answer(&state, FailureKind::Prepare(failure), &data).await;
@@ -162,6 +142,24 @@ async fn serve(
     }
 }
 
+// The strict decode add_messages needs, or the empty data and body the three body-less routes take.
+fn decoded_body(
+    input: BodyInput,
+    limits: &ApiLimits,
+) -> Result<(BTreeMap<String, Json>, Bytes), FailureKind> {
+    match input {
+        BodyInput::Discard | BodyInput::Empty => Ok((BTreeMap::new(), Bytes::new())),
+        BodyInput::Json(bytes) => match body::decode(&bytes, limits) {
+            Ok(Json::Object(fields)) => Ok((fields.into_iter().collect(), bytes)),
+            Ok(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+                Ok((BTreeMap::new(), bytes))
+            }
+            Err(BodyFailure::Plain(failure)) => Err(FailureKind::Call(failure)),
+            Err(BodyFailure::Limited(limit)) => Err(FailureKind::Limited(limit)),
+        },
+    }
+}
+
 async fn success_answer(
     state: &ThreadRouteState,
     caller: &IntakeCaller,
@@ -175,21 +173,21 @@ async fn success_answer(
     };
     state.hooks.success(&call_id(data));
     let headers = headers::response_headers(state, caller, data, &hidden);
-    (StatusCode::OK, headers, Json(body)).into_response()
+    (StatusCode::OK, headers, AxumJson(body)).into_response()
 }
 
 // The wrapper's record as FastAPI serializes it: the SDK's Thread adds tool_resources to the stored record.
 fn success_body(outcome: ThreadOutcome) -> Result<JsonValue, CallFailure> {
     match outcome {
-        ThreadOutcome::Thread(Some(record)) => thread_response(record),
+        ThreadOutcome::Thread(Some(record)) => thread_response(&record),
         ThreadOutcome::Thread(None) => Ok(JsonValue::Null),
         ThreadOutcome::Message(message) => serialized(&message),
         ThreadOutcome::Messages(page) => serialized(&page),
     }
 }
 
-fn thread_response(record: ThreadRecord) -> Result<JsonValue, CallFailure> {
-    let mut value = serialized(&record)?;
+fn thread_response(record: &ThreadRecord) -> Result<JsonValue, CallFailure> {
+    let mut value = serialized(record)?;
     if let JsonValue::Object(fields) = &mut value {
         fields.insert(String::from("tool_resources"), JsonValue::Null);
     }
@@ -223,7 +221,7 @@ async fn failure_answer(
     let message = failure.text();
     tracing::error!(error = %message, "assistant thread handler failed");
     tracing::debug!(
-        traceback = %std::backtrace::Backtrace::capture(),
+        traceback = %Backtrace::capture(),
         "assistant thread handler traceback"
     );
     let request_data = json_map(data);

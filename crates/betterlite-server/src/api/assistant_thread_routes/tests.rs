@@ -19,6 +19,7 @@ use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::envelope::WireField;
@@ -33,11 +34,11 @@ use betterlite_openai::thread_runs::stream::{RunChunks, RunStreamTransport};
 use betterlite_openai::threads::records::{ThreadMessagePage, ThreadRecord};
 use betterlite_server_base::auth_context::AuthContext;
 use rstest::rstest;
-use serde_json::Value;
 use tower::ServiceExt as _;
 
 use crate::api::assistant_dispatch::operation::AssistantOperation;
 use crate::api::request_intake::IntakeCaller;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 use super::body::BodyFailure;
@@ -142,7 +143,7 @@ fn server_state() -> Arc<ServerState> {
     }
     .load(ASSISTANT_CONFIG)
     .expect("the assistant configuration loads");
-    crate::routes::tests::state_for(&config)
+    state_for(&config)
 }
 
 // A recorded call list, and the answer the dispatcher would have produced for it.
@@ -369,11 +370,11 @@ fn json_of(text: &str) -> Json {
     serde_json::from_str(text).expect("the fixture parses")
 }
 
-fn json_value(text: &str) -> Value {
+fn json_value(text: &str) -> JsonValue {
     serde_json::from_str(text).expect("the response parses")
 }
 
-fn entry<'value>(body: &'value Value, name: &str) -> &'value Value {
+fn entry<'value>(body: &'value JsonValue, name: &str) -> &'value JsonValue {
     &body["error"][name]
 }
 
@@ -411,7 +412,7 @@ fn data(fields: &[(&str, Json)]) -> BTreeMap<String, Json> {
         .collect()
 }
 
-fn hidden(fields: &[(&str, Value)]) -> JsonMap {
+fn hidden(fields: &[(&str, JsonValue)]) -> JsonMap {
     fields
         .iter()
         .map(|(name, value)| (String::from(*name), value.clone()))
@@ -551,7 +552,11 @@ async fn thread_and_message_aliases(
             "{method} {path}: {}",
             seen[0].url
         );
-        assert_eq!(parsed["has_more"], Value::Bool(false), "{method} {path}");
+        assert_eq!(
+            parsed["has_more"],
+            JsonValue::Bool(false),
+            "{method} {path}"
+        );
         assert_eq!(parsed["data"][0]["id"], "msg_a", "{method} {path}");
         assert!(seen[0].url.contains("order=desc"), "{method} {path}");
         assert!(seen[0].url.contains("limit=20"), "{method} {path}");
@@ -559,7 +564,7 @@ async fn thread_and_message_aliases(
         assert_eq!(seen[0].url, upstream, "{method} {path}");
     }
     if object == "thread" {
-        assert_eq!(parsed["tool_resources"], Value::Null, "{method} {path}");
+        assert_eq!(parsed["tool_resources"], JsonValue::Null, "{method} {path}");
     }
     if method == "POST" && object == "thread" {
         assert_eq!(seen[0].body, json_of("{}"), "{method} {path}");
@@ -692,7 +697,7 @@ async fn message_list_drops_query() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_value(&answer)["has_more"], Value::Bool(false));
+    assert_eq!(json_value(&answer)["has_more"], JsonValue::Bool(false));
     let (status, _, _) = send(
         Arc::clone(&state),
         "GET",
@@ -835,7 +840,7 @@ async fn message_body_and_path_collision() {
 async fn thread_route_failure_envelopes() {
     let no_router = Arc::new(ScriptedCalls::default());
     let state = route_state(
-        Arc::clone(&no_router) as Arc<dyn ThreadCalls>,
+        Arc::clone(&no_router),
         Arc::new(TestPrepare::body()),
         Arc::new(RecorderHooks::default()),
         false,
@@ -880,7 +885,7 @@ async fn thread_route_failure_envelopes() {
     let hooks = Arc::new(RecorderHooks::default());
     hooks.answer(403, "denied");
     let state = route_state(
-        Arc::clone(&calls) as Arc<dyn ThreadCalls>,
+        Arc::clone(&calls),
         Arc::new(TestPrepare::body()),
         Arc::clone(&hooks),
         true,

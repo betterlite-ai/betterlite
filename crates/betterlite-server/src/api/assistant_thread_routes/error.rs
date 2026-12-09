@@ -28,7 +28,7 @@ pub(crate) struct CallFailure {
 
 impl CallFailure {
     // a bare exception: no status_code, type, param or code attribute, so the code falls back to 500
-    pub(crate) fn plain(message: String) -> Self {
+    pub(crate) const fn plain(message: String) -> Self {
         Self {
             message,
             kind: WireField::MISSING,

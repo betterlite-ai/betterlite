@@ -12,25 +12,25 @@ async fn thread_response_metadata() {
     calls.push(reply(
         ThreadOutcome::Thread(Some(thread_record())),
         hidden(&[
-            ("model_id", Value::String(String::from("deployment_a"))),
-            ("cache_key", Value::String(String::from("cache_a"))),
+            ("model_id", JsonValue::String(String::from("deployment_a"))),
+            ("cache_key", JsonValue::String(String::from("cache_a"))),
             (
                 "api_base",
-                Value::String(String::from("https://provider.test/v1?key=secret")),
+                JsonValue::String(String::from("https://provider.test/v1?key=secret")),
             ),
         ]),
     ));
     calls.push(reply(
         ThreadOutcome::Messages(Box::new(message_page())),
         hidden(&[
-            ("model_id", Value::Null),
-            ("cache_key", Value::String(String::new())),
-            ("api_base", Value::Null),
+            ("model_id", JsonValue::Null),
+            ("cache_key", JsonValue::String(String::new())),
+            ("api_base", JsonValue::Null),
         ]),
     ));
     let hooks = Arc::new(RecorderHooks::default());
     let state = route_state(
-        Arc::clone(&calls) as Arc<dyn ThreadCalls>,
+        Arc::clone(&calls),
         Arc::new(TestPrepare::data(&[("litellm_call_id", text("call_123"))])),
         Arc::clone(&hooks),
         true,
@@ -96,7 +96,7 @@ async fn thread_response_metadata() {
     ));
     let hooks = Arc::new(RecorderHooks::default());
     let state = route_state(
-        Arc::clone(&calls) as Arc<dyn ThreadCalls>,
+        Arc::clone(&calls),
         Arc::new(TestPrepare::data(&[])),
         Arc::clone(&hooks),
         true,

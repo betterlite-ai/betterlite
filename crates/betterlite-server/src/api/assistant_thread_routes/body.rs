@@ -42,12 +42,14 @@ fn orjson_message(bytes: &[u8], error: &serde_json::Error) -> String {
     if matches!(error.classify(), Category::Eof) {
         // serde counts the bytes consumed, orjson prints the offset one past the last byte
         let position = start.saturating_add(column);
-        let column = column.saturating_add(1);
-        return format!("unexpected end of data: line {line} column {column} (char {position})");
+        let eof_column = column.saturating_add(1);
+        return format!(
+            "unexpected end of data: line {line} column {eof_column} (char {position})"
+        );
     }
     let position = start.saturating_add(column).saturating_sub(1);
-    let detail = detail(&error.to_string());
-    format!("{detail}: line {line} column {column} (char {position})")
+    let description = detail(&error.to_string());
+    format!("{description}: line {line} column {column} (char {position})")
 }
 
 fn detail(message: &str) -> &'static str {
@@ -65,8 +67,8 @@ fn line_start(bytes: &[u8], line: usize) -> usize {
     if line <= 1 {
         return 0;
     }
-    let mut start = 0;
-    let mut current = 1;
+    let mut start = 0_usize;
+    let mut current = 1_usize;
     for (index, byte) in bytes.iter().enumerate() {
         if *byte == b'\n' {
             current = current.saturating_add(1);

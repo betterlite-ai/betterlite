@@ -2,7 +2,7 @@ mod body;
 mod error;
 mod handlers;
 mod headers;
-mod ports;
+pub(crate) mod ports;
 pub(crate) mod state;
 mod tests;
 

@@ -4,9 +4,8 @@ use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
 
 use crate::api::assistant_thread_routes;
-use crate::api::assistant_thread_routes::state::{
-    LivePrepare, PassThroughHooks, ProductionCalls, ThreadRouteState,
-};
+use crate::api::assistant_thread_routes::ports::PassThroughHooks;
+use crate::api::assistant_thread_routes::state::{LivePrepare, ProductionCalls, ThreadRouteState};
 use crate::state::ServerState;
 
 #[cfg_attr(test, mutants::skip)]

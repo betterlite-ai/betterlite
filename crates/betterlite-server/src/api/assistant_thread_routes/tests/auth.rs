@@ -10,6 +10,7 @@ use axum::Router;
 use rstest::rstest;
 
 use super::*;
+use crate::routes::router;
 
 #[rstest]
 #[case::create_v1("POST", "/v1/threads")]
@@ -27,8 +28,8 @@ async fn thread_routes_require_auth(#[case] method: &str, #[case] path: &str) {
     }
     .load("general_settings:\n  master_key: secret-master-key\n")
     .expect("the auth configuration loads");
-    let server = crate::routes::tests::state_for(&config);
-    let application = crate::routes::router(
+    let server = state_for(&config);
+    let application = router(
         server,
         Arc::new(AtomicBool::new(false)),
         Router::new(),
@@ -57,7 +58,7 @@ async fn thread_routes_require_auth(#[case] method: &str, #[case] path: &str) {
     );
     let parsed = json_value(&answer);
     assert_eq!(parsed["error"]["type"], "authentication_error", "{answer}");
-    assert_eq!(parsed["error"]["param"], Value::Null, "{answer}");
+    assert_eq!(parsed["error"]["param"], JsonValue::Null, "{answer}");
     assert_eq!(parsed["error"]["code"], "401", "{answer}");
 
     let body = if method == "POST" {
