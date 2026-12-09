@@ -279,7 +279,7 @@ litellm_settings:
     let message = source.to_string();
     assert!(message.contains(SETTINGS_PATH));
     assert!(message.contains(
-        "team_id missing from default_team_settings at index=0\npassed in value=the entry's keys are ['max_budget']"
+        "team_id missing from default_team_settings at index=0, passed in value=the entry's keys are ['max_budget']"
     ));
 }
 
@@ -296,7 +296,7 @@ litellm_settings:
         panic!("the invalid legacy entry fails the config load as YAML");
     };
     assert!(source.to_string().contains(
-        "team_id missing from default_team_settings at index=0\npassed in value=a string"
+        "team_id missing from default_team_settings at index=0, passed in value=a string"
     ));
 }
 

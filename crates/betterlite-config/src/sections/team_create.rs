@@ -134,7 +134,7 @@ where
     yaml_error(
         SETTINGS_PATH,
         format!(
-            "team_id missing from default_team_settings at index={index}\npassed in value={passed}"
+            "team_id missing from default_team_settings at index={index}, passed in value={passed}"
         ),
     )
 }
