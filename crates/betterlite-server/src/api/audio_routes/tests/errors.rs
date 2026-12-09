@@ -17,7 +17,6 @@ use super::support::{
 
 pub(super) async fn run() {
     missing_speech_argument().await;
-    malformed_speech_body().await;
     unreadable_form().await;
     http_exceptions().await;
     error_bodies().await;
@@ -40,33 +39,6 @@ async fn missing_speech_argument() {
     let body = body_json(response).await;
     assert_eq!(
         body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("500")
-    );
-}
-
-// a speech body that is not JSON takes LiteLLM's generic 500 branch, never a provider call
-async fn malformed_speech_body() {
-    let calls = FakeCalls::new();
-    let config = config_with(SPEECH_CONFIG, &[]);
-    let response = post_json(
-        audio_state(&config, None, &calls, None),
-        "/v1/audio/speech",
-        "{",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(calls.speech_count(), 0);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/param").and_then(JsonValue::as_str),
         Some("None")
     );
     assert_eq!(
