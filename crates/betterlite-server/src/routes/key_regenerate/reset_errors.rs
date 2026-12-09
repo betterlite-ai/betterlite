@@ -65,7 +65,13 @@ pub(super) fn render(state: &ServerState, error: KeySpendResetError) -> Response
         | KeySpendResetError::BadRequest { .. }
         | KeySpendResetError::AccessDenied
         | KeySpendResetError::UpdateFailed) => detail(other.status(), true, other.to_string()),
-        other => unhandled(state, &other),
+        other @ (KeySpendResetError::Database(_)
+        | KeySpendResetError::Counter(_)
+        | KeySpendResetError::Duration(_)
+        | KeySpendResetError::Windows(_)
+        | KeySpendResetError::Json(_)
+        | KeySpendResetError::SpendOutOfRange(_)
+        | KeySpendResetError::WindowOverflow) => unhandled(state, &other),
     }
 }
 
