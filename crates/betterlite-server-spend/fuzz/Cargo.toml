@@ -16,6 +16,13 @@ libfuzzer-sys = "0.4.9"
 rust_decimal.workspace = true
 
 [[bin]]
+name = "aggregate_activity_query"
+path = "fuzz_targets/aggregate_activity_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cost_management"
 path = "fuzz_targets/cost_management.rs"
 test = false
