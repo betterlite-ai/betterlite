@@ -580,6 +580,19 @@ async fn preset_does_not_write_routes() {
     assert!(world.recorder.names().contains(&"update_token"));
 }
 
+// B892's safe-preset recheck: the management preset is not one of the two buckets a non-admin may derive
+#[tokio::test]
+async fn key_type_preset_cannot_widen_a_non_admin() {
+    let world = World::new(Some(row(Some("user-1"), None)));
+    let mut data = body(&[("key_type", text("management"))]);
+    let error = world
+        .run(&caller("user-1", None), Some(&mut data), Some("hash"))
+        .await
+        .err()
+        .expect("a non-admin cannot take the management preset");
+    assert_eq!(http(&error).0, 403);
+}
+
 #[tokio::test]
 async fn empty_groups_skip_resource_branch() {
     let world = World::new(Some(row(Some("user-1"), None)));
