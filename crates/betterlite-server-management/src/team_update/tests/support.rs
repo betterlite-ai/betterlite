@@ -85,11 +85,17 @@ pub(crate) enum FakeFlag {
 }
 
 // A value an effect received: still `Unset` until it runs, then the argument, null included.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Recorded<T> {
-    #[default]
     Unset,
     Captured(Option<T>),
+}
+
+// The derive would demand T: Default, which the recorded types do not implement.
+impl<T> Default for Recorded<T> {
+    fn default() -> Self {
+        Self::Unset
+    }
 }
 
 #[derive(Clone, Default)]
