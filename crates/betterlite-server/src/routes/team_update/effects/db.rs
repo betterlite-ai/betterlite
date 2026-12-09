@@ -7,7 +7,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
+use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
+use betterlite_db::team_repository::repository::{TeamDatabase, TeamQueryError, TeamRepository};
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
 use betterlite_models::decisions::Json;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -45,10 +46,26 @@ pub(super) async fn find_team(
         },
         use_writer: true,
     };
-    repository
-        .find_by_id(team_id)
+    let record = repository
+        .table()
+        .find_unique(team_id)
         .await
-        .map_err(TeamUpdateError::from)
+        .map_err(TeamUpdateError::from)?;
+    decode_team_record(record.map(required_arrays_as_lists).as_ref())
+        .map_err(|source| TeamUpdateError::from(TeamQueryError::from(source)))
+}
+
+// Prisma's generated client reads a NULL required array column as [], and LiteLLM reads every team through it
+#[cfg_attr(test, mutants::skip)]
+fn required_arrays_as_lists(mut record: TeamRecord) -> TeamRecord {
+    for field in ["admins", "members", "models"] {
+        if matches!(record.fields.get(field), Some(JsonData::Null)) {
+            record
+                .fields
+                .insert(field.to_owned(), JsonData::Array(Vec::new()));
+        }
+    }
+    record
 }
 
 // The organization outranks the roster, so the server's own lookup answers with its strongest role.

@@ -37,6 +37,8 @@ const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;
 
 const MOVE: &[u8] = br#"{"team_id":"team-a","organization_id":"org-1"}"#;
 
+const MOVE_NULL_TEAM: &[u8] = br#"{"team_id":"team-null","organization_id":"org-1"}"#;
+
 fn seed(org_models: &str) -> String {
     format!(
         r#"
@@ -93,6 +95,33 @@ async fn organization_move_reads_the_model_access_group_grant() {
     assert_eq!(
         database.organization_of("team-a").await.as_deref(),
         Some("org-1")
+    );
+    database.close().await;
+}
+
+// Prisma's generated client reads a NULL required array column as [], so the move reaches the model check instead of failing the row decode.
+#[tokio::test]
+async fn null_list_columns_read_as_empty_lists() {
+    let database = Database::provision().await;
+    database.execute(&seed("ARRAY['openai/*']::text[]")).await;
+    database
+        .execute(
+            r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias) VALUES ('team-null', 'Null');"#,
+        )
+        .await;
+    let state = state_for(&config_without_router(database.url()));
+    let response = Box::pin(update_team_handler(
+        State(Arc::new(TeamUpdateRouteState::build(&state))),
+        Some(Extension(caller_context(PROXY_ADMIN))),
+        HeaderMap::new(),
+        Bytes::from_static(MOVE_NULL_TEAM),
+    ))
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        &*body,
+        br#"{"error":{"message":"No models configured on proxy","type":"internal_server_error","param":null,"code":"500"}}"#
     );
     database.close().await;
 }
