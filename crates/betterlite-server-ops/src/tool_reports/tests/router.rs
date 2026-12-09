@@ -23,6 +23,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use chrono::{DateTime, TimeZone as _, Utc};
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use tokio_postgres::NoTls;
@@ -40,6 +41,7 @@ const TOOL_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_
 const PERMISSION_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, blocked_tools) VALUES ($1, $2)"#;
 const TEAM_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, object_permission_id) VALUES ($1, $2, $3)"#;
 const DAILY_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_DailyToolSpend" (date, tool_name, spend, total_tokens, request_count, updated_at) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)"#;
+const HUNDRED_DAILY_ROWS_SQL: &str = r#"INSERT INTO "LiteLLM_DailyToolSpend" (date, tool_name, spend, total_tokens, request_count, updated_at) SELECT '2026-01-01', 'a-' || lpad(series::text, 3, '0'), series + 1, 10, 1, CURRENT_TIMESTAMP FROM generate_series(0, 99) AS generated(series)"#;
 const INDEX_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_SpendLogToolIndex" (request_id, tool_name, start_time) VALUES ($1, $2, $3::text::timestamp(3))"#;
 const SPEND_LOG_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, startTime, endTime, model, spend, total_tokens, messages, proxy_server_request) VALUES ($1, 'acompletion', $2::text::timestamp(3), $2::text::timestamp(3), $3, $4, $5, $6::text::jsonb, $7::text::jsonb)"#;
 
@@ -373,22 +375,25 @@ async fn list_filters_by_policy_and_attaches_the_owner() {
     harness.close().await;
 }
 
+#[rstest]
+#[case::list("/v1/tool/list")]
+#[case::by_name("/v1/tool/get_weather")]
+#[case::detail("/v1/tool/get_weather/detail")]
+#[case::logs("/v1/tool/get_weather/logs")]
 #[tokio::test]
-async fn tool_reads_need_a_database() {
-    let router = routes(state(None, Utc::now));
-    for path in [
-        "/v1/tool/list",
-        "/v1/tool/get_weather",
-        "/v1/tool/get_weather/detail",
-        "/v1/tool/get_weather/logs",
-    ] {
-        let reply = send(router.clone(), Method::GET, path, Some(&caller("u1"))).await;
-        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-        assert_eq!(
-            reply.detail(),
-            CommonProxyErrors::DbNotConnectedError.as_str()
-        );
-    }
+async fn tool_reads_need_a_database(#[case] path: &str) {
+    let reply = send(
+        routes(state(None, Utc::now)),
+        Method::GET,
+        path,
+        Some(&caller("u1")),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+    assert_eq!(
+        reply.detail(),
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
 }
 
 #[tokio::test]
@@ -501,12 +506,7 @@ async fn spend_rejects_a_bad_date_after_the_database_check() {
 #[tokio::test]
 async fn spend_aggregates_the_top_hundred_tools_and_only_their_days() {
     let harness = Harness::start().await;
-    for index in 0..100 {
-        let name = format!("a-{index:03}");
-        harness
-            .insert_daily("2026-01-01", &name, f64::from(index) + 1.0, 10, 1)
-            .await;
-    }
+    harness.execute(HUNDRED_DAILY_ROWS_SQL, &[]).await;
     harness
         .insert_daily("2026-01-02", "a-100", 50.5, 20, 2)
         .await;
@@ -536,8 +536,9 @@ async fn spend_aggregates_the_top_hundred_tools_and_only_their_days() {
     assert!(body.by_tool.iter().all(|row| row.tool_name != "a-000"));
     assert!(body.by_tool.iter().all(|row| row.tool_name != "outside"));
     assert_eq!(body.daily.len(), 101);
-    assert_eq!(body.daily[0].tool_name, "a-100");
-    assert_eq!(body.daily[0].date, "2026-01-02");
+    assert_eq!(body.daily[0].tool_name, "a-099");
+    assert_eq!(body.daily[0].date, "2026-01-01");
+    assert!(body.daily.iter().any(|row| row.tool_name == "a-100"));
     assert!(body.daily.iter().all(|row| row.tool_name != "a-000"));
     harness.close().await;
 }

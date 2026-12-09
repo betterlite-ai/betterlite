@@ -20,7 +20,7 @@ use betterlite_server_ops::tool_reports::logs::{log_pagination, logs_response};
 use betterlite_server_ops::tool_reports::rows::{
     DailySpendRow, IndexRow, SpendLogRow, SpendSumRow, TOP_TOOL_LIMIT, decimal_money,
 };
-use betterlite_server_ops::tool_reports::spend::{spend_allowed, spend_response};
+use betterlite_server_ops::tool_reports::spend::{require_spend_role, spend_response};
 
 const OK_STATUS: u16 = 200;
 
@@ -115,8 +115,8 @@ fn scenarios(scenarios: &[Value], answer_one: fn(&Value) -> HelperResult) -> Hel
 
 fn spend_answer(raw: &Value) -> HelperResult {
     let scenario: SpendScenario = serde_json::from_value(raw.clone()).map_err(failure)?;
-    if !spend_allowed(Some(scenario.role.as_str())) {
-        return Ok(error_answer(ToolReportError::SpendForbidden));
+    if let Err(error) = require_spend_role(Some(scenario.role.as_str())) {
+        return Ok(error_answer(error));
     }
     // Every spend case sends both bounds, so this sentinel never decides the window.
     let now: DateTime<Utc> = DateTime::UNIX_EPOCH;

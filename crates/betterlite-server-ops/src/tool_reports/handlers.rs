@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::Extension;
 use chrono::{DateTime, Utc};
+use tokio_postgres::Client;
 
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_records::records::{
@@ -18,8 +19,8 @@ use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues
 use crate::tool_reports::days::{log_bounds, spend_window};
 use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::logs::{log_pagination, logs_response};
-use crate::tool_reports::rows::{daily_spend, index_page, index_total, spend_logs, top_tools};
-use crate::tool_reports::spend::{spend_allowed, spend_response};
+use crate::tool_reports::rows::{index_page, spend_logs, spend_rows};
+use crate::tool_reports::spend::{require_spend_role, spend_response};
 
 const INPUT_POLICY_ISSUE: &str = "Input should be 'trusted', 'untrusted' or 'blocked'";
 
@@ -88,23 +89,11 @@ pub async fn tool_spend(
     raw_query: &[u8],
     now: DateTime<Utc>,
 ) -> Result<Json<ToolSpendResponse>, ToolReportError> {
-    let role = caller_role(caller)?;
-    if !spend_allowed(role.as_deref()) {
-        return Err(ToolReportError::SpendForbidden);
-    }
+    require_spend_role(caller_role(caller)?.as_deref())?;
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let window = spend_window(raw_query, now)?;
     let client = database.session().await?;
-    let by_tool_rows = top_tools(&client, &window).await?;
-    let names: Vec<String> = by_tool_rows
-        .iter()
-        .map(|row| row.tool_name.clone())
-        .collect();
-    let daily_rows = if names.is_empty() {
-        Vec::new()
-    } else {
-        daily_spend(&client, &window, &names).await?
-    };
+    let (by_tool_rows, daily_rows) = spend_rows(&client, &window).await?;
     Ok(Json(spend_response(&by_tool_rows, &daily_rows, &window)))
 }
 
@@ -114,11 +103,7 @@ pub async fn tool_detail(
 ) -> Result<Json<ToolDetailResponse>, ToolReportError> {
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let Some(tool) = queries::get_tool(Some(&*client), tool_name).await else {
-        return Err(ToolReportError::ToolNotFound {
-            tool_name: tool_name.to_owned(),
-        });
-    };
+    let tool = find_tool(Some(&*client), tool_name).await?;
     let tool_overrides = overrides::list_overrides_for_tool(Some(&*client), tool_name).await;
     Ok(Json(ToolDetailResponse {
         tool,
@@ -139,13 +124,12 @@ pub async fn tool_usage_logs(
     );
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let total = index_total(&client, tool_name, start, end).await?;
     let offset = (pagination.page - 1)
         .checked_mul(pagination.page_size)
         .ok_or_else(|| ToolReportError::Failed {
             detail: String::from("the page offset is too large to compute"),
         })?;
-    let index_rows =
+    let (total, index_rows) =
         index_page(&client, tool_name, start, end, offset, pagination.page_size).await?;
     let request_ids: Vec<String> = index_rows
         .iter()
@@ -170,12 +154,18 @@ pub async fn tool_by_name(
 ) -> Result<Json<LiteLLMToolTableRow>, ToolReportError> {
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let Some(tool) = queries::get_tool(Some(&*client), tool_name).await else {
-        return Err(ToolReportError::ToolNotFound {
+    Ok(Json(find_tool(Some(&*client), tool_name).await?))
+}
+
+async fn find_tool(
+    client: Option<&Client>,
+    tool_name: &str,
+) -> Result<LiteLLMToolTableRow, ToolReportError> {
+    queries::get_tool(client, tool_name)
+        .await
+        .ok_or_else(|| ToolReportError::ToolNotFound {
             tool_name: tool_name.to_owned(),
-        });
-    };
-    Ok(Json(tool))
+        })
 }
 
 // The list filter accepts exactly LiteLLM's three literals, and a repeated parameter keeps its last value.

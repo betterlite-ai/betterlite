@@ -7,7 +7,6 @@ pub mod rows;
 pub mod snippet;
 pub mod spend;
 
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

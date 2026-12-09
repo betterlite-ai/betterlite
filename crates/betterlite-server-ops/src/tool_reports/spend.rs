@@ -4,12 +4,16 @@ use betterlite_db::tool_records::records::{
 
 use crate::config_fields::ports::{PROXY_ADMIN_ROLE, PROXY_ADMIN_VIEWER_ROLE};
 use crate::tool_reports::days::SpendWindow;
+use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::rows::{DailySpendRow, SpendSumRow};
 
 // LiteLLM's role tuple holds the admin and the read-only admin, and nothing else.
-#[must_use]
-pub fn spend_allowed(role: Option<&str>) -> bool {
-    matches!(role, Some(PROXY_ADMIN_ROLE | PROXY_ADMIN_VIEWER_ROLE))
+pub fn require_spend_role(role: Option<&str>) -> Result<(), ToolReportError> {
+    if matches!(role, Some(PROXY_ADMIN_ROLE | PROXY_ADMIN_VIEWER_ROLE)) {
+        Ok(())
+    } else {
+        Err(ToolReportError::SpendForbidden)
+    }
 }
 
 #[must_use]

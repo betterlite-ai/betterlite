@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, TimeZone as _, Utc};
 use rstest::rstest;
 
-use crate::tool_reports::days::{log_bounds, parse_python_date, spend_window};
+use crate::tool_reports::days::{log_bounds, parse_day_text, spend_window};
 use crate::tool_reports::decode::{decode_stored_snippet, decode_tool_report};
 use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::handlers::{input_policy_filter, policy_options};
@@ -146,11 +146,11 @@ fn spend_window_parses_the_end_before_the_start() {
         rejected.to_string(),
         "Invalid date format:  2026-13-01. Expected: 'YYYY-MM-DD'"
     );
-    assert!(parse_python_date("2026-01-01").is_some());
-    assert!(parse_python_date("0000-01-01").is_none());
-    assert!(parse_python_date("2026-13-01").is_none());
-    assert!(parse_python_date("2026-01-01T00:00:00").is_none());
-    assert!(parse_python_date("2026-001-01").is_none());
+    assert!(parse_day_text("2026-01-01").is_some());
+    assert!(parse_day_text("0000-01-01").is_none());
+    assert!(parse_day_text("2026-13-01").is_none());
+    assert!(parse_day_text("2026-01-01T00:00:00").is_none());
+    assert!(parse_day_text("2026-001-01").is_none());
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn log_bounds_ignore_dates_that_do_not_parse() {
         (
             None,
             Some(
-                parse_python_date("2026-01-31")
+                parse_day_text("2026-01-31")
                     .unwrap()
                     .and_hms_opt(23, 59, 59)
                     .unwrap()
@@ -211,12 +211,12 @@ fn snippet_prefers_messages_and_falls_back_to_the_request() {
         Some("not json")
     );
     assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(b"false").as_ref()),
-        None
+        input_snippet_for_tool_log(None, decode_stored_snippet(b"false").as_ref()).as_deref(),
+        Some("false")
     );
     assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(b"0").as_ref()),
-        None
+        input_snippet_for_tool_log(None, decode_stored_snippet(b"0").as_ref()).as_deref(),
+        Some("0")
     );
     assert_eq!(
         input_snippet_for_tool_log(None, decode_stored_snippet(br#""""#).as_ref()),
@@ -250,7 +250,7 @@ fn snippet_truncates_by_unicode_characters_only_when_longer() {
 
 #[test]
 fn logs_response_skips_missing_spend_logs_but_keeps_the_total() {
-    let start = parse_python_date("2026-01-02")
+    let start = parse_day_text("2026-01-02")
         .unwrap()
         .and_hms_opt(10, 0, 0)
         .unwrap();

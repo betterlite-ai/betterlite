@@ -1,7 +1,6 @@
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use tokio_postgres::Client;
-use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -61,46 +60,58 @@ pub fn decimal_money(text: &str) -> Option<Decimal> {
     Some(value)
 }
 
-pub(crate) async fn top_tools(
+// The top spenders and their daily rows come from one call, and only the top names get a daily query.
+pub(crate) async fn spend_rows(
     client: &Client,
     window: &SpendWindow,
-) -> Result<Vec<SpendSumRow>, ToolReportError> {
+) -> Result<(Vec<SpendSumRow>, Vec<DailySpendRow>), ToolReportError> {
     let params: [&(dyn ToSql + Sync); 3] = [&window.start_date, &window.end_date, &TOP_TOOL_LIMIT];
-    let rows = client
+    let top_rows = client
         .query(TOP_TOOLS_SQL, &params)
         .await
         .map_err(ToolReportError::Query)?;
-    rows.iter().map(spend_sum_row).collect()
-}
-
-pub(crate) async fn daily_spend(
-    client: &Client,
-    window: &SpendWindow,
-    tool_names: &[String],
-) -> Result<Vec<DailySpendRow>, ToolReportError> {
-    let params: [&(dyn ToSql + Sync); 3] = [&window.start_date, &window.end_date, &tool_names];
-    let rows = client
-        .query(DAILY_SPEND_SQL, &params)
+    let mut by_tool: Vec<SpendSumRow> = Vec::with_capacity(top_rows.len());
+    for row in &top_rows {
+        let name: String = row.try_get(0).map_err(ToolReportError::Query)?;
+        let spend: String = row.try_get(1).map_err(ToolReportError::Query)?;
+        let total_tokens: i64 = row.try_get(2).map_err(ToolReportError::Query)?;
+        let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
+        by_tool.push(SpendSumRow {
+            tool_name: name,
+            spend: money(&spend)?,
+            total_tokens,
+            request_count,
+        });
+    }
+    let names: Vec<String> = by_tool.iter().map(|top| top.tool_name.clone()).collect();
+    if names.is_empty() {
+        return Ok((by_tool, Vec::new()));
+    }
+    let name_slice: &[String] = &names;
+    let day_params: [&(dyn ToSql + Sync); 3] =
+        [&window.start_date, &window.end_date, &name_slice];
+    let day_rows = client
+        .query(DAILY_SPEND_SQL, &day_params)
         .await
         .map_err(ToolReportError::Query)?;
-    rows.iter().map(daily_spend_row).collect()
+    let mut daily: Vec<DailySpendRow> = Vec::with_capacity(day_rows.len());
+    for row in &day_rows {
+        let date: String = row.try_get(0).map_err(ToolReportError::Query)?;
+        let day_name: String = row.try_get(1).map_err(ToolReportError::Query)?;
+        let spend: String = row.try_get(2).map_err(ToolReportError::Query)?;
+        let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
+        daily.push(DailySpendRow {
+            date,
+            tool_name: day_name,
+            spend: money(&spend)?,
+            request_count,
+        });
+    }
+    Ok((by_tool, daily))
 }
 
 // Both log filters take the parsed day, so an unparsable bound drops out of the where clause.
-pub(crate) async fn index_total(
-    client: &Client,
-    tool_name: &str,
-    start: Option<NaiveDateTime>,
-    end: Option<NaiveDateTime>,
-) -> Result<i64, ToolReportError> {
-    let params: [&(dyn ToSql + Sync); 3] = [&tool_name, &start, &end];
-    let row = client
-        .query_one(INDEX_TOTAL_SQL, &params)
-        .await
-        .map_err(ToolReportError::Query)?;
-    row.try_get(0).map_err(ToolReportError::Query)
-}
-
+// The total counts every index row, including one whose spend log is already gone.
 pub(crate) async fn index_page(
     client: &Client,
     tool_name: &str,
@@ -108,13 +119,29 @@ pub(crate) async fn index_page(
     end: Option<NaiveDateTime>,
     offset: i64,
     limit: i64,
-) -> Result<Vec<IndexRow>, ToolReportError> {
-    let params: [&(dyn ToSql + Sync); 5] = [&tool_name, &start, &end, &offset, &limit];
+) -> Result<(i64, Vec<IndexRow>), ToolReportError> {
+    let params: [&(dyn ToSql + Sync); 3] = [&tool_name, &start, &end];
+    let total: i64 = client
+        .query_one(INDEX_TOTAL_SQL, &params)
+        .await
+        .map_err(ToolReportError::Query)?
+        .try_get(0)
+        .map_err(ToolReportError::Query)?;
+    let page_params: [&(dyn ToSql + Sync); 5] = [&tool_name, &start, &end, &offset, &limit];
     let rows = client
-        .query(INDEX_PAGE_SQL, &params)
+        .query(INDEX_PAGE_SQL, &page_params)
         .await
         .map_err(ToolReportError::Query)?;
-    rows.iter().map(index_row).collect()
+    let mut page: Vec<IndexRow> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
+        let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
+        page.push(IndexRow {
+            request_id,
+            start_time,
+        });
+    }
+    Ok((total, page))
 }
 
 pub(crate) async fn spend_logs(
@@ -126,65 +153,30 @@ pub(crate) async fn spend_logs(
         .query(SPEND_LOGS_SQL, &params)
         .await
         .map_err(ToolReportError::Query)?;
-    rows.iter().map(spend_log_row).collect()
-}
-
-fn spend_sum_row(row: &Row) -> Result<SpendSumRow, ToolReportError> {
-    let tool_name: String = row.try_get(0).map_err(ToolReportError::Query)?;
-    let spend: String = row.try_get(1).map_err(ToolReportError::Query)?;
-    let total_tokens: i64 = row.try_get(2).map_err(ToolReportError::Query)?;
-    let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
-    Ok(SpendSumRow {
-        tool_name,
-        spend: money(&spend)?,
-        total_tokens,
-        request_count,
-    })
-}
-
-fn daily_spend_row(row: &Row) -> Result<DailySpendRow, ToolReportError> {
-    let date: String = row.try_get(0).map_err(ToolReportError::Query)?;
-    let tool_name: String = row.try_get(1).map_err(ToolReportError::Query)?;
-    let spend: String = row.try_get(2).map_err(ToolReportError::Query)?;
-    let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
-    Ok(DailySpendRow {
-        date,
-        tool_name,
-        spend: money(&spend)?,
-        request_count,
-    })
-}
-
-fn index_row(row: &Row) -> Result<IndexRow, ToolReportError> {
-    let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
-    let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
-    Ok(IndexRow {
-        request_id,
-        start_time,
-    })
-}
-
-fn spend_log_row(row: &Row) -> Result<SpendLogRow, ToolReportError> {
-    let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
-    let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
-    let model: String = row.try_get(2).map_err(ToolReportError::Query)?;
-    let spend: String = row.try_get(3).map_err(ToolReportError::Query)?;
-    let total_tokens: i32 = row.try_get(4).map_err(ToolReportError::Query)?;
-    let messages: Option<String> = row.try_get(5).map_err(ToolReportError::Query)?;
-    let proxy_server_request: Option<String> = row.try_get(6).map_err(ToolReportError::Query)?;
-    Ok(SpendLogRow {
-        request_id,
-        start_time,
-        model,
-        spend: money(&spend)?,
-        total_tokens,
-        messages: messages
-            .as_deref()
-            .and_then(|text| decode_stored_snippet(text.as_bytes())),
-        proxy_server_request: proxy_server_request
-            .as_deref()
-            .and_then(|text| decode_stored_snippet(text.as_bytes())),
-    })
+    let mut logs: Vec<SpendLogRow> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
+        let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
+        let model: String = row.try_get(2).map_err(ToolReportError::Query)?;
+        let spend: String = row.try_get(3).map_err(ToolReportError::Query)?;
+        let total_tokens: i32 = row.try_get(4).map_err(ToolReportError::Query)?;
+        let messages: Option<String> = row.try_get(5).map_err(ToolReportError::Query)?;
+        let request: Option<String> = row.try_get(6).map_err(ToolReportError::Query)?;
+        logs.push(SpendLogRow {
+            request_id,
+            start_time,
+            model,
+            spend: money(&spend)?,
+            total_tokens,
+            messages: messages
+                .as_deref()
+                .and_then(|text| decode_stored_snippet(text.as_bytes())),
+            proxy_server_request: request
+                .as_deref()
+                .and_then(|text| decode_stored_snippet(text.as_bytes())),
+        });
+    }
+    Ok(logs)
 }
 
 // A stored JSONB value is always a JSON document, but nothing here may panic on one that is not.

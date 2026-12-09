@@ -41,7 +41,7 @@ fn day_start(value: Option<&str>) -> Result<Option<NaiveDate>, ToolReportError> 
     if text.is_empty() {
         return Ok(None);
     }
-    match parse_python_date(text.trim()) {
+    match parse_day_text(text.trim()) {
         Some(day) => Ok(Some(day)),
         None => Err(ToolReportError::InvalidDate {
             value: text.to_owned(),
@@ -55,16 +55,16 @@ pub fn log_bounds(
     end_date: Option<&str>,
 ) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
     let start = start_date
-        .and_then(parse_python_date)
+        .and_then(parse_day_text)
         .and_then(|day| day.and_hms_opt(0, 0, 0));
     let end = end_date
-        .and_then(parse_python_date)
+        .and_then(parse_day_text)
         .and_then(|day| day.and_hms_opt(23, 59, 59));
     (start, end)
 }
 
 // strptime("%Y-%m-%d"): a four-digit year, a one- or two-digit month and day, and a real calendar date.
-pub(crate) fn parse_python_date(text: &str) -> Option<NaiveDate> {
+pub(crate) fn parse_day_text(text: &str) -> Option<NaiveDate> {
     let mut parts = text.split('-');
     let year = parts.next()?;
     let month = parts.next()?;

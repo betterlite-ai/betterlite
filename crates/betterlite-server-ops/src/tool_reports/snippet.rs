@@ -5,6 +5,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 const SNIPPET_MAX_LEN: usize = 200;
 
 // LiteLLM reads messages first, then proxy_server_request's messages, then its fallback representation.
+// An absent or null value is unset; any other value is read as given, per docs/compatibility.md.
 pub fn input_snippet_for_tool_log(
     messages: Option<&JsonData>,
     proxy_server_request: Option<&JsonData>,
@@ -15,9 +16,6 @@ pub fn input_snippet_for_tool_log(
         return Some(snippet);
     }
     let source = proxy_server_request?;
-    if is_falsy(source) {
-        return None;
-    }
     let parsed;
     let value = match source {
         JsonData::String(text) => match serde_json::from_str::<JsonData>(text) {
@@ -49,18 +47,6 @@ fn request_messages<'a>(fields: &'a BTreeMap<String, JsonData>) -> Option<&'a Js
         return body.get("messages");
     }
     None
-}
-
-// Python's truthiness on the decoded JSON value decides whether proxy_server_request carries anything.
-fn is_falsy(value: &JsonData) -> bool {
-    match value {
-        JsonData::Null | JsonData::Bool(false) => true,
-        JsonData::Bool(true) => false,
-        JsonData::Number(number) => number.as_f64().is_some_and(|number| number == 0.0),
-        JsonData::String(text) => text.is_empty(),
-        JsonData::Array(items) => items.is_empty(),
-        JsonData::Object(fields) => fields.is_empty(),
-    }
 }
 
 fn snippet_str(value: &JsonData) -> Option<String> {
