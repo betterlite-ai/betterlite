@@ -19,7 +19,10 @@ async fn organization_resolve_admin_reads_every_organization() {
         metadata["org-a"]["organization_alias"],
         Json::Text(String::from("Alpha"))
     );
-    assert_eq!(metadata["org-b"]["organization_alias"], Json::Null);
+    assert_eq!(
+        metadata["org-b"]["organization_alias"],
+        Json::Text(String::from("Beta"))
+    );
 }
 
 #[tokio::test]

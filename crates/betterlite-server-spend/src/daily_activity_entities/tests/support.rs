@@ -38,7 +38,7 @@ INSERT INTO "LiteLLM_BudgetTable" (budget_id, created_by, updated_by)
     VALUES ('budget-1', 'tester', 'tester');
 INSERT INTO "LiteLLM_OrganizationTable" (organization_id, organization_alias, budget_id, created_by, updated_by, models)
     VALUES ('org-a', 'Alpha', 'budget-1', 'tester', 'tester', ARRAY[]::text[]),
-           ('org-b', NULL, 'budget-1', 'tester', 'tester', ARRAY[]::text[]);
+           ('org-b', 'Beta', 'budget-1', 'tester', 'tester', ARRAY[]::text[]);
 INSERT INTO "LiteLLM_UserTable" (user_id, user_email)
     VALUES ('user-1', 'first@example.com'), ('user-2', 'second@example.com');
 INSERT INTO "LiteLLM_OrganizationMembership" (user_id, organization_id, user_role, spend)
