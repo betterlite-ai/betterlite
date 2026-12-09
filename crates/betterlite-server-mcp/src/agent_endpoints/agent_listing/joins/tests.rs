@@ -10,7 +10,7 @@ use betterlite_core::agents::json::AgentJson;
 use betterlite_redact::structured::SensitiveDataMasker;
 use rust_decimal::Decimal;
 
-use super::{JoinError, attach_agent_keys, mark_public, refresh_spend};
+use super::{JoinError, join, mark_public};
 use crate::agent_credentials::response::{JwtAgentSettings, redact_sensitive_agent_fields};
 use crate::agent_endpoints::agent_reads::access::AgentRegistryAccess;
 use crate::agent_endpoints::agent_reads::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
@@ -112,7 +112,9 @@ async fn spend_sums_the_rows_of_every_alias_id() {
         calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
-    refresh_spend(&mut agents, &registry, &reads).await.unwrap();
+    join::<AgentSpendRow>(&mut agents, &registry, &reads)
+        .await
+        .unwrap();
     assert_eq!(agents[0].spend, Some(Decimal::new(3, 1)));
     assert_eq!(reads.calls(), vec!["spend:[\"agent-1\", \"legacy-1\"]"]);
 }
@@ -122,7 +124,9 @@ async fn spend_is_read_for_all_agents_in_one_call() {
     let registry = FakeRegistry::default();
     let reads = FakeReads::default();
     let mut agents = vec![agent("agent-1"), agent("agent-2")];
-    refresh_spend(&mut agents, &registry, &reads).await.unwrap();
+    join::<AgentSpendRow>(&mut agents, &registry, &reads)
+        .await
+        .unwrap();
     assert_eq!(reads.calls(), vec!["spend:[\"agent-1\", \"agent-2\"]"]);
 }
 
@@ -139,7 +143,9 @@ async fn an_agent_without_a_row_keeps_its_spend() {
     let mut refreshed = agent("agent-1");
     refreshed.spend = Some(Decimal::new(1, 0));
     let mut agents = vec![kept, refreshed];
-    refresh_spend(&mut agents, &registry, &reads).await.unwrap();
+    join::<AgentSpendRow>(&mut agents, &registry, &reads)
+        .await
+        .unwrap();
     assert_eq!(agents[0].spend, Some(Decimal::new(7, 1)));
     assert_eq!(agents[1].spend, Some(Decimal::new(2, 0)));
 }
@@ -149,8 +155,10 @@ async fn an_empty_list_runs_no_read() {
     let registry = FakeRegistry::default();
     let reads = FakeReads::default();
     let mut agents: Vec<AgentResponse> = Vec::new();
-    refresh_spend(&mut agents, &registry, &reads).await.unwrap();
-    attach_agent_keys(&mut agents, &registry, &reads)
+    join::<AgentSpendRow>(&mut agents, &registry, &reads)
+        .await
+        .unwrap();
+    join::<AgentKeyRow>(&mut agents, &registry, &reads)
         .await
         .unwrap();
     assert!(reads.calls().is_empty());
@@ -165,7 +173,7 @@ async fn a_non_finite_spend_is_an_error() {
         calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
-    let error = refresh_spend(&mut agents, &registry, &reads)
+    let error = join::<AgentSpendRow>(&mut agents, &registry, &reads)
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "the stored spend NaN is not a decimal");
@@ -181,7 +189,7 @@ async fn a_spend_sum_past_the_decimal_maximum_is_an_error() {
         calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
-    let error = refresh_spend(&mut agents, &registry, &reads)
+    let error = join::<AgentSpendRow>(&mut agents, &registry, &reads)
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "the spend sum overflows");
@@ -203,7 +211,7 @@ async fn keys_come_from_alias_ids_in_string_order() {
         calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
-    attach_agent_keys(&mut agents, &registry, &reads)
+    join::<AgentKeyRow>(&mut agents, &registry, &reads)
         .await
         .unwrap();
     let tokens: Vec<&str> = agents[0]
@@ -227,7 +235,7 @@ async fn keys_are_none_without_a_matching_row() {
     let mut source = agent("agent-1");
     source.keys = Some(Vec::new());
     let mut agents = vec![source];
-    attach_agent_keys(&mut agents, &registry, &reads)
+    join::<AgentKeyRow>(&mut agents, &registry, &reads)
         .await
         .unwrap();
     assert!(agents[0].keys.is_none());

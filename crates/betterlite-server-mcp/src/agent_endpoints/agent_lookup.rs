@@ -17,8 +17,9 @@ use betterlite_server_management::management_effects::wrapper::default_managemen
 
 use self::error::{DetailBody, LookupRefusal, feature_failure};
 use crate::agent_credentials::response::redact_sensitive_agent_fields;
-use crate::agent_endpoints::agent_listing::joins::attach_agent_keys;
+use crate::agent_endpoints::agent_listing::joins::join;
 use crate::agent_endpoints::agent_listing::state::AgentReadState;
+use crate::agent_endpoints::agent_reads::AgentKeyRow;
 use crate::agent_endpoints::agent_reads::convert::core_agent;
 
 // LiteLLM's get_agent_by_id: the feature check, the admin-view skip, the registry-then-database lookup, the spend refresh, keys and redaction.
@@ -67,7 +68,7 @@ async fn lookup_body(
     }
     let mut agent = find_agent(state, agent_id).await?;
     let registry = state.registry.as_ref();
-    attach_agent_keys(from_mut(&mut agent), registry, state.reads.as_ref())
+    join::<AgentKeyRow>(from_mut(&mut agent), registry, state.reads.as_ref())
         .await
         .map_err(|source| LookupRefusal::Failed {
             detail: source.to_string(),

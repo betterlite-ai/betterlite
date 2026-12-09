@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
 
+use async_trait::async_trait;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::{AgentKeySummary, AgentResponse};
 use rust_decimal::Decimal;
@@ -24,30 +25,51 @@ pub enum JoinError {
     Overflow,
 }
 
-// The one column the join needs from each row type.
-trait AgentJoinRow {
+// The read of one row type and the effect of its matched rows on one agent.
+#[async_trait]
+pub(crate) trait AgentJoin: Sized {
+    async fn read(reads: &dyn AgentReads, ids: &[String]) -> Result<Vec<Self>, AgentReadError>;
     fn row_agent_id(&self) -> &str;
+    fn apply(agent: &mut AgentResponse, matched: Vec<&Self>) -> Result<(), JoinError>;
 }
 
-impl AgentJoinRow for AgentSpendRow {
+#[async_trait]
+impl AgentJoin for AgentSpendRow {
+    async fn read(reads: &dyn AgentReads, ids: &[String]) -> Result<Vec<Self>, AgentReadError> {
+        reads.spend_rows(ids).await
+    }
     fn row_agent_id(&self) -> &str {
         &self.agent_id
     }
+    fn apply(agent: &mut AgentResponse, matched: Vec<&Self>) -> Result<(), JoinError> {
+        if matched.is_empty() {
+            return Ok(());
+        }
+        let mut sum = Decimal::ZERO;
+        for row in matched {
+            let value = row.spend.to_string();
+            let parsed =
+                Decimal::from_str(&value).map_err(|source| JoinError::Spend { value, source })?;
+            sum = sum.checked_add(parsed).ok_or(JoinError::Overflow)?;
+        }
+        agent.spend = Some(sum);
+        Ok(())
+    }
 }
 
-impl AgentJoinRow for AgentKeyRow {
+#[async_trait]
+impl AgentJoin for AgentKeyRow {
+    async fn read(reads: &dyn AgentReads, ids: &[String]) -> Result<Vec<Self>, AgentReadError> {
+        reads.key_rows(ids).await
+    }
     fn row_agent_id(&self) -> &str {
         &self.agent_id
     }
-}
-
-// ids_for_agent per agent in list order, each set in string order; LiteLLM's tuple over the same sets.
-fn alias_ids(agents: &[AgentResponse], registry: &dyn AgentRegistryAccess) -> Vec<String> {
-    let mut ids = Vec::new();
-    for agent in agents {
-        ids.extend(registry.ids_for_agent(&agent.agent_id));
+    fn apply(agent: &mut AgentResponse, matched: Vec<&Self>) -> Result<(), JoinError> {
+        let keys: Vec<AgentKeySummary> = matched.into_iter().map(summary).collect();
+        agent.keys = (!keys.is_empty()).then_some(keys);
+        Ok(())
     }
-    ids
 }
 
 // The read rows grouped by the alias id that matched them, in database order.
@@ -75,52 +97,23 @@ fn matched_rows<'row, T>(
     matched
 }
 
-// The current spend of every agent's alias ids, summed as Decimals; an agent with no row keeps its spend.
-pub(crate) async fn refresh_spend(
+// One left join: the alias ids of every agent, one read of the row type, its rows applied per agent.
+pub(crate) async fn join<T: AgentJoin>(
     agents: &mut [AgentResponse],
     registry: &dyn AgentRegistryAccess,
     reads: &dyn AgentReads,
 ) -> Result<(), JoinError> {
-    let ids = alias_ids(agents, registry);
+    let mut ids = Vec::new();
+    for agent in agents.iter() {
+        ids.extend(registry.ids_for_agent(&agent.agent_id));
+    }
     if ids.is_empty() {
         return Ok(());
     }
-    let grouped = rows_by_alias(reads.spend_rows(&ids).await?, AgentSpendRow::row_agent_id);
+    let grouped = rows_by_alias(T::read(reads, &ids).await?, T::row_agent_id);
     for agent in agents {
         let matched = matched_rows(agent, registry, &grouped);
-        if matched.is_empty() {
-            continue;
-        }
-        let mut sum = Decimal::ZERO;
-        for row in matched {
-            let value = row.spend.to_string();
-            let parsed =
-                Decimal::from_str(&value).map_err(|source| JoinError::Spend { value, source })?;
-            sum = sum.checked_add(parsed).ok_or(JoinError::Overflow)?;
-        }
-        agent.spend = Some(sum);
-    }
-    Ok(())
-}
-
-// The virtual keys of every agent's alias ids, in alias id order then database order; None without a match.
-pub(crate) async fn attach_agent_keys(
-    agents: &mut [AgentResponse],
-    registry: &dyn AgentRegistryAccess,
-    reads: &dyn AgentReads,
-) -> Result<(), JoinError> {
-    let ids = alias_ids(agents, registry);
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let grouped = rows_by_alias(reads.key_rows(&ids).await?, AgentKeyRow::row_agent_id);
-    for agent in agents {
-        let matched = matched_rows(agent, registry, &grouped);
-        agent.keys = if matched.is_empty() {
-            None
-        } else {
-            Some(matched.into_iter().map(summary).collect())
-        };
+        T::apply(agent, matched)?;
     }
     Ok(())
 }

@@ -24,6 +24,7 @@ use self::state::AgentReadState;
 use crate::agent_credentials::response::redact_sensitive_agent_fields;
 use crate::agent_endpoints::agent_lookup::get_agent_by_id;
 use crate::agent_endpoints::agent_reads::convert::core_agent;
+use crate::agent_endpoints::agent_reads::{AgentKeyRow, AgentSpendRow};
 use crate::agent_endpoints::health::filter_healthy_agents;
 use crate::agent_endpoints::search::AgentSearchRuntime;
 use crate::agent_endpoints::search::rank::rank_agents_by_query;
@@ -73,8 +74,9 @@ async fn list_body(
     let accessible = state.access.accessible(auth).await?;
     let mut agents = convert_agents(accessible)?;
     if state.reads.has_database() && !agents.is_empty() {
-        joins::refresh_spend(&mut agents, state.registry.as_ref(), state.reads.as_ref()).await?;
-        joins::attach_agent_keys(&mut agents, state.registry.as_ref(), state.reads.as_ref())
+        joins::join::<AgentSpendRow>(&mut agents, state.registry.as_ref(), state.reads.as_ref())
+            .await?;
+        joins::join::<AgentKeyRow>(&mut agents, state.registry.as_ref(), state.reads.as_ref())
             .await?;
     }
     let public_groups = state.settings.public_agent_groups();
