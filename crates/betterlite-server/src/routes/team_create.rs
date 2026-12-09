@@ -46,8 +46,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::state::ServerState;
 
-// the application merges this router into a caller-supplied chat router that may already serve POST /team/new,
-// and axum rejects two explicit method routes for one path, so the handler filters the method itself
+// a caller router may already serve POST /team/new, so the method is checked here instead of in an explicit method route
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
         .route("/team/new", any(new_team))
