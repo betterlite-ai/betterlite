@@ -20,7 +20,7 @@ pub(super) fn plain_exception(message: &str) -> CaughtFailure {
 
 // CaughtFailure as B2400's projector reads it: an HTTPException's status and text, or the exception itself.
 #[cfg_attr(test, mutants::skip)]
-fn caught(failure: &CaughtFailure) -> CaughtException<'_> {
+pub(super) fn caught(failure: &CaughtFailure) -> CaughtException<'_> {
     match failure {
         CaughtFailure::Http { status, detail } => CaughtException::Http(HttpFailure {
             status_code: *status,

@@ -9,6 +9,8 @@ mod errors;
 mod events;
 mod http;
 mod master;
+mod reset;
+mod reset_errors;
 mod run;
 mod scheduler;
 mod wiring;
