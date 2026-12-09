@@ -66,23 +66,23 @@ impl TeamUpdateError {
 impl From<ManagementGuardError> for TeamUpdateError {
     fn from(error: ManagementGuardError) -> Self {
         match error.status_code() {
-            Some(status) => Self::http(u16::from(status), error.to_string()),
-            None => Self::plain(error.to_string()),
+            Some(status) => Self::http(u16::from(status), &error.to_string()),
+            None => Self::plain(&error.to_string()),
         }
     }
 }
 
 impl From<AuthLimitInputsError> for TeamUpdateError {
     fn from(error: AuthLimitInputsError) -> Self {
-        Self::http(403, error.to_string())
+        Self::http(403, &error.to_string())
     }
 }
 
 impl From<TeamAccessError> for TeamUpdateError {
     fn from(error: TeamAccessError) -> Self {
         match error.status() {
-            Some(status) => Self::http(status, error.to_string()),
-            None => Self::plain(error.to_string()),
+            Some(status) => Self::http(status, &error.to_string()),
+            None => Self::plain(&error.to_string()),
         }
     }
 }
@@ -90,8 +90,8 @@ impl From<TeamAccessError> for TeamUpdateError {
 impl From<KeyPatchError> for TeamUpdateError {
     fn from(error: KeyPatchError) -> Self {
         match error.response() {
-            (Some(status), _) => Self::http(status, error.to_string()),
-            (None, _) => Self::plain(error.to_string()),
+            (Some(status), _) => Self::http(status, &error.to_string()),
+            (None, _) => Self::plain(&error.to_string()),
         }
     }
 }
@@ -100,48 +100,48 @@ impl From<Admin> for TeamUpdateError {
     fn from(error: Admin) -> Self {
         match error {
             Admin::Contract { source } => Self::from(source),
-            Admin::Key { source } => Self::plain(source.to_string()),
-            Admin::NotAnObject | Admin::UnhashableWindow => Self::plain(error.to_string()),
+            Admin::Key { source } => Self::plain(&source.to_string()),
+            Admin::NotAnObject | Admin::UnhashableWindow => Self::plain(&error.to_string()),
         }
     }
 }
 
 impl From<Forbidden> for TeamUpdateError {
     fn from(error: Forbidden) -> Self {
-        Self::http(403, error.to_string())
+        Self::http(403, &error.to_string())
     }
 }
 
 impl From<DecodeError> for TeamUpdateError {
     fn from(error: DecodeError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
 impl From<BudgetUpdateError> for TeamUpdateError {
     fn from(error: BudgetUpdateError) -> Self {
-        Self::http(403, error.to_string())
+        Self::http(403, &error.to_string())
     }
 }
 
 impl From<TeamContractError> for TeamUpdateError {
     fn from(error: TeamContractError) -> Self {
-        Self::http(422, error.to_string())
+        Self::http(422, &error.to_string())
     }
 }
 
 impl From<RouterWeightError> for TeamUpdateError {
     fn from(error: RouterWeightError) -> Self {
         match error.status_code() {
-            Some(status) => Self::http(u16::from(status), error.to_string()),
-            None => Self::plain(error.to_string()),
+            Some(status) => Self::http(u16::from(status), &error.to_string()),
+            None => Self::plain(&error.to_string()),
         }
     }
 }
 
 impl From<TeamMetadataError> for TeamUpdateError {
     fn from(error: TeamMetadataError) -> Self {
-        Self::http(error.status(), error.message().to_owned())
+        Self::http(error.status(), error.message())
     }
 }
 
@@ -151,8 +151,8 @@ impl From<TeamOrgMoveError> for TeamUpdateError {
             return Self::Proxy(Box::new(exception.clone()));
         }
         match error.status_code() {
-            Some(status) => Self::http(u16::from(status), error.to_string()),
-            None => Self::plain(error.to_string()),
+            Some(status) => Self::http(u16::from(status), &error.to_string()),
+            None => Self::plain(&error.to_string()),
         }
     }
 }
@@ -160,17 +160,17 @@ impl From<TeamOrgMoveError> for TeamUpdateError {
 impl From<TeamLimitError> for TeamUpdateError {
     fn from(error: TeamLimitError) -> Self {
         let TeamLimitError::Rejected(rejection) = &error else {
-            return Self::plain(error.to_string());
+            return Self::plain(&error.to_string());
         };
-        Self::http(400, rejection.to_string())
+        Self::http(400, &rejection.to_string())
     }
 }
 
 impl From<AdminGrantError> for TeamUpdateError {
     fn from(error: AdminGrantError) -> Self {
         match error {
-            AdminGrantError::Denied(denial) => Self::http(403, denial.detail),
-            AdminGrantError::Existing(_) => Self::plain(error.to_string()),
+            AdminGrantError::Denied(denial) => Self::http(403, &denial.detail),
+            AdminGrantError::Existing(_) => Self::plain(&error.to_string()),
         }
     }
 }
@@ -178,39 +178,39 @@ impl From<AdminGrantError> for TeamUpdateError {
 impl From<ObjectPermissionError> for TeamUpdateError {
     fn from(error: ObjectPermissionError) -> Self {
         match error.status_code() {
-            Some(status) => Self::http(u16::from(status), error.to_string()),
-            None => Self::plain(error.to_string()),
+            Some(status) => Self::http(u16::from(status), &error.to_string()),
+            None => Self::plain(&error.to_string()),
         }
     }
 }
 
 impl From<ModelTableError> for TeamUpdateError {
     fn from(error: ModelTableError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
 impl From<TeamSyncError> for TeamUpdateError {
     fn from(error: TeamSyncError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
 impl From<InvalidationError> for TeamUpdateError {
     fn from(error: InvalidationError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
 impl From<TeamQueryError> for TeamUpdateError {
     fn from(error: TeamQueryError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
 impl From<BudgetResetError> for TeamUpdateError {
     fn from(error: BudgetResetError) -> Self {
-        Self::plain(error.to_string())
+        Self::plain(&error.to_string())
     }
 }
 
@@ -218,16 +218,16 @@ impl From<TeamMemberBudgetError> for TeamUpdateError {
     fn from(error: TeamMemberBudgetError) -> Self {
         match error {
             TeamMemberBudgetError::Problem(problem) => {
-                Self::http(problem.0.status, problem.to_string())
+                Self::http(problem.0.status, &problem.to_string())
             }
-            TeamMemberBudgetError::Budget(rejected) => Self::http(400, rejected.to_string()),
+            TeamMemberBudgetError::Budget(rejected) => Self::http(400, &rejected.to_string()),
             TeamMemberBudgetError::Access(access) => Self::from(access),
             TeamMemberBudgetError::Team(query) => Self::from(query),
             TeamMemberBudgetError::Database(_)
             | TeamMemberBudgetError::Invalidation(_)
             | TeamMemberBudgetError::Caller(_)
             | TeamMemberBudgetError::MetadataNotObject
-            | TeamMemberBudgetError::Audit(_) => Self::plain(error.to_string()),
+            | TeamMemberBudgetError::Audit(_) => Self::plain(&error.to_string()),
         }
     }
 }
