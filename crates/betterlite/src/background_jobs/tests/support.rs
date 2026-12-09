@@ -608,7 +608,7 @@ pub(super) struct RecordingScheduler {
 }
 
 pub(super) fn recording(harness: &Harness) -> RecordingScheduler {
-    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
+    let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(&harness.clock);
     RecordingScheduler {
         inner: ProxyScheduler::new(harness.defaults, clock),
         events: harness.events.clone(),
@@ -769,16 +769,20 @@ struct HarnessPorts {
 
 impl Harness {
     fn ports(&self) -> HarnessPorts {
-        let auth_invalidation: Arc<dyn AuthInvalidation> = Arc::clone(&self.auth_invalidation);
-        let clock: Arc<dyn Clock> = Arc::clone(&self.clock);
-        let config_params: Arc<dyn ConfigParams> = Arc::clone(&self.config_params);
-        let db_object_sync: Arc<dyn DbObjectReloads> = Arc::clone(&self.db_object_sync);
-        let deployment_sync: Arc<dyn DeploymentSyncSteps> = Arc::clone(&self.deployment_sync);
-        let heartbeat: Arc<dyn WorkerHeartbeat> = Arc::clone(&self.heartbeat);
-        let ptu_rollup: Arc<dyn PtuRollupJobs> = Arc::clone(&self.ptu);
-        let spend_capture_rate: Arc<dyn CaptureRateJobs> = Arc::clone(&self.capture);
-        let spend_exports: Arc<dyn SpendExports> = Arc::clone(&self.exports);
-        let tuning: Arc<dyn TuningGate> = Arc::clone(&self.tuning);
+        let auth_invalidation: Arc<dyn AuthInvalidation> =
+            Arc::<FakeAuthInvalidation>::clone(&self.auth_invalidation);
+        let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(&self.clock);
+        let config_params: Arc<dyn ConfigParams> =
+            Arc::<FakeConfigParams>::clone(&self.config_params);
+        let db_object_sync: Arc<dyn DbObjectReloads> =
+            Arc::<FakeDbObjectSync>::clone(&self.db_object_sync);
+        let deployment_sync: Arc<dyn DeploymentSyncSteps> =
+            Arc::<FakeDeploymentSync>::clone(&self.deployment_sync);
+        let heartbeat: Arc<dyn WorkerHeartbeat> = Arc::<FakeHeartbeat>::clone(&self.heartbeat);
+        let ptu_rollup: Arc<dyn PtuRollupJobs> = Arc::<FakePtu>::clone(&self.ptu);
+        let spend_capture_rate: Arc<dyn CaptureRateJobs> = Arc::<FakeCapture>::clone(&self.capture);
+        let spend_exports: Arc<dyn SpendExports> = Arc::<FakeExports>::clone(&self.exports);
+        let tuning: Arc<dyn TuningGate> = Arc::<FakeTuning>::clone(&self.tuning);
         HarnessPorts {
             auth_invalidation,
             clock,
@@ -863,7 +867,7 @@ impl Harness {
         if !self.slack_enabled {
             return None;
         }
-        let spawner: Arc<dyn SpendReportSpawner> = Arc::clone(&self.spawner);
+        let spawner: Arc<dyn SpendReportSpawner> = Arc::<FakeSpawner>::clone(&self.spawner);
         Some(SlackAlerting {
             args: SlackAlertingArgs::default(),
             spawner,

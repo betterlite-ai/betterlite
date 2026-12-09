@@ -1,4 +1,5 @@
 use chrono::{DateTime, TimeDelta, Utc};
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime as CivilDateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 
@@ -55,7 +56,7 @@ impl Trigger for LocalTimeCron {
         now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         let start = start_after(previous_fire_time, now)?;
-        let instant = round_up_to_second(start)?;
+        let instant = Timestamp::from_second(round_up_to_second(start)?.timestamp()).ok()?;
         let fire = self.next_slot(instant)?;
         let fire_nanos = u32::try_from(fire.subsec_nanosecond()).ok()?;
         DateTime::from_timestamp(fire.as_second(), fire_nanos)

@@ -10,10 +10,10 @@ use crate::background_jobs::{
 use crate::job_scheduler::{Clock, ProxyScheduler, SchedulerState};
 use crate::scheduled_job_stagger::NextRunTime;
 
-use super::support::{Harness, harness, harness_with, noop_job, origin};
+use super::support::{FixedClock, Harness, harness, harness_with, noop_job, origin};
 
 fn inputs(harness: &Harness) -> ModelInfoRefreshInputs {
-    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
+    let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(&harness.clock);
     ModelInfoRefreshInputs {
         clock,
         defaults: harness.defaults,
@@ -23,7 +23,7 @@ fn inputs(harness: &Harness) -> ModelInfoRefreshInputs {
 }
 
 fn proxy(harness: &Harness) -> ProxyScheduler {
-    let clock: Arc<dyn Clock> = Arc::clone(&harness.clock);
+    let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(&harness.clock);
     ProxyScheduler::new(harness.defaults, clock)
 }
 
