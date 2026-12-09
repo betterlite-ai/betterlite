@@ -123,6 +123,17 @@ impl FakeRepository {
         Ok(())
     }
 
+    fn read(
+        &self,
+        call: Call,
+        fault: Fault,
+        rows: &[KeySpendRow],
+    ) -> Result<Vec<KeySpendRow>, DailyActivityRepositoryError> {
+        self.record(call);
+        self.fail(fault)?;
+        Ok(rows.to_vec())
+    }
+
     pub(super) fn calls(&self) -> Vec<Call> {
         self.calls
             .lock()
@@ -155,14 +166,13 @@ impl KeyActivityRepository for FakeRepository {
         by_model_group: bool,
         limit: i64,
     ) -> Result<Vec<KeySpendRow>, DailyActivityRepositoryError> {
-        self.record(Call::ModelTopKeys {
+        let call = Call::ModelTopKeys {
             scope: scope.as_ref().clone(),
             model_group: model_group.to_owned(),
             by_model_group,
             limit,
-        });
-        self.fail(Fault::TopKeys)?;
-        Ok(self.top_keys.clone())
+        };
+        self.read(call, Fault::TopKeys, &self.top_keys)
     }
 
     async fn cache_leakage_keys(
@@ -170,12 +180,14 @@ impl KeyActivityRepository for FakeRepository {
         scope: &DailyActivityScope,
         limit: i64,
     ) -> Result<Vec<KeySpendRow>, DailyActivityRepositoryError> {
-        self.record(Call::CacheLeakage {
-            scope: scope.as_ref().clone(),
-            limit,
-        });
-        self.fail(Fault::Leakage)?;
-        Ok(self.leakage.clone())
+        self.read(
+            Call::CacheLeakage {
+                scope: scope.as_ref().clone(),
+                limit,
+            },
+            Fault::Leakage,
+            &self.leakage,
+        )
     }
 
     async fn key_metadata(
@@ -270,10 +282,12 @@ pub(super) fn spend_row(api_key: &str) -> KeySpendRow {
 }
 
 pub(super) fn metadata_row(api_key: &str, alias: &str) -> KeyMetadataRow {
+    let key_alias = Some(alias.to_owned());
+    let team_id = Some(String::from("team-1"));
     KeyMetadataRow {
         api_key: api_key.to_owned(),
-        key_alias: Some(alias.to_owned()),
-        team_id: Some(String::from("team-1")),
+        key_alias,
+        team_id,
         user_id: Some(String::from("user-1")),
         user_email: Some(String::from("user@example.com")),
         key_exists: true,
