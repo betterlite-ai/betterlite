@@ -1,17 +1,19 @@
 # default_team_params fills null fields; an explicit null budget_duration suppresses its default.
+# The amounts are quoted because a database case's config is rewritten through serde_saphyr, and a
+# YAML number there goes out as serde_json's arbitrary-precision map, which LiteLLM reads as a dict.
 name: team-create-defaults-and-explicit-null
 config: |
   general_settings:
     master_key: oracle-master
   litellm_settings:
     default_team_params:
-      max_budget: 5
+      max_budget: '5'
       budget_duration: 1d
-      tpm_limit: 100
-      rpm_limit: 50
+      tpm_limit: '100'
+      rpm_limit: '50'
     default_team_settings:
       - team_id: legacy-team
-        max_budget: 7
+        max_budget: '7'
 env: {}
 request:
   method: POST
