@@ -11,11 +11,13 @@ use crate::api::audio_routes::{render, transcription};
 
 use super::support::{
     FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state, body_json,
-    config_with, generic_failure, header_text, http_failure, multipart, post, proxy_failure,
-    transcription_form,
+    config_with, generic_failure, header_text, http_failure, multipart, post, post_json,
+    proxy_failure, transcription_form,
 };
 
 pub(super) async fn run() {
+    missing_speech_argument().await;
+    unreadable_form().await;
     speech_http_exception().await;
     speech_proxy_exception().await;
     speech_generic().await;
@@ -24,6 +26,50 @@ pub(super) async fn run() {
     transcription_generic().await;
     filename_none().await;
     empty_filename().await;
+}
+
+// a speech body without its model fails like LiteLLM's missing-argument path: no provider call, 500
+async fn missing_speech_argument() {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let response = post_json(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/speech",
+        r#"{"input":"hello","voice":"alloy"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(calls.speech_count(), 0);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/type").and_then(JsonValue::as_str),
+        Some("None")
+    );
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("500")
+    );
+}
+
+// a multipart form too broken to parse is a 400 from the form decoder, never a provider call
+async fn unreadable_form() {
+    let calls = FakeCalls::new();
+    let config = config_with(WHISPER_CONFIG, &[]);
+    let response = post(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/transcriptions",
+        &[("content-type", "multipart/form-data; boundary=b083")],
+        None,
+        Body::from("not a multipart body"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls.transcription_count(), 0);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("400")
+    );
 }
 
 async fn speech_failure_response(failure: AudioFailure) -> Response {

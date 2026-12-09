@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use betterlite_config::types::Config;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
+use betterlite_openai::speech::request::SpeechFormat;
 use futures_util::StreamExt as _;
 use tower::ServiceExt as _;
 
@@ -17,6 +18,8 @@ use super::support::{
 
 pub(super) async fn run() {
     media_types().await;
+    format_forwarding().await;
+    option_fields().await;
     three_byte_chunks().await;
     default_chunk_size().await;
     disconnect_releases_source().await;
@@ -41,6 +44,60 @@ async fn media_types() {
     let (_status, absent_type, _absent) =
         speech_answer(Some("application/octet-stream"), None).await;
     assert_eq!(absent_type, Some(String::from("audio/mpeg")));
+}
+
+// every requested format the route knows: its client media type and the wire format it forwards
+async fn format_forwarding() {
+    let cases: [(&str, &str, Option<SpeechFormat>); 8] = [
+        ("mp3", "audio/mpeg", Some(SpeechFormat::Mp3)),
+        ("aac", "audio/aac", Some(SpeechFormat::Aac)),
+        ("flac", "audio/flac", Some(SpeechFormat::Flac)),
+        ("opus", "audio/opus", Some(SpeechFormat::Opus)),
+        ("pcm", "audio/pcm", Some(SpeechFormat::Pcm)),
+        ("wav", "audio/wav", Some(SpeechFormat::Wav)),
+        ("mpa", "audio/m4a", None),
+        ("mpga", "audio/mpga", None),
+    ];
+    for (requested, mime, format) in cases {
+        let calls = FakeCalls::new();
+        calls.speech_bytes(&[b"abc"], None);
+        let config = config_with(SPEECH_CONFIG, &[]);
+        let response = post_json(
+            audio_state(&config, None, &calls, None),
+            "/v1/audio/speech",
+            &speech_format_body(Some(requested)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            header_text(&response, "content-type"),
+            Some(String::from(mime))
+        );
+        assert_eq!(calls.last_speech().options.response_format, format);
+    }
+}
+
+async fn option_fields() {
+    let calls = FakeCalls::new();
+    calls.speech_bytes(&[b"abc"], None);
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let body = concat!(
+        r#"{"model":"tts","input":"hello","voice":"alloy","#,
+        r#""speed":1.5,"instructions":"calm"}"#
+    );
+    let response = post_json(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/speech",
+        body,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let options = calls.last_speech().options;
+    assert_eq!(
+        options.speed.map(|value| value.to_string()),
+        Some(String::from("1.5"))
+    );
+    assert_eq!(options.instructions, Some(String::from("calm")));
 }
 
 async fn speech_answer(

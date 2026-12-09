@@ -1,10 +1,14 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::audio_file_input::{AudioStream, AuthorizedAudioFiles};
 use tower::ServiceExt as _;
+
+use crate::api::audio_routes::upload::{NamedUpload, NoFiles};
 
 use super::support::{
     FakeCalls, FakeHooks, MODERATION_CONFIG, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG,
@@ -23,6 +27,8 @@ pub(super) async fn run() {
     upload_closed_on_hook_failure().await;
     upload_closed_on_provider_failure().await;
     upload_closed_on_success().await;
+    named_upload_stream();
+    no_file_reads_fail();
 }
 
 async fn speech_user_fill() {
@@ -151,6 +157,10 @@ async fn transcription_model(source: &str, user_model: Option<&str>) -> String {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        calls.last_transcription().data.get("file").is_none(),
+        "the file field belongs to the upload, not the request data"
+    );
     calls.last_transcription().model
 }
 
@@ -381,4 +391,30 @@ async fn upload_closed_on_success() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
+
+// the named stream hands process_audio_file its filename and bytes once, and close counts once
+fn named_upload_stream() {
+    let closes = Arc::new(AtomicUsize::new(0));
+    let mut upload = NamedUpload::new(String::from("a.wav"), vec![1_u8, 2, 3], Arc::clone(&closes));
+    assert_eq!(upload.name(), Some("a.wav"));
+    assert_eq!(
+        upload.read().expect("the upload reads"),
+        Some(vec![1_u8, 2, 3])
+    );
+    assert!(upload.tell().is_none());
+    assert!(upload.seek(0).is_none());
+    upload.close();
+    upload.close();
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
+
+// the in-memory upload has no path handle to offer the health check file opener
+fn no_file_reads_fail() {
+    let files = NoFiles;
+    let read_error = files
+        .read(Path::new("/audio"))
+        .expect_err("the memory upload refuses a path read");
+    assert!(read_error.to_string().contains("in memory"));
+    assert!(files.open(Path::new("/audio")).is_err());
 }
