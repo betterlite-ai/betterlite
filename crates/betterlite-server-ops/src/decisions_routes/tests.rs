@@ -30,6 +30,8 @@ async fn route_systemone_paths_answer_post(#[case] path: &str) {
     assert_eq!(recorded.dispatches.len(), 1);
     assert_eq!(recorded.dispatches[0].0, DecisionRoute::SystemOne);
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -44,6 +46,8 @@ async fn route_decisions_paths_answer_post(#[case] path: &str) {
     assert_eq!(recorded.dispatches.len(), 1);
     assert_eq!(recorded.dispatches[0].0, DecisionRoute::Decisions);
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -87,6 +91,8 @@ async fn route_missing_key_is_unauthorized_before_the_body(#[case] path: &str) {
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert!(recorded.prepares.is_empty());
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -120,6 +126,8 @@ async fn flow_systemone_paths_validate_and_dispatch_asystemone(#[case] path: &st
         vec![(DecisionRoute::SystemOne, data(SYSTEMONE))]
     );
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -141,6 +149,8 @@ async fn flow_decisions_paths_validate_and_dispatch_adecisions(#[case] path: &st
         vec![(DecisionRoute::Decisions, data(DECISIONS))]
     );
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -155,6 +165,8 @@ async fn flow_systemone_paths_reject_openai_bodies(#[case] path: &str) {
     assert!(recorded.prepares.is_empty());
     assert!(recorded.dispatches.is_empty());
     assert_eq!(recorded.failures.len(), 1);
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -169,6 +181,8 @@ async fn flow_decisions_paths_reject_systemone_bodies(#[case] path: &str) {
     assert!(recorded.prepares.is_empty());
     assert!(recorded.dispatches.is_empty());
     assert_eq!(recorded.failures.len(), 1);
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -193,6 +207,8 @@ async fn flow_unparsable_body_answers_invalid_request_before_dispatch(#[case] te
     };
     assert!(!detail.is_empty());
     assert!(model.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[rstest]
@@ -245,6 +261,8 @@ async fn flow_validation_failure_uses_the_body_model(
     };
     assert_eq!(model.as_str(), expected);
     assert!(recorded.prepares.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -259,6 +277,8 @@ async fn flow_safety_identifier_is_ignored_by_validation_and_reaches_dispatch() 
         vec![(DecisionRoute::Decisions, data(text))]
     );
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -273,6 +293,8 @@ async fn flow_stream_true_is_not_special_cased() {
         vec![(DecisionRoute::Decisions, data(text))]
     );
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -293,6 +315,8 @@ async fn flow_oversized_body_answers_invalid_request() {
         panic!("an oversized body is an invalid request");
     };
     assert!(model.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -326,6 +350,8 @@ async fn flow_pipeline_runs_preparation_then_hook_then_dispatch() {
         vec![(DecisionRoute::Decisions, data(r#"{"hooked":true}"#))]
     );
     assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -356,6 +382,8 @@ async fn flow_preparation_failure_runs_the_exception_handler() {
     );
     assert!(recorded.hooks.is_empty());
     assert!(recorded.dispatches.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -383,6 +411,8 @@ async fn flow_pre_call_hook_failure_runs_the_exception_handler() {
     );
     assert_eq!(recorded.prepares.len(), 1);
     assert!(recorded.dispatches.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -418,6 +448,8 @@ async fn flow_dispatch_failure_runs_the_exception_handler() {
         DecisionsRouteError::Pipeline(failure)
     );
     assert_eq!(recorded.hooks.len(), 1);
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
 
 #[tokio::test]
