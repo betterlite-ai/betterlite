@@ -564,6 +564,7 @@ async fn flow_success_sends_the_litellm_headers() {
         ),
         success_response: None,
         success_error: None,
+        success_data: None,
         response_headers: HeaderMap::new(),
     };
     let payload = json(r#"{"model":"judge","answers":[]}"#);
@@ -626,6 +627,7 @@ async fn flow_success_reads_the_model_and_limits_from_the_request() {
         hidden_params: JsonMap::new(),
         success_response: None,
         success_error: None,
+        success_data: None,
         response_headers: HeaderMap::new(),
     };
     let (application, _log) = harness(answering(json(r#"{"model":"judge"}"#), answer));
@@ -656,6 +658,7 @@ async fn flow_post_call_hook_replaces_the_answer_and_its_headers_reach_the_clien
             r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}],"_hidden_params":{"model_id":"deployment-1"}}"#,
         )),
         success_error: None,
+        success_data: None,
         response_headers: guardrail_headers,
     };
     let original =
@@ -702,6 +705,7 @@ async fn flow_success_hook_failure_runs_the_exception_handler() {
         hidden_params: JsonMap::new(),
         success_response: None,
         success_error: Some(failure.clone()),
+        success_data: None,
         response_headers: HeaderMap::new(),
     };
     let (application, log) = harness(answering(json(r#"{"model":"judge"}"#), answer));
@@ -722,4 +726,29 @@ async fn flow_success_hook_failure_runs_the_exception_handler() {
     assert!(recorded.header_bodies.is_empty());
     // significant_drop_tightening cannot see that the assertions read through the guard
     drop(recorded);
+}
+
+#[tokio::test]
+async fn flow_post_call_hook_data_reaches_the_headers() {
+    let answer = AnswerPorts {
+        call_id: "call-5".to_owned(),
+        key: KeyHeaderView::default(),
+        logging: None,
+        version: None,
+        hidden_params: JsonMap::new(),
+        success_response: None,
+        success_error: None,
+        success_data: Some(data(
+            r#"{"model":"judge","metadata":{"model_group":"judge","litellm-key-remaining-requests-judge":7}}"#,
+        )),
+        response_headers: HeaderMap::new(),
+    };
+    let (application, _log) = harness(answering(json(r#"{"model":"judge"}"#), answer));
+    let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "x-litellm-key-remaining-requests-judge").as_deref(),
+        Some("7")
+    );
+    assert_eq!(body_json(response).await, json(r#"{"model":"judge"}"#));
 }

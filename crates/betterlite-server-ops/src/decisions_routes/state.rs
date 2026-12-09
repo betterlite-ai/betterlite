@@ -73,7 +73,7 @@ pub struct ExceptionInput<'call> {
 
 pub struct SuccessHookInput<'call> {
     pub caller: &'call AuthContext,
-    pub data: &'call RequestData,
+    pub data: &'call mut RequestData,
     pub call_id: &'call str,
     pub answer: &'call DispatchAnswer,
 }

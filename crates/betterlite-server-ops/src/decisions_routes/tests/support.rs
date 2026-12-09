@@ -67,6 +67,7 @@ pub(crate) struct AnswerPorts {
     pub(crate) hidden_params: JsonMap,
     pub(crate) success_response: Option<Json>,
     pub(crate) success_error: Option<ProxyHookError>,
+    pub(crate) success_data: Option<RequestData>,
     pub(crate) response_headers: HeaderMap,
 }
 
@@ -146,6 +147,9 @@ impl DecisionHooks for Ports {
         ));
         if let Some(error) = &self.answer.success_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
+        }
+        if let Some(data) = &self.answer.success_data {
+            input.data.clone_from(data);
         }
         Ok(DispatchAnswer {
             response: self

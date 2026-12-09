@@ -56,14 +56,14 @@ async fn serve(
     if let Err(error) = body::validate(route, &raw) {
         return fail(state, caller, &raw, error).await;
     }
-    let advanced = match advance(state, caller, route, &parts, raw).await {
+    let mut advanced = match advance(state, caller, route, &parts, raw).await {
         Ok(advanced) => advanced,
         Err(failure) => {
             let StageFailure { data, error } = *failure;
             return fail(state, caller, &data, error).await;
         }
     };
-    match finish(state, caller, &advanced, &parts).await {
+    match finish(state, caller, &mut advanced, &parts).await {
         Ok(response) => response,
         Err(error) => fail(state, caller, &advanced.hooked, error).await,
     }
@@ -143,7 +143,7 @@ async fn advance(
 async fn finish(
     state: &DecisionsRouteState,
     caller: &AuthContext,
-    advanced: &Advanced,
+    advanced: &mut Advanced,
     parts: &Parts,
 ) -> Result<Response, DecisionsRouteError> {
     state
@@ -153,7 +153,7 @@ async fn finish(
         .hooks
         .post_call_success_hook(SuccessHookInput {
             caller,
-            data: &advanced.hooked,
+            data: &mut advanced.hooked,
             call_id: &advanced.prepared.call_id,
             answer: &advanced.answer,
         })
