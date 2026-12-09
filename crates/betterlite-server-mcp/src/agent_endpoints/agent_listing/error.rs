@@ -1,0 +1,102 @@
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::agent_access::error::AgentAccessError;
+use serde::Serialize;
+
+use super::joins::JoinError;
+use crate::agent_credentials::error::AgentCredentialsError;
+use crate::agent_endpoints::agent_reads::convert::AgentConvertError;
+use crate::agent_endpoints::agent_reads::features::AgentFeatureError;
+use crate::agent_endpoints::search::rank::{AgentSearchErrorBody, AgentSearchRouteError};
+
+// The failures GET /v1/agents answers after its typed steps, each with LiteLLM's status and detail.
+#[derive(Debug, thiserror::Error)]
+pub enum ListingRefusal {
+    #[error(transparent)]
+    Feature(#[from] AgentFeatureError),
+    #[error(transparent)]
+    Access(#[from] AgentAccessError),
+    #[error(transparent)]
+    Search(#[from] AgentSearchRouteError),
+    #[error(transparent)]
+    Redact(#[from] AgentCredentialsError),
+    #[error(transparent)]
+    Convert(#[from] AgentConvertError),
+    #[error(transparent)]
+    Join(#[from] JoinError),
+    #[error("the caller identity could not be read")]
+    Identity(#[source] serde_json::Error),
+}
+
+impl IntoResponse for ListingRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Feature(error) => feature_response(error),
+            Self::Access(error) => (
+                status_code(error.status()),
+                Json(DetailBody {
+                    detail: error.to_string(),
+                }),
+            )
+                .into_response(),
+            Self::Search(AgentSearchRouteError::Http(error)) => {
+                let code = status_code(error.status_code);
+                (code, Json(AgentSearchErrorBody::from(&error))).into_response()
+            }
+            Self::Search(AgentSearchRouteError::Embedding {
+                status_code: code,
+                detail,
+            }) => (status_code(code), Json(DetailBody { detail })).into_response(),
+            Self::Redact(source) => internal_failure(&source.to_string()),
+            Self::Convert(source) => internal_failure(&source.to_string()),
+            Self::Join(source) => internal_failure(&source.to_string()),
+            Self::Identity(source) => internal_failure(&source.to_string()),
+        }
+    }
+}
+
+// check_feature_access_for_user's 403 object, or the route's unexpected-error wrapper around the failures around it.
+fn feature_response(error: AgentFeatureError) -> Response {
+    match error {
+        AgentFeatureError::Denied(feature) => (
+            StatusCode::FORBIDDEN,
+            Json(DetailBody {
+                detail: feature.denial(),
+            }),
+        )
+            .into_response(),
+        AgentFeatureError::Privileges => {
+            internal_failure(&AgentFeatureError::Privileges.to_string())
+        }
+        AgentFeatureError::Identity(source) => internal_failure(&source.to_string()),
+    }
+}
+
+// LiteLLM's except branch: the error is logged and answered as {"detail": {"error": "Internal server error: ..."}}.
+pub fn internal_failure(detail: &str) -> Response {
+    tracing::error!("litellm.proxy.agent_endpoints.get_agents(): Exception occurred - {detail}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(DetailBody {
+            detail: WrappedDetail {
+                error: format!("Internal server error: {detail}"),
+            },
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
+struct DetailBody<Detail> {
+    detail: Detail,
+}
+
+#[derive(Serialize)]
+struct WrappedDetail {
+    error: String,
+}
+
+fn status_code(code: u16) -> StatusCode {
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
