@@ -37,6 +37,7 @@ scope:
   - tools/oracle/helpers/b084/**
   - tools/oracle/src/helpers/server/b084.rs
   - tools/oracle/src/helpers/server/b084/**
+  - crates/betterlite-config/src/api/realtime_http_calls.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L362-L518
