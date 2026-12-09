@@ -603,6 +603,7 @@ async fn detail_serves_slashed_names_and_their_team_overrides() {
 
 #[derive(Deserialize)]
 struct ToolTextRow {
+    tool_name: String,
     created_at: Option<String>,
     updated_at: Option<String>,
     last_used_at: Option<String>,
@@ -618,10 +619,8 @@ struct ToolDetailText {
     tool: ToolTextRow,
 }
 
-// FastAPI's response_model writes a Prisma datetime the way pydantic writes JSON: UTC as Z, with six fraction digits when microseconds are present.
-#[tokio::test]
-async fn tool_datetimes_read_as_pydantic_json() {
-    let harness = Harness::start().await;
+// The row is stored as naive TIMESTAMP(3) text; Prisma hands LiteLLM those wall times tagged UTC.
+async fn seed_dated_tool(harness: &Harness) {
     let tool_id = String::from("tool-1");
     let tool_name = String::from("dated_tool");
     let last_used = String::from("2026-01-03T00:00:00");
@@ -633,37 +632,53 @@ async fn tool_datetimes_read_as_pydantic_json() {
             &[&tool_id, &tool_name, &last_used, &created, &updated],
         )
         .await;
+}
+
+// FastAPI's response_model writes a Prisma datetime the way pydantic writes JSON: UTC as Z, with six fraction digits when microseconds are present.
+#[tokio::test]
+async fn tool_datetimes_read_as_pydantic_json() {
+    let harness = Harness::start().await;
+    seed_dated_tool(&harness).await;
     let listed = get(&harness, "/v1/tool/list").await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body_text());
     let list: ToolListText = serde_json::from_slice(&listed.body).unwrap();
     assert_eq!(list.tools.len(), 1);
+    let row = &list.tools[0];
+    assert_eq!(row.tool_name, "dated_tool");
+    assert_eq!(row.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
     assert_eq!(
-        list.tools[0].created_at.as_deref(),
-        Some("2026-01-01T00:00:00Z")
-    );
-    assert_eq!(
-        list.tools[0].updated_at.as_deref(),
+        row.updated_at.as_deref(),
         Some("2026-01-02T03:04:05.123000Z")
     );
-    assert_eq!(
-        list.tools[0].last_used_at.as_deref(),
-        Some("2026-01-03T00:00:00Z")
-    );
+    assert_eq!(row.last_used_at.as_deref(), Some("2026-01-03T00:00:00Z"));
     let detailed = get(&harness, "/v1/tool/dated_tool/detail").await;
     assert_eq!(detailed.status, StatusCode::OK, "{}", detailed.body_text());
     let detail: ToolDetailText = serde_json::from_slice(&detailed.body).unwrap();
+    let detail_row = &detail.tool;
     assert_eq!(
-        detail.tool.created_at.as_deref(),
+        detail_row.created_at.as_deref(),
         Some("2026-01-01T00:00:00Z")
     );
     assert_eq!(
-        detail.tool.updated_at.as_deref(),
+        detail_row.updated_at.as_deref(),
         Some("2026-01-02T03:04:05.123000Z")
     );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn bare_tool_read_writes_pydantic_json_datetimes() {
+    let harness = Harness::start().await;
+    seed_dated_tool(&harness).await;
     let named = get(&harness, "/v1/tool/dated_tool").await;
     assert_eq!(named.status, StatusCode::OK, "{}", named.body_text());
     let tool: ToolTextRow = serde_json::from_slice(&named.body).unwrap();
+    assert_eq!(tool.tool_name, "dated_tool");
     assert_eq!(tool.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(
+        tool.updated_at.as_deref(),
+        Some("2026-01-02T03:04:05.123000Z")
+    );
     assert_eq!(tool.last_used_at.as_deref(), Some("2026-01-03T00:00:00Z"));
     harness.close().await;
 }
