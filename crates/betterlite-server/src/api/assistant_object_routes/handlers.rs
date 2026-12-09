@@ -26,10 +26,10 @@ pub(super) async fn list(
     request: Request,
 ) -> Response {
     let body = read_request_body(request).await;
-    match body {
-        Ok(_discarded) => prepare_and_serve(&state, &caller, ObjectOperation::List, None).await,
-        Err(response) => *response,
+    if let Err(response) = body {
+        return *response;
     }
+    prepare_and_serve(&state, &caller, ObjectOperation::List, None).await
 }
 
 async fn read_request_body(request: Request) -> Result<Bytes, Box<Response>> {
@@ -112,8 +112,13 @@ pub(super) async fn delete(
     caller: IntakeCaller,
     Path(assistant_id): Path<String>,
 ) -> Response {
-    let id = assistant_id.as_str();
-    prepare_and_serve(&state, &caller, ObjectOperation::Delete, Some(id)).await
+    prepare_and_serve(
+        &state,
+        &caller,
+        ObjectOperation::Delete,
+        Some(assistant_id.as_str()),
+    )
+    .await
 }
 
 async fn prepare_and_serve(
