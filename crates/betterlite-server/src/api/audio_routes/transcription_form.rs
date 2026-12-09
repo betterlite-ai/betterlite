@@ -5,7 +5,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::request_form::{
     FORM_CONTENT_TYPES, RequestFormError, decode_request_form, validation_body,
 };
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::types::Config;
@@ -220,7 +220,7 @@ pub(super) fn file_upload(fields: &FormFields) -> Option<&UploadFile> {
 pub(super) fn validation_response() -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(validation_body(&[FILE_FIELD])),
+        AxumJson(validation_body(&[FILE_FIELD])),
     )
         .into_response()
 }

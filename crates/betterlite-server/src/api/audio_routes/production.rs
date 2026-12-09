@@ -5,8 +5,8 @@ use super::calls::{
 use crate::routing::simple_shuffle::pick_deployment;
 use async_trait::async_trait;
 use betterlite_logging::logging_pre_post::error::PrePostError;
-use betterlite_openai::chat::deployment::{ChatDeployment, ChatExecutor, Provider};
-use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;

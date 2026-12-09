@@ -135,11 +135,14 @@ pub(super) fn audio_state(
     calls: &Arc<FakeCalls>,
     hooks: Option<&Arc<FakeHooks>>,
 ) -> AudioState {
+    let calls: Arc<dyn AudioCalls> = Arc::clone(calls);
+    let hooks: Option<Arc<dyn AudioHooks>> =
+        hooks.map(|shared| -> Arc<dyn AudioHooks> { Arc::<FakeHooks>::clone(shared) });
     AudioState {
         config: Arc::new(config.clone()),
         user_model: user_model.map(str::to_owned),
-        calls: Arc::clone(calls) as Arc<dyn AudioCalls>,
-        hooks: hooks.map(|shared| Arc::clone(shared) as Arc<dyn AudioHooks>),
+        calls,
+        hooks,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
 }
