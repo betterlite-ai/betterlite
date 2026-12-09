@@ -111,7 +111,7 @@ fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     ];
     let fields = pairs
         .into_iter()
-        .filter_map(|(name, value)| value.map(|value| (String::from(name), value)))
+        .filter_map(|(name, value)| value.map(|data| (String::from(name), data)))
         .collect();
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
