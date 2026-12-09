@@ -54,7 +54,7 @@ fn route_deps<'engine>(
     Ok(deps)
 }
 
-fn membership_eviction<'engine>(
+const fn membership_eviction<'engine>(
     engine: &'engine Engine,
     deps: &RouteDeps<'engine>,
 ) -> AuthMembershipEviction<'engine> {

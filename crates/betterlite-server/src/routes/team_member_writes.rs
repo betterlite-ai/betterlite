@@ -70,14 +70,14 @@ async fn member_write(
             Err(response) => return *response,
         };
         let call = MemberWriteCall::Add(request);
-        return respond(call_member_write(engine, source_key.0, call).await);
+        return respond(call_member_write(engine, source_key.0.as_ref(), call).await);
     }
     let (request, provided) = match decode_update(&body) {
         Ok(decoded) => decoded,
         Err(response) => return *response,
     };
     let call = MemberWriteCall::Update(request, provided);
-    respond(call_member_write(engine, source_key.0, call).await)
+    respond(call_member_write(engine, source_key.0.as_ref(), call).await)
 }
 
 // LiteLLM hands the endpoint the token its auth dependency resolved; the dev-mode token carries no user
@@ -147,7 +147,7 @@ fn prepare(
 }
 
 impl MemberWriteCall {
-    fn function_name(&self) -> &'static str {
+    const fn function_name(&self) -> &'static str {
         match self {
             Self::Add(_) => MEMBER_ADD_FUNCTION,
             Self::Update(..) => MEMBER_UPDATE_FUNCTION,
@@ -175,15 +175,15 @@ impl MemberWriteCall {
 
 async fn call_member_write(
     engine: Arc<Engine>,
-    source: Option<UserAPIKeyAuth>,
+    source: Option<&UserAPIKeyAuth>,
     call: MemberWriteCall,
 ) -> Result<MemberResponse, MemberWriteError> {
-    let prepared = prepare(&engine, source.as_ref())?;
+    let prepared = prepare(&engine, source)?;
     let settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let effects = NoEffects;
     let deps = no_effect_deps(&settings, &limits, &effects, &prepared.auth);
-    let management = management_call(call.function_name(), source.as_ref());
+    let management = management_call(call.function_name(), source);
     let call_auth = prepared.auth.clone();
     let store = Arc::clone(&prepared.store);
     let wrapped = management_endpoint_wrapper(management, deps, async move {
