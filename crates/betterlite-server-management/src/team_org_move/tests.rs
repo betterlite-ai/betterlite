@@ -19,11 +19,13 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::decisions::Json;
+use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use rust_decimal::Decimal;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 use crate::team_org_move::audit::{TeamUpdateAudit, team_update_before_value};
+use crate::team_org_move::auto_add::auto_add_team_members_to_organization;
 use crate::team_org_move::error::TeamOrgMoveError;
 use crate::team_org_move::eviction::{AuthMembershipEviction, evict_created_membership_caches};
 use crate::team_org_move::fetch::{OrganizationFetch, fetch_and_validate_organization};
@@ -197,6 +199,11 @@ async fn new_membership_invalidation() {
         eviction.calls(),
         vec!["u1:team-a".to_owned(), "u2:team-a".to_owned()]
     );
+    let empty = RecordingEviction::default();
+    evict_created_membership_caches(&[], "team-a", &empty)
+        .await
+        .expect("an empty roster evicts nothing");
+    assert!(empty.calls().is_empty());
 }
 
 #[tokio::test]
@@ -349,6 +356,24 @@ fn null_budget_skipped() {
         validate_team_org_change(&team("team-a").build(), &org.build(), &router.port(), false)
             .expect("a null team budget skips the comparison")
     );
+    let mut funded = team("team-a");
+    funded.max_budget = Some(Decimal::from(50_i64));
+    let uncapped = organization("org-1");
+    assert!(
+        validate_team_org_change(&funded.build(), &uncapped.build(), &router.port(), false)
+            .expect("an organization without a budget table has no cap")
+    );
+    let mut budget_without_max = organization("org-1");
+    budget_without_max.tpm_limit = Some(10);
+    assert!(
+        validate_team_org_change(
+            &funded.build(),
+            &budget_without_max.build(),
+            &router.port(),
+            false
+        )
+        .expect("an organization budget without a max_budget has no cap")
+    );
 }
 
 #[test]
@@ -363,6 +388,12 @@ fn zero_rate_ceiling_skipped() {
     assert!(
         validate_team_org_change(&team_row.build(), &org.build(), &router.port(), false)
             .expect("a zero org ceiling is falsy and skips the rate checks")
+    );
+    let mut budgeted = organization("org-1");
+    budgeted.max_budget = Some(Decimal::from(100_i64));
+    assert!(
+        validate_team_org_change(&team_row.build(), &budgeted.build(), &router.port(), false)
+            .expect("an organization without rate ceilings skips the rate checks")
     );
 }
 
@@ -494,6 +525,13 @@ async fn auto_add_skip_matrix() {
     let (result, _) = fetch_with(Some(org.build()), &row, Some(UserRole::ProxyAdmin), &add).await;
     result.expect("the move validates");
     assert_eq!(add.calls(), vec![("org-1".to_owned(), "u-new".to_owned())]);
+    let mut nameless = organization("org-1").build();
+    nameless.table.organization_id = None;
+    let mut mover = team("team-a");
+    mover.members = vec![member(Some("u-new"), None)];
+    let unaddressable = RecordingMemberAdd::default();
+    auto_add_team_members_to_organization(&mover.build(), &nameless, &unaddressable).await;
+    assert!(unaddressable.calls().is_empty());
 }
 
 #[tokio::test]
@@ -619,6 +657,11 @@ async fn audit_before_double_json() {
     assert_eq!(harness.spawner.kept(), 1);
     let records = harness.records().await;
     let record = records.first().expect("one inserted record");
+    assert_eq!(record.action, AuditAction::Updated);
+    assert_eq!(record.table_name, AuditTable::Team);
+    assert_eq!(record.object_id, "team-a");
+    assert_eq!(record.id, "test-audit-id");
+    assert_eq!(record.changed_by.as_deref(), Some("caller-user"));
     assert_eq!(record.before_value, Some(image));
     assert_eq!(record.updated_values, Some(patch));
 }
