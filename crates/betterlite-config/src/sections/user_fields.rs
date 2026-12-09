@@ -99,7 +99,7 @@ fn apply_configured_defaults(
     data: &mut BTreeMap<String, JsonData>,
     defaults: Option<&DefaultUserParams>,
 ) {
-    let Some(params) = defaults.filter(|params| !params.values.is_empty()) else {
+    let Some(params) = defaults else {
         return;
     };
     for (key, value) in &params.values {
