@@ -12,6 +12,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_core::api::realtime_ephemeral_ids::session::DEFAULT_REALTIME_MODEL;
+use betterlite_core::api::request_intake::input::RequestFacts;
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use tower::ServiceExt as _;
@@ -79,6 +80,20 @@ fn assert_alias_exchange(data: &RealtimeCallsData) {
     // The fields add_litellm_data_to_request and pre_call_hook returned are the ones the call receives.
     assert_eq!(data.text_field("enriched").unwrap(), "yes");
     assert_eq!(data.text_field("pre_called").unwrap(), "yes");
+}
+
+fn assert_alias_fact(facts: &RequestFacts, url: &str, route: &str) {
+    assert_eq!(facts.method, "POST");
+    assert_eq!(facts.url, url);
+    assert_eq!(facts.route, route);
+    assert!(facts.query.is_empty());
+    assert!(
+        facts
+            .headers
+            .get("authorization")
+            .unwrap()
+            .starts_with("Bearer v2:gcm:")
+    );
 }
 
 async fn send_payload(application: &Router, payload: &str) {
@@ -158,26 +173,21 @@ async fn webrtc_sdp_aliases() {
 
     let facts = fake.facts();
     assert_eq!(facts.len(), 3);
-    let expected = [
-        ("http://localhost/v1/realtime/calls", "/v1/realtime/calls"),
-        ("http://localhost/realtime/calls", "/realtime/calls"),
-        (
-            "http://localhost/openai/v1/realtime/calls",
-            "/openai/v1/realtime/calls",
-        ),
-    ];
-    for (fact, (url, route)) in facts.iter().zip(expected) {
-        assert_eq!(fact.method, "POST");
-        assert_eq!(fact.url, url);
-        assert_eq!(fact.route, route);
-        assert!(fact.query.is_empty());
-        assert!(
-            fact.headers
-                .get("authorization")
-                .unwrap()
-                .starts_with("Bearer v2:gcm:")
-        );
-    }
+    assert_alias_fact(
+        &facts[0],
+        "http://localhost/v1/realtime/calls",
+        "/v1/realtime/calls",
+    );
+    assert_alias_fact(
+        &facts[1],
+        "http://localhost/realtime/calls",
+        "/realtime/calls",
+    );
+    assert_alias_fact(
+        &facts[2],
+        "http://localhost/openai/v1/realtime/calls",
+        "/openai/v1/realtime/calls",
+    );
 }
 
 #[tokio::test]
