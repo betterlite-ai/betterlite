@@ -16,12 +16,6 @@ pub enum TeamUpdateAuditError {
     Encode(#[from] serde_json::Error),
 }
 
-// existing_team_row.json(exclude_none=True) is a JSON string, then json.dumps wraps it again: the before image is deliberately encoded twice
-pub fn team_update_before_value(team: &LiteLLMTeamTable) -> Result<String, serde_json::Error> {
-    let projected = team_audit_value(team)?;
-    serde_json::to_string(&JsonValue::String(projected))
-}
-
 pub struct TeamUpdateAudit<'entry> {
     pub existing_team_row: &'entry LiteLLMTeamTable,
     pub updated_kv: &'entry JsonValue,
@@ -37,7 +31,9 @@ pub fn create_team_update_audit_log(
     spawner: &Arc<dyn AuditTaskSpawner>,
     entry: &TeamUpdateAudit<'_>,
 ) -> Result<(), TeamUpdateAuditError> {
-    let before_value = team_update_before_value(entry.existing_team_row)?;
+    let projected = team_audit_value(entry.existing_team_row)?;
+    // existing_team_row.json(exclude_none=True) is a JSON string, then json.dumps wraps it again: the before image is deliberately encoded twice
+    let before_value = serde_json::to_string(&JsonValue::String(projected))?;
     let after_value = serde_json::to_string(entry.updated_kv)?;
     let shared_service = Arc::clone(service);
     let caller = entry.caller.clone();

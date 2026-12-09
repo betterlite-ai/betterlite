@@ -26,7 +26,8 @@ use rust_decimal::Decimal;
 use secrecy::ExposeSecret;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
-use crate::team_org_move::audit::{TeamUpdateAudit, team_update_before_value};
+use crate::team_delete::audit::team_audit_value;
+use crate::team_org_move::audit::TeamUpdateAudit;
 use crate::team_org_move::auto_add::auto_add_team_members_to_organization;
 use crate::team_org_move::error::TeamOrgMoveError;
 use crate::team_org_move::eviction::{AuthMembershipEviction, evict_created_membership_caches};
@@ -654,7 +655,9 @@ async fn audit_before_double_json() {
     let mut team_row = team("team-a");
     team_row.members = vec![member(Some("u1"), None)];
     let row = team_row.build();
-    let before = team_update_before_value(&row).expect("the before image encodes");
+    let projected = team_audit_value(&row).expect("the before image encodes");
+    let before = serde_json::to_string(&JsonValue::String(projected))
+        .expect("the before image encodes a second time");
     let outer: JsonValue = serde_json::from_str(&before).expect("the before image is JSON");
     let JsonValue::String(inner) = outer else {
         panic!("existing_team_row.json is encoded a second time");
