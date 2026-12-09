@@ -321,20 +321,19 @@ fn metadata_payload() -> BTreeMap<String, JsonPayload> {
 
 fn metadata_seed() -> FixtureSeed {
     let mut seed = fixture_seed("metadata-user", "metadata-token");
-    seed.teams.push(TeamRow {
-        team_id: "team-with".to_owned(),
-        team_alias: None,
-        models: Vec::new(),
-        access_group_ids: Vec::new(),
-        metadata: Some(metadata_payload()),
-    });
-    seed.teams.push(TeamRow {
-        team_id: "team-plain".to_owned(),
-        team_alias: None,
-        models: Vec::new(),
-        access_group_ids: Vec::new(),
-        metadata: None,
-    });
+    let teams = [
+        ("team-with", Some(metadata_payload())),
+        ("team-plain", None),
+    ];
+    for (team_id, metadata) in teams {
+        seed.teams.push(TeamRow {
+            team_id: team_id.to_owned(),
+            team_alias: None,
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
+            metadata,
+        });
+    }
     seed.keys[0].metadata = Some(metadata_payload());
     seed.keys.push(KeyRow::new("plain-token", "metadata-user"));
     seed
