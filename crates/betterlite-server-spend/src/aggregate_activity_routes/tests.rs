@@ -3,6 +3,8 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -21,6 +23,7 @@ use tracing::subscriber::set_default;
 use crate::aggregate_activity_routes::fold::{MetricsError, search_rows, sum_metrics};
 use crate::aggregate_activity_routes::query::entity_params;
 use crate::aggregate_activity_routes::state::ActivityReports as _;
+use crate::aggregate_activity_routes::testing::parse_query;
 use crate::aggregate_activity_routes::{TEAM_AGGREGATED_DESCRIPTION, USER_AGGREGATED_DESCRIPTION};
 use crate::daily_activity_common::dependencies::daily_activity_dependencies;
 use crate::daily_activity_entities::query::{
@@ -42,3 +45,4 @@ include!("tests/routes.rs");
 include!("tests/search.rs");
 include!("tests/sum.rs");
 include!("tests/failure.rs");
+include!("tests/corpus.rs");
