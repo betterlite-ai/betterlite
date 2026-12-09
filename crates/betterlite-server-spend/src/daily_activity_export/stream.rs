@@ -67,7 +67,8 @@ pub fn chunks(
     async_stream::stream! {
         if file_format == FileFormat::Csv {
             yield Ok(Bytes::from(csv::header()));
-        } else if first.is_none() {
+        }
+        if file_format == FileFormat::Json && first.is_none() {
             yield Ok(Bytes::from_static(b"[]"));
             return;
         }

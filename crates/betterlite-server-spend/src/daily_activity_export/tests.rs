@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::{Bytes, to_bytes};
-use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::ALLOW;
 use axum::http::{Method, StatusCode};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;

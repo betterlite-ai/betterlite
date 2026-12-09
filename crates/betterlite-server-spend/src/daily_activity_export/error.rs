@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_analytics::canonical_date::ScopeDenied;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
