@@ -26,6 +26,13 @@ deviations:
       tiebreak cannot change the spend order and keeps responses reproducible.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L298-L310
   - what: >-
+      Usage-log rows whose start_time ties are ordered by request_id descending, so a page of
+      logs is deterministic.
+    why: >-
+      LiteLLM's find_many orders only by start_time desc and leaves ties to the database; a
+      stable tiebreak cannot change the newest-first order and keeps paging reproducible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L453-L459
+  - what: >-
       A spend or total_tokens sum that Postgres renders as a whole number is serialized with one
       decimal place (101.0), because betterlite carries money as Decimal while LiteLLM carries
       Python floats.
