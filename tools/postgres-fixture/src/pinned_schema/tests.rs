@@ -440,7 +440,7 @@ fn each_pinned_key_column_is_written_on_its_own() {
     .unwrap();
     assert_eq!(
         single_column_rows(&runtime, &fixture),
-        "/v1/models||<null>||key-group|<null>||route-project",
+        "/v1/models||<null>||key-group|<null>|||route-project",
     );
     fixture.close().unwrap();
 }
