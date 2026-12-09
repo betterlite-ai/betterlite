@@ -1,0 +1,365 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::header;
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::Response;
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::request_intake::input::{IntakePrincipal, RequestFacts};
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_secrets::secret_codec::{
+    Algorithm, CipherSettings, OsNonces, StoredCipher, StoredValue,
+};
+use bytes::Bytes;
+use secrecy::{ExposeSecret as _, SecretString};
+use tower::ServiceExt as _;
+
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+
+use super::super::data::RealtimeCallsData;
+use super::super::error::RealtimeFailure;
+use super::super::ports::{
+    RealtimeCallsDispatch, RealtimeCallsEnrich, RealtimeCallsExchange, RealtimeCallsHooks,
+    RealtimeCallsRouting, RealtimeCallsServices, RoutedCalls, UpstreamAnswer,
+};
+use super::super::router;
+
+pub const NOW: f64 = 1000.0;
+pub const SALT: &str = "b084-test-salt";
+pub const ROUTED_MODEL: &str = "openai/gpt-4o-realtime-preview";
+
+// The fake ports one request reaches, in the order the handler calls them.
+pub struct Fake {
+    pub events: Mutex<Vec<&'static str>>,
+    pub enriched: Mutex<Vec<RequestData>>,
+    pub facts: Mutex<Vec<RequestFacts>>,
+    pub principals: Mutex<Vec<IntakePrincipal>>,
+    pub hook_data: Mutex<Vec<RealtimeCallsData>>,
+    pub hook_failure: Mutex<Option<ProxyHookError>>,
+    pub post_data: Mutex<Vec<RealtimeCallsData>>,
+    pub post_failures: Mutex<Vec<RealtimeFailure>>,
+    pub enrich_failure: Mutex<Option<RealtimeFailure>>,
+    pub routed_models: Mutex<Vec<String>>,
+    pub routed: Mutex<RoutedCalls>,
+    pub route_failure: Mutex<Option<RealtimeFailure>>,
+    pub exchanges: Mutex<Vec<RealtimeCallsData>>,
+    pub exchange_routes: Mutex<Vec<RoutedCalls>>,
+    pub answer: Mutex<Result<UpstreamAnswer, RealtimeFailure>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            enriched: Mutex::new(Vec::new()),
+            facts: Mutex::new(Vec::new()),
+            principals: Mutex::new(Vec::new()),
+            hook_data: Mutex::new(Vec::new()),
+            hook_failure: Mutex::new(None),
+            post_data: Mutex::new(Vec::new()),
+            post_failures: Mutex::new(Vec::new()),
+            enrich_failure: Mutex::new(None),
+            routed_models: Mutex::new(Vec::new()),
+            routed: Mutex::new(RoutedCalls {
+                litellm_model: ROUTED_MODEL.to_owned(),
+                api_base: Some(String::from("http://provider.test/v1")),
+                api_key: Some(SecretString::from("sk-upstream")),
+                timeout_seconds: 600.0_f64,
+                extra_headers: None,
+                api_version: None,
+            }),
+            route_failure: Mutex::new(None),
+            exchanges: Mutex::new(Vec::new()),
+            exchange_routes: Mutex::new(Vec::new()),
+            answer: Mutex::new(Ok(UpstreamAnswer {
+                status: 201,
+                content_type: Some(String::from("application/sdp")),
+                body: Bytes::from_static(b"answer"),
+            })),
+        }
+    }
+}
+
+impl Fake {
+    pub fn events(&self) -> Vec<&'static str> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn routed_models(&self) -> Vec<String> {
+        self.routed_models
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn exchanges(&self) -> Vec<RealtimeCallsData> {
+        self.exchanges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn exchange_routes(&self) -> Vec<RoutedCalls> {
+        self.exchange_routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn principals(&self) -> Vec<IntakePrincipal> {
+        self.principals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn post_failures(&self) -> Vec<RealtimeFailure> {
+        self.post_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn pre_call_failure(&self, error: ProxyHookError) {
+        *self
+            .hook_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(error);
+    }
+
+    pub fn enrich_failure(&self, failure: RealtimeFailure) {
+        *self
+            .enrich_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(failure);
+    }
+
+    pub fn route_failure(&self, failure: RealtimeFailure) {
+        *self
+            .route_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(failure);
+    }
+
+    pub fn answer(&self, answer: UpstreamAnswer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Ok(answer);
+    }
+
+    pub fn dispatch_failure(&self, failure: RealtimeFailure) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Err(failure);
+    }
+
+    fn record(&self, event: &'static str) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
+}
+
+#[async_trait]
+impl RealtimeCallsEnrich for Fake {
+    async fn enrich(
+        &self,
+        fields: RequestData,
+        facts: &RequestFacts,
+        principal: &IntakePrincipal,
+    ) -> Result<RequestData, RealtimeFailure> {
+        self.record("enrich");
+        self.enriched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(fields.clone());
+        self.facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(facts.clone());
+        self.principals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(principal.clone());
+        let failure = self
+            .enrich_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(fields),
+        }
+    }
+}
+
+#[async_trait]
+impl RealtimeCallsHooks for Fake {
+    async fn pre_call(&self, data: RealtimeCallsData) -> Result<RealtimeCallsData, ProxyHookError> {
+        self.record("pre_call");
+        self.hook_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(data.clone());
+        let failure = self
+            .hook_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(data),
+        }
+    }
+
+    async fn post_call_failure(&self, data: &RealtimeCallsData, failure: &RealtimeFailure) {
+        self.record("post_call_failure");
+        self.post_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(data.clone());
+        self.post_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(failure.clone());
+    }
+}
+
+#[async_trait]
+impl RealtimeCallsRouting for Fake {
+    async fn route(&self, model: &str) -> Result<RoutedCalls, RealtimeFailure> {
+        self.record("route");
+        self.routed_models
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(model.to_owned());
+        let failure = self
+            .route_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(self
+                .routed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()),
+        }
+    }
+}
+
+#[async_trait]
+impl RealtimeCallsDispatch for Fake {
+    async fn exchange(
+        &self,
+        exchange: RealtimeCallsExchange<'_>,
+    ) -> Result<UpstreamAnswer, RealtimeFailure> {
+        self.record("dispatch");
+        self.exchanges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(exchange.data.clone());
+        self.exchange_routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(exchange.routed.clone());
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+pub fn fake() -> Arc<Fake> {
+    Arc::new(Fake::default())
+}
+
+pub fn services(fake: &Arc<Fake>) -> Arc<RealtimeCallsServices> {
+    services_with_limit(fake, |_request| 16 * 1024 * 1024)
+}
+
+// A small injected cap, so the order checks do not allocate an ordinary-size body.
+pub fn small_body_services(fake: &Arc<Fake>) -> Arc<RealtimeCallsServices> {
+    services_with_limit(fake, |_request| 8)
+}
+
+fn services_with_limit(
+    fake: &Arc<Fake>,
+    body_limit: fn(&Request<Body>) -> usize,
+) -> Arc<RealtimeCallsServices> {
+    Arc::new(RealtimeCallsServices {
+        signing_key: Some(salt()),
+        now: || NOW,
+        body_limit,
+        enrich: Arc::clone(fake),
+        hooks: Arc::clone(fake),
+        routing: Arc::clone(fake),
+        dispatch: Arc::clone(fake),
+    })
+}
+
+pub fn app(services: &Arc<RealtimeCallsServices>) -> Router {
+    router(Arc::clone(services))
+}
+
+pub fn salt() -> SecretString {
+    SecretString::from(SALT.to_owned())
+}
+
+// The proxy mints a token with the same salt key both sides decrypt with.
+pub fn mint(plaintext: &str) -> String {
+    let cipher = StoredCipher {
+        settings: CipherSettings {
+            signing_key: Some(salt()),
+            algorithm: Algorithm::Aes256Gcm,
+        },
+        nonces: OsNonces,
+        diagnostics: TracingDiagnostics,
+    };
+    let stored: StoredValue<()> = StoredValue::Text(SecretString::from(plaintext.to_owned()));
+    let sealed = cipher.encrypt_value(stored, None).unwrap();
+    let StoredValue::Text(text) = sealed else {
+        unreachable!("a text value stays text");
+    };
+    text.expose_secret().to_owned()
+}
+
+// The one request every test builds: a POST with an optional Authorization and content type.
+pub async fn call(
+    app: &Router,
+    path: &str,
+    query: &str,
+    authorization: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Response {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("{path}{query}"));
+    if let Some(value) = authorization {
+        builder = builder.header(header::AUTHORIZATION, value);
+    }
+    if let Some(value) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, value);
+    }
+    let request = builder.body(Body::from(body.to_vec())).unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+pub async fn read(response: Response) -> (StatusCode, HeaderMap, Bytes) {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, headers, body)
+}
+
+pub fn content_type(headers: &HeaderMap) -> String {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
