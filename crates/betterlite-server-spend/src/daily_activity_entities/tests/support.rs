@@ -61,8 +61,8 @@ INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, members_with_roles) VALUES
 pub(super) fn auth(user_id: Option<&str>, user_role: Option<&str>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
     for (name, value) in [("user_id", user_id), ("user_role", user_role)] {
-        if let Some(value) = value {
-            fields.insert(String::from(name), JsonData::String(value.to_owned()));
+        if let Some(text) = value {
+            fields.insert(String::from(name), JsonData::String(text.to_owned()));
         }
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()

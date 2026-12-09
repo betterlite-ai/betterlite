@@ -48,10 +48,9 @@ impl EntityScopeContext<'_> {
     // the owner functions report NoDbConnected themselves, so a booted-without-a-database proxy still answers
     #[must_use]
     pub fn store(&self) -> Arc<PostgresStore> {
-        match &self.database {
-            Some(store) => Arc::clone(store),
-            None => Arc::new(PostgresStore { pool: None }),
-        }
+        self.database
+            .as_ref()
+            .map_or_else(|| Arc::new(PostgresStore { pool: None }), Arc::clone)
     }
 }
 
@@ -76,9 +75,9 @@ impl From<ScopesError> for EntityScopeError {
     fn from(error: ScopesError) -> Self {
         match error {
             ScopesError::Denied(denied) => Self::Denied(denied),
-            ScopesError::Caller(error) => Self::Scopes(ScopesError::Caller(error)),
-            ScopesError::Team(error) => Self::Scopes(ScopesError::Team(error)),
-            ScopesError::Scope(error) => Self::Scopes(ScopesError::Scope(error)),
+            ScopesError::Caller(caller) => Self::Scopes(ScopesError::Caller(caller)),
+            ScopesError::Team(team) => Self::Scopes(ScopesError::Team(team)),
+            ScopesError::Scope(scope) => Self::Scopes(ScopesError::Scope(scope)),
         }
     }
 }
@@ -98,12 +97,12 @@ pub const fn entity_resolver(entity: Entity) -> &'static EntityScopeResolver {
 #[must_use]
 pub fn parse_entity_query(params: EntityQueryParams) -> EntityQuery {
     match params {
-        EntityQueryParams::User(params) => user_entity_query(params),
-        EntityQueryParams::Team(params) => team_entity_query(params),
-        EntityQueryParams::Tag(params) => tag_entity_query(params),
-        EntityQueryParams::Organization(params) => organization_entity_query(params),
-        EntityQueryParams::Customer(params) => customer_entity_query(params),
-        EntityQueryParams::Agent(params) => agent_entity_query(params),
+        EntityQueryParams::User(query) => user_entity_query(query),
+        EntityQueryParams::Team(query) => team_entity_query(query),
+        EntityQueryParams::Tag(query) => tag_entity_query(query),
+        EntityQueryParams::Organization(query) => organization_entity_query(query),
+        EntityQueryParams::Customer(query) => customer_entity_query(query),
+        EntityQueryParams::Agent(query) => agent_entity_query(query),
     }
 }
 
