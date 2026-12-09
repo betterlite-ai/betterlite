@@ -1,0 +1,42 @@
+# One organization membership is enough to make organization_id mandatory on /team/new.
+# The key is granted the route, so the organization check answers before the route policy can
+# refuse the call. LiteLLM prints the membership list as a Python list and betterlite joins
+# its ids, so only that sentence differs.
+name: organization-route-policy-team-create-one-membership
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-team-create-one-membership}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: carol}
+    keys:
+      - {token: sk-carol, user_id: carol, role: internal_user, allowed_routes: [/team/new]}
+    budgets:
+      - {budget_id: budget-a, user_id: carol}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: carol, updated_by: carol}
+    organization_memberships:
+      - {user_id: carol, organization_id: org-a, user_role: org_admin}
+steps:
+  - request:
+      method: POST
+      path: /team/new
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-carol
+      body:
+        team_alias: team-x
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM renders the organizations as a Python list and betterlite joins their ids.

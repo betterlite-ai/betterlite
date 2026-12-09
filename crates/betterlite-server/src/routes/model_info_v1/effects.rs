@@ -31,6 +31,7 @@ use crate::model_team_scope::caller_scope::{
 };
 use crate::model_team_scope::error::ScopeDetail as TeamScopeDetail;
 use crate::model_team_scope::filter::filter_models_by_team_id;
+use crate::routes::model_info_shared::spec_of_row;
 use crate::team_access::caller::TeamCaller;
 
 const CREDENTIAL_NAME_KEY: &str = "litellm_credential_name";
@@ -74,49 +75,6 @@ fn scope_error(error: &ManagementScopeError) -> ModelInfoError {
         }
     };
     ModelInfoError::error(error.status_code(), detail)
-}
-
-// One listed row as the DeploymentSpec the scope annotation reads; a wildcard row keeps its deployment's id.
-pub(super) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, ModelInfoError> {
-    let name = match row.get("model_name") {
-        Some(Json::Text(name)) => name.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            String::new()
-        }
-    };
-    let params = match row.get("litellm_params") {
-        Some(Json::Object(params)) => params.clone(),
-        None | Some(Json::Null) => JsonObject::new(),
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            return Err(ModelInfoError::message(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "litellm_params is not an object".to_owned(),
-            ));
-        }
-    };
-    let info = match row.get("model_info") {
-        Some(Json::Object(info)) => info.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            JsonObject::new()
-        }
-    };
-    let mut extra = JsonObject::new();
-    for (key, value) in row {
-        if !matches!(key.as_str(), "model_name" | "litellm_params" | "model_info") {
-            extra.insert(key.clone(), value.clone());
-        }
-    }
-    let mut spec =
-        DeploymentSpec::new(name, params, info.clone(), extra, String::new).map_err(|error| {
-            ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-        })?;
-    // DeploymentSpec::new leaves nulls out of its dump, and an enriched model_info keeps them in the answer.
-    for (key, _) in info.iter().filter(|(_, value)| matches!(value, Json::Null)) {
-        spec.model_info.entry(key.clone()).or_insert(Json::Null);
-    }
-    Ok(spec)
 }
 
 #[async_trait]
@@ -187,7 +145,7 @@ impl Effects for World {
         let specs = models
             .iter()
             .map(spec_of_row)
-            .collect::<Result<Vec<_>, ModelInfoError>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let scoped = scope_caller
             .accessible_models(
                 specs,

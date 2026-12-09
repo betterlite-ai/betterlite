@@ -7,13 +7,23 @@ description: >-
   A case database gets LiteLLM's pinned schema from B10258, and it has LiteLLM_OrganizationTable, LiteLLM_OrganizationMembership and LiteLLM_UserTable.user_role, so the fixture's schema doesn't change. Let a seed carry organization rows and organization memberships with their user_role, and a user's own user_role, the way schema.prisma declares them, and insert them in seed_sql.rs. Then add HTTP cases under tools/oracle/cases/auth/organization-route-policy/ with keys for a proxy admin, an org_admin of one organization, an org_admin of another and an internal user with one membership: POST /organization/new by a non-admin answers 401 auth_error with param user_role; an org-admin route without organization_id, and one naming an organization the caller does not administer, answer 401 with param organization_id; the org_admin of the team's organization passes to the route; POST /team/new by the one-membership user without organization_id answers the multiple-organizations 401; a /team/update without organization_id is enriched from the team's organization; and a caller's own organization_id is kept.
 
 
-  B10109 adds B886's model grant cases for keys, teams, projects and users under tools/oracle/cases/auth/entity-model-access/. Add the organization one there too, since it needs the organization rows this task seeds: a key whose organization's models leave out the requested model is denied at POST /chat/completions with LiteLLM's answer and no upstream request.
+  B10109 adds B886's model grant cases for keys, teams, projects and users under tools/oracle/cases/auth/entity-model-access/. Add the organization one there too, since it needs the organization rows this task seeds: LiteLLM checks an organization's models only at team creation and in auto-router permissions, never at inference (auth_checks.py enforced_model_allowlists, B886's deviation file), so a key whose organization's models leave out the requested model gets the same POST /chat/completions answer on both sides.
+
+
+  POST /organization/new never reaches B826's handler: the route-match gate does not admit it, and organization_create/tests/guards.rs pins that 404. LiteLLM admits the route and answers a non-admin with a 401. Admit it in crates/betterlite-server/src/auth/route_match.rs and turn the pinned test into one that proves the handler is reachable.
 scope:
   paths:
+  - "tools/postgres-fixture/src/tests.rs"
+  - "tools/postgres-fixture/src/dashboard/tests.rs"
+  - "tools/postgres-fixture/src/dashboard_governance/tests/support.rs"
+  - "tools/postgres-fixture/src/daily_usage/tests.rs"
   - tools/postgres-fixture/src/seed.rs
   - tools/postgres-fixture/src/seed_sql.rs
+  - crates/betterlite-server/src/auth/route_match.rs
+  - crates/betterlite-server/src/auth/route_match/**
+  - crates/betterlite-server/src/organization_create/tests/guards.rs
   - tools/oracle/cases/auth/organization-route-policy/**
-  - tools/oracle/cases/auth/entity-model-access/org-model-denial.yaml
+  - tools/oracle/cases/auth/entity-model-access/org-model-not-enforced.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks_organization.py#L13-L107
@@ -30,10 +40,10 @@ dod:
     fixture's own tests still pass.
   proof: [fixture-tests]
 - text: >-
-    The seven organization cases pass against LiteLLM, and no denied request reaches the route.
+    The six organization cases pass against LiteLLM, no denied request reaches the route, and POST /organization/new reaches its handler.
   proof: [oracle]
 - text: >-
-    The organization model denial case passes against LiteLLM, and the denied request never reaches the upstream.
+    The organization model case passes against LiteLLM: an organization's models do not limit inference on either side.
   proof: [oracle]
 checks:
   optional: []
@@ -47,11 +57,11 @@ oracle_cases:
 - tools/oracle/cases/auth/organization-route-policy/cross-org-denied.yaml
 - tools/oracle/cases/auth/organization-route-policy/org-admin-team-scope.yaml
 - tools/oracle/cases/auth/organization-route-policy/team-create-one-membership.yaml
-- tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml
 - tools/oracle/cases/auth/organization-route-policy/caller-org-context-retained.yaml
-- tools/oracle/cases/auth/entity-model-access/org-model-denial.yaml
+- tools/oracle/cases/auth/entity-model-access/org-model-not-enforced.yaml
 deviations: []
 out_of_scope:
+- The org-admin PATCH /team/{team_id} case (patch-template-enrichment) goes to B2370. That task mounts the route, and betterlite has no PATCH /team handler before it.
 - The organization checks (B1229), key authentication (B052) with its database install (B10265), the user and memberships (B870) and the call site (B754). This task only seeds the fixture and adds the cases.
 - tools/postgres-fixture/fixtures/baseline.sql stays byte for byte, since betterlite-db's identity tests pin it.
 pitfalls:
