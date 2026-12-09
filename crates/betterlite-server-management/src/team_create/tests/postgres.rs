@@ -22,7 +22,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::organization::OrganizationTable;
-use betterlite_db::team_rows::member::Member;
+use betterlite_db::team_rows::member::{Member, MemberRole};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -746,10 +746,29 @@ async fn empty_roster_then_members() {
         .await;
     assert_eq!(decoded_json(&snapshot), JsonData::Array(Vec::new()));
     let roster: String = fixture.database.one(SELECT_ROSTER, &[&"roster-team"]).await;
-    let JsonData::Array(members) = decoded_json(&roster) else {
+    let JsonData::Array(entries) = decoded_json(&roster) else {
         panic!("the roster is an array");
     };
-    assert_eq!(members.len(), 1);
+    let members: Vec<Member> = entries
+        .into_iter()
+        .map(|entry| Member::try_from(entry).expect("a stored member"))
+        .collect();
+    // the add runs after the empty insert, and the source also appended the creating proxy admin
+    assert_eq!(members.len(), 2, "{members:?}");
+    assert!(
+        members
+            .iter()
+            .any(|member| member.base.user_id.as_deref() == Some("u1")
+                && member.role == MemberRole::User),
+        "{members:?}"
+    );
+    assert!(
+        members
+            .iter()
+            .any(|member| member.base.user_id.as_deref() == Some("admin")
+                && member.role == MemberRole::Admin),
+        "{members:?}"
+    );
     fixture.close().await;
 }
 
@@ -782,7 +801,8 @@ async fn audit_snapshot_and_actor() {
     let Some(JsonData::Array(members)) = fields.get("members_with_roles") else {
         panic!("the snapshot carries the final roster");
     };
-    assert_eq!(members.len(), 1);
+    // the requested member and the creating proxy admin the source appends
+    assert_eq!(members.len(), 2, "{members:?}");
     fixture.close().await;
 }
 
