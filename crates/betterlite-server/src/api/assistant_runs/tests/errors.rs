@@ -1,0 +1,217 @@
+use std::sync::Arc;
+
+use axum::http::{HeaderMap, StatusCode, Uri};
+use betterlite_azure::assistants::error::AssistantsRunError;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::assistant_run_sdk::error::AssistantRunError;
+use betterlite_error::envelope::WireField;
+use betterlite_openai::thread_runs::error::ThreadRunsError;
+use serde_json::json;
+
+use crate::api::assistant_dispatch::error::AssistantDispatchError;
+use crate::api::request_intake::IntakeCaller;
+use crate::state::ServerState;
+
+use super::super::errors::{ExceptionView, route_error};
+use super::super::generator::PlainSteps;
+use super::super::state::RunRouteState;
+use super::support::{
+    FakeDispatch, FakeHooks, body_json, post, run_reply, run_state, send, server_with,
+    server_without_models,
+};
+
+const RUN_URI: &str = "/v1/threads/thread_a/runs";
+
+#[tokio::test]
+async fn assistant_run_input_errors() {
+    malformed_bodies().await;
+    non_object_bodies().await;
+    duplicate_thread_id().await;
+    no_router().await;
+    no_router_without_deployments().await;
+    sdk_null_code_is_unhandled().await;
+    http_exception_keeps_its_status().await;
+    numeric_code_wins_over_status().await;
+    failure_hooks_see_the_request_data().await;
+}
+
+async fn failure_response(
+    body: &str,
+    dispatch: FakeDispatch,
+) -> (StatusCode, JsonValue, Arc<FakeHooks>) {
+    let hooks = Arc::new(FakeHooks::new());
+    let run = run_state(
+        Some(Arc::new(dispatch)),
+        hooks.clone(),
+        Arc::new(PlainSteps),
+    );
+    let response = send(server_with(""), run, post(RUN_URI, body)).await;
+    let status = response.status();
+    (status, body_json(response).await, hooks)
+}
+
+async fn malformed_bodies() {
+    for body in ["{", ""] {
+        let dispatch = FakeDispatch::polled(run_reply("run_a", "completed"));
+        let (status, envelope, hooks) = failure_response(body, dispatch).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {body:?}");
+        assert_eq!(envelope["error"]["type"], json!("None"));
+        assert_eq!(envelope["error"]["param"], json!("None"));
+        assert_eq!(envelope["error"]["code"], json!("500"));
+        let message = envelope["error"]["message"].as_str().expect("a message");
+        assert!(message.contains("JSON"), "body {body:?}: {message}");
+        assert_eq!(hooks.failure_calls().len(), 1);
+    }
+}
+
+async fn non_object_bodies() {
+    for (body, kind) in [("null", "NoneType"), ("[]", "list")] {
+        let dispatch = FakeDispatch::polled(run_reply("run_a", "completed"));
+        let (status, envelope, hooks) = failure_response(body, dispatch).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {body}");
+        let message = envelope["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(kind), "body {body}: {message}");
+        assert!(
+            message.contains("has no attribute 'pop'"),
+            "body {body}: {message}"
+        );
+        assert_eq!(hooks.failure_calls().len(), 1);
+    }
+}
+
+async fn duplicate_thread_id() {
+    let dispatch = FakeDispatch::failing(
+        "litellm.router.Router.factory_function.<locals>.async_wrapper() got multiple values for keyword argument 'thread_id'",
+    );
+    let (status, envelope, hooks) = failure_response(
+        r#"{"assistant_id":"asst_a","thread_id":"thread_b"}"#,
+        dispatch,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let message = envelope["error"]["message"].as_str().expect("a message");
+    assert!(
+        message.contains("multiple values for keyword argument 'thread_id'"),
+        "{message}"
+    );
+    assert_eq!(hooks.failure_calls().len(), 1);
+}
+
+async fn no_router() {
+    let hooks = Arc::new(FakeHooks::new());
+    let run = run_state(None, hooks.clone(), Arc::new(PlainSteps));
+    let response = send(
+        server_with(""),
+        run,
+        post(RUN_URI, r#"{"assistant_id":"asst_a"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope = body_json(response).await;
+    assert_eq!(
+        envelope["error"]["message"],
+        json!("{'error': 'No models configured on proxy'}")
+    );
+    assert_eq!(envelope["error"]["type"], json!("None"));
+    assert_eq!(envelope["error"]["param"], json!("None"));
+    assert_eq!(envelope["error"]["code"], json!("500"));
+    assert_eq!(hooks.failure_calls().len(), 1);
+}
+
+async fn no_router_without_deployments() {
+    let server = server_without_models();
+    let run = Arc::new(RunRouteState::production(&server));
+    let response = send(
+        Arc::clone(&server),
+        run,
+        post(RUN_URI, r#"{"assistant_id":"asst_a"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope = body_json(response).await;
+    assert_eq!(
+        envelope["error"]["message"],
+        json!("{'error': 'No models configured on proxy'}")
+    );
+}
+
+async fn sdk_null_code_is_unhandled() {
+    let body = br#"{"error": {"message": "missing", "code": null}}"#.to_vec();
+    let error = AssistantDispatchError::Run(Box::new(AssistantRunError::Dispatch(
+        AssistantsRunError::Runs(ThreadRunsError::Status(404, body)),
+    )));
+    let (status, envelope, hooks) =
+        failure_response(r#"{"assistant_id":"asst_a"}"#, FakeDispatch::error(error)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        envelope,
+        json!({"error": {"message": "Internal server error", "type": "internal_server_error"}})
+    );
+    assert_eq!(hooks.failure_calls().len(), 1);
+}
+
+async fn http_exception_keeps_its_status() {
+    let server = server_with("");
+    let caller = bare_caller(&server);
+    let view = ExceptionView::http(String::from("bad request"), 400);
+    let response = route_error(&server, &caller, &view);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await,
+        json!({"error": {"message": "bad request", "type": "None", "param": "None", "code": "400"}})
+    );
+}
+
+async fn numeric_code_wins_over_status() {
+    let server = server_with("");
+    let caller = bare_caller(&server);
+    let view = ExceptionView {
+        message: String::from("conflict"),
+        error_type: WireField::MISSING,
+        param: WireField::MISSING,
+        code: WireField::Text(String::from("409")),
+        status: Some(502),
+        detail: None,
+    };
+    let response = route_error(&server, &caller, &view);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(response).await,
+        json!({"error": {"message": "conflict", "type": "None", "param": "None", "code": "409"}})
+    );
+}
+
+async fn failure_hooks_see_the_request_data() {
+    let hooks = Arc::new(FakeHooks::new());
+    let dispatch = FakeDispatch::failing("stream broke");
+    let run = run_state(
+        Some(Arc::new(dispatch)),
+        hooks.clone(),
+        Arc::new(PlainSteps),
+    );
+    let response = send(
+        server_with(""),
+        run,
+        post(RUN_URI, r#"{"assistant_id":"asst_a"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let calls = hooks.failure_calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        matches!(calls[0].data.get("assistant_id"), Some(JsonValue::String(value)) if value == "asst_a")
+    );
+}
+
+fn bare_caller(server: &Arc<ServerState>) -> IntakeCaller {
+    IntakeCaller {
+        server: Some(Arc::clone(server)),
+        auth: None,
+        uri: Uri::from_static(RUN_URI),
+        headers: HeaderMap::new(),
+        host: None,
+        client_host: None,
+        event_recorder: None,
+        tasks: None,
+    }
+}
