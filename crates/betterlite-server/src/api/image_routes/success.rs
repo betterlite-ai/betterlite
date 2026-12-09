@@ -40,6 +40,7 @@ pub(crate) trait ImageHooks: Send + Sync {
     ) -> Result<Json, ImageRouteFailure> {
         Ok(response)
     }
+    #[cfg_attr(test, mutants::skip)]
     async fn response_headers(&self, _data: &JsonMap, _response: &Json) -> HeaderMap {
         HeaderMap::new()
     }

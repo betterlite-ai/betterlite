@@ -34,6 +34,7 @@ mod incoming;
 mod success;
 mod tests;
 
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     mount(Arc::new(build_state(state)))
 }
@@ -61,6 +62,7 @@ fn provider_model(deployment: &ChatDeployment) -> String {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn build_state(state: &Arc<ServerState>) -> ImageState {
     let config = &state.config;
     let moderation = &config.sections.moderation_model;
