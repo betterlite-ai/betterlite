@@ -1,0 +1,62 @@
+id: B10267
+title: The xAI token test rewrites the auth file without tearing the read
+description: >-
+  Fix a flaky test on main. The scheduled gate run https://github.com/betterlite-ai/betterlite/actions/runs/48306165613
+  (head 74a14092944) went red on one test in betterlite-openai,
+  xai_tokens::tests::file_rewritten_while_waiting_skips_the_exchange. It panicked at
+  crates/betterlite-openai/src/xai_tokens/tests.rs:195 after 0.018 s with
+  "assertion `left == right` failed, left: \"old-access\", right: \"other-access\"". Every other run of it has passed.
+
+
+  The cause is in the test, not in XaiOauth. The test holds refresh_lock and joins get_access_token with a block that
+  rewrites the auth file through std::fs::write and then drops the guard. std::fs::write truncates the file and then
+  writes it, while LocalFiles::read (crates/betterlite-openai/src/xai_tokens/files.rs:38-45) reads it through
+  tokio::fs::File in chunks: read_to_end asks for 32 bytes first. When the first chunk comes from the stale file and the
+  next one from the renewed file, the bytes are
+  {"access_token":"old-access","re + refresh_token":"other-refresh","expires_at":5000}, which is valid JSON with the old
+  token and the new expiry, so get_access_token returns old-access at once. Production writes go through
+  LocalFiles::replace (files.rs:47-75), a temp file renamed over the target, so a reader there sees either the whole old
+  file or the whole new one.
+
+
+  Make the test deterministic and keep what it proves: get_access_token reads the stale file, waits on refresh_lock,
+  and after the lock is released reads the renewed file and returns other-access with no token request. The rewrite has
+  to happen after that first read has finished and before the guard drops, and it has to replace the file whole, as
+  production does (fixture.oauth.files.replace, or a rename in the same directory). Order the steps with what the test
+  can observe, such as a FileAccess wrapper in the tests that counts reads, never with a sleep. Read the rest of
+  tests.rs for another test that writes the auth file while a reader runs, and fix it the same way.
+scope:
+  paths:
+  - crates/betterlite-openai/src/xai_tokens/tests.rs
+  - crates/betterlite-openai/src/xai_tokens/tests/**
+  lint_tables: false
+references:
+- url: https://github.com/betterlite-ai/betterlite/actions/runs/48306165613
+  why: The red scheduled run with the panic.
+dod:
+- text: >-
+    file_rewritten_while_waiting_skips_the_exchange passes 50 runs in a row under nextest's stress mode, still asserts
+    other-access and zero token requests, and its first read of the auth file returns the stale record every time, so
+    the test always takes the path where the file changes while the caller waits on the lock.
+  proof: [xai-tokens, rewrite-stress]
+checks:
+  optional: []
+  commands:
+  - id: xai-tokens
+    why: An xAI OAuth token test broke.
+    run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^xai_tokens::/)'
+  - id: rewrite-stress
+    why: The rewrite test still reads a half-written file now and then.
+    run: cargo nextest run --locked -p betterlite-openai --no-tests=fail --stress-count 50 -E 'test(=xai_tokens::tests::file_rewritten_while_waiting_skips_the_exchange)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- Changing LocalFiles::read or XaiOauth::get_access_token. Production replaces the file whole, so a torn read there needs a writer outside betterlite.
+- A sleep or a retry loop in the test to make the race rarer.
+pitfalls:
+- The test passes almost every time on a quiet machine. Run the stress check with the machine busy too (for example next to a cargo build), since CI failed it on a loaded runner.
+- tokio::join! may poll the second future first, so the order of the two futures in the macro does not order the read and the write.
+review_level: standard
+budget:
+  max_changed_lines: 120
+  max_new_expects: 0

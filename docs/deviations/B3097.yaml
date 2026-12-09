@@ -1,0 +1,18 @@
+task: B3097
+deviations:
+  - what: "A failed repository or aggregation read answers 500 with \"Failed to fetch analytics: \" followed by the Rust error's Display text, where LiteLLM builds the same prefix from Python's str(exc)."
+    why: betterlite has no Python exception objects; every failure type here implements Display with its own wording, so the suffix names the Rust failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L266-L270
+  - what: The six resolver objects, their route_prefixes and their operation names become the Entity enum and entity_resolver, and routes() loops over that resolver's prefixes; LiteLLM keeps one Python object per entity in resolvers, registered in a loop over resolvers.
+    why: rules.yaml requires a fixed set to be an enum matched exhaustively instead of a registry of callables, and B3095 already models the resolvers this way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L560-L579
+  - what: "The route logs one error line through tracing (\"Daily activity aggregation failed: ...\" or \"Daily activity key search failed: ...\") where LiteLLM calls verbose_proxy_logger.exception with the same message and a traceback."
+    why: betterlite's logging crate writes structured one-line events and carries no traceback formatter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L389-L391
+  - what: An integer query value past the i64 range saturates at i64::MAX or i64::MIN before the bound check; pydantic keeps Python's arbitrary-precision integer.
+    why: the entity params and the scope's timezone_offset_minutes carry i64, so a value outside it cannot be represented; the bound checks still answer the same 422 for the limit parameters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L229-L250
+  - what: "A metrics sum that overflows i64 or Decimal answers 500 \"Failed to fetch analytics: metrics sum overflowed\"; Python integers and Decimal have no fixed width, so _sum_metrics cannot overflow."
+    why: SpendMetrics stores counts as i64 and money as rust_decimal::Decimal, so the checked adds fail instead of growing without bound, and the route reports the failure like any other aggregation error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L97-L116
+kept_bugs: []

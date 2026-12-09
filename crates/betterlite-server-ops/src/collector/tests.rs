@@ -427,11 +427,8 @@ async fn cuts_a_producer_that_stays_open_past_the_drain_timeout() {
 #[tokio::test]
 async fn creates_missing_parent_directories() {
     let directory = tempdir().unwrap();
-    let path = directory
-        .path()
-        .join("nested")
-        .join("deeper")
-        .join("collector.sock");
+    // the gate's mutants TMPDIR is near SUN_LEN, so the missing parents stay one character each
+    let path = directory.path().join("n").join("d").join("sock");
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     let report = consumer
         .run(&unix_address(&path), Duration::from_millis(10), ready(()))
