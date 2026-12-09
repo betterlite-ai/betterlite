@@ -277,6 +277,7 @@ impl TeamPermissionTables for FakeTables {
             return Ok(None);
         }
         teams.insert(team_id.to_owned(), Some(permissions.to_vec()));
+        drop(teams);
         Ok(Some(team(team_id, &[], None, Some(permissions))))
     }
 

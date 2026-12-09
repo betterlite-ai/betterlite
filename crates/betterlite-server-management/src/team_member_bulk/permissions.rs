@@ -139,10 +139,10 @@ async fn allows(
     caller: &TeamCaller,
     team: &LiteLLMTeamTable,
 ) -> Result<bool, MemberWriteError> {
-    let Some(access) = access else {
+    let Some(scope) = access else {
         return Ok(false);
     };
-    Ok(access
+    Ok(scope
         .allows(caller, &team.fields.base, &TEAM_OR_ORG_ADMIN)
         .await?)
 }

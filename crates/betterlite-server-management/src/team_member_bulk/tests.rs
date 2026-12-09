@@ -8,6 +8,8 @@
 mod postgres;
 mod support;
 
+use std::sync::Mutex;
+
 use betterlite_auth::management_routes::KEY_MANAGEMENT_ROUTES;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
@@ -358,7 +360,7 @@ async fn read_scope_matrix(#[case] caller: UserAPIKeyAuth) {
     ));
 
     let empty = FakeLookup {
-        team: std::sync::Mutex::new(None),
+        team: Mutex::new(None),
     };
     let missing = TeamMemberPermissions {
         lookup: Some(&empty),
@@ -584,7 +586,7 @@ async fn original_append_echo() {
 #[tokio::test]
 async fn all_team_cursor_500() {
     let tables = FakeTables::new(&[]);
-    let first: Vec<TeamPermissionRow> = (0..500)
+    let first: Vec<TeamPermissionRow> = (0..500_usize)
         .map(|index| row(&format!("team-{index:04}"), None))
         .collect();
     tables.queue_pages(vec![first, vec![row("team-0500", None)]]);
@@ -611,7 +613,7 @@ async fn all_team_cursor_500() {
     );
 
     let exact = FakeTables::new(&[]);
-    let page: Vec<TeamPermissionRow> = (0..500)
+    let page: Vec<TeamPermissionRow> = (0..500_usize)
         .map(|index| row(&format!("team-{index:04}"), None))
         .collect();
     exact.queue_pages(vec![page, Vec::new()]);
