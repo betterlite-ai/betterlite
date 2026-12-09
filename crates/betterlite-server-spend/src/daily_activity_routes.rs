@@ -9,7 +9,6 @@ mod request;
 mod response;
 mod wrapper;
 
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
@@ -20,7 +19,8 @@ use axum::routing::get;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_db::postgres_store::session::PostgresStore;
 
-use self::handlers::{cache_leakage_keys, key_page, model_top_keys};
+use self::decode::ReportKind;
+use self::handlers::key_report;
 use self::repository::KeyActivityRepository;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
@@ -53,24 +53,50 @@ impl DailyActivityRouteState {
     }
 }
 
+// What one path answers: the resolver that scopes it, the report it serves and the management operation name it logs under
+#[derive(Clone, Copy)]
+pub(crate) struct ReportRoute {
+    pub(crate) resolver: &'static EntityScopeResolver,
+    pub(crate) kind: ReportKind,
+    pub(crate) operation: &'static str,
+}
+
 // The routes one resolver answers, in LiteLLM's per-prefix order: key page, model leaders and, for the user entity, cache leakage
 pub fn routes(resolver: &'static EntityScopeResolver, state: DailyActivityRouteState) -> Router {
     let mut router: Router<DailyActivityRouteState> = Router::new();
     for prefix in resolver.route_prefixes {
         let aggregated = format!("{prefix}/daily/activity/aggregated");
-        router = router
-            .route(
-                &format!("{aggregated}/keys"),
-                get(key_page).layer(Extension(*resolver)),
-            )
-            .route(
-                &format!("{aggregated}/model_top_keys"),
-                get(model_top_keys).layer(Extension(*resolver)),
+        for (path, kind, operation) in [
+            (
+                "/keys",
+                ReportKind::KeyPage,
+                resolver.operation_names.key_page,
+            ),
+            (
+                "/model_top_keys",
+                ReportKind::ModelTopKeys,
+                resolver.operation_names.model_top_keys,
+            ),
+        ] {
+            let report = ReportRoute {
+                resolver,
+                kind,
+                operation,
+            };
+            router = router.route(
+                &format!("{aggregated}{path}"),
+                get(key_report).layer(Extension(report)),
             );
-        if resolver.operation_names.cache_leakage_keys.is_some() {
+        }
+        if let Some(operation) = resolver.operation_names.cache_leakage_keys {
+            let report = ReportRoute {
+                resolver,
+                kind: ReportKind::CacheLeakage,
+                operation,
+            };
             router = router.route(
                 &format!("{aggregated}/cache_leakage_keys"),
-                get(cache_leakage_keys).layer(Extension(*resolver)),
+                get(key_report).layer(Extension(report)),
             );
         }
     }

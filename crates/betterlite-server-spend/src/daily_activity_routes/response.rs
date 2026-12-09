@@ -42,3 +42,12 @@ pub(crate) struct ModelTopKeysResponse {
 pub(crate) struct CacheLeakageKeysResponse {
     pub(crate) api_keys: Vec<KeySpendActivityRow>,
 }
+
+// The body one report answers; untagged so the response is the report's own object and keeps its field order
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum KeyReportResponse {
+    KeyPage(DailyActivityKeyPageResponse),
+    ModelTopKeys(ModelTopKeysResponse),
+    CacheLeakage(CacheLeakageKeysResponse),
+}

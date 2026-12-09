@@ -27,11 +27,11 @@ pub(super) fn flag(
     let Some(text) = values.get(name) else {
         return default;
     };
-    let parsed = pydantic_bool(text);
-    if parsed.is_none() {
+    let Some(parsed) = pydantic_bool(text) else {
         issues.push(issue("bool_parsing", name, BOOL_MESSAGE));
-    }
-    parsed.unwrap_or(default)
+        return default;
+    };
+    parsed
 }
 
 pub(super) fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {

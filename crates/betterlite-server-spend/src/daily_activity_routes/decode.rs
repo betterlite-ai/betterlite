@@ -7,6 +7,7 @@ use betterlite_db::daily_activity_sql::USAGE_KEY_PAGE_MAX;
 use betterlite_server_management::user_activity::query::QueryIssue;
 
 use crate::daily_activity_routes::entity_query::entity_query;
+use crate::daily_activity_routes::error::FailureLine;
 use crate::daily_activity_routes::pydantic::{flag, integer, issue};
 use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
@@ -43,89 +44,89 @@ struct Bounds {
     maximum: i64,
 }
 
-pub(crate) struct KeyPageQuery {
-    pub(crate) query: EntityQuery,
-    pub(crate) offset: i64,
-    pub(crate) limit: i64,
-    pub(crate) issues: Vec<QueryIssue>,
+// The report a route serves; the path it answers and the operation it logs under are fixed per route
+#[derive(Clone, Copy)]
+pub(crate) enum ReportKind {
+    KeyPage,
+    ModelTopKeys,
+    CacheLeakage,
 }
 
-pub(crate) struct ModelTopKeysQuery {
-    pub(crate) query: EntityQuery,
-    pub(crate) model_group: String,
-    pub(crate) by_model_group: bool,
-    pub(crate) limit: i64,
-    pub(crate) issues: Vec<QueryIssue>,
-}
-
-pub(crate) struct CacheLeakageQuery {
-    pub(crate) query: EntityQuery,
-    pub(crate) limit: i64,
-    pub(crate) issues: Vec<QueryIssue>,
-}
-
-pub(crate) fn decode_key_page(resolver: &EntityScopeResolver, raw: Option<&str>) -> KeyPageQuery {
-    let values = raw_values(raw);
-    let mut issues = Vec::new();
-    let query = entity_query(resolver.entity, &values, &mut issues);
-    let offset = bounded_integer(&values, "offset", 0, OFFSET_BOUNDS, &mut issues);
-    let limit = bounded_integer(
-        &values,
-        "limit",
-        KEY_PAGE_DEFAULT,
-        KEY_PAGE_BOUNDS,
-        &mut issues,
-    );
-    KeyPageQuery {
-        query,
-        offset,
-        limit,
-        issues,
+impl ReportKind {
+    pub(super) const fn failure_line(self) -> FailureLine {
+        match self {
+            Self::KeyPage => FailureLine::KeyPage,
+            Self::ModelTopKeys => FailureLine::ModelTopKeys,
+            Self::CacheLeakage => FailureLine::CacheLeakage,
+        }
     }
 }
 
-pub(crate) fn decode_model_top_keys(
-    resolver: &EntityScopeResolver,
-    raw: Option<&str>,
-) -> ModelTopKeysQuery {
-    let values = raw_values(raw);
-    let mut issues = Vec::new();
-    let query = entity_query(resolver.entity, &values, &mut issues);
-    let model_group = read_model_group(&values, &mut issues);
-    let by_model_group = flag(&values, "by_model_group", true, &mut issues);
-    let limit = bounded_integer(
-        &values,
-        "limit",
-        MODEL_TOP_KEYS_DEFAULT,
-        MODEL_TOP_KEYS_BOUNDS,
-        &mut issues,
-    );
-    ModelTopKeysQuery {
-        query,
-        model_group,
-        by_model_group,
-        limit,
-        issues,
-    }
+// The parameters each report adds to the entity query, decoded together so one 422 carries every issue
+pub(crate) enum ReportParams {
+    KeyPage {
+        offset: i64,
+        limit: i64,
+    },
+    ModelTopKeys {
+        model_group: String,
+        by_model_group: bool,
+        limit: i64,
+    },
+    CacheLeakage {
+        limit: i64,
+    },
 }
 
-pub(crate) fn decode_cache_leakage(
+pub(crate) struct DecodedReport {
+    pub(crate) query: EntityQuery,
+    pub(crate) params: ReportParams,
+    pub(crate) issues: Vec<QueryIssue>,
+}
+
+pub(crate) fn decode_report(
+    kind: ReportKind,
     resolver: &EntityScopeResolver,
     raw: Option<&str>,
-) -> CacheLeakageQuery {
+) -> DecodedReport {
     let values = raw_values(raw);
     let mut issues = Vec::new();
     let query = entity_query(resolver.entity, &values, &mut issues);
-    let limit = bounded_integer(
-        &values,
-        "limit",
-        CACHE_LEAKAGE_DEFAULT,
-        CACHE_LEAKAGE_BOUNDS,
-        &mut issues,
-    );
-    CacheLeakageQuery {
+    let params = match kind {
+        ReportKind::KeyPage => ReportParams::KeyPage {
+            offset: bounded_integer(&values, "offset", 0, OFFSET_BOUNDS, &mut issues),
+            limit: bounded_integer(
+                &values,
+                "limit",
+                KEY_PAGE_DEFAULT,
+                KEY_PAGE_BOUNDS,
+                &mut issues,
+            ),
+        },
+        ReportKind::ModelTopKeys => ReportParams::ModelTopKeys {
+            model_group: read_model_group(&values, &mut issues),
+            by_model_group: flag(&values, "by_model_group", true, &mut issues),
+            limit: bounded_integer(
+                &values,
+                "limit",
+                MODEL_TOP_KEYS_DEFAULT,
+                MODEL_TOP_KEYS_BOUNDS,
+                &mut issues,
+            ),
+        },
+        ReportKind::CacheLeakage => ReportParams::CacheLeakage {
+            limit: bounded_integer(
+                &values,
+                "limit",
+                CACHE_LEAKAGE_DEFAULT,
+                CACHE_LEAKAGE_BOUNDS,
+                &mut issues,
+            ),
+        },
+    };
+    DecodedReport {
         query,
-        limit,
+        params,
         issues,
     }
 }

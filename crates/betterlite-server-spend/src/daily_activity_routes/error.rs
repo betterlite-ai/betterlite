@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_analytics::canonical_date::{PublicError, ScopeDenied};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
@@ -22,49 +23,59 @@ pub(crate) enum RouteError {
     Analytics { message: String },
 }
 
+// An HTTP failure keeps its status; every other failure reaches the client as the analytics 500
+fn route_failure(status: Option<u16>, error: String) -> RouteError {
+    match status {
+        Some(code) => RouteError::Http {
+            status: code,
+            error,
+        },
+        None => RouteError::Analytics { message: error },
+    }
+}
+
+impl From<PublicError> for RouteError {
+    fn from(public: PublicError) -> Self {
+        route_failure(Some(public.status_code), public.detail.error)
+    }
+}
+
+impl From<ScopeDenied> for RouteError {
+    fn from(denied: ScopeDenied) -> Self {
+        route_failure(Some(denied.status.status_code()), denied.reason)
+    }
+}
+
 // The resolver callable that LiteLLM stores on its resolver becomes a match on B3094's Entity enum, so a route takes the entity and dispatches through B3095
 impl From<DailyActivityScopeError> for RouteError {
     fn from(error: DailyActivityScopeError) -> Self {
         match error {
-            DailyActivityScopeError::Public(public) => Self::Http {
-                status: public.status_code,
-                error: public.detail.error,
-            },
             DailyActivityScopeError::Database(check) => Self::from(check),
             DailyActivityScopeError::Resolver(resolver) => Self::from(resolver),
+            DailyActivityScopeError::Public(public) => Self::from(public),
         }
     }
 }
 
 impl From<ProxyCheckError> for RouteError {
     fn from(error: ProxyCheckError) -> Self {
-        let status = error.status_code().as_u16();
-        let message = error.to_string();
-        Self::Http {
-            status,
-            error: message,
-        }
+        route_failure(Some(error.status_code().as_u16()), error.to_string())
     }
 }
 
+// The scope denials the entity resolvers raise pass through with their status; a tag, customer or unbuilt-entity read is a plain exception LiteLLM turns into the 500
 impl From<EntityScopeError> for RouteError {
     fn from(error: EntityScopeError) -> Self {
         match error {
-            EntityScopeError::Denied(denied) => Self::Http {
-                status: denied.status.status_code(),
-                error: denied.reason,
-            },
-            EntityScopeError::Scopes(scopes) => Self::from(scopes),
-            EntityScopeError::Tag(tag) => Self::Analytics {
-                message: tag.to_string(),
-            },
+            EntityScopeError::Denied(denied) => Self::from(denied),
             EntityScopeError::Organization(organization) => Self::from(organization),
-            EntityScopeError::Customer(customer) => Self::Analytics {
-                message: customer.to_string(),
+            EntityScopeError::Scopes(nested) => match nested {
+                ScopesError::Denied(denied) => Self::from(denied),
+                ScopesError::Caller(caller) => Self::from(caller),
+                ScopesError::Team(team) => Self::from(team),
+                ScopesError::Scope(scope) => route_failure(None, scope.to_string()),
             },
-            EntityScopeError::NotBuilt { entity } => Self::Analytics {
-                message: format!("{entity} analytics is not built yet"),
-            },
+            failed => route_failure(None, failed.to_string()),
         }
     }
 }
@@ -72,35 +83,20 @@ impl From<EntityScopeError> for RouteError {
 // _resolve_organization raises its 403 as an HTTPException; its reads fail as plain exceptions the route turns into the analytics 500
 impl From<OrganizationActivityError> for RouteError {
     fn from(error: OrganizationActivityError) -> Self {
-        match &error {
-            OrganizationActivityError::Forbidden { .. } => Self::Http {
-                status: 403,
-                error: error.to_string(),
-            },
-            OrganizationActivityError::DatabaseNotConnected
-            | OrganizationActivityError::Database(_)
-            | OrganizationActivityError::Organizations(_)
-            | OrganizationActivityError::Activity(_) => Self::Analytics {
-                message: error.to_string(),
-            },
+        if matches!(&error, OrganizationActivityError::Forbidden { .. }) {
+            return route_failure(Some(403), error.to_string());
         }
+        route_failure(None, error.to_string())
     }
 }
 
 // _daily_activity_error raises the team scope's 4xx errors as HTTPExceptions; a failed read inside the scope is a plain exception
 impl From<TeamActivityError> for RouteError {
     fn from(error: TeamActivityError) -> Self {
-        match &error {
-            TeamActivityError::UserNotFound { .. }
-            | TeamActivityError::TeamMembership { .. }
-            | TeamActivityError::BadRequest { .. } => Self::Http {
-                status: error.status_code().as_u16(),
-                error: error.to_string(),
-            },
-            TeamActivityError::Internal { .. } => Self::Analytics {
-                message: error.to_string(),
-            },
+        if matches!(&error, TeamActivityError::Internal { .. }) {
+            return route_failure(None, error.to_string());
         }
+        route_failure(Some(error.status_code().as_u16()), error.to_string())
     }
 }
 
@@ -108,46 +104,21 @@ impl From<TeamActivityError> for RouteError {
 impl From<ManagementGuardError> for RouteError {
     fn from(error: ManagementGuardError) -> Self {
         let Some(status) = error.status_code() else {
-            return Self::Analytics {
-                message: error.to_string(),
-            };
+            return route_failure(None, error.to_string());
         };
-        Self::Http {
-            status: status.as_u16(),
-            error: error.to_string(),
-        }
-    }
-}
-
-impl From<ScopesError> for RouteError {
-    fn from(error: ScopesError) -> Self {
-        match error {
-            ScopesError::Denied(denied) => Self::Http {
-                status: denied.status.status_code(),
-                error: denied.reason,
-            },
-            ScopesError::Caller(caller) => Self::from(caller),
-            ScopesError::Team(team) => Self::from(team),
-            ScopesError::Scope(scope) => Self::Analytics {
-                message: scope.to_string(),
-            },
-        }
+        route_failure(Some(status.as_u16()), error.to_string())
     }
 }
 
 impl From<DailyActivityRepositoryError> for RouteError {
     fn from(error: DailyActivityRepositoryError) -> Self {
-        Self::Analytics {
-            message: error.to_string(),
-        }
+        route_failure(None, error.to_string())
     }
 }
 
 impl From<RouteCallerError> for RouteError {
     fn from(error: RouteCallerError) -> Self {
-        Self::Analytics {
-            message: error.to_string(),
-        }
+        route_failure(None, error.to_string())
     }
 }
 
