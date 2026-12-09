@@ -22,6 +22,7 @@ use crate::operation::{CallResult, Operation};
 struct FakeGeneration {
     trace: Trace,
     seen: Arc<Mutex<Vec<String>>>,
+    failure: Option<ImageRouteFailure>,
 }
 
 impl FakeGeneration {
@@ -29,7 +30,20 @@ impl FakeGeneration {
         Self {
             trace,
             seen: Arc::new(Mutex::new(Vec::new())),
+            failure: None,
         }
+    }
+
+    fn failing(trace: Trace) -> Self {
+        let mut fake = Self::new(trace);
+        fake.failure = Some(ImageRouteFailure {
+            status: 429,
+            error_type: Some(String::from("throttling_error")),
+            param: None,
+            code: Some(String::from("429")),
+            message: String::from("slow down"),
+        });
+        fake
     }
 }
 
@@ -46,29 +60,12 @@ impl ImageGenerationCall for FakeGeneration {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{}:{}", deployment.litellm_model, prompt));
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
         Ok(ImageGenerationResult {
             reply: reply(),
             body: Json::Null,
-        })
-    }
-}
-
-struct Failing;
-
-#[async_trait]
-impl ImageGenerationCall for Failing {
-    async fn generate(
-        &self,
-        _deployment: ChatDeployment,
-        _prompt: &str,
-        _optional_params: &IndexMap<String, Json>,
-    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        Err(ImageRouteFailure {
-            status: 429,
-            error_type: Some(String::from("throttling_error")),
-            param: None,
-            code: Some(String::from("429")),
-            message: String::from("slow down"),
         })
     }
 }
@@ -135,9 +132,10 @@ async fn image_generation_dispatch_failure_keeps_its_fields() {
         Arc::new(RecordingLog::new(Trace::default())),
     ));
     let context = context(None, SystemTime::UNIX_EPOCH);
+    let calls = Arc::new(FakeGeneration::failing(Trace::default()));
     let error = dispatch
         .execute(
-            Operation::ImageGeneration(request(Arc::new(Failing), &dispatch)),
+            Operation::ImageGeneration(request(calls, &dispatch)),
             &context,
         )
         .await
