@@ -23,4 +23,10 @@ request:
     authorization: Bearer sk-alice
   body:
     organization_alias: acme
-compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message.

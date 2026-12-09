@@ -37,7 +37,9 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.
   # the selected organization is one the caller has no membership in
   - request:
       method: POST
@@ -52,4 +54,6 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.

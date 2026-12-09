@@ -41,7 +41,9 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.
   # the same body on team creation, whose organization must make the caller its org admin
   - request:
       method: POST
@@ -56,4 +58,6 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message.
