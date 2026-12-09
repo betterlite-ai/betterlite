@@ -161,17 +161,20 @@ pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
 }
 
 pub(super) fn dispatch_failure(error: DispatchError) -> ImageRouteFailure {
-    match error {
-        DispatchError::Rejected {
-            status,
-            error_type,
-            param,
-            code,
-            message,
-        } => carried_failure(status, &error_type, param.as_deref(), &code, message),
-        DispatchError::MissingDeployment { model_id } => unknown_model(&model_id),
-        other => provider_failure(500, other.to_string()),
+    if let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        code,
+        message,
+    } = &error
+    {
+        return carried_failure(*status, error_type, param.as_deref(), code, message.clone());
     }
+    if let DispatchError::MissingDeployment { model_id } = &error {
+        return unknown_model(model_id);
+    }
+    provider_failure(500, error.to_string())
 }
 
 pub(super) fn edit_message(error: &ImageEditError) -> String {
