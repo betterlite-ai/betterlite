@@ -5,7 +5,7 @@ deviations:
       code=request_too_large before provider I/O.
     why: >-
       Retain B1087's bounded-body policy instead of the source's unbounded request.body read.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L410-L410
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L411-L411
   - what: >-
       A body whose stream fails mid-read, such as a client disconnect or a broken chunked upload,
       answers 400 with the plain-text body "Failed to buffer the request body", where LiteLLM lets
