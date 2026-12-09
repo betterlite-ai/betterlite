@@ -1,0 +1,3 @@
+general_settings: {}
+litellm_settings:
+  num_retries: 1
