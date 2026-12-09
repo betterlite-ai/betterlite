@@ -15,7 +15,7 @@ use crate::error::FixtureError;
 use crate::finops::FinOpsSeed;
 use crate::scim::ScimSeed;
 use crate::search_tools::SearchSeed;
-use crate::seed_sql::{unique, validate_grants, validate_references};
+use crate::seed_validate::{unique, validate_grants, validate_references};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

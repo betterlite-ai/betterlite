@@ -11,6 +11,7 @@ pub mod scim;
 pub mod search_tools;
 pub mod seed;
 mod seed_sql;
+mod seed_validate;
 pub mod sql;
 
 mod tests;
