@@ -102,6 +102,24 @@ async fn seed_standard_due(database: &TestDatabase, token: &str, count: i32) {
     .await;
 }
 
+async fn seed_not_due(database: &TestDatabase, token: &str) {
+    seed_rotating(
+        database,
+        RotatingKey {
+            token,
+            interval: Some("30d"),
+            count: 0,
+            rotation_at: Some(
+                now()
+                    .checked_add_signed(TimeDelta::days(1))
+                    .expect("a later instant"),
+            ),
+            auto_rotate: true,
+        },
+    )
+    .await;
+}
+
 async fn first_due(database: &TestDatabase) -> LiteLLMVerificationToken {
     let store = database.store();
     PostgresRotationStore { store: &store }
@@ -143,17 +161,7 @@ async fn deprecated_active_id(database: &TestDatabase) -> String {
 #[tokio::test]
 async fn rotation_not_due() {
     let database = TestDatabase::start().await;
-    seed_rotating(
-        &database,
-        RotatingKey {
-            token: "hash-future",
-            interval: Some("30d"),
-            count: 0,
-            rotation_at: Some(now() + TimeDelta::hours(1)),
-            auto_rotate: true,
-        },
-    )
-    .await;
+    seed_not_due(&database, "hash-future").await;
     assert!(find_due(&database, now()).await.is_empty());
     database.close().await;
 }
@@ -243,21 +251,7 @@ async fn revoke_equality_retained(
 pub(super) async fn postgres_pinned_rows() {
     let database = TestDatabase::start().await;
     seed_standard_due(&database, "hash-due", 4).await;
-    seed_rotating(
-        &database,
-        RotatingKey {
-            token: "hash-future",
-            interval: Some("30d"),
-            count: 0,
-            rotation_at: Some(
-                now()
-                    .checked_add_signed(TimeDelta::days(1))
-                    .expect("a later instant"),
-            ),
-            auto_rotate: true,
-        },
-    )
-    .await;
+    seed_not_due(&database, "hash-future").await;
     let due = find_due(&database, now()).await;
     assert_eq!(due, ["hash-due"]);
     let store = database.store();

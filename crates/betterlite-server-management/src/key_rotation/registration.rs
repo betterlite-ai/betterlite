@@ -70,11 +70,8 @@ where
     Some(tasks.spawn(async move {
         let mut ticker = interval_at(start, period);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        loop {
-            match select(pin!(ticker.tick()), pin!(stopping.cancelled())).await {
-                Either::Left(_) => job().await,
-                Either::Right(_) => break,
-            }
+        while let Either::Left(_) = select(pin!(ticker.tick()), pin!(stopping.cancelled())).await {
+            job().await;
         }
     }))
 }
