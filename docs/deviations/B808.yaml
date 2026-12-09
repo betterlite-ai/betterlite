@@ -1,0 +1,10 @@
+task: B808
+deviations:
+  - what: >-
+      An authorized /team/member_update request with role=admin no longer returns the premium-license
+      HTTP 400.
+    why: >-
+      README Decisions makes team administration available without a paid entitlement, and the task
+      records this native-only deviation, proven by update_admin_without_license.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L3786-L3792
+kept_bugs: []

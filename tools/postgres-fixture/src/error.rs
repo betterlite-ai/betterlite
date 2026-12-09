@@ -87,6 +87,11 @@ pub enum FixtureError {
         first: Box<Self>,
         second: Box<Self>,
     },
+    #[error("fixture metadata is not serializable: {source}")]
+    MetadataNotSerializable {
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("user {user_id} has conflicting roles")]
     ConflictingUserRole { user_id: String },
     #[error("pinned schema failed: {0}")]
