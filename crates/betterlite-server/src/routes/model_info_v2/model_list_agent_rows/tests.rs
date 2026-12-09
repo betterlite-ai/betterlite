@@ -244,10 +244,10 @@ mod tests {
 
         async fn agent_rows(
             &self,
-            models: Vec<JsonObject>,
+            rows: Vec<JsonObject>,
             caller: &UserAPIKeyAuth,
         ) -> Vec<JsonObject> {
-            self.record(format!("agents|{}", joined(&models)));
+            self.record(format!("agents|{}", joined(&rows)));
             let infos = model_rows(
                 &self.access,
                 &self.registry,
@@ -256,8 +256,7 @@ mod tests {
                 model_info,
             )
             .await;
-            models
-                .into_iter()
+            rows.into_iter()
                 .chain(infos.into_iter().map(json_row))
                 .collect()
         }

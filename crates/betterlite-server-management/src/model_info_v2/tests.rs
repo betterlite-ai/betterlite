@@ -326,12 +326,8 @@ impl Effects for FakeEffects {
         models
     }
 
-    async fn agent_rows(
-        &self,
-        models: Vec<JsonObject>,
-        _caller: &UserAPIKeyAuth,
-    ) -> Vec<JsonObject> {
-        models
+    async fn agent_rows(&self, rows: Vec<JsonObject>, _caller: &UserAPIKeyAuth) -> Vec<JsonObject> {
+        rows
     }
 
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {
