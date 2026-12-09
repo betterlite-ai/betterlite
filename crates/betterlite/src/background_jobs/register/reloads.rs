@@ -124,15 +124,15 @@ fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobErr
                 DEFAULT_RELOAD_SECONDS,
             )?);
         }
-        Some(JsonValue::Number(number)) => match number.as_i64() {
-            Some(value) => value,
-            None => {
+        Some(JsonValue::Number(number)) => {
+            let Some(seconds) = number.as_i64() else {
                 tracing::warn!(
                     "proxy_config_reload_interval_seconds={number} must be a positive integer; falling back to 30s"
                 );
                 return positive_reload_interval(DEFAULT_RELOAD_SECONDS);
-            }
-        },
+            };
+            seconds
+        }
         Some(
             value @ (JsonValue::Bool(_)
             | JsonValue::String(_)

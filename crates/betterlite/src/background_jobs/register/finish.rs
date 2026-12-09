@@ -35,8 +35,8 @@ where
             context,
             job: Arc::clone(&inputs.handles.cleanup),
         };
-        register_cleanup_job(&mut registration, rng, &mut state)?;
-    }
+        register_cleanup_job(&mut registration, rng, &mut state)?
+    };
 
     let listener_clock = Arc::clone(&inputs.clock);
     scheduler.add_submission_listener(Box::new(move |event| {

@@ -19,7 +19,7 @@ pub trait BackgroundScheduler: JobScheduler + CleanupScheduler + Send {
 
 impl BackgroundScheduler for ProxyScheduler {
     fn start_scheduler(&mut self) {
-        ProxyScheduler::start(self);
+        Self::start(self);
     }
 }
 

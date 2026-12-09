@@ -42,13 +42,13 @@ pub(super) async fn register(
     locked_env_job(
         scheduler,
         inputs,
-        KEY_ROTATION,
+        &KEY_ROTATION,
         &inputs.handles.key_rotation,
     )?;
     locked_env_job(
         scheduler,
         inputs,
-        UI_CLEANUP,
+        &UI_CLEANUP,
         &inputs.handles.ui_session_cleanup,
     )?;
     capture::register(scheduler, inputs)?;
@@ -90,7 +90,7 @@ fn prometheus_budget(
 fn locked_env_job(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
-    names: LockedJobNames,
+    names: &LockedJobNames,
     factory: &LockedJobFactory,
 ) -> Result<(), BackgroundJobError> {
     let Some(enabled) = env_flag(&inputs.environment, names.enabled_env)? else {

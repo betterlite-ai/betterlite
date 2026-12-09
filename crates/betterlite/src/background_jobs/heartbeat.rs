@@ -40,7 +40,7 @@ impl PostgresHeartbeat {
             }
             Err(error) => match op {
                 HeartbeatOp::Beat => {
-                    tracing::debug!("Proxy worker heartbeat write failed: {error}")
+                    tracing::debug!("Proxy worker heartbeat write failed: {error}");
                 }
                 HeartbeatOp::Deregister => {
                     tracing::debug!("Proxy worker heartbeat deregister failed: {error}");

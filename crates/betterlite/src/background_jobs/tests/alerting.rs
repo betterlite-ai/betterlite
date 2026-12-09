@@ -85,7 +85,7 @@ async fn an_unusable_frequency_stops_registration_before_any_spawn() {
 
 #[tokio::test(start_paused = true)]
 async fn a_wrong_typed_frequency_names_the_key() {
-    let mut harness = harness_with(&[("spend_report_frequency", JsonValue::from(7))]);
+    let mut harness = harness_with(&[("spend_report_frequency", JsonValue::from(7_i32))]);
     harness.slack_enabled = true;
     let (_, outcome) = register(&harness, 0).await;
     let Some(BackgroundJobError::InvalidSetting { name }) = outcome.err() else {
@@ -103,7 +103,7 @@ async fn a_prometheus_url_registers_the_fallback_stats_job_and_runs_it_once() {
         "http://prometheus:9090".to_owned(),
     );
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(FALLBACK_STATS_JOB_ID).unwrap();
+    let spec = &scheduler.specs[FALLBACK_STATS_JOB_ID];
     assert!(spec.replace_existing);
     assert_eq!(NextRunTime::Unset, spec.next_run_time);
     assert_eq!(None, spec.misfire_grace_seconds);

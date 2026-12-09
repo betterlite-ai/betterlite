@@ -60,11 +60,6 @@ fn capture_rate_settings(
     let Some(value) = settings.get("spend_capture_rate_check") else {
         return Ok(None);
     };
-    let source = serde_json::json!({
-        "general_settings": {
-            "spend_capture_rate_check": value,
-        },
-    })
-    .to_string();
+    let source = format!(r#"{{"general_settings":{{"spend_capture_rate_check":{value}}}}}"#);
     Ok(decode_capture_rate_settings(&source)?)
 }

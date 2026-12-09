@@ -68,8 +68,14 @@ async fn budget_interval_uses_every_second_up_to_the_configured_maximum() {
 #[tokio::test(start_paused = true)]
 async fn budget_interval_caps_the_offset_at_thirty_seconds() {
     let harness = harness_with(&[
-        ("proxy_budget_rescheduler_min_time", JsonValue::from(100)),
-        ("proxy_budget_rescheduler_max_time", JsonValue::from(200)),
+        (
+            "proxy_budget_rescheduler_min_time",
+            JsonValue::from(100_i32),
+        ),
+        (
+            "proxy_budget_rescheduler_max_time",
+            JsonValue::from(200_i32),
+        ),
     ]);
     let scheduler = registered(&harness, u64::MAX).await;
     assert_eq!(Some(130), period(&scheduler, RESET_BUDGET_JOB_ID));
@@ -97,8 +103,14 @@ async fn budget_and_batch_interval_read_the_environment_when_the_setting_is_abse
 #[tokio::test(start_paused = true)]
 async fn a_setting_beats_the_environment_for_the_budget_interval() {
     let mut harness = harness_with(&[
-        ("proxy_budget_rescheduler_min_time", JsonValue::from(300)),
-        ("proxy_budget_rescheduler_max_time", JsonValue::from(300)),
+        (
+            "proxy_budget_rescheduler_min_time",
+            JsonValue::from(300_i32),
+        ),
+        (
+            "proxy_budget_rescheduler_max_time",
+            JsonValue::from(300_i32),
+        ),
     ]);
     harness.environment.insert(
         "PROXY_BUDGET_RESCHEDULER_MIN_TIME".to_owned(),
@@ -111,8 +123,14 @@ async fn a_setting_beats_the_environment_for_the_budget_interval() {
 #[tokio::test(start_paused = true)]
 async fn a_budget_maximum_below_the_minimum_is_refused_before_any_job() {
     let harness = harness_with(&[
-        ("proxy_budget_rescheduler_min_time", JsonValue::from(700)),
-        ("proxy_budget_rescheduler_max_time", JsonValue::from(600)),
+        (
+            "proxy_budget_rescheduler_min_time",
+            JsonValue::from(700_i32),
+        ),
+        (
+            "proxy_budget_rescheduler_max_time",
+            JsonValue::from(600_i32),
+        ),
     ]);
     let (scheduler, outcome) = register(&harness, 0).await;
     let Some(BackgroundJobError::BudgetRange { minimum, maximum }) = outcome.err() else {
@@ -135,7 +153,7 @@ async fn a_wrong_typed_budget_setting_names_the_key() {
 
 #[tokio::test(start_paused = true)]
 async fn a_negative_batch_interval_is_refused() {
-    let harness = harness_with(&[("proxy_batch_write_at", JsonValue::from(-20))]);
+    let harness = harness_with(&[("proxy_batch_write_at", JsonValue::from(-20_i32))]);
     let (_, outcome) = register(&harness, u64::MAX).await;
     let Some(BackgroundJobError::InvalidInterval { name, value }) = outcome.err() else {
         panic!("expected an invalid interval error");
@@ -168,7 +186,7 @@ async fn daily_tag_interval_truncates_and_logs_the_ratio() {
 
 #[tokio::test(start_paused = true)]
 async fn a_zero_batch_interval_logs_a_zero_ratio_instead_of_dividing_by_zero() {
-    let harness = harness_with(&[("proxy_batch_write_at", JsonValue::from(0))]);
+    let harness = harness_with(&[("proxy_batch_write_at", JsonValue::from(0_i32))]);
     let (logs, _guard) = capture_logs();
     let scheduler = registered(&harness, 0).await;
     assert!(
@@ -229,7 +247,7 @@ async fn the_heartbeat_beats_once_and_its_job_beats_again() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
     assert_eq!(1, harness.heartbeat.beats.load(Ordering::SeqCst));
-    let spec = scheduler.specs.get(PROXY_WORKER_HEARTBEAT_JOB_ID).unwrap();
+    let spec = &scheduler.specs[PROXY_WORKER_HEARTBEAT_JOB_ID];
     let run = Arc::clone(&spec.run);
     run().await;
     assert_eq!(2, harness.heartbeat.beats.load(Ordering::SeqCst));
@@ -239,7 +257,7 @@ async fn the_heartbeat_beats_once_and_its_job_beats_again() {
 async fn the_gateway_job_flushes_the_shared_accumulator() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(GATEWAY_REQUESTS_JOB_NAME).unwrap();
+    let spec = &scheduler.specs[GATEWAY_REQUESTS_JOB_NAME];
     let run = Arc::clone(&spec.run);
     run().await;
     assert!(harness.events.position("gateway:flush:shared").is_some());
@@ -313,7 +331,7 @@ async fn store_model_in_db_comes_from_the_database_row_with_its_log() {
     let harness = harness();
     harness
         .config_params
-        .return_row(serde_json::json!({ "store_model_in_db": "true" }));
+        .return_row(serde_json::from_str(r#"{"store_model_in_db": "true"}"#).unwrap());
     let (logs, _guard) = capture_logs();
     let scheduler = registered(&harness, 0).await;
     assert!(scheduler.inner.get_job(ADD_DEPLOYMENT_JOB_ID).is_some());
@@ -328,7 +346,7 @@ async fn another_stored_value_leaves_store_model_in_db_off() {
     let harness = harness();
     harness
         .config_params
-        .return_row(serde_json::json!({ "store_model_in_db": "yes" }));
+        .return_row(serde_json::from_str(r#"{"store_model_in_db": "yes"}"#).unwrap());
     let scheduler = registered(&harness, 0).await;
     assert!(scheduler.inner.get_job(ADD_DEPLOYMENT_JOB_ID).is_none());
     assert!(
@@ -355,7 +373,10 @@ async fn a_database_read_error_leaves_store_model_in_db_off_and_logs_at_debug() 
 
 #[tokio::test(start_paused = true)]
 async fn the_reload_interval_comes_from_the_setting() {
-    let harness = harness_with(&[("proxy_config_reload_interval_seconds", JsonValue::from(45))]);
+    let harness = harness_with(&[(
+        "proxy_config_reload_interval_seconds",
+        JsonValue::from(45_i32),
+    )]);
     let scheduler = registered(&harness, 0).await;
     assert_eq!(Some(45), period(&scheduler, PERIODIC_RELOAD_JOB_ID));
     assert_eq!(Some(45), period(&scheduler, RELOAD_SEARCH_TOOLS_JOB_ID));
@@ -375,7 +396,10 @@ async fn the_reload_interval_comes_from_the_environment() {
 
 #[tokio::test(start_paused = true)]
 async fn a_non_positive_reload_interval_warns_and_falls_back_to_thirty() {
-    let harness = harness_with(&[("proxy_config_reload_interval_seconds", JsonValue::from(0))]);
+    let harness = harness_with(&[(
+        "proxy_config_reload_interval_seconds",
+        JsonValue::from(0_i32),
+    )]);
     let (logs, _guard) = capture_logs();
     let scheduler = registered(&harness, 0).await;
     assert_eq!(Some(30), period(&scheduler, PERIODIC_RELOAD_JOB_ID));

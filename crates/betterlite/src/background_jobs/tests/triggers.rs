@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::background_jobs::triggers::LocalTimeCron;
-use crate::scheduled_job_stagger::Trigger;
+use crate::scheduled_job_stagger::Trigger as _;
 
 fn instant(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).unwrap()

@@ -25,7 +25,7 @@ impl LocalTimeCron {
     }
 
     // The zone's next wall-clock hour:minute slot: today when it is still ahead, tomorrow otherwise.
-    fn next_slot(&self, instant: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    fn next_slot(&self, instant: Timestamp) -> Option<Timestamp> {
         let local = self.zone.to_datetime(instant);
         let date = local.date();
         let fire = wall_clock_instant(&self.zone, self.slot_on(date)?)?;
@@ -65,16 +65,12 @@ impl Trigger for LocalTimeCron {
 
 // APScheduler moves a recomputed fire time one microsecond past the previous one, and never into the past.
 fn start_after(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let Some(previous) = previous else {
+    let Some(last) = previous else {
         return Some(now);
     };
-    let bumped = previous.checked_add_signed(TimeDelta::microseconds(1))?;
+    let bumped = last.checked_add_signed(TimeDelta::microseconds(1))?;
     let candidate = now.min(bumped);
-    Some(if candidate == previous {
-        bumped
-    } else {
-        candidate
-    })
+    Some(if candidate == last { bumped } else { candidate })
 }
 
 // APScheduler fires on whole seconds, so a start carrying a fraction rounds up to the next second.
@@ -88,7 +84,7 @@ fn round_up_to_second(start: DateTime<Utc>) -> Option<DateTime<Utc>> {
 }
 
 // ZoneInfo with fold=0: an unambiguous instant, the pre-transition side of a repeated hour or a gap.
-fn wall_clock_instant(zone: &TimeZone, local: CivilDateTime) -> Option<jiff::Timestamp> {
+fn wall_clock_instant(zone: &TimeZone, local: CivilDateTime) -> Option<Timestamp> {
     let ambiguous = zone.to_ambiguous_timestamp(local);
     let offset = match ambiguous.offset() {
         AmbiguousOffset::Unambiguous { offset } => offset,

@@ -82,14 +82,14 @@ pub(super) fn env_integer(
     name: &str,
     default: i64,
 ) -> Result<i64, BackgroundJobError> {
-    match environment.get(name) {
-        None => Ok(default),
-        Some(text) => betterlite_env::number::<i64>(name, text)
-            .map_err(|_source| BackgroundJobError::InvalidEnv {
-                name: name.to_owned(),
-            })
-            .map(|value| value.unwrap_or(default)),
-    }
+    let Some(text) = environment.get(name) else {
+        return Ok(default);
+    };
+    betterlite_env::number::<i64>(name, text)
+        .map_err(|_source| BackgroundJobError::InvalidEnv {
+            name: name.to_owned(),
+        })
+        .map(|value| value.unwrap_or(default))
 }
 
 // The shared env parser: empty counts as unset and an unreadable value is an error naming the variable.

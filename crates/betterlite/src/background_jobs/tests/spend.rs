@@ -53,12 +53,14 @@ impl LockCache for FakeLockCache {
             return ready(Ok(false));
         }
         owners.insert(key.to_owned(), owner.to_owned());
+        drop(owners);
         ready(Ok(true))
     }
 
     fn delete(&self, key: &str) -> impl Future<Output = Result<i64, LockCacheError>> + Send {
         let mut owners = self.owners.lock().unwrap();
         let removed = owners.remove(key).is_some();
+        drop(owners);
         ready(Ok(i64::from(removed)))
     }
 
@@ -236,7 +238,7 @@ async fn the_prometheus_budget_job_uses_the_configured_interval() {
     let refresh = harness.tick("prometheus_budget");
     harness.prometheus_refresh = Some(refresh);
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(PROMETHEUS_BUDGET_JOB_ID).unwrap();
+    let spec = &scheduler.specs[PROMETHEUS_BUDGET_JOB_ID];
     assert!(spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
     assert_eq!(Some(300), period(&scheduler, PROMETHEUS_BUDGET_JOB_ID));
@@ -273,7 +275,7 @@ async fn key_rotation_registers_with_the_default_interval() {
         .environment
         .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(KEY_ROTATION_JOB_ID).unwrap();
+    let spec = &scheduler.specs[KEY_ROTATION_JOB_ID];
     assert!(!spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
     assert_eq!(Some(86_400), period(&scheduler, KEY_ROTATION_JOB_ID));
@@ -319,7 +321,7 @@ async fn the_ui_session_cleanup_job_uses_its_own_id_and_no_replacement() {
         "true".to_owned(),
     );
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(CLEANUP_JOB_NAME).unwrap();
+    let spec = &scheduler.specs[CLEANUP_JOB_NAME];
     assert!(!spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
     assert_eq!(Some(86_400), period(&scheduler, CLEANUP_JOB_NAME));
@@ -329,7 +331,7 @@ async fn the_ui_session_cleanup_job_uses_its_own_id_and_no_replacement() {
 async fn the_capture_rate_job_registers_with_its_cron_and_first_run() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let spec = &scheduler.specs[SPEND_CAPTURE_CHECK_JOB_ID];
     assert!(spec.replace_existing);
     assert_eq!(Some(3_600), spec.misfire_grace_seconds);
     assert_eq!(None, period(&scheduler, SPEND_CAPTURE_CHECK_JOB_ID));
@@ -341,12 +343,12 @@ async fn the_capture_rate_job_registers_with_its_cron_and_first_run() {
 async fn the_capture_rate_job_reads_the_settings_on_every_run() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let spec = &scheduler.specs[SPEND_CAPTURE_CHECK_JOB_ID];
     let run = Arc::clone(&spec.run);
     run().await;
     let configured = store(&[(
         "spend_capture_rate_check",
-        serde_json::json!({ "threshold": 0.5 }),
+        serde_json::from_str(r#"{"threshold": 0.5}"#).unwrap(),
     )]);
     *harness.live_settings.lock().unwrap() = configured;
     run().await;
@@ -362,10 +364,10 @@ async fn an_invalid_live_capture_rate_setting_is_logged_and_skipped() {
     let scheduler = registered(&harness, 0).await;
     let invalid = store(&[(
         "spend_capture_rate_check",
-        serde_json::json!({ "threshold": 2 }),
+        serde_json::from_str(r#"{"threshold": 2}"#).unwrap(),
     )]);
     *harness.live_settings.lock().unwrap() = invalid;
-    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let spec = &scheduler.specs[SPEND_CAPTURE_CHECK_JOB_ID];
     let run = Arc::clone(&spec.run);
     let (logs, _guard) = capture_logs();
     run().await;
@@ -377,7 +379,7 @@ async fn an_invalid_live_capture_rate_setting_is_logged_and_skipped() {
 async fn an_invalid_capture_rate_setting_stops_registration() {
     let harness = harness_with(&[(
         "spend_capture_rate_check",
-        serde_json::json!({ "threshold": 2 }),
+        serde_json::from_str(r#"{"threshold": 2}"#).unwrap(),
     )]);
     let (_, outcome) = register(&harness, 0).await;
     assert!(matches!(outcome, Err(BackgroundJobError::CaptureRate(_))));
@@ -396,7 +398,7 @@ async fn the_ptu_rollup_registers_its_cron_and_runs() {
     let harness = harness();
     harness.ptu.enable();
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler.specs.get(PTU_ROLLUP_SCHEDULE.id).unwrap();
+    let spec = &scheduler.specs[PTU_ROLLUP_SCHEDULE.id];
     assert!(spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
     assert_eq!(None, period(&scheduler, PTU_ROLLUP_SCHEDULE.id));
@@ -432,7 +434,7 @@ async fn every_locking_job_shares_the_one_lock() {
             .iter()
             .all(|(_name, lock)| Arc::ptr_eq(lock, &harness.lock))
     );
-    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
+    let spec = &scheduler.specs[SPEND_CAPTURE_CHECK_JOB_ID];
     let run = Arc::clone(&spec.run);
     run().await;
     let runs = harness.capture.runs();

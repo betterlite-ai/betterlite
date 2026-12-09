@@ -406,14 +406,14 @@ impl SpendExports for FakeExports {
     }
 }
 
+pub(super) type CaptureRun = (
+    Option<SpendCaptureRateCheckSettings>,
+    Arc<dyn SpendLockManager>,
+);
+
 pub(super) struct FakeCapture {
     pub(super) events: EventLog,
-    pub(super) runs: Mutex<
-        Vec<(
-            Option<SpendCaptureRateCheckSettings>,
-            Arc<dyn SpendLockManager>,
-        )>,
-    >,
+    pub(super) runs: Mutex<Vec<CaptureRun>>,
 }
 
 impl FakeCapture {
@@ -424,12 +424,7 @@ impl FakeCapture {
         }
     }
 
-    pub(super) fn runs(
-        &self,
-    ) -> Vec<(
-        Option<SpendCaptureRateCheckSettings>,
-        Arc<dyn SpendLockManager>,
-    )> {
+    pub(super) fn runs(&self) -> Vec<CaptureRun> {
         let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         runs.clone()
     }
@@ -542,8 +537,10 @@ impl SpendLockManager for FakeLock {
     }
 }
 
+pub(super) type LockEntry = (String, Arc<dyn SpendLockManager>);
+
 #[derive(Clone, Default)]
-pub(super) struct LockRegistry(pub(super) Arc<Mutex<Vec<(String, Arc<dyn SpendLockManager>)>>>);
+pub(super) struct LockRegistry(pub(super) Arc<Mutex<Vec<LockEntry>>>);
 
 impl LockRegistry {
     fn record(&self, name: &str, lock: &Arc<dyn SpendLockManager>) {
@@ -551,7 +548,7 @@ impl LockRegistry {
         entries.push((name.to_owned(), Arc::clone(lock)));
     }
 
-    pub(super) fn entries(&self) -> Vec<(String, Arc<dyn SpendLockManager>)> {
+    pub(super) fn entries(&self) -> Vec<LockEntry> {
         let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.clone()
     }
@@ -597,7 +594,6 @@ pub(super) struct RecordedSpec {
     pub(super) replace_existing: bool,
     pub(super) next_run_time: NextRunTime,
     pub(super) misfire_grace_seconds: Option<u64>,
-    pub(super) max_instances: Option<u32>,
 }
 
 pub(super) struct RecordingScheduler {
@@ -657,7 +653,6 @@ impl CleanupScheduler for RecordingScheduler {
                 replace_existing: spec.replace_existing,
                 next_run_time: spec.next_run_time,
                 misfire_grace_seconds: spec.misfire_grace_seconds,
-                max_instances: spec.max_instances,
             },
         );
         self.inner.insert_job(spec)

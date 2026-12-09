@@ -1,7 +1,7 @@
 use betterlite_db::worker_heartbeat::{HostnameError, WorkerIdentity};
 
 use crate::background_jobs::heartbeat::PostgresHeartbeat;
-use crate::background_jobs::ports::WorkerHeartbeat;
+use crate::background_jobs::ports::WorkerHeartbeat as _;
 
 use super::support::{Harness, capture_logs};
 
