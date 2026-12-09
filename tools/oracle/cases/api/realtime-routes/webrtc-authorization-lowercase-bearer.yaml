@@ -1,0 +1,43 @@
+name: webrtc-authorization-lowercase-bearer
+config: |
+  model_list:
+    - model_name: gpt-4o-realtime-preview
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/v1"
+        api_key: sk-realtime-default
+    - model_name: allowed
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/allowed/v1"
+        api_key: sk-realtime-allowed
+    - model_name: other
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/other/v1"
+        api_key: sk-realtime-other
+    - model_name: transcribed
+      litellm_params:
+        model: openai/gpt-realtime-whisper
+        api_base: "{{upstream}}/transcribed/v1"
+        api_key: sk-realtime-transcribed
+  general_settings:
+    master_key: oracle-master
+    public_routes:
+      - /v1/realtime/calls
+      - /realtime/calls
+      - /openai/v1/realtime/calls
+env:
+  LITELLM_SALT_KEY: b084-oracle-salt
+request:
+  method: POST
+  path: /v1/realtime/calls
+  headers:
+    authorization: "bearer v2:gcm:u-G8fkEu4c4OwJL5XsLjDUw6DMKicvftNvUhje5gBvGKD4LYNu1OyO5gD-xjD2ldMGCzmid3bWVWuV1-NVV3V2Bqg7tnGJgWoGb7yn9IQNogMV2rlstY4mUtJXME1QBxxvqBWMFRVJtzkNzdKk8Atgj3HiFeAUCEWWoUHMqcYVBmRk8N58gIUaQOpKWrsVYzEoPP29zMwWhl3CFNppgntbCIKy-Iyn4="
+  body: "v=0\r\n"
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
