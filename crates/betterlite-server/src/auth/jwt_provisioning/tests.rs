@@ -389,6 +389,7 @@ async fn role_write_updates_the_column() {
         .expect("the row reads");
     let role: Option<String> = row.get(0);
     assert_eq!(role.as_deref(), Some("proxy_admin"));
+    drop(client);
     pool.close();
     fixture.close_async().await.unwrap();
 }

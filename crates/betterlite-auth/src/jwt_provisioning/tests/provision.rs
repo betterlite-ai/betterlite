@@ -50,7 +50,7 @@ async fn provision_runs_the_whole_half() {
     let events = recorded(&log);
     assert_eq!(events[0], "user:user-1:None:user-1:false");
     assert_eq!(events[1], "membership:user-1:team-1");
-    assert!(events.contains(&String::from("add:user-1:team-1:proxy_admin")));
+    assert_eq!(events[4], "add:user-1:team-1:proxy_admin");
 }
 
 fn provision_settings() -> Settings {
