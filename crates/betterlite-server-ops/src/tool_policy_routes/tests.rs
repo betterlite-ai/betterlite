@@ -39,7 +39,9 @@ const TOKEN_PERMISSION_SQL: &str =
 const TOKEN_ATTACH_FIXTURE_SQL: &str =
     r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1"#;
 const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#;
-const DROP_PERMISSION_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#;
+// A rename hides the relation from the refresh and leaves the seven keys that reference it intact.
+const HIDE_PERMISSION_TABLE_SQL: &str =
+    r#"ALTER TABLE "LiteLLM_ObjectPermissionTable" RENAME TO "b062_hidden_object_permission""#;
 const DROP_TOOL_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ToolTable""#;
 
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
@@ -376,7 +378,7 @@ async fn key_reuses_existing_permission() {
 async fn refresh_failure_keeps_write() {
     let harness = Harness::start().await;
     harness.registry.lock().expect("the registry").initialized = true;
-    harness.execute(DROP_PERMISSION_TABLE_SQL, &[]).await;
+    harness.execute(HIDE_PERMISSION_TABLE_SQL, &[]).await;
     let context = caller("user-7");
     let reply = send(
         harness.router(),
