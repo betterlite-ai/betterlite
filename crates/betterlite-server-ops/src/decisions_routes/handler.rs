@@ -44,48 +44,15 @@ async fn serve(
         Ok(raw) => raw,
         Err(error) => {
             let empty = RequestData::new();
-            return state
-                .exception_handler
-                .answer(ExceptionInput {
-                    caller,
-                    data: &empty,
-                    error,
-                })
-                .await;
+            return fail(state, caller, &empty, error).await;
         }
     };
     if let Err(error) = body::validate(route, &raw) {
-        return state
-            .exception_handler
-            .answer(ExceptionInput {
-                caller,
-                data: &raw,
-                error,
-            })
-            .await;
+        return fail(state, caller, &raw, error).await;
     }
-    pipeline(state, caller, route, &parts, raw).await
-}
-
-async fn pipeline(
-    state: &DecisionsRouteState,
-    caller: &AuthContext,
-    route: DecisionRoute,
-    parts: &Parts,
-    raw: RequestData,
-) -> Response {
-    match advance(state, caller, route, parts, raw).await {
+    match advance(state, caller, route, &parts, raw).await {
         Ok(response) => (StatusCode::OK, AxumJson(response)).into_response(),
-        Err(StageFailure { data, error }) => {
-            state
-                .exception_handler
-                .answer(ExceptionInput {
-                    caller,
-                    data: &data,
-                    error,
-                })
-                .await
-        }
+        Err(StageFailure { data, error }) => fail(state, caller, &data, error).await,
     }
 }
 
@@ -93,6 +60,22 @@ async fn pipeline(
 struct StageFailure {
     data: RequestData,
     error: DecisionsRouteError,
+}
+
+async fn fail(
+    state: &DecisionsRouteState,
+    caller: &AuthContext,
+    data: &RequestData,
+    error: DecisionsRouteError,
+) -> Response {
+    state
+        .exception_handler
+        .answer(ExceptionInput {
+            caller,
+            data,
+            error,
+        })
+        .await
 }
 
 async fn advance(
