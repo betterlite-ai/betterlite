@@ -174,25 +174,30 @@ async fn assistant_body_failure() {
 }
 
 async fn assert_body_limit() {
-    let server = state_for(&load_config(LIMIT_CONFIG));
+    let truncated = format!("\"{}\"", "a".repeat(16 * 1024 * 1024 + 8));
+    assert_limit_rejection(LIMIT_CONFIG, "POST", &truncated).await;
+    let list_payload = "a".repeat(4 * 1024);
+    assert_limit_rejection(SMALL_BODY_CONFIG, "GET", &list_payload).await;
+}
+
+// a rejected body answers 413 before the SDK sees the request, on the read route and the write route
+async fn assert_limit_rejection(config: &str, method: &str, payload: &str) {
+    let server = state_for(&load_config(config));
     let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
     let objects = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
-    let payload = format!("\"{}\"", "a".repeat(16 * 1024 * 1024 + 8));
-    for method in ["POST", "GET"] {
-        let exchange = Exchange {
-            method,
-            uri: "/v1/assistants",
-            body: Some(&payload),
-            authorization: None,
-        };
-        let reply = respond(&application, exchange, &Caller::direct(&server)).await;
-        assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
-        assert_eq!(error_field(&reply, "param"), text("body"));
-        assert_eq!(error_field(&reply, "code"), text("request_too_large"));
-    }
+    let exchange = Exchange {
+        method,
+        uri: "/v1/assistants",
+        body: Some(payload),
+        authorization: None,
+    };
+    let reply = respond(&application, exchange, &Caller::direct(&server)).await;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
+    assert_eq!(error_field(&reply, "param"), text("body"));
+    assert_eq!(error_field(&reply, "code"), text("request_too_large"));
     assert!(scripts.calls().is_empty());
 }
 

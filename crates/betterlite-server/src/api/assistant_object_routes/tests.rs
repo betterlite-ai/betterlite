@@ -66,6 +66,9 @@ const MASTER_CONFIG: &str = "general_settings:\n  master_key: sk-test-master\nmo
 // raises the buffering cap above the decoder's own 16 MiB json boundary
 const LIMIT_CONFIG: &str = "model_list:\n  - {model_name: object-model, litellm_params: {model: openai/object-upstream, api_base: 'http://127.0.0.1:9/v1', api_key: sk-deployment}}\nassistant_settings:\n  custom_llm_provider: openai\n  litellm_params: {api_base: 'http://mock.test/v1', api_key: sk-assistant, max_retries: 0}\ngeneral_settings:\n  max_request_size_mb: 20\n";
 
+// a buffering cap under the test body, so the route's own body read rejects before the decoder runs
+const SMALL_BODY_CONFIG: &str = "general_settings:\n  max_request_size_mb: 0.001\n";
+
 const MOCK_BASE: &str = "http://mock.test/v1";
 
 const ASSISTANT_BODY: &str = r#"{"id":"asst_a","object":"assistant","created_at":1,"model":"gpt-4o-mini","name":"helper","instructions":"be brief","metadata":{"team":"demo"},"tools":[{"type":"code_interpreter"}]}"#;
