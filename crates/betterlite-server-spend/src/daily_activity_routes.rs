@@ -34,7 +34,10 @@ pub struct DailyActivityRouteState {
 
 impl DailyActivityRouteState {
     #[must_use]
-    pub fn new(database: Option<Arc<PostgresStore>>, lookup: Option<Arc<UserLookup>>) -> Self {
+    pub const fn new(
+        database: Option<Arc<PostgresStore>>,
+        lookup: Option<Arc<UserLookup>>,
+    ) -> Self {
         Self {
             database,
             lookup,
