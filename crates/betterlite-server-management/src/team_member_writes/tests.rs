@@ -155,10 +155,10 @@ async fn postgres_failure_effects() {
 #[test]
 fn add_required_fields() {
     let missing_member: Json = serde_json::from_str(r#"{"team_id":"t1"}"#).unwrap();
-    assert!(TeamMemberAddRequest::from_value(&missing_member).is_err());
+    TeamMemberAddRequest::from_value(&missing_member).unwrap_err();
     let missing_team: Json =
         serde_json::from_str(r#"{"member":{"user_id":"u1","role":"user"}}"#).unwrap();
-    assert!(TeamMemberAddRequest::from_value(&missing_team).is_err());
+    TeamMemberAddRequest::from_value(&missing_team).unwrap_err();
 }
 
 #[tokio::test]

@@ -46,7 +46,7 @@ impl MemberWriteError {
                 status: code,
                 message,
             },
-            (None, Detail::Error) | (None, Detail::Text) => Self::Internal { message },
+            (None, Detail::Error | Detail::Text) => Self::Internal { message },
         }
     }
 
