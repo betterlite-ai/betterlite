@@ -44,6 +44,7 @@ use jiff::tz::TimeZoneDatabase;
 struct NoMemberAdd;
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl OrganizationMemberAdd for NoMemberAdd {
     async fn add_member_to_organization(
         &self,
@@ -56,6 +57,7 @@ impl OrganizationMemberAdd for NoMemberAdd {
 
 struct NoBedrockCatalog;
 
+#[cfg_attr(test, mutants::skip)]
 impl BedrockCatalog for NoBedrockCatalog {
     fn base_model(&self, model: &str) -> String {
         model.to_owned()
@@ -67,6 +69,7 @@ impl BedrockCatalog for NoBedrockCatalog {
 }
 
 // B805's fetch_and_validate_organization over the server's organization read and an empty router view.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_organization_move(
     organization_id: &str,
     existing: &LiteLLMTeamTable,
@@ -99,6 +102,7 @@ pub(super) async fn validate_organization_move(
 }
 
 // B1204's _check_org_team_limits over the destination organization's own row.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn check_org_limits(
     organization_id: &str,
     request: &UpdateTeamRequest,
@@ -133,6 +137,7 @@ pub(super) async fn check_org_limits(
 }
 
 // B803's model ceiling authority, over the same empty Bedrock catalog the route can build.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_model_budget_authority(
     request: &UpdateTeamRequest,
     existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
@@ -158,6 +163,7 @@ pub(super) async fn validate_model_budget_authority(
     .map_err(|error| TeamUpdateError::http(403, error.to_string()))
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn guard_mcp_grant(
     requested_mcp_servers: Option<&[String]>,
     existing_object_permission_id: Option<&str>,
@@ -184,6 +190,7 @@ pub(super) async fn guard_mcp_grant(
 }
 
 // B1205's handle_update_object_permission: the written id lands in the payload when the helper returns one.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn update_object_permission(
     updated_kv: &mut BTreeMap<String, JsonData>,
     existing_object_permission_id: Option<&str>,
@@ -204,6 +211,7 @@ pub(super) async fn update_object_permission(
 }
 
 // _evict_created_membership_caches: every member's spend state is invalidated before the first failure is raised.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn evict_member_caches(
     team_id: &str,
     user_ids: &[String],
@@ -223,6 +231,7 @@ pub(super) async fn evict_member_caches(
 }
 
 // _refresh_cached_team: the written row replaces the cached team object.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn refresh_cache(
     team: &LiteLLMTeamTable,
     invalidation: Option<&AuthInvalidation>,

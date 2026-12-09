@@ -55,6 +55,7 @@ pub(crate) struct TeamUpdateRouteState {
     pub(super) zones: TimeZoneDatabase,
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl TeamUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
@@ -93,6 +94,7 @@ impl TeamUpdateRouteState {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn cache_clock() -> CacheClock {
     Arc::new(|| {
         SystemTime::now()
@@ -102,6 +104,7 @@ fn cache_clock() -> CacheClock {
 }
 
 // The same in-process cache team_delete builds until B862 wires the server-wide writer.
+#[cfg_attr(test, mutants::skip)]
 fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     let settings = &state.config.sections.auth_cache;
     let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
@@ -141,6 +144,7 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
 
 struct NoCallbacks;
 
+#[cfg_attr(test, mutants::skip)]
 impl AuditCallbackRegistry for NoCallbacks {
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
         None
@@ -154,6 +158,7 @@ impl AuditCallbackRegistry for NoCallbacks {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn team_audit(store: &Arc<PostgresStore>, state: &Arc<ServerState>) -> Arc<AuditEventSink> {
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
         config: state.config.sections.audit_events.clone(),

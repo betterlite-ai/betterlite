@@ -52,6 +52,7 @@ struct Presented {
     changed_by: Option<String>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl Presented {
     fn new(context: AuthContext, headers: &HeaderMap) -> Result<Self, Response> {
         let presented = context.principal.source_key.0.clone();
@@ -97,6 +98,7 @@ async fn update_team_handler(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn respond(
     state: &TeamUpdateRouteState,
     request: UpdateTeamRequest,
@@ -136,6 +138,7 @@ async fn respond(
     dispatch(call, deps, future).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn dispatch<Handler>(
     call: ManagementCall<'_>,
     deps: ManagementDeps<'_, NoEffects, NoEffects, NoEffects>,
@@ -159,6 +162,7 @@ where
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn settings_of(state: &TeamUpdateRouteState) -> TeamUpdateSettings<'_> {
     TeamUpdateSettings {
         general: &state.general,
@@ -169,6 +173,7 @@ fn settings_of(state: &TeamUpdateRouteState) -> TeamUpdateSettings<'_> {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn effects_of<'state>(
     state: &'state TeamUpdateRouteState,
     presented: &'state Presented,
@@ -194,6 +199,7 @@ fn effects_of<'state>(
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn internal_error() -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }

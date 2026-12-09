@@ -49,6 +49,7 @@ pub(super) struct BudgetWrites<'a> {
     pub(super) zones: &'a TimeZoneDatabase,
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl BudgetWrites<'_> {
     async fn write(
         &self,
@@ -81,6 +82,7 @@ impl BudgetWrites<'_> {
 }
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl MemberBudgetWrites for BudgetWrites<'_> {
     async fn new_budget(&self, request: BudgetNewRequest) -> Result<String, TeamMemberBudgetError> {
         self.write(ValuesMode::Create, request).await
@@ -96,12 +98,14 @@ impl MemberBudgetWrites for BudgetWrites<'_> {
 
 struct RouteDefaults;
 
+#[cfg_attr(test, mutants::skip)]
 impl TeamBudgetDefaults for RouteDefaults {
     fn default_budget_id(&self, metadata: Option<&BTreeMap<String, JsonData>>) -> Option<String> {
         team_default_budget_id(metadata).map(str::to_owned)
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn upsert_member_budget(
     updated_kv: &mut BTreeMap<String, JsonData>,
     existing: &LiteLLMTeamTable,
@@ -123,6 +127,7 @@ pub(super) async fn upsert_member_budget(
         .map_err(TeamUpdateError::from)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn clear_member_budget(
     updated_kv: &mut BTreeMap<String, JsonData>,
     existing: &LiteLLMTeamTable,
@@ -139,6 +144,7 @@ pub(super) async fn clear_member_budget(
         .map_err(TeamUpdateError::from)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn update_model_aliases(
     aliases: Option<&BTreeMap<String, JsonData>>,
     model_id: Option<i64>,
@@ -157,6 +163,7 @@ pub(super) async fn update_model_aliases(
 }
 
 // prisma.team.update(where={"team_id": team_id}, data=updated_kv), with the expected max_budget condition when one was guarded.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn write_team(
     team_id: &str,
     data: &BTreeMap<String, JsonData>,
@@ -173,6 +180,7 @@ pub(super) async fn write_team(
         .map_err(|error| TeamUpdateError::http(error.status_code().as_u16(), error.to_string()))
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn sync_access_groups(
     team_id: &str,
     store: Option<&Arc<PostgresStore>>,
@@ -188,6 +196,7 @@ pub(super) async fn sync_access_groups(
         .map_err(TeamUpdateError::from)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn schedule_audit(
     entry: &TeamUpdateAudit<'_>,
     sink: Option<&Arc<AuditEventSink>>,

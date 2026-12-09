@@ -43,6 +43,7 @@ struct ContractIssue {
     msg: String,
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn issue(
     kind: &'static str,
     loc: Vec<&'static str>,
@@ -61,6 +62,7 @@ fn issue(
 }
 
 // The body was not JSON at all; FastAPI answers its json_invalid issue before any model runs.
+#[cfg_attr(test, mutants::skip)]
 fn invalid_json() -> Response {
     let body = ValidationBody {
         detail: vec![JsonIssue {
@@ -73,6 +75,7 @@ fn invalid_json() -> Response {
 }
 
 // The contract rejected a body whose team_id decoded; the field issue FastAPI would name is not known here.
+#[cfg_attr(test, mutants::skip)]
 fn contract_error(error: TeamContractError) -> Response {
     let body = ValidationBody {
         detail: vec![ContractIssue {

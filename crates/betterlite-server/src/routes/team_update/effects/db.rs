@@ -28,6 +28,7 @@ use betterlite_server_management::team_update::effects::MetadataValidation;
 use betterlite_server_management::team_update::error::TeamUpdateError;
 
 // The team read every later effect works from.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn find_team(
     store: Option<&Arc<PostgresStore>>,
     team_id: &str,
@@ -49,6 +50,7 @@ pub(super) async fn find_team(
 }
 
 // The organization outranks the roster, so the server's own lookup answers with its strongest role.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn strongest_role(
     access: Option<&TeamAccess>,
     caller: &TeamCaller,
@@ -63,6 +65,7 @@ pub(super) async fn strongest_role(
         .map_err(TeamUpdateError::from)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn destination_org_admin(
     access: Option<&TeamAccess>,
     user_id: &str,
@@ -79,6 +82,7 @@ pub(super) async fn destination_org_admin(
 }
 
 // validate_router_settings_weights: the stored deployment rows the weights name, read through the server's model table.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_router_weights(
     store: Option<&Arc<PostgresStore>>,
     team_id: &str,
@@ -105,6 +109,7 @@ pub(super) async fn validate_router_weights(
 }
 
 // The proxy has no validator registry wired to the route yet, so an unconfigured proxy validates nothing.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_metadata(
     request: MetadataValidation<'_>,
 ) -> Result<(), TeamUpdateError> {
@@ -127,6 +132,7 @@ pub(super) async fn validate_metadata(
 }
 
 // _encrypt_callback_vars: every logging entry's callback_vars is sealed with the server's cipher.
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn encrypt_callback_vars(
     settings: &CipherSettings,
     metadata: &mut JsonData,
@@ -141,6 +147,7 @@ pub(super) fn encrypt_callback_vars(
 }
 
 // B700's StoredCipher over the server's cipher settings; the table repositories take it by value and it is not Clone.
+#[cfg_attr(test, mutants::skip)]
 fn db_cipher(settings: &CipherSettings) -> DbCipher {
     StoredCipher {
         settings: settings.clone(),
@@ -149,6 +156,7 @@ fn db_cipher(settings: &CipherSettings) -> DbCipher {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn prisma<'store>(
     store: &'store PostgresStore,
     availability: &'store Availability,

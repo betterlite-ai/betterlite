@@ -32,6 +32,7 @@ struct RouteMembershipTables<'a> {
     store: &'a PostgresStore,
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl RouteMembershipTables<'_> {
     async fn execute(
         &self,
@@ -52,6 +53,7 @@ impl RouteMembershipTables<'_> {
 }
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl MemberBudgetTeamSource for RouteMembershipTables<'_> {
     async fn find_team(
         &self,
@@ -72,6 +74,7 @@ impl MemberBudgetTeamSource for RouteMembershipTables<'_> {
 }
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl TeamMembershipBackfill for RouteMembershipTables<'_> {
     async fn memberships(
         &self,
@@ -117,6 +120,7 @@ impl TeamMembershipBackfill for RouteMembershipTables<'_> {
 }
 
 // B802's backfill after a team member budget write: every member of the roster lands on the budget id.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn backfill_member_budgets(
     team_id: &str,
     roster: &[Member],

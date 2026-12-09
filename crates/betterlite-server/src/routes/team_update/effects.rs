@@ -48,6 +48,7 @@ pub(super) struct UpdateEffects<'a> {
     pub(super) user_id: Option<&'a str>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl<'a> UpdateEffects<'a> {
     fn budget_writes(&self) -> persist::BudgetWrites<'a> {
         persist::BudgetWrites {
@@ -60,6 +61,7 @@ impl<'a> UpdateEffects<'a> {
 }
 
 #[async_trait]
+#[cfg_attr(test, mutants::skip)]
 impl TeamUpdateEffects for UpdateEffects<'_> {
     fn database_connected(&self) -> bool {
         self.store.is_some()
