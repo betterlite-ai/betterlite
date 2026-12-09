@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +27,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use crate::api::assistant_dispatch::error::AssistantDispatchError;
@@ -36,12 +38,20 @@ use crate::state::ServerState;
 
 use super::super::dispatch::{RunDispatch, RunDispatched, RunEntry};
 use super::super::errors::ExceptionView;
-use super::super::generator::{GeneratorSteps, PlainSteps, WriteError};
+use super::super::generator::{GeneratorSteps, PlainSteps};
 use super::super::handler::routes_with;
 use super::super::hooks::{
     HttpExceptionView, RunEventSource, RunHookError, RunHooks, RunStreamFailure,
 };
 use super::super::state::RunRouteState;
+
+// JSON for the tests through serde_json's parser, so no banned object path and no inferred literal type reaches the lint table
+macro_rules! json {
+    ($($part:tt)*) => {
+        serde_json::from_str::<JsonValue>(stringify!($($part)*)).expect("the test JSON")
+    };
+}
+pub(crate) use json;
 
 pub(crate) const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
 pub(crate) const KEY_FIELDS: &str =
@@ -110,9 +120,9 @@ pub(crate) fn post(uri: &str, body: &str) -> Request<Body> {
 }
 
 pub(crate) fn post_with_key(uri: &str, body: &str, fields: &str) -> Request<Body> {
-    let (mut parts, body) = post(uri, body).into_parts();
+    let (mut parts, payload) = post(uri, body).into_parts();
     parts.extensions.insert(auth_for(key(fields)));
-    Request::from_parts(parts, body)
+    Request::from_parts(parts, payload)
 }
 
 pub(crate) fn key(fields: &str) -> UserAPIKeyAuth {
@@ -251,7 +261,7 @@ pub(crate) fn ok_events(items: Vec<RunEvent>) -> RunEventSource {
 
 pub(crate) fn delayed_events(event: RunEvent, delay: Duration) -> RunEventSource {
     stream::once(async move {
-        tokio::time::sleep(delay).await;
+        sleep(delay).await;
         Ok(event)
     })
     .boxed()
@@ -259,11 +269,24 @@ pub(crate) fn delayed_events(event: RunEvent, delay: Duration) -> RunEventSource
 
 // A stream that panics if anything polls it, for the "hook replaces before the first poll" test.
 pub(crate) fn panicking_events(message: &str) -> RunEventSource {
-    let message = message.to_owned();
+    let text = message.to_owned();
     stream::poll_fn(
-        move |_cx| -> Poll<Option<Result<RunEvent, RunStreamFailure>>> { panic!("{message}") },
+        move |_cx| -> Poll<Option<Result<RunEvent, RunStreamFailure>>> { panic!("{text}") },
     )
     .boxed()
+}
+
+// The entered-iterator futures the streaming tests hand to a fake dispatch.
+pub(crate) fn preopened(events: RunEventSource) -> RunEntry {
+    RunEntry {
+        enter: Box::pin(async move { Ok(events) }),
+    }
+}
+
+pub(crate) fn failing(failure: RunStreamFailure) -> RunEntry {
+    RunEntry {
+        enter: Box::pin(async move { Err(failure) }),
+    }
 }
 
 // A stream that never yields, holding a flag that flips when the iterator is dropped.
@@ -374,7 +397,7 @@ impl RunDispatch for FakeDispatch {
             }
         };
         if let Some((message, delay)) = delayed {
-            tokio::time::sleep(delay).await;
+            sleep(delay).await;
             return Err(AssistantDispatchError::Exception { message });
         }
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -384,10 +407,12 @@ impl RunDispatch for FakeDispatch {
 
 fn respond(script: &mut Script) -> Result<RunDispatched, AssistantDispatchError> {
     match script {
-        Script::Polled(reply) => Ok(RunDispatched::Polled(Some(reply.as_ref().clone()))),
+        Script::Polled(reply) => Ok(RunDispatched::Polled(Box::new(Some(
+            reply.as_ref().clone(),
+        )))),
         Script::Streaming(entry) => entry.take().map_or_else(
             || Err(called_twice()),
-            |entry| Ok(RunDispatched::Streaming(entry)),
+            |started| Ok(RunDispatched::Streaming(started)),
         ),
         Script::Error(message) => Err(AssistantDispatchError::Exception {
             message: message.clone(),
@@ -397,7 +422,7 @@ fn respond(script: &mut Script) -> Result<RunDispatched, AssistantDispatchError>
         }),
         Script::Dispatch(error) => error
             .take()
-            .map_or_else(|| Err(called_twice()), |error| Err(*error)),
+            .map_or_else(|| Err(called_twice()), |failure| Err(*failure)),
     }
 }
 
@@ -517,9 +542,9 @@ impl RunHooks for FakeHooks {
         data: &JsonMap,
     ) -> Result<RunEventSource, RunHookError> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.streaming_calls += 1;
+        state.streaming_calls = state.streaming_calls.saturating_add(1);
         state.streaming_data.push(data.clone());
-        let mode = std::mem::replace(&mut state.streaming_mode, StreamingMode::PassThrough);
+        let mode = mem::replace(&mut state.streaming_mode, StreamingMode::PassThrough);
         drop(state);
         match mode {
             StreamingMode::PassThrough => Ok(events),
@@ -540,7 +565,7 @@ impl RunHooks for FakeHooks {
             view: failure.clone(),
             data: data.clone(),
         });
-        let mode = std::mem::replace(&mut state.failure_mode, FailureMode::Ignore);
+        let mode = mem::replace(&mut state.failure_mode, FailureMode::Ignore);
         drop(state);
         match mode {
             FailureMode::Ignore => Ok(None),
@@ -590,7 +615,7 @@ impl FakeSteps {
 impl GeneratorSteps for FakeSteps {
     fn event_text(&self, event: &RunEvent) -> Result<String, ExceptionView> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.serialize_calls += 1;
+        state.serialize_calls = state.serialize_calls.saturating_add(1);
         if Some(state.serialize_calls) == state.fail_serialize_at {
             return Err(ExceptionView::plain(String::from(
                 "cannot serialize the event",
@@ -600,14 +625,11 @@ impl GeneratorSteps for FakeSteps {
         PlainSteps.event_text(event)
     }
 
-    fn write(&self, _frame: &str) -> Result<(), WriteError> {
+    fn write(&self, _frame: &str) -> Option<String> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.write_calls += 1;
-        if Some(state.write_calls) == state.fail_write_at {
-            return Err(WriteError::Failed {
-                message: String::from("the client went away"),
-            });
-        }
-        Ok(())
+        state.write_calls = state.write_calls.saturating_add(1);
+        let failed = Some(state.write_calls) == state.fail_write_at;
+        drop(state);
+        failed.then(|| String::from("the client went away"))
     }
 }

@@ -21,15 +21,8 @@ use super::hooks::{RunEventSource, RunHookError, RunHooks, RunStreamFailure};
 pub(crate) trait GeneratorSteps: Send + Sync {
     // c.model_dump_json(exclude_none=True), its own exception escaping the inner try
     fn event_text(&self, event: &RunEvent) -> Result<String, ExceptionView>;
-    // the yield inside the inner try, whose except frames the failure's text and continues
-    fn write(&self, frame: &str) -> Result<(), WriteError>;
-}
-
-// The client sink's failed yield: a plain exception whose str() is the whole frame text.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum WriteError {
-    #[error("{message}")]
-    Failed { message: String },
+    // the yield inside the inner try: None was written, Some is the plain exception str() the except frames
+    fn write(&self, frame: &str) -> Option<String>;
 }
 
 // pydantic serializes an SDK event with its None fields left out; false, 0, "" and [] stay
@@ -43,8 +36,8 @@ impl GeneratorSteps for PlainSteps {
         serde_json::to_string(&value).map_err(|error| ExceptionView::plain(error.to_string()))
     }
 
-    fn write(&self, _frame: &str) -> Result<(), WriteError> {
-        Ok(())
+    fn write(&self, _frame: &str) -> Option<String> {
+        None
     }
 }
 
@@ -80,19 +73,19 @@ pub(crate) fn assistant_stream(
             Ok(events) => events,
             Err(failure) => { for item in failure_frames(failure, &hooks, key.as_ref(), &data).await { yield item; } return; }
         };
-        while let Some(item) = events.next().await {
-            let event = match item {
+        while let Some(step) = events.next().await {
+            let event = match step {
                 Ok(event) => event,
-                Err(failure) => { for item in failure_frames(failure, &hooks, key.as_ref(), &data).await { yield item; } return; }
+                Err(failure) => { for failed in failure_frames(failure, &hooks, key.as_ref(), &data).await { yield failed; } return; }
             };
             let text = match steps.event_text(&event) {
                 Ok(text) => text,
-                Err(view) => { for item in failure_frames(RunStreamFailure::Exception(view), &hooks, key.as_ref(), &data).await { yield item; } return; }
+                Err(view) => { for failed in failure_frames(RunStreamFailure::Exception(view), &hooks, key.as_ref(), &data).await { yield failed; } return; }
             };
             let frame = format!("data: {text}\n\n");
             match steps.write(&frame) {
-                Ok(()) => yield Ok(Emitted::Frame(Bytes::from(frame))),
-                Err(error) => yield Ok(Emitted::Frame(Bytes::from(format!("data: {error}\n\n")))),
+                None => yield Ok(Emitted::Frame(Bytes::from(frame))),
+                Some(error) => yield Ok(Emitted::Frame(Bytes::from(format!("data: {error}\n\n")))),
             }
         }
         yield Ok(Emitted::Frame(Bytes::from_static(b"data: [DONE]\n\n")));

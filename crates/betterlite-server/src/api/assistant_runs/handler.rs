@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::Json as AxumJson;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
@@ -15,26 +13,22 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::thread_runs::records::RunReply;
 use indexmap::IndexMap;
 
 use crate::api::assistant_dispatch::body::decode_assistant_body;
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup;
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::keepalive_interval::{DeploymentLookup, ttft_interval_for};
 use crate::sse_error_frames::SseFailure;
 use crate::state::ServerState;
 
-use super::dispatch::{RunDispatch, RunDispatched};
 use super::errors::ExceptionView;
-use super::errors::failures::dispatch_exception;
 use super::errors::inputs::{attribute_error, body_decode_exception, no_router_exception};
 use super::errors::route_error;
 use super::hooks::RunHookError;
 use super::state::RunRouteState;
 
+mod polling;
 mod stream;
 
 pub(crate) fn routes_with(run_state: Arc<RunRouteState>) -> Router {
@@ -72,10 +66,16 @@ async fn run_thread(
             .fail(key.as_ref(), &hook_data, no_router_exception())
             .await;
     };
-    if matches!(data.get("stream"), Some(Json::Bool(true))) {
-        return stream::respond(&call, dispatch, thread_id, data, hook_data, key).await;
+    let request = RunRequest {
+        thread_id,
+        data,
+        hook_data,
+        key,
+    };
+    if matches!(request.data.get("stream"), Some(Json::Bool(true))) {
+        return Box::pin(stream::respond(&call, dispatch, request)).await;
     }
-    polled(&call, dispatch, thread_id, data, hook_data, key).await
+    polling::polled(&call, dispatch, request).await
 }
 
 // The failure report every path of the route shares: the hook, then the route's except.
@@ -105,11 +105,16 @@ impl RunCall<'_> {
     }
 }
 
+// The decoded request and the caller's key, handed to whichever of the two branches answers.
+struct RunRequest {
+    thread_id: String,
+    data: BTreeMap<String, Json>,
+    hook_data: JsonMap,
+    key: Option<UserAPIKeyAuth>,
+}
+
 fn key_of(caller: &IntakeCaller) -> Option<UserAPIKeyAuth> {
-    caller
-        .auth
-        .as_ref()
-        .and_then(|auth| auth.principal.source_key.0.clone())
+    caller.auth.as_ref()?.principal.source_key.0.clone()
 }
 
 // orjson.loads, then add_litellm_data_to_request's data.pop: a non-object body is pop's AttributeError.
@@ -118,7 +123,9 @@ fn decoded_data(body: &[u8]) -> Result<BTreeMap<String, Json>, ExceptionView> {
         .map_err(|error| body_decode_exception(&error))?;
     match decoded {
         Json::Object(object) => Ok(object.into_iter().collect()),
-        other => Err(attribute_error(&other)),
+        other @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            Err(attribute_error(&other))
+        }
     }
 }
 
@@ -185,80 +192,6 @@ fn hook_data_of(data: &BTreeMap<String, Json>) -> JsonMap {
     }
 }
 
-// The polling answer: update_request_status is scheduled, then the shared custom headers are built.
-async fn polled(
-    call: &RunCall<'_>,
-    dispatch: Arc<dyn RunDispatch>,
-    thread_id: String,
-    data: BTreeMap<String, Json>,
-    hook_data: JsonMap,
-    key: Option<UserAPIKeyAuth>,
-) -> Response {
-    let dispatched = match dispatch.dispatch(&thread_id, &data).await {
-        Ok(dispatched) => dispatched,
-        Err(error) => {
-            return call
-                .fail(key.as_ref(), &hook_data, dispatch_exception(&error))
-                .await;
-        }
-    };
-    match dispatched {
-        RunDispatched::Polled(reply) => polling_response(
-            call.server,
-            call.run,
-            key.as_ref(),
-            &data,
-            &hook_data,
-            reply,
-        ),
-        RunDispatched::Streaming(_entry) => {
-            let view =
-                ExceptionView::plain(String::from("the polled request returned a streaming run"));
-            call.fail(key.as_ref(), &hook_data, view).await
-        }
-    }
-}
-
-fn polling_response(
-    server: &ServerState,
-    run: &RunRouteState,
-    key: Option<&UserAPIKeyAuth>,
-    data: &BTreeMap<String, Json>,
-    hook_data: &JsonMap,
-    reply: Option<RunReply>,
-) -> Response {
-    let call_id = match data.get("litellm_call_id") {
-        Some(Json::Text(text)) => text.as_str(),
-        _ => "",
-    };
-    run.hooks.success_status(call_id);
-    let key_view = key
-        .and_then(|key| KeyHeaderView::from_key(key).ok())
-        .unwrap_or_default();
-    let model_region = key_view.allowed_model_region.clone();
-    let headers = custom_headers(
-        &CustomHeadersInput {
-            key: key_view,
-            call_id: None,
-            model_id: None,
-            cache_key: None,
-            api_base: None,
-            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            model_region,
-            response_cost: None,
-            hidden_params: JsonMap::new(),
-            fastest_batch: None,
-            request_data: hook_data.clone(),
-            timeout: None,
-            logging: None,
-            read_timing_from_logging: false,
-            extra: Vec::new(),
-        },
-        server.config.sections.detailed_timing,
-    );
-    (StatusCode::OK, headers, AxumJson(reply)).into_response()
-}
-
 // ttft_keepalive_interval: the agreed deployment interval, else the operator's global one.
 pub(super) fn keepalive_interval(
     server: &ServerState,
@@ -272,13 +205,14 @@ pub(super) fn keepalive_interval(
         .sse_keepalive_ping_interval_seconds
         .clone();
     let request = serde_json::to_value(data).ok()?;
-    let views = server
+    let current = server
         .virtual_key_auth
         .central_ports
         .router
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let current = views.as_ref().and_then(|views| views.current());
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|views| views.current());
     let lookup: Option<&dyn DeploymentLookup> = current
         .as_ref()
         .map(|view| -> &dyn DeploymentLookup { view });

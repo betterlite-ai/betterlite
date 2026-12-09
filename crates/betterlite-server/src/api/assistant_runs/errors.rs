@@ -5,12 +5,13 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
-use crate::sse_error_frames::SseFailure;
+use crate::sse_error_frames::{SseFailure, exception_detail_parts};
 use crate::state::ServerState;
 
 pub(crate) mod failures;
@@ -26,11 +27,11 @@ pub(crate) struct ExceptionView {
     pub(crate) code: WireField,
     pub(crate) status: Option<u16>,
     // getattr(e, "detail", ...): only HTTPException and litellm's RateLimitError carry one
-    pub(crate) detail: Option<String>,
+    pub(crate) detail: Option<Box<str>>,
 }
 
 impl ExceptionView {
-    pub(crate) fn plain(message: String) -> Self {
+    pub(crate) const fn plain(message: String) -> Self {
         Self {
             message,
             error_type: WireField::MISSING,
@@ -43,7 +44,7 @@ impl ExceptionView {
 
     // FastAPI's HTTPException: a status_code and a detail, no message/type/param/code attributes
     pub(crate) fn http(message: String, status: u16) -> Self {
-        let detail = Some(message.clone());
+        let detail = Some(message.clone().into_boxed_str());
         let mut view = Self::plain(message);
         view.detail = detail;
         view.status = Some(status);
@@ -137,7 +138,9 @@ impl ExceptionView {
             param: self.param_value(),
             // what the sanitizer frames as the message: the exception's detail, else its message
             detail: Some(Box::new(JsonValue::String(
-                self.detail.clone().unwrap_or_else(|| self.message.clone()),
+                self.detail
+                    .as_deref()
+                    .map_or_else(|| self.message.clone(), |text| text.to_owned()),
             ))),
             provider_specific_fields: None,
         }
@@ -147,23 +150,21 @@ impl ExceptionView {
         let message = failure
             .detail
             .as_deref()
-            .map_or_else(String::new, |detail| {
-                crate::sse_error_frames::exception_detail_parts(detail).0
-            });
-        let error_type = match &failure.error_type {
-            Some(text) => WireField::Text(text.clone()),
-            None => WireField::MISSING,
-        };
-        let param = match &failure.param {
-            Some(text) => WireField::Text(text.clone()),
-            None => WireField::Null,
-        };
-        let code = match &failure.code {
-            Some(text) => WireField::Text(text.clone()),
-            None => WireField::MISSING,
-        };
+            .map_or_else(String::new, |detail| exception_detail_parts(detail).0);
+        let error_type = failure
+            .error_type
+            .as_ref()
+            .map_or(WireField::MISSING, |text| WireField::Text(text.clone()));
+        let param = failure
+            .param
+            .as_ref()
+            .map_or(WireField::Null, |text| WireField::Text(text.clone()));
+        let code = failure
+            .code
+            .as_ref()
+            .map_or(WireField::MISSING, |text| WireField::Text(text.clone()));
         Self {
-            detail: Some(message.clone()),
+            detail: Some(message.clone().into_boxed_str()),
             message,
             error_type,
             param,
@@ -174,7 +175,7 @@ impl ExceptionView {
 
     // async_assistants_data_generator's error frame: message, type, param and the stringified status code.
     pub(crate) fn error_frame(&self) -> Vec<u8> {
-        let mut error = betterlite_openai::openai_base_config::Object::new();
+        let mut error = JsonMap::new();
         error.insert(
             String::from("message"),
             JsonValue::String(self.message.clone()),
@@ -185,7 +186,7 @@ impl ExceptionView {
             String::from("code"),
             JsonValue::String(self.generator_code()),
         );
-        let mut envelope = betterlite_openai::openai_base_config::Object::new();
+        let mut envelope = JsonMap::new();
         envelope.insert(String::from("error"), JsonValue::Object(error));
         format!("data: {}\n\n", JsonValue::Object(envelope)).into_bytes()
     }

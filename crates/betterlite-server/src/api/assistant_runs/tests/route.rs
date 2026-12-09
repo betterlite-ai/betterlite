@@ -8,7 +8,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
-use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::super::errors::ExceptionView;
@@ -16,7 +15,7 @@ use super::super::generator::PlainSteps;
 use super::super::handler::routes_with;
 use super::super::state::RunRouteState;
 use super::support::{
-    DispatchCall, FakeDispatch, FakeHooks, KEY_FIELDS, body_json, named, ok_events, post,
+    DispatchCall, FakeDispatch, FakeHooks, KEY_FIELDS, body_json, json, named, ok_events, post,
     post_with_key, run_reply, run_state, send, server_with,
 };
 
@@ -74,7 +73,11 @@ async fn assert_production_route(uri: &str) {
 
 async fn assert_alias(uri: &str, dispatch: &Arc<FakeDispatch>, expected: &JsonValue) {
     let hooks = Arc::new(FakeHooks::new());
-    let run = run_state(Some(dispatch.clone()), hooks.clone(), Arc::new(PlainSteps));
+    let run = run_state(
+        Some(Arc::clone(dispatch)),
+        Arc::clone(&hooks),
+        Arc::new(PlainSteps),
+    );
     let request = post_with_key(uri, ALIAS_BODY, KEY_FIELDS);
     let response = send(server_with(""), run, request).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -186,7 +189,7 @@ async fn assistant_run_stream_values_other_than_true_poll() {
 async fn assert_stream_value_polls(body: &str) {
     let dispatch = Arc::new(FakeDispatch::polled(run_reply("run_a", "completed")));
     let hooks = Arc::new(FakeHooks::new());
-    let run = run_state(Some(dispatch.clone()), hooks, Arc::new(PlainSteps));
+    let run = run_state(Some(Arc::clone(&dispatch)), hooks, Arc::new(PlainSteps));
     let response = send(server_with(""), run, post("/threads/thread_a/runs", body)).await;
     assert_eq!(response.status(), StatusCode::OK, "body {body}");
     assert_eq!(
@@ -205,7 +208,7 @@ async fn assistant_run_polling_headers_carry_the_call_id() {
             "run_a",
             "completed",
         )))),
-        hooks.clone(),
+        Arc::clone(&hooks),
         Arc::new(PlainSteps),
     );
     let body = r#"{"assistant_id":"asst_a","litellm_call_id":"call_9"}"#;

@@ -85,7 +85,11 @@ fn stream_error_exception(body: &[u8]) -> ExceptionView {
             Some(JsonValue::String(text)) if !text.is_empty() => text.clone(),
             _ => String::from(STREAM_ERROR_FALLBACK),
         },
-        _ => String::from(STREAM_ERROR_FALLBACK),
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_) => String::from(STREAM_ERROR_FALLBACK),
     };
     let (error_type, param, code) = object_attributes(&value);
     ExceptionView {
@@ -129,12 +133,12 @@ fn object_attributes(value: &JsonValue) -> (WireField, WireField, WireField) {
         return (WireField::Null, WireField::Null, WireField::Null);
     };
     let text = |name: &str| match fields.get(name) {
-        Some(JsonValue::String(value)) => WireField::Text(value.clone()),
+        Some(JsonValue::String(field)) => WireField::Text(field.clone()),
         _ => WireField::Null,
     };
     // ProxyException stringifies a numeric code too
     let code = match fields.get("code") {
-        Some(JsonValue::String(value)) => WireField::Text(value.clone()),
+        Some(JsonValue::String(field)) => WireField::Text(field.clone()),
         Some(JsonValue::Number(number)) => WireField::Text(number_text(number)),
         _ => WireField::Null,
     };

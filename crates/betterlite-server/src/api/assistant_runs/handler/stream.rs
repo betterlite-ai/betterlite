@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -6,7 +5,6 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::first_byte_sse::{
@@ -21,36 +19,33 @@ use super::super::errors::failures::dispatch_exception;
 use super::super::generator::assistant_stream;
 use super::super::hooks::{HttpExceptionView, RunHookError, RunHooks};
 use super::super::state::RunRouteState;
-use super::{RunCall, keepalive_interval, slot_view};
+use super::{RunCall, RunRequest, keepalive_interval, slot_view};
 
 // produce_run_stream wrapped by open_sse_before_first_byte: the manager, the generator and the streaming hook all run lazily, so a keepalive can precede the first event.
 pub(super) async fn respond(
     call: &RunCall<'_>,
     dispatch: Arc<dyn RunDispatch>,
-    thread_id: String,
-    data: BTreeMap<String, Json>,
-    hook_data: JsonMap,
-    key: Option<UserAPIKeyAuth>,
+    request: RunRequest,
 ) -> Response {
-    let interval = keepalive_interval(call.server, &data);
+    let interval = keepalive_interval(call.server, &request.data);
     let slot = Arc::new(Mutex::new(None));
-    let key_for_failure = key.clone();
-    let produce = produce_run_stream(
-        Arc::clone(call.run),
-        dispatch,
-        thread_id,
-        data,
-        key,
-        hook_data.clone(),
-        Arc::clone(&slot),
-    );
+    let key_for_failure = request.key.clone();
+    let hook_data = request.hook_data.clone();
+    let produce = produce_run_stream(Arc::clone(call.run), dispatch, request, Arc::clone(&slot));
     let audit = Arc::new(AuditLateFailure {
         hooks: Arc::clone(&call.run.hooks),
         key: key_for_failure.clone(),
         data: hook_data.clone(),
         slot: Arc::clone(&slot),
     });
-    match open_sse_before_first_byte(produce, interval, "text/event-stream", Some(audit)).await {
+    match Box::pin(open_sse_before_first_byte(
+        produce,
+        interval,
+        "text/event-stream",
+        Some(audit),
+    ))
+    .await
+    {
         Ok(response) => response,
         Err(failure) => {
             let view = slot_view(&slot, &failure);
@@ -62,13 +57,10 @@ pub(super) async fn respond(
 async fn produce_run_stream(
     run: Arc<RunRouteState>,
     dispatch: Arc<dyn RunDispatch>,
-    thread_id: String,
-    data: BTreeMap<String, Json>,
-    key: Option<UserAPIKeyAuth>,
-    hook_data: JsonMap,
+    request: RunRequest,
     slot: Arc<Mutex<Option<ExceptionView>>>,
 ) -> Result<ProducedResponse, SseFailure> {
-    let entry = match dispatch.dispatch(&thread_id, &data).await {
+    let entry = match dispatch.dispatch(&request.thread_id, &request.data).await {
         Ok(RunDispatched::Streaming(entry)) => entry,
         Ok(RunDispatched::Polled(_reply)) => {
             return stash_view(
@@ -81,10 +73,10 @@ async fn produce_run_stream(
     // router.arun_thread builds the manager here; entering it and reading the provider run inside the generator
     let events = assistant_stream(
         entry,
-        key,
+        request.key,
         Arc::clone(&run.hooks),
         Arc::clone(&run.steps),
-        hook_data,
+        request.hook_data,
     );
     // create_response(media_type="text/event-stream", headers={}): no call id in the body
     Ok(first_chunk_answer(events, HeaderMap::new(), None, false).await)
@@ -95,8 +87,9 @@ fn stash_view(
     slot: &Mutex<Option<ExceptionView>>,
     view: ExceptionView,
 ) -> Result<ProducedResponse, SseFailure> {
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
-    Err(view.to_late_failure())
+    let failure = view.to_late_failure();
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
+    Err(failure)
 }
 
 // audit_late_failure: report once; the hook's HTTPException decides the frame, anything else keeps the real error.

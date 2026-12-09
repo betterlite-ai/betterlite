@@ -1,31 +1,31 @@
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::thread_runs::records::RunEvent;
 use futures_util::StreamExt as _;
-use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::fmt;
 
 use crate::sse_error_frames::sse_error_payload;
 
-use super::super::dispatch::RunEntry;
 use super::super::errors::ExceptionView;
 use super::super::generator::{PlainSteps, assistant_stream};
 use super::super::hooks::{HttpExceptionView, RunStreamFailure};
 use super::support::{
     FailureMode, FakeDispatch, FakeHooks, FakeSteps, StreamingMode, body_json, delayed_events,
-    events, frame_json, frames, guarded_after, guarded_pending, keepalive_server, named,
-    next_frame, ok_events, panicking_events, post, read_frames, run_reply, run_state, send,
-    server_with,
+    events, failing, frame_json, frames, guarded_after, guarded_pending, json, keepalive_server,
+    named, next_frame, ok_events, panicking_events, post, preopened, read_frames, run_reply,
+    run_state, send, server_with,
 };
 
 const STREAM_URI: &str = "/v1/threads/thread_a/runs";
@@ -73,17 +73,14 @@ fn created_event() -> RunEvent {
     named("thread.run.created", json!({"id": "run_1"}))
 }
 
-async fn run_stream_with(
-    dispatch: FakeDispatch,
-    hooks: Arc<FakeHooks>,
-) -> axum::response::Response {
+async fn run_stream_with(dispatch: FakeDispatch, hooks: Arc<FakeHooks>) -> Response {
     let run = run_state(Some(Arc::new(dispatch)), hooks, Arc::new(PlainSteps));
     send(server_with(""), run, post(STREAM_URI, STREAM_BODY)).await
 }
 
 #[tokio::test]
 async fn assistant_run_event_frames() {
-    let entry = RunEntry::preopened(ok_events(frame_events()));
+    let entry = preopened(ok_events(frame_events()));
     let response =
         run_stream_with(FakeDispatch::streaming(entry), Arc::new(FakeHooks::new())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -125,7 +122,10 @@ fn assert_data_frames(frames: &[String]) {
             !frame.lines().any(|line| line.starts_with("event:")),
             "{frame}"
         );
-        assert_eq!(frame_json(frame)["event"], json!(EVENT_NAMES[index]));
+        assert_eq!(
+            frame_json(frame)["event"],
+            JsonValue::String(EVENT_NAMES[index].to_owned())
+        );
     }
 }
 
@@ -150,7 +150,7 @@ async fn assistant_stream_hook_lifetime() {
 
 async fn hook_called_once_after_entry() {
     let hooks = Arc::new(FakeHooks::new());
-    let entry = RunEntry::preopened(ok_events(frame_events().into_iter().take(3).collect()));
+    let entry = preopened(ok_events(frame_events().into_iter().take(3).collect()));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let frames = read_frames(response).await;
@@ -172,7 +172,7 @@ async fn hook_replaces_the_iterator() {
     let hooks = Arc::new(FakeHooks::with_streaming(StreamingMode::Replace(
         replacement,
     )));
-    let entry = RunEntry::preopened(panicking_events(
+    let entry = preopened(panicking_events(
         "the entered iterator was polled before the hook",
     ));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
@@ -191,7 +191,7 @@ async fn hook_replaces_the_iterator() {
 fn disconnect_before_the_first_event() {
     let flag = Arc::new(AtomicBool::new(false));
     let generator = assistant_stream(
-        RunEntry::preopened(guarded_pending(&flag)),
+        preopened(guarded_pending(&flag)),
         None,
         Arc::new(FakeHooks::new()),
         Arc::new(PlainSteps),
@@ -204,7 +204,7 @@ fn disconnect_before_the_first_event() {
 async fn disconnect_after_an_event() {
     let flag = Arc::new(AtomicBool::new(false));
     let mut generator = assistant_stream(
-        RunEntry::preopened(guarded_after(created_event(), &flag)),
+        preopened(guarded_after(created_event(), &flag)),
         None,
         Arc::new(FakeHooks::new()),
         Arc::new(PlainSteps),
@@ -217,7 +217,7 @@ async fn disconnect_after_an_event() {
 
 async fn disconnect_while_waiting_for_a_keepalive() {
     let flag = Arc::new(AtomicBool::new(false));
-    let entry = RunEntry::preopened(guarded_pending(&flag));
+    let entry = preopened(guarded_pending(&flag));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -238,7 +238,7 @@ async fn disconnect_while_waiting_for_a_keepalive() {
 
 async fn wait_for(flag: &Arc<AtomicBool>) {
     while !flag.load(Ordering::SeqCst) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -256,7 +256,7 @@ async fn polling_schedules_success_status() {
                 "run_a",
                 "completed",
             )))),
-            hooks.clone(),
+            Arc::clone(&hooks),
             Arc::new(PlainSteps),
         );
         let response = send(server_with(""), run, post(STREAM_URI, body)).await;
@@ -285,7 +285,7 @@ async fn plain_failure_after_one_event() {
         Err(RunStreamFailure::Plain(String::from("stream broke"))),
     ]);
     let hooks = Arc::new(FakeHooks::new());
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let frames = read_frames(response).await;
@@ -304,7 +304,7 @@ async fn failure_before_the_first_event() {
         "stream broke",
     )))]);
     let hooks = Arc::new(FakeHooks::new());
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
@@ -334,7 +334,7 @@ async fn coded_exception_ignores_its_code_attribute() {
         Ok(created_event()),
         Err(RunStreamFailure::Exception(slow_down())),
     ]);
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let response =
         run_stream_with(FakeDispatch::streaming(entry), Arc::new(FakeHooks::new())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -347,7 +347,7 @@ async fn coded_exception_ignores_its_code_attribute() {
 
 async fn rate_limit_before_the_first_event() {
     let source = events(vec![Err(RunStreamFailure::Exception(slow_down()))]);
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let response =
         run_stream_with(FakeDispatch::streaming(entry), Arc::new(FakeHooks::new())).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -360,26 +360,26 @@ async fn rate_limit_before_the_first_event() {
 // async with response: the manager's request runs inside the generator, so its failure is framed, not raised
 async fn manager_entry_failure() {
     let hooks = Arc::new(FakeHooks::new());
-    let entry = RunEntry::failing(RunStreamFailure::Plain(String::from("manager broke")));
+    let entry = failing(RunStreamFailure::Plain(String::from("manager broke")));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
-        hooks.clone(),
+        Arc::clone(&hooks),
         Arc::new(PlainSteps),
     );
     let response = send(server_with(""), run, post(STREAM_URI, STREAM_BODY)).await;
     assert_start_failure(response, "manager broke", &hooks).await;
 }
 
-async fn assert_start_failure(
-    response: axum::response::Response,
-    message: &str,
-    hooks: &Arc<FakeHooks>,
-) {
+async fn assert_start_failure(response: Response, message: &str, hooks: &Arc<FakeHooks>) {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope = body_json(response).await;
     assert_eq!(
-        body_json(response).await,
-        json!({"error": {"message": message, "type": "None", "param": "None", "code": "500"}})
+        envelope["error"]["message"],
+        JsonValue::String(message.to_owned())
     );
+    assert_eq!(envelope["error"]["type"], json!("None"));
+    assert_eq!(envelope["error"]["param"], json!("None"));
+    assert_eq!(envelope["error"]["code"], json!("500"));
     assert_eq!(hooks.failure_calls().len(), 1);
 }
 
@@ -387,10 +387,10 @@ async fn serialization_failure() {
     let hooks = Arc::new(FakeHooks::new());
     let steps = Arc::new(FakeSteps::failing_serialize_at(2));
     let source = ok_events(vec![created_event(), created_event()]);
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
-        hooks.clone(),
+        Arc::clone(&hooks),
         steps,
     );
     let response = send(server_with(""), run, post(STREAM_URI, STREAM_BODY)).await;
@@ -411,7 +411,7 @@ async fn suspended_yield_failure() {
         created_event(),
         named("thread.run.completed", json!({"id": "run_1"})),
     ]);
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -433,7 +433,7 @@ async fn hook_failure() {
     let hooks = Arc::new(FakeHooks::with_streaming(StreamingMode::Broken(
         String::from("hook broke"),
     )));
-    let entry = RunEntry::preopened(ok_events(vec![created_event()]));
+    let entry = preopened(ok_events(vec![created_event()]));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
     assert_start_failure(response, "hook broke", &hooks).await;
 }
@@ -452,7 +452,7 @@ async fn http_exception_frames() {
     let hooks = Arc::new(FakeHooks::with_streaming(StreamingMode::Http(
         blocked.clone(),
     )));
-    let entry = RunEntry::preopened(ok_events(vec![created_event()]));
+    let entry = preopened(ok_events(vec![created_event()]));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
@@ -469,12 +469,16 @@ async fn http_exception_frames() {
     );
     assert_eq!(frames[1], "data: [DONE]\n\n");
     assert_eq!(hooks.failure_calls().len(), 1);
+    late_http_failure_is_not_framed(blocked).await;
+}
+
+async fn late_http_failure_is_not_framed(blocked: HttpExceptionView) {
     let source = events(vec![
         Ok(created_event()),
         Err(RunStreamFailure::Http(blocked)),
     ]);
     let late_hooks = Arc::new(FakeHooks::new());
-    let late_entry = RunEntry::preopened(source);
+    let late_entry = preopened(source);
     let late_response =
         run_stream_with(FakeDispatch::streaming(late_entry), Arc::clone(&late_hooks)).await;
     assert_eq!(late_response.status(), StatusCode::OK);
@@ -500,7 +504,7 @@ async fn http_exception_logs_without_wire_tracebacks() {
     let source = events(vec![Err(RunStreamFailure::Plain(String::from(
         "stream broke",
     )))]);
-    let entry = RunEntry::preopened(source);
+    let entry = preopened(source);
     let response =
         run_stream_with(FakeDispatch::streaming(entry), Arc::new(FakeHooks::new())).await;
     let body = body_json(response).await.to_string();
@@ -521,8 +525,8 @@ impl Captured {
     }
 }
 
-impl std::io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -530,7 +534,7 @@ impl std::io::Write for Captured {
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -563,7 +567,7 @@ fn late_failure_carries_the_exception_attributes() {
 }
 
 async fn keepalive_ping_precedes_the_first_event() {
-    let entry = RunEntry::preopened(delayed_events(created_event(), Duration::from_millis(100)));
+    let entry = preopened(delayed_events(created_event(), Duration::from_millis(100)));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -587,7 +591,7 @@ async fn keepalive_ping_precedes_the_first_event() {
 }
 
 async fn no_interval_means_no_ping() {
-    let entry = RunEntry::preopened(delayed_events(created_event(), Duration::from_millis(50)));
+    let entry = preopened(delayed_events(created_event(), Duration::from_millis(50)));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -601,7 +605,7 @@ async fn no_interval_means_no_ping() {
 
 async fn client_keepalive_cannot_enable_pings() {
     let body = r#"{"assistant_id":"asst_a","stream":true,"keepalive_seconds":1}"#;
-    let entry = RunEntry::preopened(delayed_events(created_event(), Duration::from_millis(50)));
+    let entry = preopened(delayed_events(created_event(), Duration::from_millis(50)));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -618,7 +622,7 @@ async fn late_failure_is_sanitized_under_200() {
     let hooks = Arc::new(FakeHooks::new());
     let run = run_state(
         Some(Arc::new(dispatch)),
-        hooks.clone(),
+        Arc::clone(&hooks),
         Arc::new(PlainSteps),
     );
     let response = send(keepalive_server("0.02"), run, post(STREAM_URI, STREAM_BODY)).await;
@@ -651,14 +655,17 @@ async fn late_failure_hook_replaces_the_frame() {
         let hooks = Arc::new(FakeHooks::with_failure(mode));
         let run = run_state(
             Some(Arc::new(dispatch)),
-            hooks.clone(),
+            Arc::clone(&hooks),
             Arc::new(PlainSteps),
         );
         let response = send(keepalive_server("0.02"), run, post(STREAM_URI, STREAM_BODY)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let frames = read_frames(response).await;
         assert_eq!(frames.len(), 3);
-        assert_eq!(frame_json(&frames[1])["error"]["message"], json!(message));
+        assert_eq!(
+            frame_json(&frames[1])["error"]["message"],
+            JsonValue::String(message.to_owned())
+        );
         assert_eq!(frames[2], "data: [DONE]\n\n");
         assert_eq!(hooks.failure_calls().len(), 1);
     }

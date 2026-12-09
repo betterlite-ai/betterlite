@@ -6,7 +6,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::assistant_run_sdk::error::AssistantRunError;
 use betterlite_error::envelope::WireField;
 use betterlite_openai::thread_runs::error::ThreadRunsError;
-use serde_json::json;
 
 use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
 use crate::api::request_intake::IntakeCaller;
@@ -17,7 +16,7 @@ use super::super::errors::{ExceptionView, route_error};
 use super::super::generator::PlainSteps;
 use super::super::state::RunRouteState;
 use super::support::{
-    FakeDispatch, FakeHooks, body_json, post, run_reply, run_state, send, server_with,
+    FakeDispatch, FakeHooks, body_json, json, post, run_reply, run_state, send, server_with,
     server_without_models,
 };
 
@@ -45,7 +44,7 @@ async fn failure_response(
     let hooks = Arc::new(FakeHooks::new());
     let run = run_state(
         Some(Arc::new(dispatch)),
-        hooks.clone(),
+        Arc::clone(&hooks),
         Arc::new(PlainSteps),
     );
     let response = send(server_with(""), run, post(RUN_URI, body)).await;
@@ -96,7 +95,7 @@ async fn duplicate_thread_id() {
 
 async fn no_router() {
     let hooks = Arc::new(FakeHooks::new());
-    let run = run_state(None, hooks.clone(), Arc::new(PlainSteps));
+    let run = run_state(None, Arc::clone(&hooks), Arc::new(PlainSteps));
     let response = send(
         server_with(""),
         run,
@@ -183,7 +182,7 @@ async fn failure_hooks_see_the_request_data() {
     let dispatch = FakeDispatch::failing("stream broke");
     let run = run_state(
         Some(Arc::new(dispatch)),
-        hooks.clone(),
+        Arc::clone(&hooks),
         Arc::new(PlainSteps),
     );
     let response = send(
@@ -229,6 +228,11 @@ async fn provider_stream_error_attributes() {
 }
 
 async fn provider_error_fallbacks() {
+    stream_error_fallbacks();
+    status_body_fallbacks().await;
+}
+
+fn stream_error_fallbacks() {
     for (body, message, code) in [
         (
             br#"{"message":""}"#.as_slice(),
@@ -255,6 +259,9 @@ async fn provider_error_fallbacks() {
         assert_eq!(view.param, WireField::Null);
         assert_eq!(view.status, None);
     }
+}
+
+async fn status_body_fallbacks() {
     for (body, message) in [
         (br#""boom""#.to_vec(), "Error code: 400 - boom"),
         // a body that is not UTF-8 loses its text: the message is only the status line
@@ -273,7 +280,7 @@ async fn provider_error_fallbacks() {
 
 async fn failure_hooks_see_the_exception_detail() {
     for (class, expected) in [
-        ("RateLimitError", Some(String::from("slow down"))),
+        ("RateLimitError", Some("slow down")),
         ("BadRequestError", None),
     ] {
         let failure = AssistantFailure {
@@ -292,7 +299,7 @@ async fn failure_hooks_see_the_exception_detail() {
         )
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(hooks.failure_calls()[0].view.detail, expected);
+        assert_eq!(hooks.failure_calls()[0].view.detail.as_deref(), expected);
     }
 }
 

@@ -38,7 +38,7 @@ pub(crate) trait RunDispatch: Send + Sync {
 }
 
 pub(crate) enum RunDispatched {
-    Polled(Option<RunReply>),
+    Polled(Box<Option<RunReply>>),
     Streaming(RunEntry),
 }
 
@@ -58,18 +58,6 @@ impl RunEntry {
             Ok(mapped)
         });
         Self { enter }
-    }
-
-    pub(crate) fn preopened(events: RunEventSource) -> Self {
-        Self {
-            enter: Box::pin(async move { Ok(events) }),
-        }
-    }
-
-    pub(crate) fn failing(failure: RunStreamFailure) -> Self {
-        Self {
-            enter: Box::pin(async move { Err(failure) }),
-        }
     }
 }
 
@@ -133,7 +121,7 @@ impl RunDispatch for ProductionDispatch {
         data: &BTreeMap<String, Json>,
     ) -> Result<RunDispatched, AssistantDispatchError> {
         match self.dispatch_outcome(thread_id, data).await? {
-            AssistantOutcome::Run(RunOutcome::Polled(reply)) => Ok(RunDispatched::Polled(*reply)),
+            AssistantOutcome::Run(RunOutcome::Polled(reply)) => Ok(RunDispatched::Polled(reply)),
             AssistantOutcome::Run(RunOutcome::Streaming(stream)) => {
                 Ok(RunDispatched::Streaming(RunEntry::provider(stream)))
             }

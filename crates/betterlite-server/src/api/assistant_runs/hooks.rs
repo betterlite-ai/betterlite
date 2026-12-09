@@ -23,14 +23,14 @@ pub(crate) enum RunStreamFailure {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HttpExceptionView {
+pub struct HttpExceptionView {
     pub(crate) status: u16,
     pub(crate) message: String,
 }
 
 // A hook can raise an HTTPException (a replacement) or break some other way.
 #[derive(Debug)]
-pub(crate) enum RunHookError {
+pub enum RunHookError {
     Http(HttpExceptionView),
     Broken(String),
 }

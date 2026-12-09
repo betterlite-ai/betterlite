@@ -14,7 +14,7 @@ use super::provider::provider_exception;
 pub(crate) fn class_exception(message: String, class: &ErrorClass) -> ExceptionView {
     let metadata = class.metadata();
     ExceptionView {
-        detail: matches!(class, ErrorClass::RateLimit(_)).then(|| message.clone()),
+        detail: matches!(class, ErrorClass::RateLimit(_)).then(|| message.clone().into_boxed_str()),
         message,
         error_type: metadata.error_type,
         param: metadata.param,
@@ -27,7 +27,8 @@ pub(crate) fn class_exception(message: String, class: &ErrorClass) -> ExceptionV
 
 fn assistant_failure(failure: &AssistantFailure) -> ExceptionView {
     ExceptionView {
-        detail: (failure.class == "RateLimitError").then(|| failure.message.clone()),
+        detail: (failure.class == "RateLimitError")
+            .then(|| failure.message.clone().into_boxed_str()),
         message: failure.message.clone(),
         error_type: failure.kind.clone(),
         param: failure.param.clone(),
@@ -68,12 +69,10 @@ pub(crate) fn dispatch_exception(error: &AssistantDispatchError) -> ExceptionVie
         AssistantDispatchError::Failure { failure } => assistant_failure(failure),
         AssistantDispatchError::ReadDelete(source) => read_delete_exception(source),
         AssistantDispatchError::Thread { failure } => {
-            let message = failure.error.to_string();
-            class_exception(message, &failure.class)
+            class_exception(failure.error.to_string(), &failure.class)
         }
         AssistantDispatchError::Message(failure) => {
-            let message = failure.error.to_string();
-            class_exception(message, &failure.class)
+            class_exception(failure.error.to_string(), &failure.class)
         }
         // the exception the run SDK's own call raised, as the route's except reads it
         AssistantDispatchError::Run(run) => match run.as_ref() {
