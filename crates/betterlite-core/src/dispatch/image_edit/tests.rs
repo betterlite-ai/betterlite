@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::image_generation::reply::{ImageGenerationReply, ImageUsage};
 
 use crate::dispatch::Dispatch;
@@ -15,7 +14,9 @@ use crate::dispatch::error::DispatchError;
 use crate::dispatch::tests::support::{
     MODEL_ID, RecordingLog, RecordingRules, Trace, context, deployment,
 };
-use crate::operation::image_edit::{ImageEditCall, ImageEditRequest, ImageEditResult};
+use crate::operation::image_edit::{
+    ImageEditCall, ImageEditFiles, ImageEditRequest, ImageEditResult,
+};
 use crate::operation::image_generation::ImageRouteFailure;
 use crate::operation::{CallResult, Operation};
 
@@ -29,8 +30,7 @@ impl ImageEditCall for FakeEdit {
         &self,
         _deployment: ChatDeployment,
         prompt: Option<&str>,
-        _image: Option<&[ImageEditFile]>,
-        _mask: Option<&[ImageEditFile]>,
+        _files: ImageEditFiles<'_>,
         _options: &ImageParams,
     ) -> Result<ImageEditResult, ImageRouteFailure> {
         self.trace.push("edit");
@@ -95,8 +95,7 @@ async fn image_edit_dispatch_without_deployment_fails_before_the_port() {
             &self,
             _deployment: ChatDeployment,
             _prompt: Option<&str>,
-            _image: Option<&[ImageEditFile]>,
-            _mask: Option<&[ImageEditFile]>,
+            _files: ImageEditFiles<'_>,
             _options: &ImageParams,
         ) -> Result<ImageEditResult, ImageRouteFailure> {
             panic!("the port must not run without a deployment");

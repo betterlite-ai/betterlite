@@ -6,7 +6,7 @@ use super::Dispatch;
 use super::error::DispatchError;
 use super::log::CallOutcome;
 use crate::operation::Entry;
-use crate::operation::image_edit::{ImageEditRequest, ImageEditResult};
+use crate::operation::image_edit::{ImageEditFiles, ImageEditRequest, ImageEditResult};
 
 pub async fn execute<Metadata, Client>(
     request: ImageEditRequest,
@@ -39,13 +39,16 @@ where
 {
     let deployment = dispatch.bounded_deployment(&request.model_id, &request.call_id, context)?;
     dispatch.evaluate_rules(None, &request.model_id)?;
+    let files = ImageEditFiles {
+        image: request.image.as_deref(),
+        mask: request.mask.as_deref(),
+    };
     request
         .calls
         .edit(
             deployment,
             request.prompt.as_deref(),
-            request.image.as_deref(),
-            request.mask.as_deref(),
+            files,
             &request.options,
         )
         .await

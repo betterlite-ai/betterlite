@@ -4,6 +4,7 @@ use axum::Router;
 use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderValue};
+use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -11,8 +12,7 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
-use betterlite_core::dispatch::log::TracingCallLog;
-use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_core::dispatch::Dispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
@@ -23,37 +23,41 @@ use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
-use crate::state::ServerState;
 
-use self::success::{ImageHooks, PassthroughHooks};
+use self::success::ImageHooks;
 
 mod edit;
 mod edit_form;
+mod edit_outbound;
 mod error;
 mod generation;
 mod incoming;
-mod success;
+pub(crate) mod success;
 mod tests;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    mount(Arc::new(build_state(state)))
+pub(crate) struct ImageState {
+    pub(crate) calls: Arc<ImageCalls>,
+    pub(crate) dispatch: Arc<Dispatch>,
+    pub(crate) pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) model_defaults: ModelDefaults,
+    pub(crate) hooks: Arc<dyn ImageHooks>,
+    pub(crate) include_call_id: bool,
+    pub(crate) detailed_timing: DetailedTiming,
+    pub(crate) limits: ApiLimits,
 }
 
-struct ImageState {
-    calls: Arc<ImageCalls>,
-    dispatch: Arc<Dispatch>,
-    pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    model_defaults: ModelDefaults,
-    hooks: Arc<dyn ImageHooks>,
-    include_call_id: bool,
-    detailed_timing: DetailedTiming,
-    limits: ApiLimits,
+pub(crate) struct ImageCalls {
+    pub(crate) executor: Arc<ChatExecutor>,
 }
 
-struct ImageCalls {
-    executor: Arc<ChatExecutor>,
+// the caller facts both handlers thread through their steps; every field is a borrow, so the bundle copies freely
+#[derive(Clone, Copy)]
+pub(super) struct Caller<'call> {
+    pub(super) parts: &'call Parts,
+    pub(super) auth: &'call UserAPIKeyAuth,
+    pub(super) call_id: &'call str,
+    pub(super) tasks: &'call TaskTracker,
 }
 
 // the model the provider receives: the deployment's resolved name, stripped of the litellm provider prefix
@@ -64,106 +68,100 @@ fn provider_model(deployment: &ChatDeployment) -> String {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn build_state(state: &Arc<ServerState>) -> ImageState {
-    let config = &state.config;
-    let moderation = &config.sections.moderation_model;
-    let model_defaults = ModelDefaults {
-        completion_model: moderation.completion_model.clone(),
-        image_generation_model: moderation.image_generation_model.clone(),
-        ..ModelDefaults::default()
-    };
-    let include_call_id = config
-        .sections
-        .error_body_call_id
-        .include_call_id_in_error_body;
-    ImageState {
-        calls: Arc::new(ImageCalls {
-            executor: Arc::clone(&state.executor),
-        }),
-        dispatch: Arc::new(Dispatch::new(
-            state.executor.deployments.clone(),
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        )),
-        // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: standalone_step(config, ModelDefaults::default()),
-        pre_call_edit: standalone_step(config, model_defaults.clone()),
-        model_defaults,
-        hooks: Arc::new(PassthroughHooks),
-        include_call_id,
-        detailed_timing: config.sections.detailed_timing,
-        limits: ApiLimits::default(),
-    }
-}
-
-fn mount(state: Arc<ImageState>) -> Router {
+pub(crate) fn mount(state: Arc<ImageState>) -> Router {
     let mut router = Router::new();
     for path in ["/v1/images/generations", "/images/generations"] {
-        router = router.route(path, post(generation_alias).fallback(method_not_allowed));
+        router = router.route(path, post(dispatch).fallback(method_not_allowed));
     }
     for path in ["/v1/images/edits", "/images/edits"] {
-        router = router.route(path, post(edit_alias).fallback(method_not_allowed));
+        router = router.route(path, post(dispatch).fallback(method_not_allowed));
     }
     // {model:path} is greedy up to the literal suffix, so the catch-all carries the model's slashes too
     router
         .route(
             "/openai/deployments/{model}/{*rest}",
-            post(deployment).fallback(method_not_allowed),
+            post(dispatch).fallback(method_not_allowed),
         )
         .with_state(state)
 }
 
-async fn generation_alias(
-    State(state): State<Arc<ImageState>>,
-    caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
-    request: Request,
-) -> Response {
-    generation::handle(&state, caller, tasks, request, None).await
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ImageOperation {
+    Generation(Option<String>),
+    Edit(Option<String>),
 }
 
-async fn edit_alias(
+// one handler serves all six paths: the trailing suffix names the operation, and only the deployment paths carry a model
+async fn dispatch(
     State(state): State<Arc<ImageState>>,
     caller: Option<Extension<AuthContext>>,
     tasks: Extension<TaskTracker>,
     request: Request,
 ) -> Response {
-    edit::handle(&state, caller, tasks, request, None).await
-}
-
-async fn deployment(
-    State(state): State<Arc<ImageState>>,
-    caller: Option<Extension<AuthContext>>,
-    tasks: Extension<TaskTracker>,
-    request: Request,
-) -> Response {
-    let path = request.uri().path();
-    let Some(rest) = path.strip_prefix("/openai/deployments/") else {
-        return detail_response(StatusCode::NOT_FOUND.as_u16(), "Not Found");
-    };
-    let target = deployment_model(rest, "/images/generations")
-        .map(DeploymentCall::Generation)
-        .or_else(|| deployment_model(rest, "/images/edits").map(DeploymentCall::Edit));
-    match target {
-        Some(DeploymentCall::Generation(model)) => {
-            generation::handle(&state, caller, tasks, request, Some(model)).await
+    match operation(request.uri().path()) {
+        Some(ImageOperation::Generation(model)) => {
+            generation::handle(&state, caller, tasks, request, model).await
         }
-        Some(DeploymentCall::Edit(model)) => {
-            edit::handle(&state, caller, tasks, request, Some(model)).await
+        Some(ImageOperation::Edit(model)) => {
+            edit::handle(&state, caller, tasks, request, model).await
         }
         None => detail_response(StatusCode::NOT_FOUND.as_u16(), "Not Found"),
     }
 }
 
-enum DeploymentCall {
-    Generation(String),
-    Edit(String),
+#[derive(Clone, Copy)]
+enum ImageKind {
+    Generation,
+    Edit,
 }
 
-fn deployment_model(rest: &str, suffix: &str) -> Option<String> {
-    match rest.strip_suffix(suffix) {
-        Some(model) if !model.is_empty() => Some(model.to_owned()),
-        _other => None,
+impl ImageKind {
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::Generation => "/images/generations",
+            Self::Edit => "/images/edits",
+        }
+    }
+
+    const fn alias(self) -> ImageOperation {
+        match self {
+            Self::Generation => ImageOperation::Generation(None),
+            Self::Edit => ImageOperation::Edit(None),
+        }
+    }
+
+    // the deployment path names its model, and an empty one is no route at all
+    fn deployment(self, rest: &str) -> Option<ImageOperation> {
+        let model = rest.strip_suffix(self.suffix())?;
+        if model.is_empty() {
+            return None;
+        }
+        Some(self.named(model))
+    }
+
+    fn named(self, model: &str) -> ImageOperation {
+        match self {
+            Self::Generation => ImageOperation::Generation(Some(model.to_owned())),
+            Self::Edit => ImageOperation::Edit(Some(model.to_owned())),
+        }
+    }
+}
+
+fn operation(path: &str) -> Option<ImageOperation> {
+    let kind = image_kind(path)?;
+    match path.strip_prefix("/openai/deployments/") {
+        Some(rest) => kind.deployment(rest),
+        None => Some(kind.alias()),
+    }
+}
+
+fn image_kind(path: &str) -> Option<ImageKind> {
+    if path.ends_with("/images/generations") {
+        Some(ImageKind::Generation)
+    } else if path.ends_with("/images/edits") {
+        Some(ImageKind::Edit)
+    } else {
+        None
     }
 }
 
@@ -176,15 +174,8 @@ async fn method_not_allowed() -> Response {
     response
 }
 
-fn auth_key(caller: &Option<Extension<AuthContext>>) -> Option<UserAPIKeyAuth> {
-    caller
-        .as_ref()
-        .and_then(|Extension(context)| context.principal.source_key.0.as_ref())
-        .cloned()
-}
-
 // B8804 swaps this standalone step for the production ports; the route holds it as the trait object
-fn standalone_step(
+pub(crate) fn standalone_step(
     config: &Config,
     model_defaults: ModelDefaults,
 ) -> Arc<dyn PreCall<UserAPIKeyAuth>> {

@@ -1,6 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::image_routes::ImageRouteBodyError;
 use betterlite_core::api::request_destination::error::RequestDestinationError;
 use betterlite_core::dispatch::error::DispatchError;
@@ -66,31 +68,49 @@ pub(super) fn provider_failure(status: u16, message: String) -> ImageRouteFailur
     }
 }
 
+fn fields_failure(
+    status: u16,
+    error_type: &str,
+    param: Option<&str>,
+    code: &str,
+    message: String,
+) -> ImageRouteFailure {
+    ImageRouteFailure {
+        status,
+        error_type: Some(error_type.to_owned()),
+        param: param.map(str::to_owned),
+        code: Some(code.to_owned()),
+        message,
+    }
+}
+
 pub(super) fn body_failure(error: &ImageRouteBodyError) -> ImageRouteFailure {
     match error {
-        ImageRouteBodyError::Limit(limit) => {
-            let fields = limit.fields();
-            ImageRouteFailure {
-                status: fields.status,
-                error_type: Some(fields.error_type.to_owned()),
-                param: Some(fields.param.to_owned()),
-                code: Some(fields.code.to_owned()),
-                message: limit.to_string(),
-            }
-        }
+        ImageRouteBodyError::Limit(limit) => limit_failure(limit),
         ImageRouteBodyError::Decode(source) => provider_failure(500, source.to_string()),
     }
 }
 
+fn limit_failure(limit: &ApiLimitError) -> ImageRouteFailure {
+    let fields = limit.fields();
+    fields_failure(
+        fields.status,
+        fields.error_type,
+        Some(fields.param),
+        fields.code,
+        limit.to_string(),
+    )
+}
+
 pub(super) fn destination_failure(error: &RequestDestinationError) -> ImageRouteFailure {
     let facts = error.facts();
-    ImageRouteFailure {
-        status: facts.status,
-        error_type: Some(facts.error_type.to_owned()),
-        param: facts.param.map(str::to_owned),
-        code: Some(facts.code.to_owned()),
-        message: error.to_string(),
-    }
+    fields_failure(
+        facts.status,
+        facts.error_type,
+        facts.param,
+        facts.code,
+        error.to_string(),
+    )
 }
 
 pub(super) fn missing_model() -> ImageRouteFailure {
@@ -111,20 +131,22 @@ pub(super) fn unknown_model(model: &str) -> ImageRouteFailure {
 
 pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
     match &error.failure {
-        PreCallFailure::Http { status, detail } => {
-            let bounded_status = bounded(*status);
-            let message = detail
-                .as_str()
-                .map_or_else(|| detail.to_string(), str::to_owned);
-            ImageRouteFailure::plain(
-                bounded_status,
-                Some(openai_error_type_for(bounded_status)),
-                &message,
-            )
-        }
+        PreCallFailure::Http { status, detail } => http_failure(*status, detail),
         PreCallFailure::Proxy(exception) => proxy_failure(exception),
         PreCallFailure::RateLimited(limit) => provider_failure(429, limit.message.clone()),
     }
+}
+
+fn http_failure(status: u16, detail: &JsonValue) -> ImageRouteFailure {
+    let bounded_status = bounded(status);
+    let message = detail
+        .as_str()
+        .map_or_else(|| detail.to_string(), str::to_owned);
+    ImageRouteFailure::plain(
+        bounded_status,
+        Some(openai_error_type_for(bounded_status)),
+        &message,
+    )
 }
 
 fn proxy_failure(exception: &ProxyException) -> ImageRouteFailure {
@@ -172,14 +194,16 @@ pub(super) fn generation_failure(source: &ImageGenerationSource) -> ImageRouteFa
 }
 
 pub(super) fn edit_failure(error: &ImageEditError) -> ImageRouteFailure {
+    error.status().map_or_else(
+        || provider_failure(500, edit_message(error)),
+        |status| provider_failure(status, edit_message(error)),
+    )
+}
+
+fn edit_message(error: &ImageEditError) -> String {
     match error {
-        ImageEditError::MultipleImages => provider_failure(400, error.to_string()),
-        ImageEditError::OpenAi(openai) => {
-            provider_failure(openai.status_code, openai.message.clone())
-        }
-        ImageEditError::Reply(ImageReplyError::ResponseObject { status, message }) => {
-            provider_failure(*status, message.clone())
-        }
-        other => provider_failure(500, other.to_string()),
+        ImageEditError::OpenAi(openai) => openai.message.clone(),
+        ImageEditError::Reply(ImageReplyError::ResponseObject { message, .. }) => message.clone(),
+        other => other.to_string(),
     }
 }

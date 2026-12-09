@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use crate::api::api_boundaries::ApiLimits;
 
 use super::{ImageRouteBodyError, decode_image_routes};
@@ -31,23 +33,21 @@ fn image_routes_decoder_rejects_a_json_array() {
     ));
 }
 
+#[rstest]
+#[case::text(b"\"text\"".as_slice())]
+#[case::number(b"3".as_slice())]
+#[case::null(b"null".as_slice())]
+#[case::boolean(b"true".as_slice())]
 #[test]
-fn image_routes_decoder_rejects_a_json_scalar() {
-    for body in [
-        b"\"text\"".as_slice(),
-        b"3".as_slice(),
-        b"null".as_slice(),
-        b"true".as_slice(),
-    ] {
-        assert!(
-            matches!(
-                decode_image_routes(body, &limits()),
-                Err(ImageRouteBodyError::Decode(_))
-            ),
-            "{}",
-            String::from_utf8(body.to_vec()).expect("ascii")
-        );
-    }
+fn image_routes_decoder_rejects_a_json_scalar(#[case] body: &[u8]) {
+    assert!(
+        matches!(
+            decode_image_routes(body, &limits()),
+            Err(ImageRouteBodyError::Decode(_))
+        ),
+        "{}",
+        String::from_utf8(body.to_vec()).expect("ascii")
+    );
 }
 
 #[test]
@@ -79,6 +79,7 @@ fn limits() -> ApiLimits {
 fn small_limits() -> ApiLimits {
     ApiLimits {
         max_json_bytes: 4,
-        ..ApiLimits::default()
+        max_event_bytes: 1_048_576,
+        max_items: 65_536,
     }
 }

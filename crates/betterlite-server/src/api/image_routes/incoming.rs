@@ -11,8 +11,6 @@ use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::pre_call::rewrites::resolve_call_id;
 
-use super::auth_key;
-
 pub(super) struct Incoming {
     pub(super) parts: Parts,
     pub(super) bytes: Bytes,
@@ -26,9 +24,11 @@ pub(super) async fn read(
     tasks: Extension<TaskTracker>,
     request: Request,
     limit: usize,
-) -> Result<Incoming, Response> {
-    let Some(auth) = auth_key(&caller) else {
-        return Err(missing_key_response());
+) -> Result<Incoming, Box<Response>> {
+    let Some(auth) =
+        caller.and_then(|Extension(context)| context.principal.source_key.0.as_ref().cloned())
+    else {
+        return Err(Box::new(missing_key_response()));
     };
     let (parts, body) = request.into_parts();
     let call_id = resolve_call_id(
@@ -40,9 +40,11 @@ pub(super) async fn read(
     let bytes = match read_body(body, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
-        Err(BufferError::Unreadable(_reason)) => return Err(unreadable_body_response()),
+        Err(BufferError::Unreadable(_reason)) => {
+            return Err(Box::new(unreadable_body_response()));
+        }
     };
     Ok(Incoming {
         parts,

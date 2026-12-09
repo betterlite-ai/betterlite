@@ -1,6 +1,6 @@
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_form::values::{FormParts, PartValue};
+use betterlite_core::api::request_form::values::{FormPart, FormParts, PartValue, UploadFile};
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
@@ -25,7 +25,7 @@ enum UploadField {
 }
 
 impl UploadField {
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Image => IMAGE_FIELD,
             Self::Mask => MASK_FIELD,
@@ -43,6 +43,15 @@ fn upload_field(name: &str) -> Option<UploadField> {
 
 // the same two spellings are the same declared field, so supplying both is refused before the form is processed
 pub(super) fn parse_form(parts: &FormParts) -> Result<Uploads, Box<Response>> {
+    reject_duplicate_spellings(parts)?;
+    let mut uploads = Uploads::default();
+    for part in &parts.items {
+        insert_part(&mut uploads, part)?;
+    }
+    Ok(uploads)
+}
+
+fn reject_duplicate_spellings(parts: &FormParts) -> Result<(), Box<Response>> {
     let image_plain = parts.items.iter().any(|part| part.name == IMAGE_FIELD);
     let image_array = parts
         .items
@@ -62,38 +71,43 @@ pub(super) fn parse_form(parts: &FormParts) -> Result<Uploads, Box<Response>> {
             "Cannot specify both 'mask' and 'mask[]'",
         )));
     }
-    let mut uploads = Uploads::default();
-    for part in &parts.items {
-        match (&part.name, &part.value) {
-            (name, PartValue::Text(text)) => match upload_field(name) {
-                Some(field) => {
-                    let field_name = field.name();
-                    return Err(Box::new(detail_response(
-                        422,
-                        &format!(
-                            "'{field_name}' must be provided as a multipart file upload, not a string."
-                        ),
-                    )));
-                }
-                None => {
-                    uploads.texts.insert(name.clone(), text.clone());
-                }
-            },
-            (name, PartValue::Upload(upload)) => match upload_field(name) {
-                // the proxy hands the SDK io.BytesIO buffers, which upload under the SDK's own names
-                Some(UploadField::Image) => uploads.image.push(ImageEditFile {
-                    content: upload.content.clone(),
-                    name: None,
-                }),
-                Some(UploadField::Mask) => uploads.mask.push(ImageEditFile {
-                    content: upload.content.clone(),
-                    name: None,
-                }),
-                None => {}
-            },
+    Ok(())
+}
+
+fn insert_part(uploads: &mut Uploads, part: &FormPart) -> Result<(), Box<Response>> {
+    match (&part.name, &part.value) {
+        (name, PartValue::Text(text)) => insert_text(uploads, name, text),
+        (name, PartValue::Upload(upload)) => {
+            insert_upload(uploads, name, upload);
+            Ok(())
         }
     }
-    Ok(uploads)
+}
+
+fn insert_text(uploads: &mut Uploads, name: &str, text: &str) -> Result<(), Box<Response>> {
+    let Some(field) = upload_field(name) else {
+        uploads.texts.insert(name.to_owned(), text.to_owned());
+        return Ok(());
+    };
+    let field_name = field.name();
+    let detail =
+        format!("'{field_name}' must be provided as a multipart file upload, not a string.");
+    Err(Box::new(detail_response(422, &detail)))
+}
+
+fn insert_upload(uploads: &mut Uploads, name: &str, upload: &UploadFile) {
+    match upload_field(name) {
+        // the proxy hands the SDK io.BytesIO buffers, which upload under the SDK's own names
+        Some(UploadField::Image) => uploads.image.push(ImageEditFile {
+            content: upload.content.clone(),
+            name: None,
+        }),
+        Some(UploadField::Mask) => uploads.mask.push(ImageEditFile {
+            content: upload.content.clone(),
+            name: None,
+        }),
+        None => {}
+    }
 }
 
 pub(super) fn edit_data(uploads: &Uploads, call_id: &str) -> JsonMap {

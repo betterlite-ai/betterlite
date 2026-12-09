@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -7,25 +9,39 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 
 use super::super::error::pre_call_failure;
 use super::super::success::{ImageHooks, PassthroughHooks, now_seconds};
+use super::super::{ImageOperation, operation};
 
 #[test]
-fn deployment_model_names_only_a_real_model() {
-    let model = super::super::deployment_model;
+fn operation_names_only_a_real_model() {
     assert_eq!(
-        model("openai/dall-e-2", "/images/generations"),
-        Some(String::from("openai/dall-e-2"))
+        operation("/openai/deployments/openai/dall-e-2/images/generations"),
+        Some(ImageOperation::Generation(Some(String::from(
+            "openai/dall-e-2"
+        ))))
     );
     assert_eq!(
-        model("", "/images/generations"),
+        operation("/openai/deployments//images/generations"),
         None,
         "an empty model names no deployment"
     );
-    assert_eq!(model("/images/generations", "/images/generations"), None);
     assert_eq!(
-        model("dall-e-2", "/images/edits"),
-        Some(String::from("dall-e-2"))
+        operation("/v1/images/generations"),
+        Some(ImageOperation::Generation(None)),
+        "an alias path names no deployment model"
     );
-    assert_eq!(model("dall-e-2", "/images/generations"), None);
+    assert_eq!(
+        operation("/openai/deployments/dall-e-2/images/edits"),
+        Some(ImageOperation::Edit(Some(String::from("dall-e-2"))))
+    );
+    assert_eq!(
+        operation("/v1/images/edits"),
+        Some(ImageOperation::Edit(None))
+    );
+    assert_eq!(
+        operation("/openai/deployments/dall-e-2/chat/completions"),
+        None
+    );
+    assert_eq!(operation("/v1/images/variations"), None);
 }
 
 #[test]
@@ -70,8 +86,11 @@ fn proxy_error(error_type: &str, code: ExceptionCode) -> PreCallError {
         failure: PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
             message: String::from("refused"),
             error_type: error_type.to_owned(),
+            param: None,
             code,
-            ..Default::default()
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
         }))),
     }
 }

@@ -62,7 +62,7 @@ pub(super) struct Answer<'call> {
 pub(super) async fn execute(
     state: &ImageState,
     operation: Operation,
-    answer: Answer<'_>,
+    answer: &Answer<'_>,
 ) -> Response {
     let context = CallContext::start(CallInputs {
         now: SystemTime::now,
@@ -71,24 +71,30 @@ pub(super) async fn execute(
         privacy: false,
     });
     let reply = match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::ImageGeneration(result)) => result.body,
-        Ok(CallResult::ImageEdit(result)) => result.body,
+        Ok(CallResult::ImageGeneration(generated)) => generated.body,
+        Ok(CallResult::ImageEdit(edited)) => edited.body,
         Ok(_other) => {
             let failure = error::dispatch_failure(DispatchError::NotBuilt {
                 entry: answer.entry,
             });
-            return failure_response(state, answer.data, &failure, answer.call_id).await;
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
         Err(source) => {
             let failure = error::dispatch_failure(source);
-            return failure_response(state, answer.data, &failure, answer.call_id).await;
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
-    let body = match serde_json::to_value(&reply).map(|value| to_decision(&value)) {
+    complete(state, answer, &reply).await
+}
+
+async fn complete(state: &ImageState, answer: &Answer<'_>, reply: &Json) -> Response {
+    let body = match serde_json::to_value(reply)
+        .map(|value| serde_json::from_value(value).unwrap_or(Json::Null))
+    {
         Ok(body) => body,
-        Err(error) => {
-            let failure = error::provider_failure(500, error.to_string());
-            return failure_response(state, answer.data, &failure, answer.call_id).await;
+        Err(source) => {
+            let failure = error::provider_failure(500, source.to_string());
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
     let hooks = state.hooks.as_ref();
@@ -96,7 +102,7 @@ pub(super) async fn execute(
     let final_body = match hooks.post_success(&answer.data, body).await {
         Ok(body) => body,
         Err(failure) => {
-            return failure_response(state, answer.data, &failure, answer.call_id).await;
+            return failure_response(state, &answer.data, &failure, answer.call_id).await;
         }
     };
     let mut headers = route_headers(
@@ -106,19 +112,18 @@ pub(super) async fn execute(
         &answer.data,
         answer.call_id,
     );
-    let callback_headers = hooks.response_headers(&answer.data, &final_body).await;
-    headers.extend(callback_headers);
+    headers.extend(hooks.response_headers(&answer.data, &final_body).await);
     let value = serde_json::to_value(&final_body).unwrap_or(JsonValue::Null);
     (StatusCode::OK, headers, AxumJson(value)).into_response()
 }
 
 pub(super) async fn failure_response(
     state: &ImageState,
-    data: JsonMap,
+    data: &JsonMap,
     failure: &ImageRouteFailure,
     call_id: &str,
 ) -> Response {
-    state.hooks.failure(&data, failure).await;
+    state.hooks.failure(data, failure).await;
     error::render(failure, call_id, state.include_call_id)
 }
 
@@ -155,12 +160,13 @@ pub(super) fn optional_fields(data: &JsonMap) -> IndexMap<String, Json> {
                 "model" | "prompt" | "messages" | "litellm_call_id"
             )
         })
-        .map(|(name, value)| (name.clone(), to_decision(value)))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                serde_json::from_value(value.clone()).unwrap_or(Json::Null),
+            )
+        })
         .collect()
-}
-
-pub(super) fn to_decision(value: &JsonValue) -> Json {
-    serde_json::from_value(value.clone()).unwrap_or(Json::Null)
 }
 
 pub(super) fn now_seconds() -> i64 {

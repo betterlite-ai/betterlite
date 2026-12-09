@@ -22,14 +22,19 @@ pub struct ImageEditRequest {
     pub calls: Arc<dyn ImageEditCall>,
 }
 
+// the two uploaded file lists one edit call forwards
+pub struct ImageEditFiles<'call> {
+    pub image: Option<&'call [ImageEditFile]>,
+    pub mask: Option<&'call [ImageEditFile]>,
+}
+
 #[async_trait]
 pub trait ImageEditCall: Send + Sync {
     async fn edit(
         &self,
         deployment: ChatDeployment,
         prompt: Option<&str>,
-        image: Option<&[ImageEditFile]>,
-        mask: Option<&[ImageEditFile]>,
+        files: ImageEditFiles<'_>,
         options: &ImageParams,
     ) -> Result<ImageEditResult, ImageRouteFailure>;
 }

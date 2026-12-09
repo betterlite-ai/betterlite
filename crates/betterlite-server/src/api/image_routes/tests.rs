@@ -53,6 +53,7 @@ use super::{ImageCalls, ImageState, mount};
 
 mod aliases;
 mod auth;
+mod edit;
 mod model;
 mod wiring;
 
@@ -125,7 +126,7 @@ fn model_defaults(config: &Config) -> ModelDefaults {
     ModelDefaults {
         completion_model: moderation.completion_model.clone(),
         image_generation_model: moderation.image_generation_model.clone(),
-        ..ModelDefaults::default()
+        moderation_model: moderation.moderation_model.clone(),
     }
 }
 
@@ -209,20 +210,24 @@ impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
         if let Some(record) = lock(&self.records).last_mut() {
             record.model = resolved;
         }
-        match &mutation {
-            Mutation::ReplaceContent(text) => {
-                if let Some(JsonValue::Array(items)) = output.data.get_mut("messages")
-                    && let Some(JsonValue::Object(message)) = items.first_mut()
-                {
-                    message.insert(String::from("content"), JsonValue::String(text.clone()));
-                }
-            }
-            Mutation::SetMessages(value) => {
-                output.data.insert(String::from("messages"), value.clone());
-            }
-            Mutation::Keep | Mutation::Fail(_) => {}
-        }
+        apply_mutation(&mutation, &mut output.data);
         Ok(output)
+    }
+}
+
+fn apply_mutation(mutation: &Mutation, data: &mut JsonMap) {
+    match mutation {
+        Mutation::ReplaceContent(text) => {
+            if let Some(JsonValue::Array(items)) = data.get_mut("messages")
+                && let Some(JsonValue::Object(message)) = items.first_mut()
+            {
+                message.insert(String::from("content"), JsonValue::String(text.clone()));
+            }
+        }
+        Mutation::SetMessages(value) => {
+            data.insert(String::from("messages"), value.clone());
+        }
+        Mutation::Keep | Mutation::Fail(_) => {}
     }
 }
 
@@ -376,18 +381,18 @@ async fn provider(listener: &TcpListener, reply: (u16, &str)) -> Option<Captured
     let Ok(Ok((mut stream, _))) = accept else {
         return None;
     };
-    let mut head = Vec::new();
+    let mut raw_head = Vec::new();
     loop {
         let mut byte = [0_u8; 1];
         if stream.read(&mut byte).await.expect("the request head") == 0 {
             break;
         }
-        head.push(byte[0]);
-        if head.ends_with(b"\r\n\r\n") {
+        raw_head.push(byte[0]);
+        if raw_head.ends_with(b"\r\n\r\n") {
             break;
         }
     }
-    let head = decode_replacing_invalid(&head).to_lowercase();
+    let head = decode_replacing_invalid(&raw_head).to_lowercase();
     let mut body = vec![0_u8; content_length(&head)];
     stream
         .read_exact(&mut body)
@@ -485,23 +490,27 @@ fn header_of(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn with_caller(path: &str, content_type: &str, body: Vec<u8>) -> Request<Body> {
+    let mut request = Request::post(path)
+        .header("content-type", content_type)
+        .body(Body::from(body))
+        .expect("the request");
+    request.extensions_mut().insert(TaskTracker::new());
+    request.extensions_mut().insert(caller());
+    request
+}
+
 fn generation_request(path: &str, body: &str) -> Request<Body> {
-    Request::post(path)
-        .header("content-type", "application/json")
-        .extension(TaskTracker::new())
-        .extension(caller())
-        .body(Body::from(body.to_owned()))
-        .expect("the request")
+    with_caller(path, "application/json", body.as_bytes().to_vec())
 }
 
 fn generation_request_with_id(path: &str, body: &str, call_id: &str) -> Request<Body> {
-    Request::post(path)
-        .header("content-type", "application/json")
-        .header("x-litellm-call-id", call_id)
-        .extension(TaskTracker::new())
-        .extension(caller())
-        .body(Body::from(body.to_owned()))
-        .expect("the request")
+    let mut request = with_caller(path, "application/json", body.as_bytes().to_vec());
+    request.headers_mut().insert(
+        HeaderName::from_static("x-litellm-call-id"),
+        HeaderValue::try_from(call_id).expect("the call id"),
+    );
+    request
 }
 
 fn multipart(parts: &[(&str, Option<&str>, &str)]) -> (String, Vec<u8>) {
@@ -522,17 +531,32 @@ fn multipart(parts: &[(&str, Option<&str>, &str)]) -> (String, Vec<u8>) {
 
 fn edit_request(path: &str, parts: &[(&str, Option<&str>, &str)]) -> Request<Body> {
     let (content_type, body) = multipart(parts);
-    Request::post(path)
-        .header("content-type", content_type)
-        .extension(TaskTracker::new())
-        .extension(caller())
-        .body(Body::from(body))
-        .expect("the request")
+    with_caller(path, &content_type, body)
 }
 
 fn error_field(answer: &Answer, field: &str) -> JsonValue {
     let body = answer.body.as_ref().expect("a JSON body");
     body["error"][field].clone()
+}
+
+async fn ignored_messages(fixture: &Fixture, listener: &TcpListener, replacement: JsonValue) {
+    fixture
+        .generation
+        .set_mutation(Mutation::SetMessages(replacement));
+    fixture.hooks.set_behavior(HookBehavior::Keep);
+    let request = generation_request(
+        "/v1/images/generations",
+        r#"{"prompt":"old","model":"image-model"}"#,
+    );
+    let (served, response) = tokio::join!(
+        provider(listener, (200, ANSWER)),
+        fixture.router.clone().oneshot(request)
+    );
+    let answered = answer(response.expect("the route answers")).await;
+    assert_eq!(answered.status, 200);
+    let sent = json_of(&served.expect("one provider call"));
+    assert_eq!(sent["prompt"], "old");
+    assert!(sent.get("messages").is_none());
 }
 
 #[tokio::test]
@@ -589,28 +613,13 @@ async fn image_generation_hooks() {
         ]
     );
 
-    for replacement in [
-        JsonValue::Array(Vec::new()),
+    ignored_messages(&fixture, &listener, JsonValue::Array(Vec::new())).await;
+    ignored_messages(
+        &fixture,
+        &listener,
         JsonValue::String(String::from("not a list")),
-    ] {
-        fixture
-            .generation
-            .set_mutation(Mutation::SetMessages(replacement));
-        fixture.hooks.set_behavior(HookBehavior::Keep);
-        let request = generation_request(
-            "/v1/images/generations",
-            r#"{"prompt":"old","model":"image-model"}"#,
-        );
-        let (served, response) = tokio::join!(
-            provider(&listener, (200, ANSWER)),
-            fixture.router.clone().oneshot(request)
-        );
-        let answered = answer(response.expect("the route answers")).await;
-        assert_eq!(answered.status, 200);
-        let sent = json_of(&served.expect("one provider call"));
-        assert_eq!(sent["prompt"], "old");
-        assert!(sent.get("messages").is_none());
-    }
+    )
+    .await;
 
     fixture.generation.set_mutation(Mutation::Keep);
     let missing_request =
@@ -666,221 +675,22 @@ async fn image_generation_hooks() {
     );
 }
 
-#[tokio::test]
-async fn image_edit_form() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let base = format!("http://{}", listener.local_addr().expect("the address"));
-    let config = load(&plain_source(&base));
-    let fixture = Fixture::new(&config, executor(&config));
-
-    let request = edit_request(
-        "/v1/images/edits",
-        &[
-            ("image[]", Some("a.png"), "abc"),
-            ("image[]", Some("b.png"), "def"),
-            ("mask[]", Some("m.png"), "ghi"),
-            ("mask[]", Some("n.png"), "jkl"),
-            ("model", None, "gpt-image-1"),
-            ("n", None, "2"),
-        ],
-    );
-    let (served, response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
-    );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 200);
-    let records = fixture.edit.records();
-    let record = records.last().expect("one pre-call");
-    assert_eq!(record.route, "image_edit");
-    assert_eq!(record.data.get("n").and_then(JsonValue::as_i64), Some(2));
-    assert_eq!(record.data.get("prompt"), Some(&JsonValue::Null));
-    for name in ["image", "image[]", "mask", "mask[]"] {
-        assert!(!record.data.contains_key(name), "{name}");
-    }
-    let form = form_of(&served.expect("one provider call"));
-    assert_eq!(field_text(&form, "model").as_deref(), Some("gpt-image-1"));
-    assert_eq!(field_text(&form, "n").as_deref(), Some("2"));
-    assert_eq!(field_text(&form, "prompt"), None);
-    // every image repeats the field in order, and only the first uploaded mask reaches the provider
-    assert_eq!(
-        uploads_of(&form),
-        [
-            (
-                String::from("image[]"),
-                String::from("image.png"),
-                b"abc".to_vec()
-            ),
-            (
-                String::from("image[]"),
-                String::from("image.png"),
-                b"def".to_vec()
-            ),
-            (
-                String::from("mask"),
-                String::from("mask.png"),
-                b"ghi".to_vec()
-            ),
-        ]
-    );
-
-    let single_request = edit_request(
-        "/v1/images/edits",
-        &[
-            ("model", None, "gpt-image-1"),
-            ("prompt", None, "paint"),
-            ("image", Some("a.png"), "abc"),
-        ],
-    );
-    let (single_served, single_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(single_request)
-    );
-    let single_answered = answer(single_response.expect("the route answers")).await;
-    assert_eq!(single_answered.status, 200);
-    let single_form = form_of(&single_served.expect("one provider call"));
-    assert_eq!(field_text(&single_form, "prompt").as_deref(), Some("paint"));
-    assert_eq!(
-        uploads_of(&single_form),
-        [(
-            String::from("image[]"),
-            String::from("image.png"),
-            b"abc".to_vec()
-        )]
-    );
-
-    // a plain mask upload without the array spelling is one mask, not a conflict
-    let mask_request = edit_request(
-        "/v1/images/edits",
-        &[
-            ("model", None, "gpt-image-1"),
-            ("prompt", None, "paint"),
-            ("image", Some("a.png"), "abc"),
-            ("mask", Some("m.png"), "ghi"),
-        ],
-    );
-    let (mask_served, mask_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(mask_request)
-    );
-    let mask_answered = answer(mask_response.expect("the route answers")).await;
-    assert_eq!(mask_answered.status, 200);
-    let mask_form = form_of(&mask_served.expect("one provider call"));
-    assert_eq!(
-        uploads_of(&mask_form),
-        [
-            (
-                String::from("image[]"),
-                String::from("image.png"),
-                b"abc".to_vec()
-            ),
-            (
-                String::from("mask"),
-                String::from("mask.png"),
-                b"ghi".to_vec()
-            ),
-        ]
-    );
-
-    // no route-level 422 for a missing image: litellm.aimage_edit requires one, so its own
-    // validation fails with the internal error envelope and no provider call
-    let before = fixture.edit.records().len();
-    let missing_request = edit_request(
-        "/v1/images/edits",
-        &[("model", None, "gpt-image-1"), ("prompt", None, "paint")],
-    );
-    let (missing_served, missing_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(missing_request)
-    );
-    let missing_answered = answer(missing_response.expect("the route answers")).await;
-    assert_eq!(missing_answered.status, 500);
-    assert_eq!(
-        error_field(&missing_answered, "type"),
-        "internal_server_error"
-    );
-    assert_eq!(error_field(&missing_answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&missing_answered, "code"), "500");
-    assert_eq!(
-        error_field(&missing_answered, "message"),
-        "aimage_edit() missing 1 required positional argument: 'image'"
-    );
-    assert!(missing_served.is_none());
-    assert_eq!(fixture.edit.records().len(), before + 1);
-}
-
-async fn rejection(
-    fixture: &Fixture,
-    listener: &TcpListener,
-    parts: &[(&str, Option<&str>, &str)],
-    detail: &str,
-) {
-    let request = edit_request("/v1/images/edits", parts);
+async fn malformed_generation_body(fixture: &Fixture, listener: &TcpListener, body: &str) {
+    let request = generation_request_with_id("/v1/images/generations", body, "call_err");
     let (served, response) = tokio::join!(
         provider(listener, (200, ANSWER)),
         fixture.router.clone().oneshot(request)
     );
     let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 422, "{detail}");
-    let body = answered.body.as_ref().expect("a JSON body");
-    assert_eq!(body["detail"], detail);
-    assert!(body.get("error").is_none());
+    assert_eq!(answered.status, 500, "{body}");
+    assert_eq!(error_field(&answered, "type"), "internal_server_error");
+    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&answered, "code"), "500");
+    assert_eq!(
+        header_of(&answered.headers, "x-litellm-call-id").as_deref(),
+        Some("call_err")
+    );
     assert!(served.is_none());
-}
-
-#[tokio::test]
-async fn edit_upload_rejections() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let base = format!("http://{}", listener.local_addr().expect("the address"));
-    let config = load(&plain_source(&base));
-    let fixture = Fixture::new(&config, executor(&config));
-
-    rejection(
-        &fixture,
-        &listener,
-        &[
-            ("image", Some("a.png"), "abc"),
-            ("image[]", Some("b.png"), "def"),
-        ],
-        "Cannot specify both 'image' and 'image[]'",
-    )
-    .await;
-    rejection(
-        &fixture,
-        &listener,
-        &[
-            ("mask", Some("m.png"), "ghi"),
-            ("mask[]", Some("n.png"), "jkl"),
-        ],
-        "Cannot specify both 'mask' and 'mask[]'",
-    )
-    .await;
-    rejection(
-        &fixture,
-        &listener,
-        &[
-            ("image", Some("a.png"), "abc"),
-            ("image[]", Some("b.png"), "def"),
-            ("mask", Some("m.png"), "ghi"),
-            ("mask[]", Some("n.png"), "jkl"),
-        ],
-        "Cannot specify both 'image' and 'image[]'",
-    )
-    .await;
-    rejection(
-        &fixture,
-        &listener,
-        &[("model", None, "gpt-image-1"), ("image", None, "abc")],
-        "'image' must be provided as a multipart file upload, not a string.",
-    )
-    .await;
-    rejection(
-        &fixture,
-        &listener,
-        &[("model", None, "gpt-image-1"), ("mask", None, "abc")],
-        "'mask' must be provided as a multipart file upload, not a string.",
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -890,23 +700,8 @@ async fn image_error_envelopes() {
     let config = load(&config_source(&base));
     let fixture = Fixture::new(&config, executor(&config));
 
-    for body in [r#"{"prompt":"#, r#"[1, 2, 3]"#] {
-        let request = generation_request_with_id("/v1/images/generations", body, "call_err");
-        let (served, response) = tokio::join!(
-            provider(&listener, (200, ANSWER)),
-            fixture.router.clone().oneshot(request)
-        );
-        let answered = answer(response.expect("the route answers")).await;
-        assert_eq!(answered.status, 500, "{body}");
-        assert_eq!(error_field(&answered, "type"), "internal_server_error");
-        assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-        assert_eq!(error_field(&answered, "code"), "500");
-        assert_eq!(
-            header_of(&answered.headers, "x-litellm-call-id").as_deref(),
-            Some("call_err")
-        );
-        assert!(served.is_none());
-    }
+    malformed_generation_body(&fixture, &listener, r#"{"prompt":"#).await;
+    malformed_generation_body(&fixture, &listener, r#"[1, 2, 3]"#).await;
     // a body that is not a JSON object never reaches the pre-call hook
     assert!(fixture.generation.records().is_empty());
 
@@ -937,8 +732,11 @@ async fn image_error_envelopes() {
             ProxyException::new(ProxyExceptionInit {
                 message: String::from("boom"),
                 error_type: String::new(),
+                param: None,
                 code: ExceptionCode::Absent,
-                ..Default::default()
+                headers: BTreeMap::new(),
+                openai_code: None,
+                provider_specific_fields: BTreeMap::new(),
             }),
         ))));
     let proxy_request = generation_request(
@@ -978,15 +776,20 @@ async fn image_error_envelopes() {
     assert_eq!(fixture.events().last().map(String::as_str), Some("failure"));
 }
 
-#[test]
-fn replays_corpus() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/image_routes");
+fn replay_corpus(directory: &Path) -> usize {
     let mut replayed = 0_usize;
-    for entry in fs::read_dir(&directory).expect("the image route corpus") {
+    for entry in fs::read_dir(directory).expect("the image route corpus") {
         let path = entry.expect("a seed").path();
         let bytes = fs::read(&path).expect("the seed bytes");
         drop(decode_image_routes(&bytes, &ApiLimits::default()));
         replayed += 1;
     }
+    replayed
+}
+
+#[test]
+fn replays_corpus() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/image_routes");
+    let replayed = replay_corpus(&directory);
     assert!(replayed >= 4, "replayed {replayed} seeds");
 }
