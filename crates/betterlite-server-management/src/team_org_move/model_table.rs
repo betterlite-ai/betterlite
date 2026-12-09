@@ -62,7 +62,7 @@ pub async fn update_model_table(
 const CREATE_SQL: &str = r#"INSERT INTO "LiteLLM_ModelTable" ("aliases", "created_by", "updated_by") VALUES (to_jsonb($1::text), $2, $3) RETURNING "id"::bigint"#;
 
 // upsert's create and update halves carry the same values, and @updatedAt refreshes updated_at
-const UPSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by") VALUES ($1, to_jsonb($2::text), $3, $4) ON CONFLICT ("id") DO UPDATE SET "aliases" = EXCLUDED."aliases", "created_by" = EXCLUDED."created_by", "updated_by" = EXCLUDED."updated_by", "updated_at" = CURRENT_TIMESTAMP RETURNING "id"::bigint"#;
+const UPSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by") VALUES ($1::bigint, to_jsonb($2::text), $3, $4) ON CONFLICT ("id") DO UPDATE SET "aliases" = EXCLUDED."aliases", "created_by" = EXCLUDED."created_by", "updated_by" = EXCLUDED."updated_by", "updated_at" = CURRENT_TIMESTAMP RETURNING "id"::bigint"#;
 
 pub struct PostgresModelAliasRows<'store> {
     pub store: &'store PostgresStore,
