@@ -33,24 +33,24 @@ mod org;
 mod persist;
 
 // The collaborators every effect reads, all borrowed from the booted server for one request.
-pub(super) struct UpdateEffects<'a> {
-    pub(super) store: Option<&'a Arc<PostgresStore>>,
-    pub(super) access: Option<&'a TeamAccess>,
-    pub(super) invalidation: Option<&'a AuthInvalidation>,
-    pub(super) inflight: &'a MembershipInflight<()>,
-    pub(super) audit: Option<&'a Arc<AuditEventSink>>,
-    pub(super) audit_spawner: &'a Arc<dyn AuditTaskSpawner>,
-    pub(super) cipher: &'a CipherSettings,
-    pub(super) budget: Option<&'a dyn BudgetStore>,
-    pub(super) budget_caller: &'a BudgetCaller,
-    pub(super) reset: &'a BudgetResetSettings,
-    pub(super) zones: &'a TimeZoneDatabase,
-    pub(super) user_id: Option<&'a str>,
+pub(super) struct UpdateEffects<'state> {
+    pub(super) store: Option<&'state Arc<PostgresStore>>,
+    pub(super) access: Option<&'state TeamAccess>,
+    pub(super) invalidation: Option<&'state AuthInvalidation>,
+    pub(super) inflight: &'state MembershipInflight<()>,
+    pub(super) audit: Option<&'state Arc<AuditEventSink>>,
+    pub(super) audit_spawner: &'state Arc<dyn AuditTaskSpawner>,
+    pub(super) cipher: &'state CipherSettings,
+    pub(super) budget: Option<&'state dyn BudgetStore>,
+    pub(super) budget_caller: &'state BudgetCaller,
+    pub(super) reset: &'state BudgetResetSettings,
+    pub(super) zones: &'state TimeZoneDatabase,
+    pub(super) user_id: Option<&'state str>,
 }
 
 #[cfg_attr(test, mutants::skip)]
-impl<'a> UpdateEffects<'a> {
-    const fn budget_writes(&self) -> persist::BudgetWrites<'a> {
+impl<'state> UpdateEffects<'state> {
+    const fn budget_writes(&self) -> persist::BudgetWrites<'state> {
         persist::BudgetWrites {
             store: self.budget,
             caller: self.budget_caller,
@@ -125,7 +125,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
         caller: &TeamCaller,
     ) -> Result<(), TeamUpdateError> {
-        org::model_budget_ceiling(request, existing_model_max_budget, caller, self.zones).await
+        org::model_budget_ceiling(request, existing_model_max_budget, caller, self.zones)
     }
 
     async fn upsert_member_budget(

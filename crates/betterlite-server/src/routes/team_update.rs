@@ -54,15 +54,15 @@ struct Presented {
 
 #[cfg_attr(test, mutants::skip)]
 impl Presented {
-    fn new(context: AuthContext, headers: &HeaderMap) -> Result<Self, Response> {
+    fn new(context: AuthContext, headers: &HeaderMap) -> Result<Self, Box<Response>> {
         let presented = context.principal.source_key.0.clone();
         let auth = default_management_auth(presented.as_ref()).map_err(|error| {
             tracing::error!(error = %error, "the team update caller cannot be read");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+            Box::new((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response())
         })?;
         let budget_caller = BudgetCaller::from_principal(&context.principal).map_err(|error| {
             tracing::error!(error = %error, "the team update budget caller cannot be read");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+            Box::new((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response())
         })?;
         let changed_by = headers
             .get("litellm-changed-by")
@@ -94,7 +94,7 @@ async fn update_team_handler(
     };
     match Presented::new(context, &headers) {
         Ok(presented) => respond(&state, request, &presented).await,
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 

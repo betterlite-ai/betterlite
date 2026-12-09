@@ -45,11 +45,11 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 
 // B829 writes the member budget row through its own service; the route supplies the caller and the clock.
-pub(super) struct BudgetWrites<'a> {
-    pub(super) store: Option<&'a dyn BudgetStore>,
-    pub(super) caller: &'a BudgetCaller,
-    pub(super) reset: &'a BudgetResetSettings,
-    pub(super) zones: &'a TimeZoneDatabase,
+pub(super) struct BudgetWrites<'state> {
+    pub(super) store: Option<&'state dyn BudgetStore>,
+    pub(super) caller: &'state BudgetCaller,
+    pub(super) reset: &'state BudgetResetSettings,
+    pub(super) zones: &'state TimeZoneDatabase,
 }
 
 #[cfg_attr(test, mutants::skip)]

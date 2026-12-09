@@ -17,7 +17,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_management::organization_members::error::MemberError;
-use betterlite_server_management::organization_read::read::OrganizationReadStore;
+use betterlite_server_management::organization_read::read::OrganizationReadStore as _;
 use betterlite_server_management::organization_read::store::PostgresOrganizationStore;
 use betterlite_server_management::resource_delegation::admin_grant::guard_all_proxy_team_grant;
 use betterlite_server_management::team_limits::defaults::Caller;
@@ -143,7 +143,7 @@ pub(super) async fn check_org_limits(
 
 // B803's model ceiling authority, over the same empty Bedrock catalog the route can build.
 #[cfg_attr(test, mutants::skip)]
-pub(super) async fn model_budget_ceiling(
+pub(super) fn model_budget_ceiling(
     request: &UpdateTeamRequest,
     existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
     caller: &TeamCaller,

@@ -96,7 +96,7 @@ pub(super) fn decode(body: &[u8]) -> Result<UpdateTeamRequest, Box<Response>> {
             "model_attributes_type",
             vec!["body"],
             DICTIONARY_MESSAGE,
-            value.clone(),
+            value,
         )));
     };
     match fields.get("team_id") {
