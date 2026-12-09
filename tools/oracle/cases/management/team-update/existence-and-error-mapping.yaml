@@ -5,7 +5,11 @@ config: |
 env: {}
 upstream: []
 database:
-  seed: {}
+  seed:
+    users:
+      - {user_id: team-outsider}
+    keys:
+      - {token: sk-team-outsider, user_id: team-outsider, role: internal_user}
 steps:
   - request:
       method: POST
@@ -16,7 +20,8 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}
   - request:
       method: POST
       path: /team/update
@@ -29,3 +34,15 @@ steps:
       ignore:
         - {pointer: /detail/0/input, why: "betterlite carries the rejected input in its 422 envelope"}
         - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # a non-proxy-admin caller gets the team-access denial instead of the existence 404
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer sk-team-outsider, content-type: application/json}
+      body: {team_id: team-absent}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the denial wording is a management contract; status, type, null param and code are the route contract"}

@@ -2,20 +2,27 @@ name: team-update-readonly-field-denied
 config: |
   general_settings:
     master_key: oracle-team-update-body
+    team_admin_editable_team_fields: [max_budget]
 env: {}
 upstream: []
+# The scim seed puts the caller on the team roster as its admin; the setting grants only max_budget.
 database:
-  seed: {}
-steps:
-  - request:
-      method: POST
-      path: /team/update
-      headers: {authorization: Bearer oracle-team-update-body, content-type: application/json}
-      body: {team_alias: read-only}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /detail/0/input, why: "betterlite carries the rejected input in its 422 envelope"}
-        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  seed:
+    users: [{user_id: team-admin}]
+    keys: [{token: sk-team-admin, user_id: team-admin, team_id: team-one, role: internal_user}]
+    teams: [{team_id: team-one, team_alias: Team One}]
+    scim:
+      users: [{user_id: team-admin, teams: [team-one], user_role: internal_user}]
+      teams: [{team_id: team-one, members_with_roles: [{user_id: team-admin, role: admin}]}]
+      keys: [{token: sk-team-admin}]
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer sk-team-admin, content-type: application/json}
+  body: {team_id: team-one, team_alias: read-only}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM passes the HTTPException detail string to ProxyException.message; status, type, null param and code are the contract"}

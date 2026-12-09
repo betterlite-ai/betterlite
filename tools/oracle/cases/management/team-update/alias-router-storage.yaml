@@ -11,4 +11,4 @@ request:
   path: /team/update
   headers: {authorization: Bearer oracle-team-update-alias, content-type: application/json}
   body: {team_id: team-absent, model_aliases: {gpt4: gpt-4}, router_settings: {weights: {gpt-4: {dep-1: 1}}}}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}

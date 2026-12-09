@@ -11,4 +11,4 @@ request:
   path: /team/update
   headers: {authorization: Bearer oracle-team-update-sync, content-type: application/json, litellm-changed-by: alice}
   body: {team_id: team-absent, team_alias: renamed}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}
