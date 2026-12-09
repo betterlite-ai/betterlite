@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
-use axum::response::Response;
 use betterlite_core::api::rerank_call::RerankException;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{
@@ -9,7 +8,6 @@ use betterlite_error::proxy_exception::{
 };
 
 use crate::api::request_intake::IntakeFailure;
-use crate::api::vector_file_routes::failure::exception_response;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 use super::decode::RerankDecodeError;
@@ -27,7 +25,10 @@ pub(crate) struct RerankFailure {
 }
 
 impl RerankFailure {
-    pub(crate) fn internal(error: &(impl Display + ?Sized)) -> Self {
+    pub(crate) fn internal<T>(error: &T) -> Self
+    where
+        T: Display + ?Sized,
+    {
         Self {
             status_code: None,
             code: None,
@@ -160,10 +161,6 @@ impl RerankFailure {
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
         })
-    }
-
-    pub(crate) fn response(&self, call_id: &str) -> Response {
-        exception_response(&self.to_proxy_exception(call_id))
     }
 
     // error_status_code: an int status_code first, then ProxyException's decimal-string code

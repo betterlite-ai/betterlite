@@ -189,7 +189,10 @@ fn json_text(value: &Json) -> Option<String> {
     }
 }
 
-fn logging_failure(model: &str, error: &(impl std::fmt::Display + ?Sized)) -> RerankException {
+fn logging_failure<T>(model: &str, error: &T) -> RerankException
+where
+    T: std::fmt::Display + ?Sized,
+{
     let message = error.to_string();
     RerankException {
         class: ErrorClass::Unclassified(Box::new(ErrorContext {

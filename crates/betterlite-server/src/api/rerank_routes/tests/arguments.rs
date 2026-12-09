@@ -1,26 +1,30 @@
+use rstest::rstest;
+
 use super::{
     BODY, PATH, error_body, error_param_is_null, error_text, exchange, harness, indices, request,
     response,
 };
 
+#[rstest]
+#[case::v2("/v2/rerank")]
+#[case::v1("/v1/rerank")]
+#[case::bare("/rerank")]
 #[tokio::test]
-async fn aliases_each_answer_200_with_results_in_provider_order() {
+async fn aliases_each_answer_200_with_results_in_provider_order(#[case] path: &str) {
     let ones = std::collections::BTreeMap::new();
-    for path in ["/v2/rerank", "/v1/rerank", "/rerank"] {
-        let fixture = harness(Ok(response(ones.clone())), None);
-        let (status, _headers, bytes) = exchange(fixture.state, request(path, BODY, None)).await;
-        assert_eq!(status, 200, "the {path} alias answers");
-        assert_eq!(indices(&bytes), vec![1, 0], "the provider's order survives");
-        assert_eq!(
-            fixture
-                .recorder
-                .events()
-                .iter()
-                .filter(|event| *event == "arerank")
-                .count(),
-            1
-        );
-    }
+    let fixture = harness(Ok(response(ones)), None);
+    let (status, _headers, bytes) = exchange(fixture.state, request(path, BODY, None)).await;
+    assert_eq!(status, 200, "the {path} alias answers");
+    assert_eq!(indices(&bytes), vec![1, 0], "the provider's order survives");
+    assert_eq!(
+        fixture
+            .recorder
+            .events()
+            .iter()
+            .filter(|event| *event == "arerank")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
+use rstest::rstest;
 
 use super::{
     BODY, PATH, Reject, error_body, error_param_is_null, error_text, exchange, harness, header,
@@ -14,30 +15,31 @@ async fn reject_with(reject: Reject, call_id: Option<&str>) -> (StatusCode, Vec<
     (status, bytes, fixture.recorder.events())
 }
 
+#[rstest]
+#[case::bad_request(400_u16, "invalid_request_error")]
+#[case::unauthenticated(401, "authentication_error")]
+#[case::forbidden(403, "permission_error")]
+#[case::rate_limited(429, "rate_limit_error")]
 #[tokio::test]
-async fn http_exception_statuses_map_to_their_openai_types() {
-    for (status, kind) in [
-        (400_u16, "invalid_request_error"),
-        (401, "authentication_error"),
-        (403, "permission_error"),
-        (429, "rate_limit_error"),
-    ] {
-        let reject = Reject::Http(status, String::from("blocked"));
-        let (answered, bytes, events) = reject_with(reject, Some("request-id")).await;
-        assert_eq!(answered, status);
-        let error = error_body(&bytes);
-        assert_eq!(error_text(&error, "type"), kind, "status {status}");
-        assert!(error_param_is_null(&error));
-        assert_eq!(error_text(&error, "code"), status.to_string());
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.starts_with("failure:"))
-                .count(),
-            1
-        );
-        assert!(!events.iter().any(|event| event.starts_with("status:")));
-    }
+async fn http_exception_statuses_map_to_their_openai_types(
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
+    let reject = Reject::Http(status, String::from("blocked"));
+    let (answered, bytes, events) = reject_with(reject, Some("request-id")).await;
+    assert_eq!(answered, status);
+    let error = error_body(&bytes);
+    assert_eq!(error_text(&error, "type"), kind, "status {status}");
+    assert!(error_param_is_null(&error));
+    assert_eq!(error_text(&error, "code"), status.to_string());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.starts_with("failure:"))
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|event| event.starts_with("status:")));
 }
 
 #[tokio::test]

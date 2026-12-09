@@ -10,6 +10,7 @@ use betterlite_openai::api::rerank_contracts::records::RerankDocument;
 use indexmap::IndexMap;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::api::vector_file_routes::failure::exception_response;
 use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
@@ -31,7 +32,7 @@ pub(crate) async fn rerank(
     );
     let key = match routed_key(&caller) {
         Ok(key) => key,
-        Err(failure) => return failure.response(&call_id),
+        Err(failure) => return exception_response(&failure.to_proxy_exception(&call_id)),
     };
     match execute(&state, &caller, &key, &body, &call_id).await {
         Ok(response) => response,
@@ -111,7 +112,7 @@ async fn failure_response(
     // the route ignores the hook's return value, as LiteLLM's except block does
     let _transformed = state.hooks.post_call_failure_hook(key, data, failure).await;
     tracing::error!("{}", failure.message);
-    failure.response(call_id)
+    exception_response(&failure.to_proxy_exception(call_id))
 }
 
 // The eight positional arguments litellm.arerank declares; every other data key lands in kwargs

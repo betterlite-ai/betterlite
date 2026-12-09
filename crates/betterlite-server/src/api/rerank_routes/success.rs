@@ -34,7 +34,9 @@ pub(crate) fn answered(
         cache_key: hidden_text(&hidden, "cache_key"),
         api_base: hidden_text(&hidden, "api_base"),
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        response_cost: hidden.get("response_cost").map(to_json_value),
+        response_cost: hidden
+            .get("response_cost")
+            .map(|value| serde_json::to_value(value).unwrap_or(JsonValue::Null)),
         hidden_params: object_of(&hidden),
         fastest_batch: None,
         request_data: object_of(data),
@@ -76,10 +78,6 @@ fn additional_headers(hidden: &BTreeMap<String, Json>) -> Vec<(String, JsonValue
                 .map(|converted| (name.clone(), converted))
         })
         .collect()
-}
-
-fn to_json_value(value: &Json) -> JsonValue {
-    serde_json::to_value(value).unwrap_or(JsonValue::Null)
 }
 
 // LiteLLM hands get_custom_headers a dict; the serde form is that dict

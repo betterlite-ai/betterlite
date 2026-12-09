@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::{BODY, PATH, exchange, harness, header, request, response};
@@ -52,8 +53,12 @@ async fn a_hidden_call_id_wins_over_the_request_id() {
     );
 }
 
+#[rstest]
+#[case::model_id("x-litellm-model-id")]
+#[case::cache_key("x-litellm-cache-key")]
+#[case::api_base("x-litellm-model-api-base")]
 #[tokio::test]
-async fn empty_hidden_values_add_no_headers() {
+async fn empty_hidden_values_add_no_headers(#[case] name: &str) {
     let fixture = harness(
         Ok(response(hidden(&[
             ("model_id", text("")),
@@ -64,13 +69,7 @@ async fn empty_hidden_values_add_no_headers() {
     );
     let (status, headers, _bytes) = exchange(fixture.state, request(PATH, BODY, None)).await;
     assert_eq!(status, 200);
-    for name in [
-        "x-litellm-model-id",
-        "x-litellm-cache-key",
-        "x-litellm-model-api-base",
-    ] {
-        assert!(header(&headers, name).is_none(), "{name} must stay absent");
-    }
+    assert!(header(&headers, name).is_none(), "{name} must stay absent");
 }
 
 #[tokio::test]
