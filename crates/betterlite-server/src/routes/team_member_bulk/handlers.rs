@@ -19,8 +19,8 @@ use betterlite_server_management::team_request_contracts::permissions::{
 use super::respond::{missing_query, respond_error};
 use super::{
     BULK_ADD_FUNCTION, BULK_ADD_PATH, BulkState, PERMISSIONS_BULK_FUNCTION,
-    PERMISSIONS_BULK_UPDATE_PATH, PERMISSIONS_LIST_FUNCTION, body_request, managed, source_key_of,
-    team_id_query, team_permissions,
+    PERMISSIONS_LIST_FUNCTION, body_request, managed, source_key_of, team_id_query,
+    team_permissions,
 };
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
