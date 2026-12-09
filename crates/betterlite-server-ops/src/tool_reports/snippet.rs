@@ -4,8 +4,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 
 const SNIPPET_MAX_LEN: usize = 200;
 
-// LiteLLM reads messages first, then proxy_server_request's messages, then its fallback representation.
-// An absent or null value is unset; any other value is read as given, per docs/compatibility.md.
+// Messages come first; the proxy server request answers next and its fallback closes the chain.
 pub fn input_snippet_for_tool_log(
     messages: Option<&JsonData>,
     proxy_server_request: Option<&JsonData>,

@@ -75,8 +75,7 @@ const BUDGET_ROUTES: [&str; 6] = [
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
 
-// tool_management_endpoints registers every tool route under one path converter, and the suffix dispatcher answers
-// them all; the converter keeps a slash, so an empty tool name needs the double slash (/v1/tool//overrides).
+// The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own

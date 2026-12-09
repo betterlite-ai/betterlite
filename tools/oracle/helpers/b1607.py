@@ -4,7 +4,6 @@ from typing import Final, Literal, NamedTuple, NotRequired, TypeAlias, TypedDict
 
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from httpx import Response
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -231,9 +230,9 @@ def install(database: FakeDb) -> None:
     proxy_server.prisma_client = connection
 
 
-def response_answer(response: Response) -> Answer:
-    body = JSON.validate_json(response.content)
-    return Answer(status=response.status_code, body=body)
+def response_answer(status: int, content: bytes) -> Answer:
+    body = JSON.validate_json(content)
+    return Answer(status=status, body=body)
 
 
 def spend_answer(scenario: SpendScenario) -> Answer:
@@ -241,7 +240,8 @@ def spend_answer(scenario: SpendScenario) -> Answer:
     install(FakeDb(DailyTable(scenario), IndexTable(empty), SpendLogsTable(empty)))
     caller = UserAPIKeyAuth(user_id="b1607", user_role=LitellmUserRoles(scenario["role"]))
     client = TestClient(App(caller), raise_server_exceptions=False)
-    return response_answer(client.get(f"/v1/tool/spend?{scenario['query']}"))
+    response = client.get(f"/v1/tool/spend?{scenario['query']}")
+    return response_answer(response.status_code, response.content)
 
 
 def logs_answer(scenario: LogsScenario) -> Answer:
@@ -250,7 +250,8 @@ def logs_answer(scenario: LogsScenario) -> Answer:
     caller = UserAPIKeyAuth(user_id="b1607", user_role=LitellmUserRoles.PROXY_ADMIN)
     client = TestClient(App(caller), raise_server_exceptions=False)
     path = f"/v1/tool/{scenario['tool_name']}/logs?{scenario['query']}"
-    return response_answer(client.get(path))
+    response = client.get(path)
+    return response_answer(response.status_code, response.content)
 
 
 def run(input_value: Input) -> list[Answer]:

@@ -105,10 +105,11 @@ pub async fn tool_detail(
     let client = database.session().await?;
     let tool = find_tool(Some(&*client), tool_name).await?;
     let tool_overrides = overrides::list_overrides_for_tool(Some(&*client), tool_name).await;
-    Ok(Json(ToolDetailResponse {
+    let detail = ToolDetailResponse {
         tool,
         overrides: tool_overrides,
-    }))
+    };
+    Ok(Json(detail))
 }
 
 pub async fn tool_usage_logs(

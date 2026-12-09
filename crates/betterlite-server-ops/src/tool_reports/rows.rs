@@ -88,8 +88,7 @@ pub(crate) async fn spend_rows(
         return Ok((by_tool, Vec::new()));
     }
     let name_slice: &[String] = &names;
-    let day_params: [&(dyn ToSql + Sync); 3] =
-        [&window.start_date, &window.end_date, &name_slice];
+    let day_params: [&(dyn ToSql + Sync); 3] = [&window.start_date, &window.end_date, &name_slice];
     let day_rows = client
         .query(DAILY_SPEND_SQL, &day_params)
         .await
@@ -110,8 +109,7 @@ pub(crate) async fn spend_rows(
     Ok((by_tool, daily))
 }
 
-// Both log filters take the parsed day, so an unparsable bound drops out of the where clause.
-// The total counts every index row, including one whose spend log is already gone.
+// An unparsable bound is dropped, and the total still counts a row whose spend log is gone.
 pub(crate) async fn index_page(
     client: &Client,
     tool_name: &str,
