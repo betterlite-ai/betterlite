@@ -89,63 +89,61 @@ enum ScopePass {
 // The rows a scope pass keeps, converted back to the handler's JSON.
 type ScopeRows = Result<Vec<JsonObject>, ModelInfoV2Error>;
 
-impl World {
-    // The caller's scope inputs over the proxy's store, answered as a missing database before any read.
-    fn scope_inputs(
-        &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<(ManagementScopeReads<'_>, ScopeCaller), ModelInfoV2Error> {
-        let Some(client) = self.client() else {
-            return Err(ModelInfoV2Error::database_not_connected());
-        };
-        let scope_caller =
-            ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
-        Ok((ManagementScopeReads { client }, scope_caller))
-    }
+// The caller's scope inputs over the proxy's store, answered as a missing database before any read.
+fn scope_inputs<'world>(
+    world: &'world World,
+    caller: &UserAPIKeyAuth,
+) -> Result<(ManagementScopeReads<'world>, ScopeCaller), ModelInfoV2Error> {
+    let Some(client) = world.client() else {
+        return Err(ModelInfoV2Error::database_not_connected());
+    };
+    let scope_caller =
+        ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
+    Ok((ManagementScopeReads { client }, scope_caller))
+}
 
-    fn loaded_router(&self) -> Result<&ProxyRouter, ModelInfoV2Error> {
-        let router = self.router.as_deref().ok_or_else(|| {
-            ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
-        })?;
-        Ok(router)
-    }
+fn loaded_router(world: &World) -> Result<&ProxyRouter, ModelInfoV2Error> {
+    let router = world.router.as_deref().ok_or_else(|| {
+        ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
+    })?;
+    Ok(router)
+}
 
-    async fn scope(
-        &self,
-        pass: ScopePass,
-        models: Vec<JsonObject>,
-        caller: &UserAPIKeyAuth,
-    ) -> ScopeRows {
-        let router = self.loaded_router()?;
-        let (reads, scope_caller) = self.scope_inputs(caller)?;
-        let specs = models
-            .iter()
-            .map(spec_of_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        // the catalog lookup borrows a snapshot and its provider closure is not Send, so each arm reads it after its await
-        let scoped = match pass {
-            ScopePass::UserModels => {
-                let stored = read_user_models(specs, &scope_caller, Some(&reads))
-                    .await
-                    .map_err(|error| management_scope_error(&error))?;
-                let snapshot = router.catalog_snapshot();
-                let queries = router.catalog_queries(&snapshot);
-                non_admin_all_models(stored, &queries.lookup)
-                    .map_err(|error| management_scope_error(&error))?
-            }
-            ScopePass::CallerRows => {
-                let rows = read_caller_rows(&scope_caller, &reads)
-                    .await
-                    .map_err(|error| management_scope_error(&error))?;
-                let snapshot = router.catalog_snapshot();
-                let queries = router.catalog_queries(&snapshot);
-                scope_caller
-                    .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
-                    .map_err(|error| management_scope_error(&error))?
-            }
-        };
-        Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
-    }
+async fn scope(
+    world: &World,
+    pass: ScopePass,
+    models: Vec<JsonObject>,
+    caller: &UserAPIKeyAuth,
+) -> ScopeRows {
+    let router = loaded_router(world)?;
+    let (reads, scope_caller) = scope_inputs(world, caller)?;
+    let specs = models
+        .iter()
+        .map(spec_of_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    // the catalog lookup borrows a snapshot and its provider closure is not Send, so each arm reads it after its await
+    let scoped = match pass {
+        ScopePass::UserModels => {
+            let stored = read_user_models(specs, &scope_caller, Some(&reads))
+                .await
+                .map_err(|error| management_scope_error(&error))?;
+            let snapshot = router.catalog_snapshot();
+            let queries = router.catalog_queries(&snapshot);
+            non_admin_all_models(stored, &queries.lookup)
+                .map_err(|error| management_scope_error(&error))?
+        }
+        ScopePass::CallerRows => {
+            let rows = read_caller_rows(&scope_caller, &reads)
+                .await
+                .map_err(|error| management_scope_error(&error))?;
+            let snapshot = router.catalog_snapshot();
+            let queries = router.catalog_queries(&snapshot);
+            scope_caller
+                .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
+                .map_err(|error| management_scope_error(&error))?
+        }
+    };
+    Ok(scoped.iter().map(DeploymentSpec::to_json).collect())
 }
 
 #[async_trait]
@@ -163,7 +161,7 @@ impl Effects for World {
         let router = self
             .router
             .as_deref()
-            .map(|router| router as &dyn HealthRouter);
+            .map(|router| -> &dyn HealthRouter { router });
         let decryption = self.decryption();
         let (models, _count) = find_model_by_id(model_id, search, router, &reads, &decryption)
             .await
@@ -205,7 +203,7 @@ impl Effects for World {
         models: Vec<JsonObject>,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        self.scope(ScopePass::UserModels, models, caller).await
+        scope(self, ScopePass::UserModels, models, caller).await
     }
 
     async fn team_and_direct(
@@ -213,11 +211,11 @@ impl Effects for World {
         models: Vec<JsonObject>,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        self.scope(ScopePass::CallerRows, models, caller).await
+        scope(self, ScopePass::CallerRows, models, caller).await
     }
 
     async fn enrich(&self, model: JsonObject, debug: bool) -> Result<JsonObject, ModelInfoV2Error> {
-        let router = self.loaded_router()?;
+        let router = loaded_router(self)?;
         let enriched = {
             let registry = router
                 .registry
@@ -252,7 +250,7 @@ impl Effects for World {
         let router = self
             .router
             .as_deref()
-            .map(|router| router as &dyn HealthRouter);
+            .map(|router| -> &dyn HealthRouter { router });
         filter_models_by_team_id(&models, team_id, &reads, router, team_caller.as_ref())
             .await
             .map_err(|error| team_scope_error(&error))
