@@ -165,17 +165,17 @@ pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
 
 #[cfg_attr(test, mutants::skip)]
 fn team_table(state: &Arc<ServerState>, database: Option<&PostgresStore>) -> TeamTable {
-    match database {
-        Some(store) => TeamTable {
-            lookup: team_lookup(
-                store,
-                state.config.sections.database_failures.deadline_seconds,
-                TaskTracker::new(),
-            ),
-        },
-        None => TeamTable {
+    let Some(store) = database else {
+        return TeamTable {
             lookup: empty_team_lookup(),
-        },
+        };
+    };
+    TeamTable {
+        lookup: team_lookup(
+            store,
+            state.config.sections.database_failures.deadline_seconds,
+            TaskTracker::new(),
+        ),
     }
 }
 
