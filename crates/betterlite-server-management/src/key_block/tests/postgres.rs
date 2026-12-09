@@ -11,6 +11,9 @@ use super::super::ports::KeyBlockStore as _;
 use super::super::postgres::PostgresKeyBlock;
 use super::support::now;
 
+// The Prisma schema carries settings_updated_at; the trimmed baseline schema predates it
+const SETTINGS_UPDATED_AT_COLUMN: &str = "ALTER TABLE \"LiteLLM_VerificationToken\" ADD COLUMN IF NOT EXISTS \"settings_updated_at\" TIMESTAMP(3)";
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -29,8 +32,10 @@ impl Harness {
             .url
             .filter(|url| !url.is_empty())
             .map(SecretString::from);
-        let mut task =
-            PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()]);
+        let mut task = PostgresFixture::provision_with_statements(
+            url.as_ref(),
+            vec![BASELINE.to_owned(), SETTINGS_UPDATED_AT_COLUMN.to_owned()],
+        );
         let fixture = task.resolve().await.expect("a Postgres fixture");
         let config: Config = fixture
             .options
@@ -54,8 +59,9 @@ impl Harness {
     async fn insert_key(&self, token: &str) {
         let client = self.pool.get().await.expect("a pooled client");
         client
+            // a Prisma create leaves the required list fields as [], never NULL
             .execute(
-                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\") VALUES ($1)",
+                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"models\") VALUES ($1, ARRAY[]::TEXT[])",
                 &[&token],
             )
             .await
