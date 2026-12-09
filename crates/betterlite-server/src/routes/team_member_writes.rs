@@ -185,8 +185,9 @@ async fn call_member_write(
     let deps = no_effect_deps(&settings, &limits, &effects, &prepared.auth);
     let management = management_call(call.function_name(), source.as_ref());
     let call_auth = prepared.auth.clone();
+    let store = Arc::clone(&prepared.store);
     let wrapped = management_endpoint_wrapper(management, deps, async move {
-        call.execute(&engine, &prepared.store, &call_auth)
+        call.execute(&engine, &store, &call_auth)
             .await
             .map_err(|error| ManagementFailure {
                 exception: error.facts(),

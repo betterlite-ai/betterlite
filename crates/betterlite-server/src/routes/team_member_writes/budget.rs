@@ -27,6 +27,7 @@ use betterlite_server_spend::member_budget_patch::upsert::{
 };
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
+use uuid::Uuid;
 
 const FIND_SQL: &str =
     "SELECT row_to_json(t)::text FROM \"LiteLLM_BudgetTable\" AS t WHERE t.\"budget_id\" = $1";
@@ -131,7 +132,7 @@ impl BudgetTable for TransactionBudgets<'_, '_> {
     ) -> Result<BudgetRecord, MemberBudgetError> {
         // generate_id: Prisma inserts a fresh uuid only when the create data names no budget_id.
         data.entry("budget_id".to_owned())
-            .or_insert_with(|| JsonData::String(uuid::Uuid::new_v4().to_string()));
+            .or_insert_with(|| JsonData::String(Uuid::new_v4().to_string()));
         let columns = quoted_columns(&data);
         let sql = write_statement(WriteMode::Insert, &columns);
         let json =
@@ -154,14 +155,11 @@ impl BudgetTable for TransactionBudgets<'_, '_> {
         let json =
             serde_json::to_string(&JsonData::Object(data)).map_err(MemberBudgetError::Encode)?;
         let sql = write_statement(WriteMode::Update, &columns);
-        let row = self
-            .session
+        self.session
             .query_opt(&sql, &[&json, &budget_id])
             .await
-            .map_err(MemberBudgetError::Query)?;
-        let Some(_row) = row else {
-            return Err(MemberBudgetError::MissingRow);
-        };
+            .map_err(MemberBudgetError::Query)?
+            .ok_or(MemberBudgetError::MissingRow)?;
         Ok(())
     }
 }

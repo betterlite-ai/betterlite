@@ -88,71 +88,85 @@ impl TeamBudgetPolicy for SpendPolicy {
     }
 }
 
+// The add's long-lived collaborators, built once so the service literal stays short.
+struct AddWiring<'deps> {
+    engine: &'deps Engine,
+    deps: RouteDeps<'deps>,
+    lookup: PostgresMemberResets,
+    identity: PostgresMemberIdentity<'deps>,
+    eviction: AuthMembershipEviction<'deps>,
+}
+
+impl<'deps> AddWiring<'deps> {
+    fn new(engine: &'deps Engine, store: &'deps PostgresStore) -> Result<Self, MemberWriteError> {
+        let deps = route_deps(engine, "add")?;
+        let lookup = PostgresMemberResets::new(
+            Arc::new(store.clone()),
+            engine.deadline_seconds,
+            TaskTracker::new(),
+        );
+        let eviction = membership_eviction(engine, &deps);
+        Ok(Self {
+            engine,
+            deps,
+            lookup,
+            identity: PostgresMemberIdentity { store },
+            eviction,
+        })
+    }
+
+    fn service<'service>(
+        &'service self,
+        session: &'service PostgresMemberAdd<'_>,
+    ) -> TeamMemberAdd<'service, NoOpMetric> {
+        TeamMemberAdd {
+            session: Some(session),
+            identity: &self.identity,
+            lookup: &self.lookup,
+            access: self.deps.access,
+            available_teams: match &self.engine.available_teams {
+                AvailableTeams::Configured(teams) => Some(teams.as_slice()),
+                AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
+            },
+            created_audit: &self.deps.audit.created,
+            membership_audit: &self.deps.audit.membership,
+            team_cache: self.deps.invalidation,
+            user_cache: self.deps.invalidation,
+            membership_eviction: &self.eviction,
+            gauge: Some(&self.engine.gauge),
+            labels: LabelSource::Values {
+                settings: &self.engine.labels,
+                end_user_settings: EndUserCostTrackingSettings::default(),
+            },
+            reset: &self.engine.reset,
+            database: &self.engine.database,
+        }
+    }
+}
+
 pub(super) async fn add(
     engine: &Engine,
     store: &PostgresStore,
     request: &TeamMemberAddRequest,
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamAddMemberResponse, MemberWriteError> {
-    let deps = route_deps(engine, "add")?;
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &engine.availability,
-    };
+    let wiring = AddWiring::new(engine, store)?;
     let selection = SpendBudgetSelection {
         reset: &engine.reset,
         database: &engine.database,
     };
     let session = PostgresMemberAdd {
-        client,
+        client: PrismaClient {
+            writer: store,
+            reader: store,
+            availability: &engine.availability,
+        },
         settings: &engine.settings,
         params: engine.params.as_ref(),
         budget: &selection,
         timeout: MEMBER_ADD_TX_TIMEOUT,
     };
-    let lookup = PostgresMemberResets::new(
-        Arc::new(store.clone()),
-        engine.deadline_seconds,
-        TaskTracker::new(),
-    );
-    let identity = PostgresMemberIdentity { store };
-    let eviction = membership_eviction(engine, &deps);
-    add_service(engine, &session, &lookup, &identity, &eviction, deps)
-        .add_members(request, auth)
-        .await
-}
-
-fn add_service<'deps>(
-    engine: &'deps Engine,
-    session: &'deps PostgresMemberAdd<'deps>,
-    lookup: &'deps PostgresMemberResets,
-    identity: &'deps PostgresMemberIdentity<'deps>,
-    eviction: &'deps AuthMembershipEviction<'deps>,
-    deps: RouteDeps<'deps>,
-) -> TeamMemberAdd<'deps, NoOpMetric> {
-    TeamMemberAdd {
-        session: Some(session),
-        identity,
-        lookup,
-        access: deps.access,
-        available_teams: match &engine.available_teams {
-            AvailableTeams::Configured(teams) => Some(teams.as_slice()),
-            AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
-        },
-        created_audit: &deps.audit.created,
-        membership_audit: &deps.audit.membership,
-        team_cache: deps.invalidation,
-        user_cache: deps.invalidation,
-        membership_eviction: eviction,
-        gauge: Some(&engine.gauge),
-        labels: LabelSource::Values {
-            settings: &engine.labels,
-            end_user_settings: EndUserCostTrackingSettings::default(),
-        },
-        reset: &engine.reset,
-        database: &engine.database,
-    }
+    wiring.service(&session).add_members(request, auth).await
 }
 
 // The update's collaborators, built once so the service literal stays short.
