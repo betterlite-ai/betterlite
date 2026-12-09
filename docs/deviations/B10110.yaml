@@ -7,9 +7,8 @@ deviations:
       cases grant their routes through the key's allowed_routes, so the organization check
       answers on both sides.
     why: >-
-      betterlite's route policy stage runs in the common checks chain before the checks that
-      carry the caller's row, and the organization stage ahead of it is inert until its rule
-      is inserted. LiteLLM runs organization_role_based_access_check before
+      betterlite's route policy stage runs ahead of the common checks that carry the caller's
+      row, and the organization stage ahead of it is inert until its rule is inserted. LiteLLM runs organization_role_based_access_check before
       _is_api_route_allowed. The stage order and the caller row belong to B052/B754 and
       B10265; the key's allowed_routes grant is the same grant LiteLLM honors, so the common
       checks' organization check is the one that answers, as it does in LiteLLM.
