@@ -179,14 +179,14 @@ fn dispatch_parse_entity_query_dispatches_every_entity() {
         serde_json::from_str(r#"{"tags":"alpha,beta","api_key":"sk-1"}"#).unwrap();
     assert_eq!(
         parse_entity_query(EntityQueryParams::Tag(tag.clone())),
-        tag_entity_query(tag)
+        tag_entity_query(&tag)
     );
     let organization: OrganizationQueryParams =
         serde_json::from_str(r#"{"organization_ids":"org-a","exclude_organization_ids":"org-b"}"#)
             .unwrap();
     assert_eq!(
         parse_entity_query(EntityQueryParams::Organization(organization.clone())),
-        organization_entity_query(organization)
+        organization_entity_query(&organization)
     );
     let customer: CustomerQueryParams = serde_json::from_str(
         r#"{"end_user_ids":"customer-a","exclude_end_user_ids":"customer-b"}"#,
@@ -194,12 +194,12 @@ fn dispatch_parse_entity_query_dispatches_every_entity() {
     .unwrap();
     assert_eq!(
         parse_entity_query(EntityQueryParams::Customer(customer.clone())),
-        customer_entity_query(customer)
+        customer_entity_query(&customer)
     );
     let agent: AgentQueryParams =
         serde_json::from_str(r#"{"agent_ids":"agent-a","exclude_agent_ids":"agent-b"}"#).unwrap();
     assert_eq!(
         parse_entity_query(EntityQueryParams::Agent(agent.clone())),
-        agent_entity_query(agent)
+        agent_entity_query(&agent)
     );
 }

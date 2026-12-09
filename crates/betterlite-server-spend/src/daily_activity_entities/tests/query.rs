@@ -8,7 +8,7 @@ fn query_tag_entity_query_splits_tags_and_copies_the_window() {
         tags: Some(String::from("alpha, beta")),
         timezone: Some(480),
     };
-    let query = tag_entity_query(params);
+    let query = tag_entity_query(&params);
     assert_eq!(
         query.entity_ids,
         Some(vec![String::from("alpha"), String::from(" beta")])
@@ -24,10 +24,10 @@ fn query_tag_entity_query_splits_tags_and_copies_the_window() {
 
 #[test]
 fn query_tag_entity_query_absent_and_empty_tags_are_none() {
-    let absent = tag_entity_query(TagQueryParams::default());
+    let absent = tag_entity_query(&TagQueryParams::default());
     assert_eq!(absent.entity_ids, None);
     assert!(absent.exclude_entity_ids.is_empty());
-    let empty = tag_entity_query(TagQueryParams {
+    let empty = tag_entity_query(&TagQueryParams {
         start_date: None,
         end_date: None,
         model: None,
@@ -50,7 +50,7 @@ fn query_organization_entity_query_splits_ids_without_trimming() {
         api_key_hash: Some(String::from("sk-2")),
         timezone: Some(-300),
     };
-    let query = organization_entity_query(params);
+    let query = organization_entity_query(&params);
     assert_eq!(
         query.entity_ids,
         Some(vec![String::from("org-a"), String::from(" org-b")])
@@ -69,10 +69,10 @@ fn query_organization_entity_query_splits_ids_without_trimming() {
 
 #[test]
 fn query_organization_entity_query_absent_and_empty_lists() {
-    let absent = organization_entity_query(OrganizationQueryParams::default());
+    let absent = organization_entity_query(&OrganizationQueryParams::default());
     assert_eq!(absent.entity_ids, None);
     assert!(absent.exclude_entity_ids.is_empty());
-    let empty = organization_entity_query(OrganizationQueryParams {
+    let empty = organization_entity_query(&OrganizationQueryParams {
         organization_ids: Some(String::new()),
         start_date: None,
         end_date: None,
@@ -97,7 +97,7 @@ fn query_customer_entity_query_uses_the_end_user_fields() {
         api_key_hash: Some(String::from("sk-3")),
         timezone: Some(60),
     };
-    let query = customer_entity_query(params);
+    let query = customer_entity_query(&params);
     assert_eq!(
         query.entity_ids,
         Some(vec![String::from("customer-a"), String::from("customer-b")])
@@ -113,10 +113,10 @@ fn query_customer_entity_query_uses_the_end_user_fields() {
 
 #[test]
 fn query_customer_entity_query_absent_and_empty_lists() {
-    let absent = customer_entity_query(CustomerQueryParams::default());
+    let absent = customer_entity_query(&CustomerQueryParams::default());
     assert_eq!(absent.entity_ids, None);
     assert!(absent.exclude_entity_ids.is_empty());
-    let empty = customer_entity_query(CustomerQueryParams {
+    let empty = customer_entity_query(&CustomerQueryParams {
         end_user_ids: Some(String::new()),
         start_date: None,
         end_date: None,
@@ -141,7 +141,7 @@ fn query_agent_entity_query_splits_agent_ids() {
         api_key_hash: Some(String::from("sk-4")),
         timezone: Some(-480),
     };
-    let query = agent_entity_query(params);
+    let query = agent_entity_query(&params);
     assert_eq!(
         query.entity_ids,
         Some(vec![String::from("agent-a"), String::from("agent-b")])
@@ -160,10 +160,10 @@ fn query_agent_entity_query_splits_agent_ids() {
 
 #[test]
 fn query_agent_entity_query_absent_and_empty_lists() {
-    let absent = agent_entity_query(AgentQueryParams::default());
+    let absent = agent_entity_query(&AgentQueryParams::default());
     assert_eq!(absent.entity_ids, None);
     assert!(absent.exclude_entity_ids.is_empty());
-    let empty = agent_entity_query(AgentQueryParams {
+    let empty = agent_entity_query(&AgentQueryParams {
         agent_ids: Some(String::new()),
         start_date: None,
         end_date: None,

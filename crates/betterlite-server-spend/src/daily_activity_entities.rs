@@ -99,10 +99,10 @@ pub fn parse_entity_query(params: EntityQueryParams) -> EntityQuery {
     match params {
         EntityQueryParams::User(query) => user_entity_query(query),
         EntityQueryParams::Team(query) => team_entity_query(query),
-        EntityQueryParams::Tag(query) => tag_entity_query(query),
-        EntityQueryParams::Organization(query) => organization_entity_query(query),
-        EntityQueryParams::Customer(query) => customer_entity_query(query),
-        EntityQueryParams::Agent(query) => agent_entity_query(query),
+        EntityQueryParams::Tag(query) => tag_entity_query(&query),
+        EntityQueryParams::Organization(query) => organization_entity_query(&query),
+        EntityQueryParams::Customer(query) => customer_entity_query(&query),
+        EntityQueryParams::Agent(query) => agent_entity_query(&query),
     }
 }
 
