@@ -3,15 +3,13 @@ mod error;
 mod handlers;
 mod headers;
 mod ports;
-mod state;
+pub(crate) mod state;
 mod tests;
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{get, post};
-
-use crate::state::ServerState;
 
 use self::state::ThreadRouteState;
 
@@ -22,25 +20,20 @@ const V1_THREAD_PATH: &str = "/v1/threads/{thread_id}";
 const THREAD_MESSAGES_PATH: &str = "/threads/{thread_id}/messages";
 const V1_THREAD_MESSAGES_PATH: &str = "/v1/threads/{thread_id}/messages";
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    router_with(Arc::new(ThreadRouteState::production(state)))
-}
-
 // The eight aliases LiteLLM serves: a single-segment thread id, and the messages pair on one path.
 pub(crate) fn router_with(state: Arc<ThreadRouteState>) -> Router {
     Router::new()
-        .route(THREADS_PATH, post(handlers::create_thread))
-        .route(V1_THREADS_PATH, post(handlers::create_thread))
-        .route(THREAD_PATH, get(handlers::get_thread))
-        .route(V1_THREAD_PATH, get(handlers::get_thread))
+        .route(THREADS_PATH, post(handlers::handle))
+        .route(V1_THREADS_PATH, post(handlers::handle))
+        .route(THREAD_PATH, get(handlers::handle))
+        .route(V1_THREAD_PATH, get(handlers::handle))
         .route(
             THREAD_MESSAGES_PATH,
-            post(handlers::add_message).get(handlers::list_messages),
+            post(handlers::handle).get(handlers::handle),
         )
         .route(
             V1_THREAD_MESSAGES_PATH,
-            post(handlers::add_message).get(handlers::list_messages),
+            post(handlers::handle).get(handlers::handle),
         )
         .with_state(state)
 }

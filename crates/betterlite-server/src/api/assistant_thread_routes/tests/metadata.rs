@@ -1,6 +1,7 @@
 #![allow(
+    clippy::shadow_unrelated,
     clippy::too_many_lines,
-    reason = "the scenario checks every header of one answer and the empty-call-id fallback"
+    reason = "the scenario checks every header of one answer and the empty-call-id fallback, and rebuilds its calls, hooks and state per answer"
 )]
 
 use super::*;

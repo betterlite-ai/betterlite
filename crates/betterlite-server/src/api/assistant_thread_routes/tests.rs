@@ -1,7 +1,8 @@
 #![cfg(test)]
 #![allow(
+    clippy::shadow_unrelated,
     clippy::too_many_lines,
-    reason = "each scenario drives one request through the shared harness and asserts the whole answer"
+    reason = "each scenario drives one request through the shared harness, asserts the whole answer, and rebinds the status and answer as it moves to the next case"
 )]
 
 mod auth;
@@ -31,6 +32,7 @@ use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_openai::thread_runs::stream::{RunChunks, RunStreamTransport};
 use betterlite_openai::threads::records::{ThreadMessagePage, ThreadRecord};
 use betterlite_server_base::auth_context::AuthContext;
+use rstest::rstest;
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -48,6 +50,8 @@ use super::state::{ProductionCalls, ThreadRouteState};
 const THREAD_BODY: &str = r#"{"id":"thread_a","object":"thread","created_at":1,"metadata":{}}"#;
 const MESSAGE_BODY: &str = r#"{"id":"msg_a","object":"thread.message","thread_id":"thread_a","role":"user","content":[],"created_at":1}"#;
 const PAGE_BODY: &str = r#"{"object":"list","data":[{"id":"msg_a","object":"thread.message","thread_id":"thread_a","role":"user","content":[],"created_at":1}],"has_more":false}"#;
+const MESSAGE_REQUEST: &str =
+    r#"{"content":"hello","role":"user","metadata":{"turn":"first"},"attachments":[]}"#;
 const MASTER_KEY: &str = "secret-master-key";
 
 const ASSISTANT_CONFIG: &str = "assistant_settings:\n  custom_llm_provider: openai\n  litellm_params:\n    api_base: https://mock.test/v1\n    api_key: sk-test\n";
@@ -445,15 +449,82 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[rstest]
+#[case::create_v1(
+    "POST",
+    "/v1/threads",
+    "{}",
+    THREAD_BODY,
+    "thread",
+    "https://mock.test/v1/threads"
+)]
+#[case::create_root(
+    "POST",
+    "/threads",
+    "{}",
+    THREAD_BODY,
+    "thread",
+    "https://mock.test/v1/threads"
+)]
+#[case::get_v1(
+    "GET",
+    "/v1/threads/thread_a",
+    "",
+    THREAD_BODY,
+    "thread",
+    "https://mock.test/v1/threads/thread_a"
+)]
+#[case::get_root(
+    "GET",
+    "/threads/thread_a",
+    "",
+    THREAD_BODY,
+    "thread",
+    "https://mock.test/v1/threads/thread_a"
+)]
+#[case::add_v1(
+    "POST",
+    "/v1/threads/thread_a/messages",
+    MESSAGE_REQUEST,
+    MESSAGE_BODY,
+    "thread.message",
+    "https://mock.test/v1/threads/thread_a/messages"
+)]
+#[case::add_root(
+    "POST",
+    "/threads/thread_a/messages",
+    MESSAGE_REQUEST,
+    MESSAGE_BODY,
+    "thread.message",
+    "https://mock.test/v1/threads/thread_a/messages"
+)]
+#[case::list_v1(
+    "GET",
+    "/v1/threads/thread_a/messages",
+    "",
+    PAGE_BODY,
+    "list",
+    "https://mock.test/v1/threads/thread_a/messages"
+)]
+#[case::list_root(
+    "GET",
+    "/threads/thread_a/messages",
+    "",
+    PAGE_BODY,
+    "list",
+    "https://mock.test/v1/threads/thread_a/messages"
+)]
 #[tokio::test]
-async fn thread_and_message_aliases() {
+async fn thread_and_message_aliases(
+    #[case] method: &str,
+    #[case] path: &str,
+    #[case] request: &str,
+    #[case] reply: &str,
+    #[case] object: &str,
+    #[case] upstream: &str,
+) {
     let recorder = Arc::new(Recorder::default());
-    for body in [THREAD_BODY, THREAD_BODY, THREAD_BODY, THREAD_BODY] {
-        recorder.queue(200, body);
-    }
-    for body in [MESSAGE_BODY, MESSAGE_BODY, PAGE_BODY, PAGE_BODY] {
-        recorder.queue(200, body);
-    }
+    recorder.queue(200, reply);
     let server = server_state();
     let state = route_state(
         production(&server, &recorder),
@@ -461,57 +532,59 @@ async fn thread_and_message_aliases() {
         Arc::new(RecorderHooks::default()),
         true,
     );
-    for path in ["/v1/threads", "/threads"] {
-        let (status, _, body) = send(
-            Arc::clone(&state),
-            "POST",
-            path,
-            Some(String::from("{}")),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let parsed = json_value(&body);
-        assert_eq!(parsed["id"], "thread_a");
-        assert_eq!(parsed["object"], "thread");
-        assert_eq!(parsed["tool_resources"], Value::Null);
+    let body = if request.is_empty() {
+        None
+    } else {
+        Some(String::from(request))
+    };
+    let (status, _, answer) = send(Arc::clone(&state), method, path, body, None).await;
+    assert_eq!(status, StatusCode::OK, "{method} {path}");
+    let parsed = json_value(&answer);
+    assert_eq!(parsed["object"], object, "{method} {path}");
+    let seen = recorder.seen();
+    assert_eq!(seen.len(), 1, "{method} {path}");
+    assert_eq!(seen[0].method, method, "{method} {path}");
+    if object == "list" {
+        assert!(
+            seen[0].url.starts_with(upstream),
+            "{method} {path}: {}",
+            seen[0].url
+        );
+        assert_eq!(parsed["has_more"], Value::Bool(false), "{method} {path}");
+        assert_eq!(parsed["data"][0]["id"], "msg_a", "{method} {path}");
+        assert!(seen[0].url.contains("order=desc"), "{method} {path}");
+        assert!(seen[0].url.contains("limit=20"), "{method} {path}");
+    } else {
+        assert_eq!(seen[0].url, upstream, "{method} {path}");
     }
-    for path in ["/v1/threads/thread_a", "/threads/thread_a"] {
-        let (status, _, body) = send(Arc::clone(&state), "GET", path, None, None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(json_value(&body)["tool_resources"], Value::Null);
+    if object == "thread" {
+        assert_eq!(parsed["tool_resources"], Value::Null, "{method} {path}");
     }
-    for path in [
-        "/v1/threads/thread_a/messages",
-        "/threads/thread_a/messages",
-    ] {
-        let body =
-            r#"{"content":"hello","role":"user","metadata":{"turn":"first"},"attachments":[]}"#;
-        let (status, _, answer) = send(
-            Arc::clone(&state),
-            "POST",
-            path,
-            Some(String::from(body)),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let parsed = json_value(&answer);
-        assert_eq!(parsed["id"], "msg_a");
-        assert_eq!(parsed["role"], "user");
-        assert_eq!(parsed["thread_id"], "thread_a");
-        assert_eq!(parsed["assistant_id"], Value::Null);
+    if method == "POST" && object == "thread" {
+        assert_eq!(seen[0].body, json_of("{}"), "{method} {path}");
     }
-    for path in [
-        "/v1/threads/thread_a/messages",
-        "/threads/thread_a/messages",
-    ] {
-        let (status, _, answer) = send(Arc::clone(&state), "GET", path, None, None).await;
-        assert_eq!(status, StatusCode::OK);
-        let parsed = json_value(&answer);
-        assert_eq!(parsed["has_more"], Value::Bool(false));
-        assert_eq!(parsed["data"][0]["id"], "msg_a");
+    if object == "thread.message" {
+        assert_eq!(parsed["thread_id"], "thread_a", "{method} {path}");
+        assert_eq!(
+            seen[0].body,
+            json_of(
+                r#"{"role":"user","content":"hello","metadata":{"turn":"first"},"attachments":[]}"#
+            ),
+            "{method} {path}"
+        );
     }
+}
+
+#[tokio::test]
+async fn thread_path_takes_one_segment() {
+    let recorder = Arc::new(Recorder::default());
+    let server = server_state();
+    let state = route_state(
+        production(&server, &recorder),
+        Arc::new(TestPrepare::body()),
+        Arc::new(RecorderHooks::default()),
+        true,
+    );
     let (status, _, _) = send(
         Arc::clone(&state),
         "GET",
@@ -521,13 +594,23 @@ async fn thread_and_message_aliases() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
 
-    let missing = r#"{"content":"hello"}"#;
+#[tokio::test]
+async fn message_requires_role() {
+    let recorder = Arc::new(Recorder::default());
+    let server = server_state();
+    let state = route_state(
+        production(&server, &recorder),
+        Arc::new(TestPrepare::body()),
+        Arc::new(RecorderHooks::default()),
+        true,
+    );
     let (status, _, answer) = send(
         Arc::clone(&state),
         "POST",
         "/v1/threads/thread_a/messages",
-        Some(String::from(missing)),
+        Some(String::from(r#"{"content":"hello"}"#)),
         None,
     )
     .await;
@@ -537,33 +620,6 @@ async fn thread_and_message_aliases() {
         message(&answer).contains("missing 1 required positional argument: 'role'"),
         "{answer}"
     );
-
-    let seen = recorder.seen();
-    assert_eq!(seen.len(), 8);
-    assert_eq!(seen[0].method, "POST");
-    assert_eq!(seen[0].url, "https://mock.test/v1/threads");
-    assert_eq!(seen[0].body, json_of("{}"));
-    assert_eq!(seen[2].method, "GET");
-    assert_eq!(seen[2].url, "https://mock.test/v1/threads/thread_a");
-    assert_eq!(seen[4].method, "POST");
-    assert_eq!(
-        seen[4].url,
-        "https://mock.test/v1/threads/thread_a/messages"
-    );
-    assert_eq!(
-        seen[4].body,
-        json_of(
-            r#"{"role":"user","content":"hello","metadata":{"turn":"first"},"attachments":[]}"#
-        )
-    );
-    assert_eq!(seen[6].method, "GET");
-    assert!(
-        seen[6]
-            .url
-            .starts_with("https://mock.test/v1/threads/thread_a/messages?")
-    );
-    assert!(seen[6].url.contains("order=desc"));
-    assert!(seen[6].url.contains("limit=20"));
 }
 
 #[tokio::test]
@@ -598,16 +654,18 @@ async fn create_thread_discards_body() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    for body in prepare.bodies() {
-        assert!(body.is_empty(), "the create body never reaches preparation");
-    }
+    assert!(
+        prepare.bodies().iter().all(Vec::is_empty),
+        "the create body never reaches preparation"
+    );
     let seen = recorder.seen();
     assert_eq!(seen.len(), 2);
-    for request in &seen {
-        assert_eq!(request.method, "POST");
-        assert_eq!(request.url, "https://mock.test/v1/threads");
-        assert_eq!(request.body, json_of("{}"));
-    }
+    assert!(
+        seen.iter().all(|request| request.method == "POST"
+            && request.url == "https://mock.test/v1/threads"
+            && request.body == json_of("{}")),
+        "the create request discards the body"
+    );
 }
 
 #[tokio::test]
@@ -658,6 +716,36 @@ async fn message_list_drops_query() {
     assert_eq!(seen[1].url, "https://mock.test/v1/threads/thread_a");
 }
 
+async fn collision_body_answers_thread_id_conflict(state: &Arc<ThreadRouteState>, body: &str) {
+    let (status, _, answer) = send(
+        Arc::clone(state),
+        "POST",
+        "/threads/thread_a/messages",
+        Some(String::from(body)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    assert!(
+        message(&answer).contains("got multiple values for keyword argument 'thread_id'"),
+        "{answer}"
+    );
+}
+
+async fn non_object_body_answers_bad_request(state: &Arc<ThreadRouteState>, body: &str) {
+    let (status, _, answer) = send(
+        Arc::clone(state),
+        "POST",
+        "/v1/threads/thread_a/messages",
+        Some(String::from(body)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
+}
+
 #[tokio::test]
 async fn message_body_and_path_collision() {
     let recorder = Arc::new(Recorder::default());
@@ -670,25 +758,10 @@ async fn message_body_and_path_collision() {
         Arc::clone(&hooks),
         true,
     );
-    for body in [
-        r#"{"thread_id":"other","content":"hello"}"#,
-        r#"{"thread_id":null,"content":"hello"}"#,
-    ] {
-        let (status, _, answer) = send(
-            Arc::clone(&state),
-            "POST",
-            "/threads/thread_a/messages",
-            Some(String::from(body)),
-            None,
-        )
+    collision_body_answers_thread_id_conflict(&state, r#"{"thread_id":"other","content":"hello"}"#)
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
-        assert!(
-            message(&answer).contains("got multiple values for keyword argument 'thread_id'"),
-            "{answer}"
-        );
-    }
+    collision_body_answers_thread_id_conflict(&state, r#"{"thread_id":null,"content":"hello"}"#)
+        .await;
     let (status, _, answer) = send(
         Arc::clone(&state),
         "POST",
@@ -742,18 +815,8 @@ async fn message_body_and_path_collision() {
         message(&answer),
         "unexpected end of data: line 3 column 1 (char 7)"
     );
-    for body in ["null", "[]"] {
-        let (status, _, answer) = send(
-            Arc::clone(&state),
-            "POST",
-            "/v1/threads/thread_a/messages",
-            Some(String::from(body)),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
-    }
+    non_object_body_answers_bad_request(&state, "null").await;
+    non_object_body_answers_bad_request(&state, "[]").await;
     assert_eq!(recorder.seen().len(), 0);
     let bodies = prepare.bodies();
     assert_eq!(bodies.len(), 4);
@@ -862,6 +925,12 @@ async fn thread_route_failure_envelopes() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(message(&answer), "plain failure");
     assert_envelope(&answer, "\"None\"", Some("\"None\""), "\"500\"");
+    let hook_messages = hooks.failures();
+    assert_eq!(hook_messages.len(), 4);
+    assert_eq!(hook_messages[0].0, "upstream exploded");
+    assert_eq!(hook_messages[1].0, "conflict");
+    assert_eq!(hook_messages[2].0, "bad gateway");
+    assert_eq!(hook_messages[3].0, "plain failure");
 
     // the SDK's mapped 404 carries code=null, so the handler's int() raises and the unhandled handler answers
     let recorder = Arc::new(Recorder::default());

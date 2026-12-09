@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{MatchedPath, Path, State};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
@@ -23,73 +23,52 @@ use super::ports::{
 };
 use super::state::ThreadRouteState;
 
-// The body each handler reads: create_thread reads and discards it, the two reads never touch it,
-// and add_messages decodes it strictly.
+// The collection discards the body, the two reads never touch it, and add_messages decodes it strictly.
 enum BodyInput {
     Discard,
     Empty,
     Json(Bytes),
 }
 
-pub(crate) async fn create_thread(
+// The matched route and the method name the operation FastAPI takes from its decorator.
+pub(crate) async fn handle(
     State(state): State<Arc<ThreadRouteState>>,
-    caller: IntakeCaller,
-    _body: Bytes,
-) -> Response {
-    serve(
-        state,
-        caller,
-        AssistantOperation::CreateThread,
-        None,
-        BodyInput::Discard,
-    )
-    .await
-}
-
-pub(crate) async fn get_thread(
-    State(state): State<Arc<ThreadRouteState>>,
-    Path(thread_id): Path<String>,
-    caller: IntakeCaller,
-) -> Response {
-    serve(
-        state,
-        caller,
-        AssistantOperation::GetThread,
-        Some(thread_id),
-        BodyInput::Empty,
-    )
-    .await
-}
-
-pub(crate) async fn add_message(
-    State(state): State<Arc<ThreadRouteState>>,
-    Path(thread_id): Path<String>,
+    matched: MatchedPath,
+    method: Method,
+    thread_id: Option<Path<String>>,
     caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
-    serve(
-        state,
-        caller,
-        AssistantOperation::CreateMessage,
-        Some(thread_id),
-        BodyInput::Json(body),
-    )
-    .await
+    let messages = matched.as_str().ends_with("/messages");
+    let (operation, input) = if method == Method::POST {
+        if messages {
+            (AssistantOperation::CreateMessage, BodyInput::Json(body))
+        } else {
+            (AssistantOperation::CreateThread, BodyInput::Discard)
+        }
+    } else if messages {
+        (AssistantOperation::ListMessages, BodyInput::Empty)
+    } else {
+        (AssistantOperation::GetThread, BodyInput::Empty)
+    };
+    let thread = thread_id.map(|path| path.0);
+    serve(state, caller, operation, thread, input).await
 }
 
-pub(crate) async fn list_messages(
-    State(state): State<Arc<ThreadRouteState>>,
-    Path(thread_id): Path<String>,
-    caller: IntakeCaller,
-) -> Response {
-    serve(
-        state,
-        caller,
-        AssistantOperation::ListMessages,
-        Some(thread_id),
-        BodyInput::Empty,
-    )
-    .await
+enum FailureKind {
+    Call(CallFailure),
+    Prepare(PrepareFailure),
+    Limited(ApiLimitError),
+}
+
+impl FailureKind {
+    fn text(&self) -> String {
+        match self {
+            Self::Call(failure) => failure.message.clone(),
+            Self::Prepare(failure) => failure.message.clone(),
+            Self::Limited(failure) => failure.to_string(),
+        }
+    }
 }
 
 #[allow(
@@ -115,11 +94,10 @@ async fn serve(
                     data = BTreeMap::new();
                 }
                 Err(BodyFailure::Plain(failure)) => {
-                    return failure_answer(&state, failure, &data).await;
+                    return failure_answer(&state, FailureKind::Call(failure), &data).await;
                 }
                 Err(BodyFailure::Limited(limit)) => {
-                    let message = limit.to_string();
-                    return limited_answer(&state, limit, &message, &data).await;
+                    return failure_answer(&state, FailureKind::Limited(limit), &data).await;
                 }
             }
             bytes
@@ -128,8 +106,7 @@ async fn serve(
     match state.prepare.decorate(&caller, prep_body) {
         Ok(decorated) => data = decorated,
         Err(failure) => {
-            let message = failure.message.clone();
-            return prepared_answer(&state, failure, &message, &data).await;
+            return failure_answer(&state, FailureKind::Prepare(failure), &data).await;
         }
     }
     if !state.router_configured {
@@ -137,7 +114,7 @@ async fn serve(
             status: 500,
             message: String::from("{'error': 'No models configured on proxy'}"),
         });
-        return failure_answer(&state, failure, &data).await;
+        return failure_answer(&state, FailureKind::Call(failure), &data).await;
     }
     let call = ThreadCall {
         operation,
@@ -146,7 +123,7 @@ async fn serve(
     };
     match state.calls.call(call).await {
         Ok(reply) => success_answer(&state, &caller, &data, reply).await,
-        Err(failure) => failure_answer(&state, failure, &data).await,
+        Err(failure) => failure_answer(&state, FailureKind::Call(failure), &data).await,
     }
 }
 
@@ -159,7 +136,7 @@ async fn success_answer(
     let ThreadReply { outcome, hidden } = reply;
     let body = match success_body(outcome) {
         Ok(body) => body,
-        Err(failure) => return failure_answer(state, failure, data).await,
+        Err(failure) => return failure_answer(state, FailureKind::Call(failure), data).await,
     };
     state.hooks.success(&call_id(data));
     let headers = headers::response_headers(state, caller, data, &hidden);
@@ -205,10 +182,11 @@ fn call_id(data: &BTreeMap<String, Json>) -> String {
 
 async fn failure_answer(
     state: &ThreadRouteState,
-    failure: CallFailure,
+    failure: FailureKind,
     data: &BTreeMap<String, Json>,
 ) -> Response {
-    tracing::error!(error = %failure.message, "assistant thread handler failed");
+    let message = failure.text();
+    tracing::error!(error = %message, "assistant thread handler failed");
     tracing::debug!(
         traceback = %std::backtrace::Backtrace::capture(),
         "assistant thread handler traceback"
@@ -217,55 +195,16 @@ async fn failure_answer(
     if let Some(http) = state
         .hooks
         .failure(FailureCall {
-            message: &failure.message,
+            message: &message,
             data: &request_data,
         })
         .await
     {
         return error::render_http(&http);
     }
-    error::render(&failure)
-}
-
-async fn prepared_answer(
-    state: &ThreadRouteState,
-    failure: PrepareFailure,
-    message: &str,
-    data: &BTreeMap<String, Json>,
-) -> Response {
-    tracing::error!(error = %message, "assistant thread request preparation failed");
-    let request_data = json_map(data);
-    if let Some(http) = state
-        .hooks
-        .failure(FailureCall {
-            message,
-            data: &request_data,
-        })
-        .await
-    {
-        return error::render_http(&http);
+    match failure {
+        FailureKind::Call(call_failure) => error::render(&call_failure),
+        FailureKind::Prepare(prepare_failure) => error::render_prepare(&prepare_failure),
+        FailureKind::Limited(limit_failure) => error::render_limit(limit_failure),
     }
-    error::render_prepare(&failure)
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn limited_answer(
-    state: &ThreadRouteState,
-    limit: ApiLimitError,
-    message: &str,
-    data: &BTreeMap<String, Json>,
-) -> Response {
-    tracing::error!(error = %message, "assistant thread request body exceeded its limit");
-    let request_data = json_map(data);
-    if let Some(http) = state
-        .hooks
-        .failure(FailureCall {
-            message,
-            data: &request_data,
-        })
-        .await
-    {
-        return error::render_http(&http);
-    }
-    error::render_limit(limit)
 }

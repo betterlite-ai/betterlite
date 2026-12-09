@@ -1,6 +1,7 @@
 #![allow(
+    clippy::shadow_unrelated,
     clippy::too_many_lines,
-    reason = "the one test walks every alias to prove the auth gate covers all eight"
+    reason = "the one test walks every alias to prove the auth gate covers all eight, and rebinds its request and response per alias"
 )]
 
 use std::sync::atomic::AtomicBool;
