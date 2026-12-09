@@ -152,9 +152,11 @@ enum Scripted {
     Fail(CallFailure),
 }
 
+type RecordedCall = (AssistantOperation, Option<String>, BTreeMap<String, Json>);
+
 #[derive(Default)]
 struct ScriptedCalls {
-    calls: Mutex<Vec<(AssistantOperation, Option<String>, BTreeMap<String, Json>)>>,
+    calls: Mutex<Vec<RecordedCall>>,
     answers: Mutex<VecDeque<Scripted>>,
 }
 
@@ -166,7 +168,7 @@ impl ScriptedCalls {
             .push_back(answer);
     }
 
-    fn calls(&self) -> Vec<(AssistantOperation, Option<String>, BTreeMap<String, Json>)> {
+    fn calls(&self) -> Vec<RecordedCall> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -181,12 +183,12 @@ impl ThreadCalls for ScriptedCalls {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((call.operation, call.thread_id, call.data));
-        match self
+        let answer = self
             .answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-        {
+            .pop_front();
+        match answer {
             Some(Scripted::Reply(reply)) => Ok(reply),
             Some(Scripted::Fail(failure)) => Err(failure),
             None => Err(CallFailure::plain(String::from("no scripted answer"))),
@@ -224,11 +226,11 @@ impl RecorderHooks {
 
 #[async_trait]
 impl ThreadHooks for RecorderHooks {
-    async fn failure(&self, text: &str, data: &JsonMap) -> Option<HttpFailure> {
+    async fn failure(&self, message: &str, data: &JsonMap) -> Option<HttpFailure> {
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((text.to_owned(), data.clone()));
+            .push((message.to_owned(), data.clone()));
         self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -452,70 +454,26 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 #[rstest]
-#[case::create_v1(
-    "POST",
-    "/v1/threads",
-    "{}",
-    THREAD_BODY,
-    "thread",
-    "https://mock.test/v1/threads"
-)]
-#[case::create_root(
-    "POST",
-    "/threads",
-    "{}",
-    THREAD_BODY,
-    "thread",
-    "https://mock.test/v1/threads"
-)]
-#[case::get_v1(
-    "GET",
-    "/v1/threads/thread_a",
-    "",
-    THREAD_BODY,
-    "thread",
-    "https://mock.test/v1/threads/thread_a"
-)]
-#[case::get_root(
-    "GET",
-    "/threads/thread_a",
-    "",
-    THREAD_BODY,
-    "thread",
-    "https://mock.test/v1/threads/thread_a"
-)]
+#[case::create_v1("POST", "/v1/threads", "{}", THREAD_BODY, "thread")]
+#[case::create_root("POST", "/threads", "{}", THREAD_BODY, "thread")]
+#[case::get_v1("GET", "/v1/threads/thread_a", "", THREAD_BODY, "thread")]
+#[case::get_root("GET", "/threads/thread_a", "", THREAD_BODY, "thread")]
 #[case::add_v1(
     "POST",
     "/v1/threads/thread_a/messages",
     MESSAGE_REQUEST,
     MESSAGE_BODY,
-    "thread.message",
-    "https://mock.test/v1/threads/thread_a/messages"
+    "thread.message"
 )]
 #[case::add_root(
     "POST",
     "/threads/thread_a/messages",
     MESSAGE_REQUEST,
     MESSAGE_BODY,
-    "thread.message",
-    "https://mock.test/v1/threads/thread_a/messages"
+    "thread.message"
 )]
-#[case::list_v1(
-    "GET",
-    "/v1/threads/thread_a/messages",
-    "",
-    PAGE_BODY,
-    "list",
-    "https://mock.test/v1/threads/thread_a/messages"
-)]
-#[case::list_root(
-    "GET",
-    "/threads/thread_a/messages",
-    "",
-    PAGE_BODY,
-    "list",
-    "https://mock.test/v1/threads/thread_a/messages"
-)]
+#[case::list_v1("GET", "/v1/threads/thread_a/messages", "", PAGE_BODY, "list")]
+#[case::list_root("GET", "/threads/thread_a/messages", "", PAGE_BODY, "list")]
 #[tokio::test]
 async fn thread_and_message_aliases(
     #[case] method: &str,
@@ -523,7 +481,6 @@ async fn thread_and_message_aliases(
     #[case] request: &str,
     #[case] reply: &str,
     #[case] object: &str,
-    #[case] upstream: &str,
 ) {
     let recorder = Arc::new(Recorder::default());
     recorder.queue(200, reply);
@@ -543,12 +500,16 @@ async fn thread_and_message_aliases(
     assert_eq!(status, StatusCode::OK, "{method} {path}");
     let parsed = json_value(&answer);
     assert_eq!(parsed["object"], object, "{method} {path}");
+    let upstream = format!(
+        "https://mock.test/v1{}",
+        path.strip_prefix("/v1").unwrap_or(path)
+    );
     let seen = recorder.seen();
     assert_eq!(seen.len(), 1, "{method} {path}");
     assert_eq!(seen[0].method, method, "{method} {path}");
     if object == "list" {
         assert!(
-            seen[0].url.starts_with(upstream),
+            seen[0].url.starts_with(upstream.as_str()),
             "{method} {path}: {}",
             seen[0].url
         );
