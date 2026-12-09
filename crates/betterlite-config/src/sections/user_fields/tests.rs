@@ -52,33 +52,33 @@ fn object_fields(value: &JsonData) -> BTreeMap<String, JsonData> {
     }
 }
 
+fn prepared_with(
+    settings: &Settings,
+    defaults: Option<&DefaultUserParams>,
+    value: &JsonData,
+    user_role: Option<&str>,
+) -> BTreeMap<String, JsonData> {
+    let mut prepared_fields = object_fields(value);
+    settings.apply_new_user_defaults(&mut prepared_fields, user_role, defaults);
+    prepared_fields
+}
+
 fn prepared(source: &str, value: &JsonData, user_role: Option<&str>) -> BTreeMap<String, JsonData> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .expect("the settings load");
-    let mut prepared_fields = object_fields(value);
-    config.sections.user_fields.apply_new_user_defaults(
-        &mut prepared_fields,
-        user_role,
+    prepared_with(
+        &config.sections.user_fields,
         config
             .sections
             .auth_user_lookup
             .default_internal_user_params
             .as_ref(),
-    );
-    prepared_fields
-}
-
-fn prepared_with_defaults(
-    value: &JsonData,
-    defaults: Option<&DefaultUserParams>,
-    user_role: Option<&str>,
-) -> BTreeMap<String, JsonData> {
-    let mut prepared_fields = object_fields(value);
-    Settings::default().apply_new_user_defaults(&mut prepared_fields, user_role, defaults);
-    prepared_fields
+        value,
+        user_role,
+    )
 }
 
 const PARAMS: &str = "\
@@ -177,7 +177,7 @@ litellm_settings:
     };
     let untouched = data(json!({"max_budget": 0}));
     assert_eq!(
-        prepared_with_defaults(&untouched, Some(&empty), None),
+        prepared_with(&Settings::default(), Some(&empty), &untouched, None),
         object_fields(&untouched)
     );
 }

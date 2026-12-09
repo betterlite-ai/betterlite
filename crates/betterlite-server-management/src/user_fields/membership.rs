@@ -39,17 +39,7 @@ pub async fn add_user_to_organizations(
 ) {
     let requests: Vec<OrganizationMemberAddRequest> = organizations
         .iter()
-        .map(|organization_id| OrganizationMemberAddRequest {
-            member: OneOrMany::Many(vec![OrgMember {
-                base: MemberBase {
-                    user_id: Some(user_id.to_owned()),
-                    user_email: None,
-                },
-                role: UserRole::InternalUser,
-            }]),
-            organization_id: organization_id.clone(),
-            max_budget_in_organization: None,
-        })
+        .map(|organization_id| organization_add_request(user_id, organization_id))
         .collect();
     let calls = requests.iter().map(|request| OrganizationAddCall {
         request,
@@ -57,6 +47,20 @@ pub async fn add_user_to_organizations(
         path: ORGANIZATION_ADD_PATH,
     });
     join_all(calls.map(|call| adder.add_member(call))).await;
+}
+
+fn organization_add_request(user_id: &str, organization_id: &str) -> OrganizationMemberAddRequest {
+    OrganizationMemberAddRequest {
+        member: OneOrMany::Many(vec![OrgMember {
+            base: MemberBase {
+                user_id: Some(user_id.to_owned()),
+                user_email: None,
+            },
+            role: UserRole::InternalUser,
+        }]),
+        organization_id: organization_id.to_owned(),
+        max_budget_in_organization: None,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -100,15 +104,23 @@ pub async fn add_user_to_team(
         budget_duration: None,
         allowed_models: None,
     };
-    let Err(failure) = adder
+    match adder
         .add_member(&TeamAddCall {
             request: &request,
             caller,
         })
         .await
-    else {
-        return Ok(());
-    };
+    {
+        Ok(()) => Ok(()),
+        Err(failure) => classify_team_failure(failure, user_id, team_id),
+    }
+}
+
+fn classify_team_failure(
+    failure: TeamAddError,
+    user_id: &str,
+    team_id: &str,
+) -> Result<(), TeamAddError> {
     match failure {
         TeamAddError::Http { status, message } => {
             if status == 400 && already_member(&message) {

@@ -1,5 +1,5 @@
 import asyncio
-from typing import Final, Literal, TypeAlias, TypedDict
+from typing import Final, Literal, Self, TypeAlias, TypedDict
 
 import litellm
 from fastapi import HTTPException
@@ -21,9 +21,9 @@ from litellm.proxy.management_endpoints.internal_user_endpoints import (
     _check_duplicate_user_email,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L294-L304
     _check_duplicate_user_id,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L307-L316
     _fetch_user_team_ids,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L470-L472
-    _hash_password_in_dict,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L184-L203
-    _strip_password_from_response,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L206-L213
-    _update_internal_new_user_params,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L216-L249
+    _hash_password_in_dict,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L184-L203
+    _strip_password_from_response,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L206-L213
+    _update_internal_new_user_params,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L216-L249
     get_team_from_list,
 )
 from litellm.proxy.utils import PrismaClient
@@ -128,7 +128,7 @@ class _Rows:
             return None
         return _Row(self.stored, email=self.field == "user_email")
 
-    async def find_unique(self, *, where: dict[str, str]) -> _Rows | None:
+    async def find_unique(self, *, where: dict[str, str]) -> Self | None:
         if not where or self.teams is None:
             return None
         return self
@@ -189,10 +189,10 @@ def _recorded_query(table: _Rows) -> JsonValue:
 
 def _password_outcome(call: PasswordCall) -> JsonValue:
     data: dict[str, JsonValue] = dict(call["data"])
-    internal_user_endpoints.hash_password = _Hasher()  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7128-L7137
+    internal_user_endpoints.hash_password = _Hasher()  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7128-L7137
     try:
         asyncio.run(_hash_password_in_dict(data, {}, password_prevalidated=call["prevalidated"]))
-    except (HTTPException, ProxyException):
+    except (HTTPException, ProxyException):  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L184-L203
         return {"ok": False}
     return {"ok": True, "data": _JSON.validate_python(data)}
 
@@ -207,7 +207,7 @@ def _new_user_outcome(call: NewUserCall) -> JsonValue:
     litellm.default_internal_user_params = call["defaults"]
     litellm.max_internal_user_budget = call["max_budget"]
     litellm.internal_user_budget_duration = call["budget_duration"]
-    request = NewUserRequest.model_validate({"user_role": call["user_role"]})
+    request = NewUserRequest.model_validate({"user_role": call["user_role"]})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1939-L1967
     data: dict[str, JsonValue] = dict(call["data"])
     _update_internal_new_user_params(data, request)
     if "user_id" in call["data"] and call["data"]["user_id"] is None:
@@ -226,7 +226,7 @@ def _duplicate_outcome(call: DuplicateCall) -> JsonValue:
             asyncio.run(_check_duplicate_user_email(call["value"], client))
         else:
             asyncio.run(_check_duplicate_user_id(call["value"], client))
-    except HTTPException as error:
+    except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L287-L291
         return {
             "status": error.status_code,
             "detail": error.detail,
@@ -257,22 +257,22 @@ def _team_add_outcome(call: TeamAddCall) -> JsonValue:
 def _fetch_teams_outcome(call: FetchTeamsCall) -> JsonValue:
     table = _Rows(None, "", call["teams"])
     teams = asyncio.run(_fetch_user_team_ids(call["user_id"], _Client(_Wrapper(table))))
-    return _JSON.validate_python(list(teams))
+    return _JSON.validate_python(list(teams))  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L470-L472
 
 
 def _team_from_list_outcome(call: TeamFromListCall) -> JsonValue:
     teams: list[LiteLLM_TeamTable] | None = None
     if call["teams"] is not None:
-        teams = [LiteLLM_TeamTable.model_validate(team) for team in call["teams"]]
+        teams = [LiteLLM_TeamTable.model_validate(team) for team in call["teams"]]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L710-L720
     match get_team_from_list(teams, call["team_id"]):
-        case LiteLLM_TeamTable() as found:
+        case LiteLLM_TeamTable() as found:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L710-L720
             return _JSON.validate_python(found.team_alias)
         case LiteLLM_TeamMembership() | None:
             return None
 
 
 def _org_admin_outcome(call: OrgAdminCall) -> JsonValue:
-    user = None if call["user"] is None else LiteLLM_UserTable.model_validate(call["user"])
+    user = None if call["user"] is None else LiteLLM_UserTable.model_validate(call["user"])  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management/users/service.py#L13-L17
     return {"holds": holds_org_admin(user, call["organization_id"])}
 
 
@@ -296,4 +296,4 @@ def _outcome(call: Call) -> JsonValue:  # noqa: PLR0911  # one branch per operat
 
 def run(input_value: dict[str, JsonValue]) -> JsonValue:
     parsed = TypeAdapter(Input).validate_python(input_value)
-    return _JSON.validate_python([_outcome(call) for call in parsed["calls"]])
+    return _JSON.validate_python([_outcome(call) for call in parsed["calls"]])  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L184-L472

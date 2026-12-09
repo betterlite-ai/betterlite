@@ -6,5 +6,4 @@ pub mod projections;
 pub mod roles;
 pub mod strip;
 
-#[path = "user_fields/tests.rs"]
 mod tests;

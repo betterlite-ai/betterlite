@@ -170,6 +170,30 @@ pub(crate) struct RecordedOrganizationCall {
     pub path: String,
 }
 
+fn push_call<T>(calls: &Mutex<Vec<T>>, recorded: T) {
+    calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(recorded);
+}
+
+fn recorded_organization_call(call: &OrganizationAddCall<'_>) -> RecordedOrganizationCall {
+    let Some(member) = (match &call.request.member {
+        OneOrMany::One(member) => Some(member),
+        OneOrMany::Many(members) => members.first(),
+    }) else {
+        panic!("the organization request carries a member");
+    };
+    RecordedOrganizationCall {
+        organization_id: call.request.organization_id.clone(),
+        member_user_id: member.base.user_id.clone(),
+        member_user_email: member.base.user_email.clone(),
+        role: member.role,
+        caller: caller_user_id(call.caller),
+        path: call.path.to_owned(),
+    }
+}
+
 pub(crate) struct RecordingOrgAdder {
     pub failures: Vec<String>,
     pub calls: Mutex<Vec<RecordedOrganizationCall>>,
@@ -178,23 +202,7 @@ pub(crate) struct RecordingOrgAdder {
 #[async_trait]
 impl OrganizationMemberAdder for RecordingOrgAdder {
     async fn add_member(&self, call: OrganizationAddCall<'_>) -> Result<(), OrganizationAddError> {
-        let Some(member) = (match &call.request.member {
-            OneOrMany::One(member) => Some(member),
-            OneOrMany::Many(members) => members.first(),
-        }) else {
-            panic!("the organization request carries a member");
-        };
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedOrganizationCall {
-                organization_id: call.request.organization_id.clone(),
-                member_user_id: member.base.user_id.clone(),
-                member_user_email: member.base.user_email.clone(),
-                role: member.role,
-                caller: caller_user_id(call.caller),
-                path: call.path.to_owned(),
-            });
+        push_call(&self.calls, recorded_organization_call(&call));
         if self.failures.contains(&call.request.organization_id) {
             return Err(OrganizationAddError {
                 message: "organization add failed".to_owned(),
@@ -208,6 +216,27 @@ pub(crate) enum ScriptedTeamFailure {
     Http { status: u16, message: String },
     Proxy { error_type: String, message: String },
     Other { message: String },
+}
+
+impl ScriptedTeamFailure {
+    fn to_error(&self) -> TeamAddError {
+        match self {
+            Self::Http { status, message } => TeamAddError::Http {
+                status: *status,
+                message: message.clone(),
+            },
+            Self::Proxy {
+                error_type,
+                message,
+            } => TeamAddError::Proxy {
+                error_type: error_type.clone(),
+                message: message.clone(),
+            },
+            Self::Other { message } => TeamAddError::Other {
+                message: message.clone(),
+            },
+        }
+    }
 }
 
 pub(crate) struct RecordedTeamCall {
@@ -226,53 +255,41 @@ pub(crate) struct RecordingTeamAdder {
     pub calls: Mutex<Vec<RecordedTeamCall>>,
 }
 
-#[async_trait]
-impl TeamMemberAdder for RecordingTeamAdder {
-    async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
-        let (member_user_id, member_user_email, role) = match &call.request.member {
-            OneOrMany::One(member) => (
+fn recorded_team_call(call: &TeamAddCall<'_>) -> RecordedTeamCall {
+    let (member_user_id, member_user_email, role) = match &call.request.member {
+        OneOrMany::One(member) => (
+            member.base.user_id.clone(),
+            member.base.user_email.clone(),
+            member.role.clone(),
+        ),
+        OneOrMany::Many(members) => match members.first() {
+            Some(member) => (
                 member.base.user_id.clone(),
                 member.base.user_email.clone(),
                 member.role.clone(),
             ),
-            OneOrMany::Many(members) => match members.first() {
-                Some(member) => (
-                    member.base.user_id.clone(),
-                    member.base.user_email.clone(),
-                    member.role.clone(),
-                ),
-                None => (None, None, MemberRole::User),
-            },
-        };
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedTeamCall {
-                team_id: call.request.team_id.clone(),
-                member_user_id,
-                member_user_email,
-                role,
-                max_budget_in_team: call.request.max_budget_in_team,
-                budget_duration: call.request.budget_duration.clone(),
-                allowed_models: call.request.allowed_models.clone(),
-                caller: caller_user_id(call.caller),
-            });
+            None => (None, None, MemberRole::User),
+        },
+    };
+    RecordedTeamCall {
+        team_id: call.request.team_id.clone(),
+        member_user_id,
+        member_user_email,
+        role,
+        max_budget_in_team: call.request.max_budget_in_team,
+        budget_duration: call.request.budget_duration.clone(),
+        allowed_models: call.request.allowed_models.clone(),
+        caller: caller_user_id(call.caller),
+    }
+}
+
+#[async_trait]
+impl TeamMemberAdder for RecordingTeamAdder {
+    async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
+        push_call(&self.calls, recorded_team_call(call));
         match &self.failure {
             None => Ok(()),
-            Some(ScriptedTeamFailure::Http { status, message }) => Err(TeamAddError::Http {
-                status: *status,
-                message: message.clone(),
-            }),
-            Some(ScriptedTeamFailure::Proxy {
-                error_type,
-                message,
-            }) => Err(TeamAddError::Proxy {
-                error_type: error_type.clone(),
-                message: message.clone(),
-            }),
-            Some(ScriptedTeamFailure::Other { message }) => Err(TeamAddError::Other {
-                message: message.clone(),
-            }),
+            Some(failure) => Err(failure.to_error()),
         }
     }
 }
