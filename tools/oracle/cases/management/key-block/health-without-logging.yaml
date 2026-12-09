@@ -1,0 +1,29 @@
+# A key with no metadata logging never reaches the mock completion: /key/health answers
+# the healthy default with logging_callbacks null. An ordinary internal user may call the
+# info route.
+name: key-block-health-without-logging
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: health-plain}
+    keys:
+      - {token: sk-health-plain, user_id: health-plain, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-plain, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

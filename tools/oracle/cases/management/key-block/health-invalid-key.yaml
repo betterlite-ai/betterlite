@@ -1,0 +1,65 @@
+# Malformed key logging metadata fails before any capture is installed: test_key_logging
+# iterates key_logging and each non-mapping entry raises, so key_health's own except turns
+# it into a 500 internal_server_error ProxyException with param "None". Iterating a string
+# or a dict yields characters or keys, which fail the same way; a number is not iterable.
+name: key-block-health-invalid-key
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: health-bad-string}
+      - {user_id: health-bad-number}
+      - {user_id: health-bad-object}
+    keys:
+      - {token: sk-health-bad-string, user_id: health-bad-string, role: internal_user}
+      - {token: sk-health-bad-number, user_id: health-bad-number, role: internal_user}
+      - {token: sk-health-bad-object, user_id: health-bad-object, role: internal_user}
+    scim:
+      keys:
+        - token: sk-health-bad-string
+          metadata:
+            logging: gcs_bucket
+        - token: sk-health-bad-number
+          metadata:
+            logging: 42
+        - token: sk-health-bad-object
+          metadata:
+            logging: {callback_name: gcs_bucket}
+steps:
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-bad-string, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-bad-number, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-bad-object, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

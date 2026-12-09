@@ -1,0 +1,62 @@
+# POST /key/block returns the whole updated verification token row. A second block is
+# idempotent, and a 64-hex hash names the same row as the sk- key it was hashed from.
+# Each peer stamps the row's three clock fields from its own clock.
+name: key-block-block-key
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: block-admin}
+      - {user_id: block-owner}
+      - {user_id: block-hash-owner}
+    keys:
+      - {token: sk-block-admin, user_id: block-admin, role: proxy_admin}
+      - {token: sk-block-target, user_id: block-owner}
+      - {token: sk-block-hash-target, user_id: block-hash-owner}
+steps:
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-block-admin, content-type: application/json}
+      body: {key: sk-block-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-block-admin, content-type: application/json}
+      body: {key: sk-block-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-block-admin, content-type: application/json}
+      body: {key: "0dddb5ebb0cb29418d1f8a7a18d14e4c9afbcbeac7b3c6e6c730d6d37333ef7f"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}

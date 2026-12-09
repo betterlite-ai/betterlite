@@ -1,0 +1,39 @@
+# A premium-only logging callback cannot initialize in an open-source LiteLLM, and
+# betterlite installs no logging pipeline at all, so the mock completion's setup reports
+# the failure and test_key_logging answers unhealthy. The route still answers 200, keeps
+# the caller's callback list in order including a repeated name, and reports the key as
+# unhealthy. Each peer writes its own adapter-failure text in details.
+name: key-block-health-callback-failure-200
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: health-fail}
+    keys:
+      - {token: sk-health-fail, user_id: health-fail, role: internal_user}
+    scim:
+      keys:
+        - token: sk-health-fail
+          metadata:
+            logging:
+              - {callback_name: gcs_bucket, callback_vars: {gcs_bucket_name: oracle-health-bucket}}
+              - {callback_name: gcs_bucket, callback_vars: {gcs_bucket_name: oracle-health-bucket}}
+steps:
+  - request:
+      method: POST
+      path: /key/health
+      headers: {authorization: Bearer sk-health-fail, content-type: application/json}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /logging_callbacks/details, why: each peer names its own logging adapter failure (docs/deviations/B783.yaml)}

@@ -1,0 +1,208 @@
+# The /key/block request contract: is_valid_api_key's two accepted shapes and the 3..100
+# length bounds first, then who may block whose key. A proxy admin admits itself, a team
+# admin owns the target's team, an org admin owns the target's team organization, and a
+# personal owner, an unrelated member and a team non-admin are all refused with the
+# handler's 403 detail.error. The uppercase hash of an existing key must stay uppercase,
+# so no row matches and the admin sees the handler's own 404. Successful blocks return the
+# whole updated row; each peer stamps the row's three clock fields from its own clock.
+name: key-block-key-format-and-role-matrix
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: matrix-admin}
+      - {user_id: matrix-alice}
+      - {user_id: matrix-bob}
+      - {user_id: matrix-carol}
+      - {user_id: matrix-dave}
+      - {user_id: matrix-other-owner}
+      - {user_id: matrix-team-owner}
+      - {user_id: matrix-org-owner}
+    keys:
+      - {token: sk-matrix-admin, user_id: matrix-admin, role: proxy_admin}
+      - {token: sk-matrix-alice, user_id: matrix-alice, role: internal_user}
+      - {token: sk-matrix-bob, user_id: matrix-bob, role: internal_user}
+      - {token: sk-matrix-carol, user_id: matrix-carol, role: internal_user}
+      - {token: sk-matrix-dave, user_id: matrix-dave, role: internal_user}
+      - {token: sk-matrix-target-admin, user_id: matrix-other-owner}
+      - {token: sk-matrix-target-team, user_id: matrix-team-owner, team_id: team-matrix}
+      - {token: sk-matrix-target-org, user_id: matrix-org-owner, team_id: team-org}
+      - {token: sk-matrix-alice-target, user_id: matrix-alice}
+    teams:
+      - {team_id: team-matrix}
+      - {team_id: team-org}
+    budgets:
+      - {budget_id: budget-matrix-org, user_id: matrix-dave}
+    finops:
+      organizations:
+        - {organization_id: org-matrix, organization_alias: Matrix Org, budget_id: budget-matrix-org, created_by: matrix-dave, updated_by: matrix-dave}
+      key_metadata:
+        - {token: sk-matrix-target-org, team_organization_id: org-matrix}
+    organization_memberships:
+      - {user_id: matrix-dave, organization_id: org-matrix, user_role: org_admin}
+    scim:
+      teams:
+        - team_id: team-matrix
+          members_with_roles:
+            - {user_id: matrix-bob, role: admin}
+steps:
+  # below the 3-character floor: not sk-, not 64 hex
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "ab"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the sk- prefix needs at least one allowed character after it
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "sk-"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a character outside A-Za-z0-9_- after sk-
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "sk-bad!"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # 63 hex characters: neither an sk- key nor a 64-hex hash
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # 101 characters: past the length ceiling
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # 4 characters: the shortest valid sk- key, which the invalid-format gate must let through
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "sk-a"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # exactly 100 characters: the longest valid sk- key
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the uppercase hash of sk-matrix-target-admin is accepted as a hash and kept as given,
+  # so no row matches and the proxy admin sees the handler's own 404
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: "8B89EEB7A42C48C80D14ED3E3449F6BBB32A51FC8F9AEA1419E4C592F18206D6"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a proxy admin blocks a personal key
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-admin, content-type: application/json}
+      body: {key: sk-matrix-target-admin}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  # the team's admin blocks the team's key
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-bob, content-type: application/json}
+      body: {key: sk-matrix-target-team}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  # a plain team member is not a team admin
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-carol, content-type: application/json}
+      body: {key: sk-matrix-target-team}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the organization's admin blocks a key of the organization's team
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-dave, content-type: application/json}
+      body: {key: sk-matrix-target-org}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  # the personal owner of a personal key is not an admin of it
+  - request:
+      method: POST
+      path: /key/block
+      headers: {authorization: Bearer sk-matrix-alice, content-type: application/json}
+      body: {key: sk-matrix-alice-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
