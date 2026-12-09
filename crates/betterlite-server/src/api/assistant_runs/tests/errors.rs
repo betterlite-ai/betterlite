@@ -34,6 +34,7 @@ async fn assistant_run_input_errors() {
     failure_hooks_see_the_request_data().await;
     provider_stream_error_attributes().await;
     provider_error_fallbacks().await;
+    null_type_reaches_the_polling_body().await;
     failure_hooks_see_the_exception_detail().await;
 }
 
@@ -284,6 +285,21 @@ async fn status_body_fallbacks() {
         );
         assert_eq!(hooks.failure_calls()[0].view.message, message);
     }
+}
+
+async fn null_type_reaches_the_polling_body() {
+    let body = br#"{"error":{"message":"m","code":"429"}}"#.to_vec();
+    let (status, envelope, hooks) = failure_response(
+        r#"{"assistant_id":"asst_a"}"#,
+        FakeDispatch::error(provider_error(ThreadRunsError::Status(400, body))),
+    )
+    .await;
+    // the provider body carries no type, and to_dict keeps that null in the polling body
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(envelope["error"]["type"], json!(null));
+    assert_eq!(envelope["error"]["param"], json!(null));
+    assert_eq!(envelope["error"]["code"], json!("429"));
+    assert_eq!(hooks.failure_calls().len(), 1);
 }
 
 async fn failure_hooks_see_the_exception_detail() {

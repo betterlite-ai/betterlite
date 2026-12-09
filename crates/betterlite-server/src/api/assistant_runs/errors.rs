@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
-use axum::http::Method;
-use axum::response::Response;
+use axum::Json;
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::envelope::WireField;
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::request_intake::IntakeCaller;
-use crate::error_handlers::handlers::proxy_exception_response;
-use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
+use crate::error_handlers::request::ErrorRequest;
 use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 use crate::sse_error_frames::{SseFailure, exception_detail_parts};
 use crate::state::ServerState;
@@ -199,6 +199,25 @@ pub(crate) fn route_error(
     view: &ExceptionView,
 ) -> Response {
     let exception = view.to_proxy_exception();
+    if exception.code.parse::<i64>().is_ok() {
+        // to_dict writes the attributes as getattr found them: a present-null type stays null, an absent one keeps "None"
+        let body = ErrorResponse {
+            error: ErrorObject {
+                message: view.message.clone(),
+                error_type: view.error_type.clone(),
+                param: view.param.clone(),
+                code: WireField::Text(exception.code.clone()),
+            },
+        };
+        let status = status_for_code(&exception.code);
+        (status, Json(body)).into_response()
+    } else {
+        unhandled_run_error(server, caller, &exception.message)
+    }
+}
+
+// the route's except for a code int() rejects: the shared unhandled 500 reports the ValueError and its message
+fn unhandled_run_error(server: &ServerState, caller: &IntakeCaller, message: &str) -> Response {
     let request = ErrorRequest {
         method: &Method::POST,
         path: caller.uri.path(),
@@ -213,16 +232,20 @@ pub(crate) fn route_error(
             .error_body_call_id
             .include_call_id_in_error_body,
     };
-    if exception.code.parse::<i64>().is_ok() {
-        proxy_exception_response(request, ProxyFailure::Exception(&exception))
-    } else {
-        unhandled_error_response(
-            request,
-            &UnhandledFailure {
-                exception_type: "ValueError",
-                message: &exception.message,
-                cause: None,
-            },
-        )
-    }
+    unhandled_error_response(
+        request,
+        &UnhandledFailure {
+            exception_type: "ValueError",
+            message,
+            cause: None,
+        },
+    )
+}
+
+// error_handlers::handlers::failure_status: the numeric code picks the HTTP status, anything else 500
+fn status_for_code(code: &str) -> StatusCode {
+    code.parse::<u16>()
+        .ok()
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
