@@ -7,6 +7,6 @@ deviations:
     why: "betterlite caps every inbound body read at `TransportLimits::DEFAULT.body_bytes`, the same 16 MiB its outbound client buffers, so a caller cannot make the proxy buffer an unbounded request."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L99-L104
   - what: "A request to a served path with a trailing slash, such as POST /systemone/, answers betterlite's 404 Not Found; LiteLLM's Starlette router answers a 307 redirect to the slashless path because redirect_slashes is on."
-    why: "betterlite's axum routers perform no slash redirects, and adding redirect routes would serve paths beyond the four the task lists."
-    link: https://github.com/encode/starlette/blob/v1.9.0/starlette/routing.py#L715-L730
+    why: "betterlite's axum routers perform no slash redirects, and adding redirect routes would serve four more paths than the four decorated routes the task lists."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L173-L233
 kept_bugs: []
