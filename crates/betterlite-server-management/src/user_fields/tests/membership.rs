@@ -175,6 +175,25 @@ async fn team_proxy_duplicate_debug() {
 }
 
 #[tokio::test]
+async fn team_other_substring_swallowed() {
+    let (buffer, guard) = capture_logs();
+    let adder = RecordingTeamAdder {
+        failure: Some(ScriptedTeamFailure::Other {
+            message: "the member doesn't exist".to_owned(),
+        }),
+        calls: Mutex::new(Vec::new()),
+    };
+    let caller_auth = caller("caller-1");
+    add_user_to_team(&adder, "user-1", "team-1", &caller_auth)
+        .await
+        .unwrap();
+    drop(guard);
+    let logs = buffer.contents();
+    assert!(logs.contains(DEBUG_LINE));
+    assert!(!logs.contains(ERROR_LINE));
+}
+
+#[tokio::test]
 async fn team_unexpected_rethrows() {
     let (buffer, guard) = capture_logs();
     let adder = RecordingTeamAdder {
