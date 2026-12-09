@@ -535,6 +535,34 @@ async fn explicit_nonroster_budget() {
 }
 
 #[tokio::test]
+async fn membership_budget_from_matching_row() {
+    let fixture = update_fixture();
+    fixture.seed_team(
+        team("t1", &[plain_user("u1"), plain_user("u2")]),
+        vec![
+            membership("u1", "t1", Some("budget-1")),
+            membership("u2", "t1", Some("budget-2")),
+        ],
+    );
+    run_update(
+        &fixture,
+        r#"{"team_id":"t1","user_id":"u2"}"#,
+        &proxy_admin(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture
+            .session
+            .captured_plan()
+            .unwrap()
+            .existing_budget_id
+            .as_deref(),
+        Some("budget-2")
+    );
+}
+
+#[tokio::test]
 async fn role_budget_rollback() {
     let fixture = seeded_update(&[plain_user("u1")]);
     fixture
