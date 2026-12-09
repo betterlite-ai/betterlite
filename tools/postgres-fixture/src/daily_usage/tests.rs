@@ -306,10 +306,12 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
             UserRow {
                 user_id: "alice".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
             UserRow {
                 user_id: "bob".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
         ],
         keys: vec![
@@ -319,9 +321,13 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
         teams: vec![TeamRow {
             team_id: "team-red".to_owned(),
             team_alias: None,
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         }],
         memberships: Vec::new(),
         budgets: Vec::new(),
+        projects: Vec::new(),
+        access_groups: Vec::new(),
         jwt_mappings: Vec::new(),
         daily_usage: Some(rows),
         finops: None,

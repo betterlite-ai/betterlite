@@ -114,10 +114,12 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
             UserRow {
                 user_id: "alice".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
             UserRow {
                 user_id: "bob".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
         ],
         keys: vec![
@@ -127,6 +129,8 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
         teams: Vec::new(),
         memberships: Vec::new(),
         budgets: Vec::new(),
+        projects: Vec::new(),
+        access_groups: Vec::new(),
         jwt_mappings: Vec::new(),
         daily_usage: None,
         finops: None,
