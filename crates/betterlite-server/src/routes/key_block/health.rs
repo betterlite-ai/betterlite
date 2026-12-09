@@ -31,6 +31,7 @@ use betterlite_server_management::key_block::health::{
     HealthProbe, HealthProbeError, HealthProbeRequest, HealthTimer, KeyHealthResponse, key_health,
 };
 use betterlite_server_management::key_block::ports::CallbackVarDecryptor;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::deps::KeyBlockState;
@@ -196,7 +197,7 @@ pub(super) struct TokioTimer;
 impl HealthTimer for TokioTimer {
     #[cfg_attr(test, mutants::skip)]
     async fn wait(&self, seconds: u64) {
-        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        sleep(Duration::from_secs(seconds)).await;
     }
 }
 
@@ -211,8 +212,7 @@ pub(super) async fn health(
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let headers = request.headers().clone();
-    let context = request.extensions().get::<AuthContext>().cloned();
-    let Some(context) = context else {
+    let Some(context) = request.extensions().get::<AuthContext>().cloned() else {
         return unauthenticated();
     };
     let source_key = context.principal.source_key.0;

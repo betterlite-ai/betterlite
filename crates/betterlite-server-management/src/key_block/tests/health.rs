@@ -34,11 +34,9 @@ impl FakeDecryptor {
 impl CallbackVarDecryptor for FakeDecryptor {
     async fn decrypt(&self, _metadata: &JsonValue) -> JsonValue {
         let decrypted = self.decrypted.clone();
-        {
-            let mut calls = self.calls.lock().expect("a lock");
-            let next = calls.saturating_add(1);
-            *calls = next;
-        }
+        let mut calls = self.calls.lock().expect("a lock");
+        *calls = calls.saturating_add(1);
+        drop(calls);
         decrypted
     }
 }
@@ -82,11 +80,9 @@ impl HealthCaptureHandle for CaptureHandle {
 
 impl HealthCapture for FakeCapture {
     fn begin(&self) -> Box<dyn HealthCaptureHandle> {
-        {
-            let mut began = self.began.lock().expect("a lock");
-            let next = began.saturating_add(1);
-            *began = next;
-        }
+        let mut began = self.began.lock().expect("a lock");
+        *began = began.saturating_add(1);
+        drop(began);
         Box::new(CaptureHandle {
             errors: self.errors.clone(),
             detached: Arc::clone(&self.detached),
@@ -216,7 +212,7 @@ fn named_callback(name: &str) -> JsonValue {
 }
 
 fn logging(names: &[&str]) -> JsonValue {
-    let entries: Vec<JsonValue> = names.iter().map(|name| named_callback(*name)).collect();
+    let entries: Vec<JsonValue> = names.iter().map(|name| named_callback(name)).collect();
     JsonValue::Array(entries)
 }
 

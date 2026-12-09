@@ -160,8 +160,7 @@ async fn read_change(request: Request<Body>) -> Result<Incoming, Box<Response>> 
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let headers = request.headers().clone();
-    let context = request.extensions().get::<AuthContext>().cloned();
-    let Some(context) = context else {
+    let Some(context) = request.extensions().get::<AuthContext>().cloned() else {
         return Err(Box::new(unauthenticated()));
     };
     let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
@@ -223,7 +222,7 @@ async fn run_block(change: &Change<'_>) -> Result<Option<LiteLLMVerificationToke
         .as_deref()
         .map(|store| PostgresKeyBlock { store });
     let store: Option<&dyn KeyBlockStore> =
-        table.as_ref().map(|table| -> &dyn KeyBlockStore { table });
+        table.as_ref().map(|block| -> &dyn KeyBlockStore { block });
     let team_caller = change.caller.team_caller();
     let request = BlockRequest {
         key: change.incoming.request.key.as_str(),

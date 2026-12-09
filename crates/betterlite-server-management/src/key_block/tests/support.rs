@@ -279,11 +279,9 @@ pub(super) struct RecordingScheduler {
 
 impl KeyAuditScheduler for RecordingScheduler {
     fn schedule(&self, record: AuditLogRecord) {
-        {
-            let mut scheduled = self.scheduled.lock().expect("a lock");
-            let next = scheduled.saturating_add(1);
-            *scheduled = next;
-        }
+        let mut scheduled = self.scheduled.lock().expect("a lock");
+        *scheduled = scheduled.saturating_add(1);
+        drop(scheduled);
         self.records.lock().expect("a lock").push(record);
     }
 }
