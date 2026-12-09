@@ -339,6 +339,27 @@ async fn route_a_malformed_boolean_is_422() {
     assert!(!false_params.include_current_utc_day);
 }
 
+// pydantic's ten remaining boolean spellings, at any case: each one decodes to its value.
+#[rstest]
+#[case::one("1", true)]
+#[case::t("t", true)]
+#[case::y("y", true)]
+#[case::on("on", true)]
+#[case::yes("yes", true)]
+#[case::zero("0", false)]
+#[case::f("f", false)]
+#[case::n("n", false)]
+#[case::off("off", false)]
+#[case::no("no", false)]
+fn route_every_pydantic_boolean_spelling_decodes(#[case] word: &str, #[case] expected: bool) {
+    let raw = format!("include_current_utc_day={word}");
+    let request = query::decode(Entity::User, Some(raw.as_str())).expect("the boolean spelling");
+    let EntityQueryParams::User(params) = request.params else {
+        panic!("a user export has the user query");
+    };
+    assert_eq!(params.include_current_utc_day, expected);
+}
+
 #[tokio::test]
 async fn route_the_query_issues_keep_the_parameter_order() {
     let reply = get(
