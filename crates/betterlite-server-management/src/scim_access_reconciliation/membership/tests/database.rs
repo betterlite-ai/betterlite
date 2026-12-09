@@ -62,8 +62,8 @@ impl Harness {
             .map(SecretString::from);
         let mut provisioning =
             PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()]);
-        let fixture = provisioning.resolve().await.unwrap();
-        let config: Config = fixture.options.url.expose_secret().parse().unwrap();
+        let postgres = provisioning.resolve().await.unwrap();
+        let config: Config = postgres.options.url.expose_secret().parse().unwrap();
         let pool = Pool::builder(Manager::new(config, NoTls))
             .max_size(4)
             .build()
@@ -72,7 +72,7 @@ impl Harness {
             pool: Some(pool.clone()),
         });
         Self {
-            fixture,
+            fixture: postgres,
             pool,
             store,
             settings: Settings::default(),
@@ -272,7 +272,8 @@ async fn a_failed_add_does_not_stop_the_remove_after_it() {
 #[tokio::test]
 async fn raise_on_error_names_every_failed_write_and_the_attempted_count() {
     let harness = Harness::open().await;
-    harness.seed_team("test-team-b", EMPTY_ROSTER).await;
+    harness.seed_team("test-team-b", ROSTER_USER_A).await;
+    harness.seed_membership("test-team-b", "test-user-a").await;
     let error = harness
         .patch(
             "test-user-a",
@@ -285,6 +286,8 @@ async fn raise_on_error_names_every_failed_write_and_the_attempted_count() {
     assert_eq!(error.attempted, 2);
     assert_eq!(error.failures.len(), 1);
     assert_eq!(error.status_code(), 404);
+    assert!(harness.roster("test-team-b").await.is_empty());
+    assert!(!harness.has_membership("test-team-b", "test-user-a").await);
     let description = &error.failures[0].description;
     assert!(
         description.starts_with("add test-user-a to test-team-missing: "),

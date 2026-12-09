@@ -5,6 +5,7 @@ call:
 calls:
   - b10024: {http_status: 500}
   - b10024: {proxy_code: "403"}
+  - b10024: {proxy_code: "0403"}
   - b10024: {proxy_code: "bad"}
   - b10024: {}
 env: {}
