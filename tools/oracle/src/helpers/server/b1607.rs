@@ -22,6 +22,8 @@ use betterlite_server_ops::tool_reports::rows::{
 };
 use betterlite_server_ops::tool_reports::spend::{spend_allowed, spend_response};
 
+const OK_STATUS: u16 = 200;
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Input {
     operation: String,
@@ -111,16 +113,16 @@ fn scenarios(scenarios: &[Value], answer_one: fn(&Value) -> HelperResult) -> Hel
     Ok(Value::Array(answers))
 }
 
-fn spend_answer(scenario: &Value) -> HelperResult {
-    let scenario: SpendScenario = serde_json::from_value(scenario.clone()).map_err(failure)?;
+fn spend_answer(raw: &Value) -> HelperResult {
+    let scenario: SpendScenario = serde_json::from_value(raw.clone()).map_err(failure)?;
     if !spend_allowed(Some(scenario.role.as_str())) {
-        return error_answer(ToolReportError::SpendForbidden);
+        return Ok(error_answer(ToolReportError::SpendForbidden));
     }
     // Every spend case sends both bounds, so this sentinel never decides the window.
     let now: DateTime<Utc> = DateTime::UNIX_EPOCH;
     let window = match spend_window(scenario.query.as_bytes(), now) {
         Ok(window) => window,
-        Err(error) => return error_answer(error),
+        Err(error) => return Ok(error_answer(error)),
     };
     let mut by_tool: Vec<SpendSumRow> = Vec::with_capacity(scenario.by_tool.len());
     for seed in &scenario.by_tool {
@@ -151,7 +153,7 @@ fn spend_answer(scenario: &Value) -> HelperResult {
     daily.retain(|row| by_tool.iter().any(|top| top.tool_name == row.tool_name));
     daily.sort_by(daily_order);
     let body = serde_json::to_value(spend_response(&by_tool, &daily, &window)).map_err(failure)?;
-    Ok(json!({"status": 200, "body": body}))
+    Ok(json!({"status": OK_STATUS, "body": body}))
 }
 
 // The SQL orders daily rows by date ascending, then spend descending, then the tool name.
@@ -162,11 +164,11 @@ fn daily_order(left: &DailySpendRow, right: &DailySpendRow) -> Ordering {
         .then_with(|| left.tool_name.cmp(&right.tool_name))
 }
 
-fn logs_answer(scenario: &Value) -> HelperResult {
-    let scenario: LogsScenario = serde_json::from_value(scenario.clone()).map_err(failure)?;
+fn logs_answer(raw: &Value) -> HelperResult {
+    let scenario: LogsScenario = serde_json::from_value(raw.clone()).map_err(failure)?;
     let pagination = match log_pagination(scenario.query.as_bytes()) {
         Ok(pagination) => pagination,
-        Err(error) => return error_answer(error),
+        Err(error) => return Ok(error_answer(error)),
     };
     let query = decode_list_query(scenario.query.as_bytes());
     let (start, end) = log_bounds(
@@ -205,9 +207,9 @@ fn logs_answer(scenario: &Value) -> HelperResult {
         .checked_sub(1)
         .and_then(|pages| pages.checked_mul(pagination.page_size))
         .ok_or_else(|| failure("the page offset is too large to compute"))?;
-    let offset = usize::try_from(offset).map_err(failure)?;
+    let skip = usize::try_from(offset).map_err(failure)?;
     let size = usize::try_from(pagination.page_size).map_err(failure)?;
-    let page: Vec<IndexRow> = rows.into_iter().skip(offset).take(size).collect();
+    let page: Vec<IndexRow> = rows.into_iter().skip(skip).take(size).collect();
     let mut selected: Vec<SpendLogRow> = Vec::with_capacity(page.len());
     for index in &page {
         let Some(seed) = scenario
@@ -221,7 +223,7 @@ fn logs_answer(scenario: &Value) -> HelperResult {
     }
     let response = logs_response(&page, &selected, total, pagination);
     let body = serde_json::to_value(response).map_err(failure)?;
-    Ok(json!({"status": 200, "body": body}))
+    Ok(json!({"status": OK_STATUS, "body": body}))
 }
 
 fn spend_log(seed: &LogSeed) -> Result<SpendLogRow, Box<HelperError>> {
@@ -239,7 +241,7 @@ fn spend_log(seed: &LogSeed) -> Result<SpendLogRow, Box<HelperError>> {
 
 fn data(value: Option<&Value>) -> Result<Option<JsonData>, Box<HelperError>> {
     match value {
-        Some(value) => serde_json::from_value(value.clone())
+        Some(json) => serde_json::from_value(json.clone())
             .map(Some)
             .map_err(failure),
         None => Ok(None),
@@ -247,18 +249,20 @@ fn data(value: Option<&Value>) -> Result<Option<JsonData>, Box<HelperError>> {
 }
 
 fn money(value: &Value) -> Result<Decimal, Box<HelperError>> {
-    let text = value.to_string();
-    decimal_money(&text).ok_or_else(|| failure(format!("not a money value: {text}")))
+    match decimal_money(&value.to_string()) {
+        Some(amount) => Ok(amount),
+        None => Err(failure(format!("not a money value: {value}"))),
+    }
 }
 
-fn error_answer(error: ToolReportError) -> HelperResult {
+fn error_answer(error: ToolReportError) -> Value {
     let response = error.into_response();
     let status = response.status().as_u16();
     let bytes = runtime()?
         .block_on(to_bytes(response.into_body(), usize::MAX))
         .map_err(failure)?;
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Ok(json!({"status": status, "body": body}))
+    json!({"status": status, "body": body})
 }
 
 fn runtime() -> Result<Runtime, Box<HelperError>> {
