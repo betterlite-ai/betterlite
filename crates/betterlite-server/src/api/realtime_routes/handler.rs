@@ -42,7 +42,7 @@ async fn calls(
     let limit = (services.body_limit)(&request);
     let prepared = match open_request(&services, request, limit).await {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let facts = request_facts(&caller, &prepared.data.fields);
     dispatch_calls(&services, prepared, &facts).await
@@ -53,22 +53,23 @@ async fn open_request(
     services: &RealtimeCallsServices,
     request: Request<Body>,
     limit: usize,
-) -> Result<PreparedCalls, Response> {
+) -> Result<PreparedCalls, Box<Response>> {
     let decrypted = match auth::decrypt(request.headers(), services.signing_key.as_ref()) {
         Ok(token) => token,
-        Err(rejection) => return Err(rejection.response()),
+        Err(rejection) => return Err(Box::new(rejection.response())),
     };
     let (parts, body) = request.into_parts();
     let sdp_body = match read_body(body, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
-        Err(BufferError::Unreadable(_error)) => return Err(unreadable_body_response()),
+        Err(BufferError::Unreadable(_error)) => return Err(Box::new(unreadable_body_response())),
     };
     // time.time() is read at the expiry check, after the body read, not when the request arrived.
     let checked_at = (services.now)();
-    auth::prepare(&decrypted, &parts.uri, sdp_body, checked_at).map_err(AuthRejection::response)
+    auth::prepare(&decrypted, &parts.uri, sdp_body, checked_at)
+        .map_err(|rejection| Box::new(AuthRejection::response(rejection)))
 }
 
 // The try block: enrichment, the pre-call hook, routing and the SDK call, in that order.

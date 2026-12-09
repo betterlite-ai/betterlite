@@ -20,7 +20,7 @@ pub(super) struct EndpointRequest<'call> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn endpoint_request(request: RealtimeHttpRequest<'_>) -> EndpointRequest<'_> {
+pub(super) const fn endpoint_request(request: RealtimeHttpRequest<'_>) -> EndpointRequest<'_> {
     match request {
         RealtimeHttpRequest::Session(session) => EndpointRequest {
             call: EndpointCall::Session(SessionCall {

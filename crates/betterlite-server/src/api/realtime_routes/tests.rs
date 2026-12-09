@@ -493,7 +493,7 @@ async fn the_routed_deployment_reaches_the_sdk_call() {
     assert_created(response).await;
 
     let routes = fake.exchange_routes();
-    let routed = routes.last().unwrap();
-    assert_eq!(routed.litellm_model, ROUTED_MODEL);
-    assert_eq!(routed.api_base.as_deref(), Some("http://provider.test/v1"));
+    let chosen = routes.last().unwrap();
+    assert_eq!(chosen.litellm_model, ROUTED_MODEL);
+    assert_eq!(chosen.api_base.as_deref(), Some("http://provider.test/v1"));
 }

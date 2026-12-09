@@ -14,7 +14,7 @@ pub(crate) struct RealtimeFailure {
 }
 
 impl RealtimeFailure {
-    pub(crate) fn internal(message: String) -> Self {
+    pub(crate) const fn internal(message: String) -> Self {
         Self {
             message,
             error_type: None,
@@ -23,7 +23,7 @@ impl RealtimeFailure {
         }
     }
 
-    pub(crate) fn http(status: u16, message: String) -> Self {
+    pub(crate) const fn http(status: u16, message: String) -> Self {
         Self {
             message,
             error_type: None,

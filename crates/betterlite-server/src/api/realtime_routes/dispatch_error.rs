@@ -9,7 +9,7 @@ const TIMEOUT_STATUS: u16 = 408;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn calls_failure(error: &RealtimeHttpCallsError<RealtimeHttpError>) -> RealtimeFailure {
     match error {
-        RealtimeHttpCallsError::Dispatch(error) => transport_failure(error),
+        RealtimeHttpCallsError::Dispatch(inner) => transport_failure(inner),
         RealtimeHttpCallsError::Resolution(_)
         | RealtimeHttpCallsError::Record(_)
         | RealtimeHttpCallsError::Logging(_)

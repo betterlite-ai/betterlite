@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{
-    IntakePrincipal, RequestFacts, RequestIntakeInput,
+    IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
 use betterlite_core::api::request_setup::input::{ClientAddress, RequestSetupInput};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
@@ -43,8 +43,21 @@ impl RealtimeCallsEnrich for Enrich {
         facts: &RequestFacts,
         principal: &IntakePrincipal,
     ) -> Result<RequestData, RealtimeFailure> {
-        let intake = self
-            .state
+        let intake = self.intake(&fields, facts, principal)?;
+        self.setup(intake, fields, facts, principal)
+    }
+}
+
+impl Enrich {
+    // B1103's intake stage; a failure reports the stage's facts and message.
+    #[cfg_attr(test, mutants::skip)]
+    fn intake(
+        &self,
+        fields: &RequestData,
+        facts: &RequestFacts,
+        principal: &IntakePrincipal,
+    ) -> Result<RequestIntakeResult, RealtimeFailure> {
+        self.state
             .request_intake
             .run(RequestIntakeInput {
                 data: fields.clone(),
@@ -54,20 +67,30 @@ impl RealtimeCallsEnrich for Enrich {
                 carried_budget: IndexMap::new(),
             })
             .map_err(|error| {
-                let facts = error.facts();
+                let reported = error.facts();
                 preparation_failure(
-                    facts.error_type,
-                    facts.param,
-                    facts.status,
+                    reported.error_type,
+                    reported.param,
+                    reported.status,
                     error.to_string(),
                 )
-            })?;
-        let finished = self
-            .state
+            })
+    }
+
+    // B1103's setup stage over the intake result and the request's own fields.
+    #[cfg_attr(test, mutants::skip)]
+    fn setup(
+        &self,
+        intake: RequestIntakeResult,
+        source: RequestData,
+        facts: &RequestFacts,
+        principal: &IntakePrincipal,
+    ) -> Result<RequestData, RealtimeFailure> {
+        self.state
             .request_setup
             .run(RequestSetupInput {
                 data: intake.data,
-                source: fields,
+                source,
                 principal: principal.clone(),
                 metadata_variable_name: intake.metadata_variable_name,
                 client: ClientAddress {
@@ -76,15 +99,15 @@ impl RealtimeCallsEnrich for Enrich {
                 },
             })
             .map_err(|error| {
-                let facts = error.facts();
+                let reported = error.facts();
                 preparation_failure(
-                    facts.error_type,
-                    facts.param,
-                    facts.status,
+                    reported.error_type,
+                    reported.param,
+                    reported.status,
                     error.to_string(),
                 )
-            })?;
-        Ok(finished.data)
+            })
+            .map(|finished| finished.data)
     }
 }
 

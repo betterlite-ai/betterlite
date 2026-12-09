@@ -225,14 +225,14 @@ fn integer_expiry(value: &DecisionsJson) -> Option<f64> {
     }
 }
 
-fn text_of(value: &DecisionsJson) -> Option<&str> {
+const fn text_of(value: &DecisionsJson) -> Option<&str> {
     if let DecisionsJson::Text(text) = value {
         return Some(text.as_str());
     }
     None
 }
 
-fn non_empty(text: &str) -> Option<&str> {
+const fn non_empty(text: &str) -> Option<&str> {
     if text.is_empty() { None } else { Some(text) }
 }
 
