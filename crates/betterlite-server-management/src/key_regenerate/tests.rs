@@ -845,8 +845,9 @@ async fn seed_stored(database: &TestDatabase, token: &str, user_id: &str) {
         .client()
         .await
         .execute(
-            r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "metadata")
-               VALUES ($1, $2, '{}'::jsonb)"#,
+            // the row decoder rejects the fixture's nullable models column, so the seed names the empty list
+            r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "metadata", "models")
+               VALUES ($1, $2, '{}'::jsonb, ARRAY[]::TEXT[])"#,
             &[&token, &user_id],
         )
         .await
