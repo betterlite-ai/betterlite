@@ -4,7 +4,6 @@ mod fixtures;
 mod postgres;
 
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration as StdDuration;
 
@@ -29,9 +28,6 @@ use tokio::task::yield_now;
 use tokio::time::advance;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::subscriber::{DefaultGuard, set_default};
-use tracing_subscriber::fmt;
-use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use super::manager::KeyRotationManager;
@@ -44,6 +40,7 @@ use crate::key_create_caller::CreateCaller;
 use crate::key_events::types::RotatedEvent;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
+use crate::key_regenerate::tests::log_capture::capture;
 
 fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -644,50 +641,6 @@ async fn lock_ttl_floor_passes_through() {
 }
 
 // scheduler registration
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Captured {
-    fn contents(&self) -> String {
-        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8(bytes.clone()).expect("the captured log lines are UTF-8")
-    }
-}
-
-impl io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl MakeWriter<'_> for Captured {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-fn capture(level: tracing::Level) -> (Captured, DefaultGuard) {
-    let buffer = Captured::default();
-    let subscriber = fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_target(false)
-        .with_max_level(level)
-        .with_writer(buffer.clone())
-        .finish();
-    (buffer, set_default(subscriber))
-}
 
 #[test]
 fn missing_database_warns() {

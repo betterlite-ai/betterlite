@@ -4,6 +4,7 @@ pub(crate) mod db_effects;
 pub(crate) mod doubles;
 mod fixtures;
 mod group_checks;
+pub(crate) mod log_capture;
 mod logging;
 
 use std::collections::BTreeMap;
