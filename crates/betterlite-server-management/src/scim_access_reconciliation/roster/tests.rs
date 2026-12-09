@@ -106,6 +106,22 @@ async fn team_differences_are_sets_and_adds_run_before_removes() {
 }
 
 #[tokio::test]
+async fn only_added_teams_are_written_without_a_remove_batch() {
+    let fake = RecordingWrites {
+        log: EventLog::default(),
+        fail_on: Vec::new(),
+    };
+    let batch = writes(&fake);
+    handle_team_membership_changes(&batch, "test-user-a", &[], &[String::from("test-team-a")])
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.log.events(),
+        vec![String::from("add test-user-a to test-team-a")]
+    );
+}
+
+#[tokio::test]
 async fn identical_team_lists_write_nothing() {
     let fake = RecordingWrites {
         log: EventLog::default(),

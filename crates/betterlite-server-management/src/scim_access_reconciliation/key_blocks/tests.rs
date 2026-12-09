@@ -3,12 +3,21 @@
 mod database;
 mod support;
 
+use std::sync::Arc;
+
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use rstest::rstest;
+use secrecy::SecretString;
 
-use self::support::{EventLog, RecordingEviction, ScriptedRows, key_row, lock};
+use self::support::{
+    EventLog, NoopSpend, NoopTransport, RecordingCache, RecordingEviction, ScriptedRows, key_row,
+    lock,
+};
 use super::error::ScimKeyBlockError;
+use super::ports::AuthStoreKeyEviction;
 use super::{SCIM_BLOCKED_METADATA_KEY, key_was_scim_blocked, set_user_keys_blocked};
 
 fn payload(json: &str) -> Payload {
@@ -178,6 +187,26 @@ async fn a_failed_write_keeps_the_rows_before_it_and_evicts_nothing() {
             String::from("write:key-b"),
         ]
     );
+}
+
+#[tokio::test]
+async fn the_auth_store_eviction_deletes_the_hashed_token_from_the_cache() {
+    let cache = RecordingCache::default();
+    let invalidation = AuthInvalidation {
+        auth: Arc::new(cache.clone()),
+        usage: None,
+        spend: Arc::new(NoopSpend),
+        transport: Arc::new(NoopTransport),
+        clock: Arc::new(SystemClock),
+        access_group_ttl: 0.0,
+    };
+    let eviction = AuthStoreKeyEviction {
+        invalidation: &invalidation,
+    };
+    eviction
+        .evict_key_object(&SecretString::from("hashed-key"))
+        .await;
+    assert_eq!(cache.deleted(), vec![String::from("hashed-key")]);
 }
 
 #[tokio::test]
