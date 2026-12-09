@@ -34,8 +34,7 @@ async fn assistant_run_input_errors() {
     numeric_code_wins_over_status().await;
     failure_hooks_see_the_request_data().await;
     provider_stream_error_attributes().await;
-    provider_stream_error_fallbacks();
-    provider_status_error_message().await;
+    provider_error_fallbacks().await;
     failure_hooks_see_the_exception_detail().await;
 }
 
@@ -229,7 +228,7 @@ async fn provider_stream_error_attributes() {
     assert_eq!(view.status, None);
 }
 
-fn provider_stream_error_fallbacks() {
+async fn provider_error_fallbacks() {
     for (body, message, code) in [
         (
             br#"{"message":""}"#.as_slice(),
@@ -256,9 +255,6 @@ fn provider_stream_error_fallbacks() {
         assert_eq!(view.param, WireField::Null);
         assert_eq!(view.status, None);
     }
-}
-
-async fn provider_status_error_message() {
     for (body, message) in [
         (br#""boom""#.to_vec(), "Error code: 400 - boom"),
         // a body that is not UTF-8 loses its text: the message is only the status line

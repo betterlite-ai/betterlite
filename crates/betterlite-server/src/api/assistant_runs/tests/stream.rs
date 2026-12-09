@@ -367,10 +367,18 @@ async fn manager_entry_failure() {
         Arc::new(PlainSteps),
     );
     let response = send(server_with(""), run, post(STREAM_URI, STREAM_BODY)).await;
+    assert_start_failure(response, "manager broke", &hooks).await;
+}
+
+async fn assert_start_failure(
+    response: axum::response::Response,
+    message: &str,
+    hooks: &Arc<FakeHooks>,
+) {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         body_json(response).await,
-        json!({"error": {"message": "manager broke", "type": "None", "param": "None", "code": "500"}})
+        json!({"error": {"message": message, "type": "None", "param": "None", "code": "500"}})
     );
     assert_eq!(hooks.failure_calls().len(), 1);
 }
@@ -427,27 +435,22 @@ async fn hook_failure() {
     )));
     let entry = RunEntry::preopened(ok_events(vec![created_event()]));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        body_json(response).await,
-        json!({"error": {"message": "hook broke", "type": "None", "param": "None", "code": "500"}})
-    );
-    assert_eq!(hooks.failure_calls().len(), 1);
+    assert_start_failure(response, "hook broke", &hooks).await;
 }
 
 #[tokio::test]
 async fn assistant_stream_http_exception() {
-    http_exception_before_the_first_event().await;
-    http_exception_after_an_event().await;
+    http_exception_frames().await;
     http_exception_logs_without_wire_tracebacks().await;
 }
 
-async fn http_exception_before_the_first_event() {
+async fn http_exception_frames() {
+    let blocked = HttpExceptionView {
+        status: 403,
+        message: String::from("blocked"),
+    };
     let hooks = Arc::new(FakeHooks::with_streaming(StreamingMode::Http(
-        HttpExceptionView {
-            status: 403,
-            message: String::from("blocked"),
-        },
+        blocked.clone(),
     )));
     let entry = RunEntry::preopened(ok_events(vec![created_event()]));
     let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
@@ -466,25 +469,23 @@ async fn http_exception_before_the_first_event() {
     );
     assert_eq!(frames[1], "data: [DONE]\n\n");
     assert_eq!(hooks.failure_calls().len(), 1);
-}
-
-async fn http_exception_after_an_event() {
     let source = events(vec![
         Ok(created_event()),
-        Err(RunStreamFailure::Http(HttpExceptionView {
-            status: 403,
-            message: String::from("blocked"),
-        })),
+        Err(RunStreamFailure::Http(blocked)),
     ]);
-    let hooks = Arc::new(FakeHooks::new());
-    let entry = RunEntry::preopened(source);
-    let response = run_stream_with(FakeDispatch::streaming(entry), Arc::clone(&hooks)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let frames = read_frames(response).await;
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frame_json(&frames[0])["event"], json!("thread.run.created"));
-    assert!(!frames.iter().any(|frame| frame.contains("[DONE]")));
-    assert_eq!(hooks.failure_calls().len(), 1);
+    let late_hooks = Arc::new(FakeHooks::new());
+    let late_entry = RunEntry::preopened(source);
+    let late_response =
+        run_stream_with(FakeDispatch::streaming(late_entry), Arc::clone(&late_hooks)).await;
+    assert_eq!(late_response.status(), StatusCode::OK);
+    let late_frames = read_frames(late_response).await;
+    assert_eq!(late_frames.len(), 1);
+    assert_eq!(
+        frame_json(&late_frames[0])["event"],
+        json!("thread.run.created")
+    );
+    assert!(!late_frames.iter().any(|frame| frame.contains("[DONE]")));
+    assert_eq!(late_hooks.failure_calls().len(), 1);
 }
 
 async fn http_exception_logs_without_wire_tracebacks() {

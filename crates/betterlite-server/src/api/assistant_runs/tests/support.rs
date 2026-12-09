@@ -280,15 +280,9 @@ pub(crate) fn guarded_pending(flag: &Arc<AtomicBool>) -> RunEventSource {
 
 // A stream that yields one event, then stays pending while holding the flag.
 pub(crate) fn guarded_after(event: RunEvent, flag: &Arc<AtomicBool>) -> RunEventSource {
-    let guard = DropFlag(Arc::clone(flag));
-    let first: Result<RunEvent, RunStreamFailure> = Ok(event);
-    stream::iter(vec![first])
-        .chain(stream::poll_fn(
-            move |_cx| -> Poll<Option<Result<RunEvent, RunStreamFailure>>> {
-                let _held = &guard;
-                Poll::Pending
-            },
-        ))
+    let pending = guarded_pending(flag);
+    stream::iter(vec![Ok::<RunEvent, RunStreamFailure>(event)])
+        .chain(pending)
         .boxed()
 }
 
@@ -576,20 +570,19 @@ pub(crate) struct FakeSteps(Mutex<StepsState>);
 
 impl FakeSteps {
     pub(crate) fn failing_serialize_at(index: usize) -> Self {
-        Self(Mutex::new(StepsState {
-            serialize_calls: 0,
-            write_calls: 0,
-            fail_serialize_at: Some(index),
-            fail_write_at: None,
-        }))
+        Self::failing(Some(index), None)
     }
 
     pub(crate) fn failing_write_at(index: usize) -> Self {
+        Self::failing(None, Some(index))
+    }
+
+    fn failing(fail_serialize_at: Option<usize>, fail_write_at: Option<usize>) -> Self {
         Self(Mutex::new(StepsState {
             serialize_calls: 0,
             write_calls: 0,
-            fail_serialize_at: None,
-            fail_write_at: Some(index),
+            fail_serialize_at,
+            fail_write_at,
         }))
     }
 }

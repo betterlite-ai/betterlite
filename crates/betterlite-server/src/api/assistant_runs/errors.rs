@@ -43,14 +43,11 @@ impl ExceptionView {
 
     // FastAPI's HTTPException: a status_code and a detail, no message/type/param/code attributes
     pub(crate) fn http(message: String, status: u16) -> Self {
-        Self {
-            detail: Some(message.clone()),
-            message,
-            error_type: WireField::MISSING,
-            param: WireField::MISSING,
-            code: WireField::MISSING,
-            status: Some(status),
-        }
+        let detail = Some(message.clone());
+        let mut view = Self::plain(message);
+        view.detail = detail;
+        view.status = Some(status);
+        view
     }
 
     // getattr(e, "code", None) as B7324's SseFailure carries it: absent and null both read as unset
@@ -110,20 +107,25 @@ impl ExceptionView {
     }
 
     pub(crate) fn to_proxy_exception(&self) -> ProxyException {
-        let exception_code = match &self.code {
-            WireField::Missing(_) => ExceptionCode::Status(i64::from(self.status.unwrap_or(500))),
-            WireField::Null => ExceptionCode::Text(String::from("None")),
-            WireField::Text(text) => ExceptionCode::Text(text.clone()),
-        };
-        ProxyException::new(ProxyExceptionInit {
+        let init = ProxyExceptionInit {
             message: self.message.clone(),
             error_type: self.type_text(),
             param: self.param_value(),
-            code: exception_code,
+            code: self.proxy_code(),
             headers: BTreeMap::new(),
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
-        })
+        };
+        ProxyException::new(init)
+    }
+
+    // int(exc.code) as openai_exception_handler reads it, with a missing code as the status
+    fn proxy_code(&self) -> ExceptionCode {
+        match &self.code {
+            WireField::Missing(_) => ExceptionCode::Status(i64::from(self.status.unwrap_or(500))),
+            WireField::Null => ExceptionCode::Text(String::from("None")),
+            WireField::Text(text) => ExceptionCode::Text(text.clone()),
+        }
     }
 
     // sse_error_payload reads the raw exception's status_code, code, type, param and detail attributes.
@@ -148,21 +150,24 @@ impl ExceptionView {
             .map_or_else(String::new, |detail| {
                 crate::sse_error_frames::exception_detail_parts(detail).0
             });
+        let error_type = match &failure.error_type {
+            Some(text) => WireField::Text(text.clone()),
+            None => WireField::MISSING,
+        };
+        let param = match &failure.param {
+            Some(text) => WireField::Text(text.clone()),
+            None => WireField::Null,
+        };
+        let code = match &failure.code {
+            Some(text) => WireField::Text(text.clone()),
+            None => WireField::MISSING,
+        };
         Self {
             detail: Some(message.clone()),
             message,
-            error_type: failure
-                .error_type
-                .as_ref()
-                .map_or(WireField::MISSING, |text| WireField::Text(text.clone())),
-            param: failure
-                .param
-                .as_ref()
-                .map_or(WireField::Null, |text| WireField::Text(text.clone())),
-            code: failure
-                .code
-                .as_ref()
-                .map_or(WireField::MISSING, |text| WireField::Text(text.clone())),
+            error_type,
+            param,
+            code,
             status: failure.status_code,
         }
     }

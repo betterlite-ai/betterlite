@@ -1,3 +1,4 @@
+use betterlite_azure::assistants::error::AssistantsRunError;
 use betterlite_core::api::assistant_read_delete::error::AssistantReadDeleteError;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::AssistantSdkError;
 use betterlite_core::api::assistant_run_sdk::error::AssistantRunError;
@@ -57,38 +58,6 @@ fn read_delete_exception(error: &AssistantReadDeleteError<AssistantSdkError>) ->
     }
 }
 
-// the exception the run SDK's own call raised, as the route's except reads it
-pub(crate) fn run_exception(error: &AssistantRunError) -> ExceptionView {
-    match error {
-        // litellm raises BadRequestError with a 400 response and no body, so its attributes are null
-        AssistantRunError::Unsupported { .. } => ExceptionView {
-            message: format!("litellm.BadRequestError: {error}"),
-            error_type: WireField::Null,
-            param: WireField::Null,
-            code: WireField::Null,
-            status: Some(400),
-            detail: None,
-        },
-        AssistantRunError::Mapped(failure) => {
-            class_exception(failure.message.clone(), &failure.class)
-        }
-        AssistantRunError::Dispatch(source) => match source {
-            betterlite_azure::assistants::error::AssistantsRunError::Runs(inner) => {
-                provider_exception(inner)
-            }
-            betterlite_azure::assistants::error::AssistantsRunError::Client(_)
-            | betterlite_azure::assistants::error::AssistantsRunError::Encode(_) => {
-                ExceptionView::plain(source.to_string())
-            }
-        },
-        AssistantRunError::DuplicateStream
-        | AssistantRunError::Timeout(_)
-        | AssistantRunError::InvalidTimeout { .. }
-        | AssistantRunError::InvalidTimeoutText { .. }
-        | AssistantRunError::InvalidExtraBody => ExceptionView::plain(error.to_string()),
-    }
-}
-
 pub(crate) fn dispatch_exception(error: &AssistantDispatchError) -> ExceptionView {
     match error {
         AssistantDispatchError::Exception { message }
@@ -106,6 +75,31 @@ pub(crate) fn dispatch_exception(error: &AssistantDispatchError) -> ExceptionVie
             let message = failure.error.to_string();
             class_exception(message, &failure.class)
         }
-        AssistantDispatchError::Run(source) => run_exception(source),
+        // the exception the run SDK's own call raised, as the route's except reads it
+        AssistantDispatchError::Run(run) => match run.as_ref() {
+            // litellm raises BadRequestError with a 400 response and no body, so its attributes are null
+            AssistantRunError::Unsupported { .. } => ExceptionView {
+                message: format!("litellm.BadRequestError: {run}"),
+                error_type: WireField::Null,
+                param: WireField::Null,
+                code: WireField::Null,
+                status: Some(400),
+                detail: None,
+            },
+            AssistantRunError::Mapped(failure) => {
+                class_exception(failure.message.clone(), &failure.class)
+            }
+            AssistantRunError::Dispatch(source) => match source {
+                AssistantsRunError::Runs(inner) => provider_exception(inner),
+                AssistantsRunError::Client(_) | AssistantsRunError::Encode(_) => {
+                    ExceptionView::plain(source.to_string())
+                }
+            },
+            AssistantRunError::DuplicateStream
+            | AssistantRunError::Timeout(_)
+            | AssistantRunError::InvalidTimeout { .. }
+            | AssistantRunError::InvalidTimeoutText { .. }
+            | AssistantRunError::InvalidExtraBody => ExceptionView::plain(run.to_string()),
+        },
     }
 }
