@@ -122,7 +122,8 @@ async fn image_edit_dispatch_without_deployment_fails_before_the_port() {
     let error = dispatch
         .execute(Operation::ImageEdit(request), &context)
         .await
-        .expect_err("no deployment");
+        .err()
+        .expect("no deployment");
     assert!(matches!(error, DispatchError::MissingDeployment { .. }));
     assert_eq!(trace.steps(), ["failure"]);
 }

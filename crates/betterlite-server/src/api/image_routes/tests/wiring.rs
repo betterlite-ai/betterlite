@@ -7,7 +7,6 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 
 use super::super::error::pre_call_failure;
 use super::super::success::{ImageHooks, PassthroughHooks, now_seconds};
-use super::*;
 
 #[test]
 fn deployment_model_names_only_a_real_model() {

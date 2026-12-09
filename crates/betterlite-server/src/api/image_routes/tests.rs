@@ -583,13 +583,13 @@ async fn image_generation_hooks() {
         ]
     );
 
-    for messages in [
+    for replacement in [
         JsonValue::Array(Vec::new()),
         JsonValue::String(String::from("not a list")),
     ] {
         fixture
             .generation
-            .set_mutation(Mutation::SetMessages(messages));
+            .set_mutation(Mutation::SetMessages(replacement));
         fixture.hooks.set_behavior(HookBehavior::Keep);
         let request = generation_request(
             "/v1/images/generations",
@@ -607,48 +607,52 @@ async fn image_generation_hooks() {
     }
 
     fixture.generation.set_mutation(Mutation::Keep);
-    let request = generation_request("/v1/images/generations", r#"{"model":"image-model"}"#);
-    let (served, response) = tokio::join!(
+    let missing_request =
+        generation_request("/v1/images/generations", r#"{"model":"image-model"}"#);
+    let (missing_served, missing_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(missing_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 500);
-    assert!(served.is_none());
-    let records = fixture.generation.records();
-    let record = records.last().expect("one pre-call");
-    assert!(!record.data.contains_key("messages"));
+    let missing_answered = answer(missing_response.expect("the route answers")).await;
+    assert_eq!(missing_answered.status, 500);
+    assert!(missing_served.is_none());
+    let missing_records = fixture.generation.records();
+    let missing_record = missing_records.last().expect("one pre-call");
+    assert!(!missing_record.data.contains_key("messages"));
 
-    let request = generation_request(
+    let null_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":null,"model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (null_served, null_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(null_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 200);
-    let records = fixture.generation.records();
-    let record = records.last().expect("one pre-call");
-    assert!(!record.data.contains_key("messages"));
-    let sent = json_of(&served.expect("one provider call"));
-    assert!(sent["prompt"].is_null());
+    let null_answered = answer(null_response.expect("the route answers")).await;
+    assert_eq!(null_answered.status, 200);
+    let null_records = fixture.generation.records();
+    let null_record = null_records.last().expect("one pre-call");
+    assert!(!null_record.data.contains_key("messages"));
+    let null_sent = json_of(&null_served.expect("one provider call"));
+    assert!(null_sent["prompt"].is_null());
 
     fixture.generation.set_mutation(Mutation::Keep);
     fixture.hooks.set_behavior(HookBehavior::FailPostSuccess);
-    let request = generation_request(
+    let failed_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"old","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (failed_served, failed_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(failed_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert!(served.is_some());
-    assert_eq!(answered.status, 500);
-    assert_eq!(error_field(&answered, "type"), "internal_server_error");
+    let failed_answered = answer(failed_response.expect("the route answers")).await;
+    assert!(failed_served.is_some());
+    assert_eq!(failed_answered.status, 500);
+    assert_eq!(
+        error_field(&failed_answered, "type"),
+        "internal_server_error"
+    );
     let events = fixture.events();
     assert_eq!(
         events[events.len() - 4..],
@@ -714,7 +718,7 @@ async fn image_edit_form() {
         ]
     );
 
-    let request = edit_request(
+    let single_request = edit_request(
         "/v1/images/edits",
         &[
             ("model", None, "gpt-image-1"),
@@ -722,15 +726,15 @@ async fn image_edit_form() {
             ("image", Some("a.png"), "abc"),
         ],
     );
-    let (served, response) = tokio::join!(
+    let (single_served, single_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(single_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 200);
-    let form = form_of(&served.expect("one provider call"));
+    let single_answered = answer(single_response.expect("the route answers")).await;
+    assert_eq!(single_answered.status, 200);
+    let single_form = form_of(&single_served.expect("one provider call"));
     assert_eq!(
-        uploads_of(&form),
+        uploads_of(&single_form),
         [(
             String::from("image[]"),
             String::from("image.png"),
@@ -741,20 +745,23 @@ async fn image_edit_form() {
     // no route-level 422 for a missing image: litellm.aimage_edit requires one, so its own
     // validation fails with the internal error envelope and no provider call
     let before = fixture.edit.records().len();
-    let request = edit_request(
+    let missing_request = edit_request(
         "/v1/images/edits",
         &[("model", None, "gpt-image-1"), ("prompt", None, "paint")],
     );
-    let (served, response) = tokio::join!(
+    let (missing_served, missing_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(missing_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 500);
-    assert_eq!(error_field(&answered, "type"), "internal_server_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "500");
-    assert!(served.is_none());
+    let missing_answered = answer(missing_response.expect("the route answers")).await;
+    assert_eq!(missing_answered.status, 500);
+    assert_eq!(
+        error_field(&missing_answered, "type"),
+        "internal_server_error"
+    );
+    assert_eq!(error_field(&missing_answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&missing_answered, "code"), "500");
+    assert!(missing_served.is_none());
     assert_eq!(fixture.edit.records().len(), before + 1);
 }
 
@@ -863,20 +870,20 @@ async fn image_error_envelopes() {
             status: 403,
             detail: JsonValue::String(String::from("forbidden")),
         }));
-    let request = generation_request(
+    let forbidden_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (forbidden_served, forbidden_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(forbidden_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 403);
-    assert_eq!(error_field(&answered, "type"), "permission_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "403");
-    assert!(served.is_none());
+    let forbidden_answered = answer(forbidden_response.expect("the route answers")).await;
+    assert_eq!(forbidden_answered.status, 403);
+    assert_eq!(error_field(&forbidden_answered, "type"), "permission_error");
+    assert_eq!(error_field(&forbidden_answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&forbidden_answered, "code"), "403");
+    assert!(forbidden_served.is_none());
 
     fixture
         .generation
@@ -888,37 +895,40 @@ async fn image_error_envelopes() {
                 ..Default::default()
             }),
         ))));
-    let request = generation_request(
+    let proxy_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (proxy_served, proxy_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(proxy_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 500);
-    assert_eq!(error_field(&answered, "type"), "internal_server_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "500");
-    assert!(served.is_none());
+    let proxy_answered = answer(proxy_response.expect("the route answers")).await;
+    assert_eq!(proxy_answered.status, 500);
+    assert_eq!(
+        error_field(&proxy_answered, "type"),
+        "internal_server_error"
+    );
+    assert_eq!(error_field(&proxy_answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&proxy_answered, "code"), "500");
+    assert!(proxy_served.is_none());
 
     fixture.generation.set_mutation(Mutation::Keep);
-    let request = generation_request(
+    let limited_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (limited_served, limited_response) = tokio::join!(
         provider(&listener, (429, PROVIDER_LIMIT)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(limited_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 429);
+    let limited_answered = answer(limited_response.expect("the route answers")).await;
+    assert_eq!(limited_answered.status, 429);
     // litellm.RateLimitError carries its own throttling type and the "429" code
-    assert_eq!(error_field(&answered, "type"), "throttling_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "429");
-    assert!(served.is_some());
+    assert_eq!(error_field(&limited_answered, "type"), "throttling_error");
+    assert_eq!(error_field(&limited_answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&limited_answered, "code"), "429");
+    assert!(limited_served.is_some());
     assert_eq!(fixture.events().last().map(String::as_str), Some("failure"));
 }
 

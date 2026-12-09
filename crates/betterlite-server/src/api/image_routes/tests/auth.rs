@@ -127,21 +127,23 @@ async fn image_auth_failures() {
         assert!(served.is_none(), "{path}");
     }
 
-    let request = generation_request(
+    let valid_generation_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
+    let (valid_generation_served, valid_generation_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(valid_generation_request)
     );
     assert_eq!(
-        answer(response.expect("the route answers")).await.status,
+        answer(valid_generation_response.expect("the route answers"))
+            .await
+            .status,
         200
     );
-    assert!(served.is_some());
+    assert!(valid_generation_served.is_some());
 
-    let request = edit_request(
+    let valid_edit_request = edit_request(
         "/v1/images/edits",
         &[
             ("model", None, "gpt-image-1"),
@@ -149,13 +151,15 @@ async fn image_auth_failures() {
             ("image", Some("a.png"), "abc"),
         ],
     );
-    let (served, response) = tokio::join!(
+    let (valid_edit_served, valid_edit_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(valid_edit_request)
     );
     assert_eq!(
-        answer(response.expect("the route answers")).await.status,
+        answer(valid_edit_response.expect("the route answers"))
+            .await
+            .status,
         200
     );
-    assert!(served.is_some());
+    assert!(valid_edit_served.is_some());
 }

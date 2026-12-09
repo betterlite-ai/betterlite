@@ -97,17 +97,17 @@ async fn image_route_aliases() {
         );
     }
 
-    let request = edit_request(
+    let deployment_edit_request = edit_request(
         "/openai/deployments/gpt-image-1/images/edits",
         &[("prompt", None, "change"), ("image", Some("a.png"), "abc")],
     );
-    let (served, response) = tokio::join!(
+    let (deployment_served, deployment_response) = tokio::join!(
         provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
+        fixture.router.clone().oneshot(deployment_edit_request)
     );
-    let answered = answer(response.expect("the route answers")).await;
-    assert_eq!(answered.status, 200);
-    let form = form_of(&served.expect("one provider call"));
+    let deployment_answered = answer(deployment_response.expect("the route answers")).await;
+    assert_eq!(deployment_answered.status, 200);
+    let form = form_of(&deployment_served.expect("one provider call"));
     assert_eq!(field_text(&form, "model").as_deref(), Some("gpt-image-1"));
     assert_eq!(
         uploads_of(&form),
@@ -141,15 +141,15 @@ async fn image_route_aliases() {
         );
     }
 
-    let request = Request::post("/v1/images/variations")
+    let variations_request = Request::post("/v1/images/variations")
         .extension(TaskTracker::new())
         .body(Body::empty())
         .expect("the request");
-    let response = fixture
+    let variations_response = fixture
         .router
         .clone()
-        .oneshot(request)
+        .oneshot(variations_request)
         .await
         .expect("the route answers");
-    assert_eq!(response.status().as_u16(), 404);
+    assert_eq!(variations_response.status().as_u16(), 404);
 }

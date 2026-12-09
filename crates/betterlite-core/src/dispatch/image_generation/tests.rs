@@ -139,7 +139,8 @@ async fn image_generation_dispatch_failure_keeps_its_fields() {
             &context,
         )
         .await
-        .expect_err("the provider refused");
+        .err()
+        .expect("the provider refused");
     let DispatchError::Rejected {
         status,
         error_type,
@@ -173,7 +174,8 @@ async fn image_generation_dispatch_without_deployment_fails_before_the_port() {
             &context,
         )
         .await
-        .expect_err("no deployment");
+        .err()
+        .expect("no deployment");
     assert!(matches!(error, DispatchError::MissingDeployment { .. }));
     assert_eq!(trace.steps(), ["failure"]);
 }
