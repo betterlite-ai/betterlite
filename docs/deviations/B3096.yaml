@@ -9,4 +9,7 @@ deviations:
   - what: B3095's agent arm answers EntityScopeError::NotBuilt, so under /agent these routes answer 500 "Failed to fetch analytics: agent analytics is not built yet" where LiteLLM resolves the agent scope and returns its keys.
     why: B4787 owns the AgentActivityResolver and the real agent arm and is not built yet; B3095 stubs the arm, and this task only surfaces its answer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L201-L216
+  - what: An offset above the i64 range is accepted and echoed as 9223372036854775807, where Python keeps the arbitrary precision value and echoes it unchanged. A limit beyond i64 answers the same 422 less_than_equal response an overflowing limit answers in Python.
+    why: betterlite reads query integers into i64, and a fixed-width Rust integer cannot carry Python's unbounded int.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L320-L321
 kept_bugs: []
