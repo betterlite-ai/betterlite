@@ -2,7 +2,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::Decimal;
 
-use super::support::{Scenario, team};
+use super::support::{FakeFlag, Scenario, team};
 use crate::team_update::execute::TeamUpdateResponse;
 
 fn object(text: &str) -> JsonData {
@@ -247,7 +247,7 @@ async fn budget_windows_initialized() {
 #[tokio::test]
 async fn mcp_wildcard_grant() {
     let mut scenario = Scenario::new();
-    scenario.fake.allow_mcp = false;
+    scenario.fake.flags.insert(FakeFlag::DenyMcp);
     let error = scenario
         .run(r#"{"team_id":"team-1","object_permission":{"mcp_servers":["*"]}}"#)
         .call()
@@ -266,7 +266,7 @@ async fn mcp_wildcard_grant() {
     assert_eq!(records.guarded_servers, Some(Some(vec!["*".to_owned()])));
     assert_eq!(records.guarded_is_admin, Some(true));
 
-    scenario.fake.allow_mcp = true;
+    scenario.fake.flags.remove(&FakeFlag::DenyMcp);
     scenario
         .run(r#"{"team_id":"team-1","object_permission":{"mcp_servers":["*"]}}"#)
         .call()
@@ -306,7 +306,7 @@ async fn object_permission_null_skip() {
 #[tokio::test]
 async fn callback_ciphertext_stored() {
     let mut scenario = Scenario::new();
-    scenario.fake.seal = true;
+    scenario.fake.flags.insert(FakeFlag::Seal);
     scenario
         .run(r#"{"team_id":"team-1","metadata":{"logging":[{"callback_vars":{"AWS_SECRET_ACCESS_KEY":"plain-secret"}}]}}"#)
         .call()
@@ -333,7 +333,7 @@ async fn callback_ciphertext_stored() {
 #[tokio::test]
 async fn callback_cipher_failure_fallback() {
     let mut scenario = Scenario::new();
-    scenario.fake.cipher_fails = true;
+    scenario.fake.flags.insert(FakeFlag::CipherFails);
     scenario
         .run(r#"{"team_id":"team-1","metadata":{"callback_settings":{"callback_vars":{"AWS_SECRET_ACCESS_KEY":"plain-secret"}}}}"#)
         .call()
@@ -357,7 +357,7 @@ async fn callback_cipher_failure_fallback() {
 #[tokio::test]
 async fn callback_ciphertext_unchanged() {
     let mut scenario = Scenario::new();
-    scenario.fake.seal = true;
+    scenario.fake.flags.insert(FakeFlag::Seal);
     scenario
         .run(r#"{"team_id":"team-1","metadata":{"callback_settings":{"callback_vars":{"AWS_SECRET_ACCESS_KEY":"sealed:already"}}}}"#)
         .call()
@@ -426,7 +426,7 @@ async fn router_json_storage() {
 #[tokio::test]
 async fn missing_written_row_400() {
     let mut scenario = Scenario::new();
-    scenario.fake.empty_row = true;
+    scenario.fake.flags.insert(FakeFlag::EmptyRow);
     let error = scenario
         .run(r#"{"team_id":"team-1"}"#)
         .call()

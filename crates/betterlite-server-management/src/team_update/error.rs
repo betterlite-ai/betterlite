@@ -1,5 +1,3 @@
-use std::fmt;
-
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_limit_inputs::error::AuthLimitInputsError;
 use betterlite_db::team_repository::repository::TeamQueryError;
@@ -13,7 +11,7 @@ use crate::key_patch_fields::error::KeyPatchError;
 use crate::object_permissions::error::ObjectPermissionError;
 use crate::resource_delegation::admin_grant::AdminGrantError;
 use crate::router_weight_references::error::RouterWeightError;
-use crate::team_admin_fields::error::{Forbidden, TeamAdminError};
+use crate::team_admin_fields::error::{Forbidden, TeamAdminError as Admin};
 use crate::team_fields::validation::TeamMetadataError;
 use crate::team_limits::guard::BudgetUpdateError;
 use crate::team_member_budgets::error::TeamMemberBudgetError;
@@ -33,7 +31,7 @@ pub enum TeamUpdateError {
 
 impl TeamUpdateError {
     #[must_use]
-    pub fn http(status: u16, message: impl AsRef<str>) -> Self {
+    pub fn http<M: AsRef<str>>(status: u16, message: M) -> Self {
         Self::Http {
             status,
             message: message.as_ref().to_owned(),
@@ -41,7 +39,7 @@ impl TeamUpdateError {
     }
 
     #[must_use]
-    pub fn plain(message: impl AsRef<str>) -> Self {
+    pub fn plain<M: AsRef<str>>(message: M) -> Self {
         Self::Plain {
             message: message.as_ref().to_owned(),
         }
@@ -64,14 +62,6 @@ impl TeamUpdateError {
         }
     }
 }
-
-impl fmt::Display for TeamUpdateError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message())
-    }
-}
-
-impl std::error::Error for TeamUpdateError {}
 
 impl From<ManagementGuardError> for TeamUpdateError {
     fn from(error: ManagementGuardError) -> Self {
@@ -106,14 +96,12 @@ impl From<KeyPatchError> for TeamUpdateError {
     }
 }
 
-impl From<TeamAdminError> for TeamUpdateError {
-    fn from(error: TeamAdminError) -> Self {
+impl From<Admin> for TeamUpdateError {
+    fn from(error: Admin) -> Self {
         match error {
-            TeamAdminError::Contract { source } => Self::from(source),
-            TeamAdminError::Key { source } => Self::plain(source.to_string()),
-            TeamAdminError::NotAnObject | TeamAdminError::UnhashableWindow => {
-                Self::plain(error.to_string())
-            }
+            Admin::Contract { source } => Self::from(source),
+            Admin::Key { source } => Self::plain(source.to_string()),
+            Admin::NotAnObject | Admin::UnhashableWindow => Self::plain(error.to_string()),
         }
     }
 }
@@ -171,15 +159,10 @@ impl From<TeamOrgMoveError> for TeamUpdateError {
 
 impl From<TeamLimitError> for TeamUpdateError {
     fn from(error: TeamLimitError) -> Self {
-        match error {
-            TeamLimitError::Rejected(rejection) => Self::http(400, rejection.to_string()),
-            TeamLimitError::ModelLimits { .. }
-            | TeamLimitError::Caller(_)
-            | TeamLimitError::MissingOrganization
-            | TeamLimitError::Database(_)
-            | TeamLimitError::TeamQuery(_)
-            | TeamLimitError::UserLookup(_) => Self::plain(error.to_string()),
-        }
+        let TeamLimitError::Rejected(rejection) = &error else {
+            return Self::plain(error.to_string());
+        };
+        Self::http(400, rejection.to_string())
     }
 }
 

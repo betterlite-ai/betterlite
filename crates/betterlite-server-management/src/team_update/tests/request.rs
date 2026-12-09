@@ -1,6 +1,6 @@
 use betterlite_db::budget_permission_rows::JsonData;
 
-use super::support::{Scenario, json};
+use super::support::{FakeFlag, Scenario, json};
 use crate::team_request_contracts::update::UpdateTeamRequest;
 use crate::team_update::steps::DB_NOT_CONNECTED_ERROR;
 
@@ -115,7 +115,7 @@ async fn partial_write_order() {
 #[tokio::test]
 async fn no_database() {
     let mut scenario = Scenario::new();
-    scenario.fake.database = false;
+    scenario.fake.flags.insert(FakeFlag::NoDatabase);
     let (status, message) = status_text(&scenario, r#"{"team_id":"team-1"}"#).await;
     assert_eq!(status, 500);
     assert_eq!(message, DB_NOT_CONNECTED_ERROR);
@@ -152,15 +152,18 @@ async fn negative_budget_fields() {
 
 #[test]
 fn nonfinite_budget_fields() {
-    for text in [
-        r#"{"team_id":"team-1","max_budget":1e9999}"#,
-        r#"{"team_id":"team-1","team_member_budget":"Infinity"}"#,
-    ] {
-        assert!(
-            UpdateTeamRequest::from_value(&json(text)).is_err(),
-            "a non-finite amount does not decode: {text}"
-        );
-    }
+    assert!(
+        UpdateTeamRequest::from_value(&json(r#"{"team_id":"team-1","max_budget":1e9999}"#))
+            .is_err(),
+        "an overflowing JSON number does not decode"
+    );
+    assert!(
+        UpdateTeamRequest::from_value(&json(
+            r#"{"team_id":"team-1","team_member_budget":"Infinity"}"#
+        ))
+        .is_err(),
+        "a non-finite string amount does not decode"
+    );
 }
 
 #[tokio::test]

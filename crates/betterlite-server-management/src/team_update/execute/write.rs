@@ -7,14 +7,14 @@ use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::caller_identity::audit_identity;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
-use super::super::effects::{MetadataValidation, TeamUpdateAudit};
+use super::super::effects::{MemberBudgetWrite, MetadataValidation, TeamUpdateAudit};
 use super::super::error::TeamUpdateError;
 use super::super::steps;
 use super::{TeamUpdateResponse, TeamUpdateSession};
 use crate::key_policy_fields::KeyClock;
 use crate::team_delete::audit::team_audit_value;
 use crate::team_limits::guard::MaxBudgetGuard;
-use crate::team_member_budgets::pure::should_create_budget;
+use crate::team_member_budgets::pure::{clean_team_member_fields, should_create_budget};
 use crate::team_patch::budget::set_budget_reset_at;
 use crate::team_request_contracts::shared::to_data;
 use crate::team_request_contracts::update::UpdateTeamRequest;
@@ -25,34 +25,7 @@ pub(super) async fn update_after_guards(
     guard: Option<MaxBudgetGuard>,
     session: TeamUpdateSession<'_>,
 ) -> Result<TeamUpdateResponse, TeamUpdateError> {
-    let mut updated_kv = steps::supplied_kv(&request)?;
-    steps::fill_model_max_budget(&mut updated_kv);
-    steps::strip_submitted_metadata(&mut updated_kv);
-    validate_metadata(&request, &updated_kv, &existing, session).await?;
-    set_budget_reset_at(
-        &request.fields,
-        &mut updated_kv,
-        KeyClock {
-            now: session.settings.now,
-            reset: session.settings.budget_reset,
-            database: session.settings.database_tz,
-        },
-    )?;
-    let member_fields = steps::member_fields_supplied(&updated_kv);
-    apply_metadata_backing(&mut updated_kv, &existing, &member_fields);
-    apply_member_budget(
-        &mut updated_kv,
-        &existing,
-        &member_fields,
-        &request,
-        session,
-    )
-    .await?;
-    apply_object_permission(&mut updated_kv, &existing, &request, session).await?;
-    steps::move_metadata_fields(&mut updated_kv)?;
-    steps::encrypt_metadata(&mut updated_kv, session.effects);
-    apply_model_aliases(&mut updated_kv, &request, &existing, session).await?;
-    steps::dump_router_settings(&mut updated_kv)?;
+    let updated_kv = prepared_payload(&request, &existing, session).await?;
     let stored = steps::write::jsonify_team_object(&updated_kv);
     let team_id = request.team_id.clone();
     let Some(row) = session
@@ -65,6 +38,46 @@ pub(super) async fn update_after_guards(
     finish_write(&team_id, &existing, &stored, &row, session).await
 }
 
+// The ordered mutations the source makes to the request payload before the one team write.
+async fn prepared_payload(
+    request: &UpdateTeamRequest,
+    existing: &LiteLLMTeamTable,
+    session: TeamUpdateSession<'_>,
+) -> Result<BTreeMap<String, JsonData>, TeamUpdateError> {
+    let mut updated_kv = steps::supplied_kv(request)?;
+    steps::fill_model_max_budget(&mut updated_kv);
+    steps::strip_submitted_metadata(&mut updated_kv);
+    validate_metadata(request, &updated_kv, existing, session).await?;
+    set_budget_reset_at(
+        &request.fields,
+        &mut updated_kv,
+        KeyClock {
+            now: session.settings.now,
+            reset: session.settings.budget_reset,
+            database: session.settings.database_tz,
+        },
+    )?;
+    let member_fields = steps::member_fields_supplied(&updated_kv);
+    apply_metadata_backing(&mut updated_kv, existing, &member_fields);
+    apply_member_budget(&mut updated_kv, existing, &member_fields, request, session).await?;
+    if updated_kv.contains_key("object_permission") {
+        guard_object_permission(existing, request, session).await?;
+        let permission_id = existing.fields.object_permission_id.as_deref();
+        session
+            .effects
+            .update_object_permission(&mut updated_kv, permission_id)
+            .await?;
+    }
+    steps::move_metadata_fields(&mut updated_kv)?;
+    steps::encrypt_metadata(&mut updated_kv, session.effects);
+    if updated_kv.remove("model_aliases").is_some() {
+        let aliases = request.fields.model_aliases.as_ref();
+        apply_model_aliases(&mut updated_kv, aliases, existing.fields.model_id, session).await?;
+    }
+    steps::dump_router_settings(&mut updated_kv)?;
+    Ok(updated_kv)
+}
+
 async fn validate_metadata(
     request: &UpdateTeamRequest,
     updated_kv: &BTreeMap<String, JsonData>,
@@ -75,7 +88,7 @@ async fn validate_metadata(
         return Ok(());
     }
     let metadata = steps::metadata_of(updated_kv);
-    let stored = steps::stored_metadata_without_system_keys(existing);
+    let stored = steps::stored_metadata(existing);
     let auth_document = to_data(session.caller.auth)?;
     let team_alias = request.fields.team_alias.as_deref().or(existing
         .fields
@@ -120,13 +133,13 @@ fn apply_metadata_backing(
     existing: &LiteLLMTeamTable,
     member_fields: &BTreeSet<String>,
 ) {
-    if existing.fields.base.metadata.is_none() {
+    let Some(stored) = existing.fields.base.metadata.as_ref() else {
         return;
-    }
+    };
     if !updated_kv.contains_key("metadata")
         && (!member_fields.is_empty() || steps::writes_metadata_backed_field(updated_kv))
     {
-        steps::copy_stored_metadata(updated_kv, existing);
+        updated_kv.insert("metadata".to_owned(), JsonData::Object(stored.clone()));
     } else if matches!(updated_kv.get("metadata"), Some(JsonData::Object(_))) {
         steps::restore_system_metadata(updated_kv, existing);
     }
@@ -140,20 +153,40 @@ async fn apply_member_budget(
     session: TeamUpdateSession<'_>,
 ) -> Result<(), TeamUpdateError> {
     if member_fields.is_empty() {
-        steps::clean_member_input_fields(updated_kv);
+        clean_team_member_fields(updated_kv);
         return Ok(());
     }
     let limits = steps::member_budget_limits(&request.fields);
     if !should_create_budget(&limits) {
         return session
             .effects
-            .clear_member_budget(updated_kv, existing, member_fields)
+            .clear_member_budget(MemberBudgetWrite {
+                updated_kv: &mut *updated_kv,
+                existing,
+                supplied: member_fields,
+            })
             .await;
     }
     session
         .effects
-        .upsert_member_budget(updated_kv, existing, &limits, member_fields)
+        .upsert_member_budget(
+            MemberBudgetWrite {
+                updated_kv: &mut *updated_kv,
+                existing,
+                supplied: member_fields,
+            },
+            &limits,
+        )
         .await?;
+    backfill_roster(existing, &request.team_id, updated_kv, session).await
+}
+
+async fn backfill_roster(
+    existing: &LiteLLMTeamTable,
+    team_id: &str,
+    updated_kv: &BTreeMap<String, JsonData>,
+    session: TeamUpdateSession<'_>,
+) -> Result<(), TeamUpdateError> {
     let Some(budget_id) = steps::write::backfill_budget_id(updated_kv) else {
         return Ok(());
     };
@@ -163,61 +196,48 @@ async fn apply_member_budget(
     }
     session
         .effects
-        .backfill_member_budgets(&request.team_id, roster, &budget_id)
+        .backfill_member_budgets(team_id, roster, &budget_id)
         .await?;
     let user_ids = steps::write::roster_user_ids(roster);
     session
         .effects
-        .evict_member_caches(&request.team_id, &user_ids)
+        .evict_member_caches(team_id, &user_ids)
         .await
 }
 
-async fn apply_object_permission(
-    updated_kv: &mut BTreeMap<String, JsonData>,
+async fn guard_object_permission(
     existing: &LiteLLMTeamTable,
     request: &UpdateTeamRequest,
     session: TeamUpdateSession<'_>,
 ) -> Result<(), TeamUpdateError> {
-    if !updated_kv.contains_key("object_permission") {
+    let Some(permission) = request.fields.object_permission.as_ref() else {
         return Ok(());
-    }
-    if let Some(permission) = request.fields.object_permission.as_ref() {
-        let resolved = permission.resolved_json()?;
-        let servers = steps::write::requested_mcp_servers(&resolved);
-        let is_proxy_admin =
-            TeamCaller::try_from(session.caller.auth)?.user_role == Some(UserRole::ProxyAdmin);
-        session
-            .effects
-            .guard_mcp_grant(
-                servers.as_deref(),
-                existing.fields.object_permission_id.as_deref(),
-                is_proxy_admin,
-            )
-            .await?;
-    }
+    };
+    let resolved = permission.resolved_json()?;
+    let servers = steps::write::requested_mcp_servers(&resolved);
+    let is_proxy_admin =
+        TeamCaller::try_from(session.caller.auth)?.user_role == Some(UserRole::ProxyAdmin);
     session
         .effects
-        .update_object_permission(updated_kv, existing.fields.object_permission_id.as_deref())
+        .guard_mcp_grant(
+            servers.as_deref(),
+            existing.fields.object_permission_id.as_deref(),
+            is_proxy_admin,
+        )
         .await
 }
 
 async fn apply_model_aliases(
     updated_kv: &mut BTreeMap<String, JsonData>,
-    request: &UpdateTeamRequest,
-    existing: &LiteLLMTeamTable,
+    aliases: Option<&BTreeMap<String, JsonData>>,
+    stored_model_id: Option<i64>,
     session: TeamUpdateSession<'_>,
 ) -> Result<(), TeamUpdateError> {
-    if updated_kv.remove("model_aliases").is_none() {
-        return Ok(());
-    }
-    let model_id = session
+    let updated = session
         .effects
-        .update_model_aliases(
-            request.fields.model_aliases.as_ref(),
-            existing.fields.model_id,
-        )
+        .update_model_aliases(aliases, stored_model_id)
         .await?;
-    if let Some(model_id) = model_id {
+    if let Some(model_id) = updated {
         updated_kv.insert(
             "model_id".to_owned(),
             JsonData::Number(serde_json::Number::from(model_id)),

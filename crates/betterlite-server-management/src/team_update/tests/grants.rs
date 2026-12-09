@@ -228,7 +228,8 @@ async fn team_admin_budget_guard() {
         error
             .message()
             .contains("Only a proxy admin can raise a team's max_budget"),
-        "{error}"
+        "{}",
+        error.message()
     );
 }
 

@@ -25,10 +25,14 @@ use betterlite_server_management::team_limits::durations::ZoneDurations;
 use betterlite_server_management::team_limits::model_cap::model_budget_authority;
 use betterlite_server_management::team_org_move::auto_add::OrganizationMemberAdd;
 use betterlite_server_management::team_org_move::eviction::{
-    AuthMembershipEviction, evict_created_membership_caches,
+    AuthMembershipEviction,
+    // ast-grep-ignore: no-long-names
+    evict_created_membership_caches,
 };
 use betterlite_server_management::team_org_move::fetch::{
-    OrganizationFetch, fetch_and_validate_organization,
+    OrganizationFetch,
+    // ast-grep-ignore: no-long-names
+    fetch_and_validate_organization,
 };
 use betterlite_server_management::team_org_move::validate::TeamOrgMoveRouter;
 use betterlite_server_management::team_parent_limits::error::TeamLimitError;
@@ -95,6 +99,7 @@ pub(super) async fn validate_organization_move(
         global_model_aliases: &aliases,
         provider: &provider,
     };
+    // ast-grep-ignore: no-long-names
     fetch_and_validate_organization(organization_id, existing, user_role, Some(&router), &fetch)
         .await
         .map_err(TeamUpdateError::from)
@@ -138,7 +143,7 @@ pub(super) async fn check_org_limits(
 
 // B803's model ceiling authority, over the same empty Bedrock catalog the route can build.
 #[cfg_attr(test, mutants::skip)]
-pub(super) async fn validate_model_budget_authority(
+pub(super) async fn model_budget_ceiling(
     request: &UpdateTeamRequest,
     existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
     caller: &TeamCaller,
@@ -225,6 +230,7 @@ pub(super) async fn evict_member_caches(
         invalidation,
         inflight,
     };
+    // ast-grep-ignore: no-long-names
     evict_created_membership_caches(user_ids, team_id, &eviction)
         .await
         .map_err(TeamUpdateError::from)

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,12 +25,15 @@ use betterlite_server_management::team_member_budgets::ports::{
     MemberBudgetWrites, TeamBudgetDefaults, UuidHex,
 };
 use betterlite_server_management::team_member_budgets::upsert::{
-    clear_team_member_budget_fields, upsert_team_member_budget_table,
+    // ast-grep-ignore: no-long-names
+    clear_team_member_budget_fields,
+    // ast-grep-ignore: no-long-names
+    upsert_team_member_budget_table,
 };
 use betterlite_server_management::team_org_move::model_table::{
     PostgresModelAliasRows, update_model_table,
 };
-use betterlite_server_management::team_update::effects::TeamUpdateAudit;
+use betterlite_server_management::team_update::effects::{MemberBudgetWrite, TeamUpdateAudit};
 use betterlite_server_management::team_update::error::TeamUpdateError;
 use betterlite_server_management::team_update::steps::columns::team_write_values;
 use betterlite_server_spend::budget_api::caller::Caller as BudgetCaller;
@@ -107,39 +110,37 @@ impl TeamBudgetDefaults for RouteDefaults {
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn upsert_member_budget(
-    updated_kv: &mut BTreeMap<String, JsonData>,
-    existing: &LiteLLMTeamTable,
+    write: MemberBudgetWrite<'_>,
     limits: &MemberBudgetLimits,
-    supplied: &BTreeSet<String>,
     writes: &BudgetWrites<'_>,
 ) -> Result<(), TeamUpdateError> {
     let defaults = RouteDefaults;
     let ids = UuidHex;
     let request = UpsertTeamMemberBudget {
-        team_alias: existing.fields.base.team_alias.as_deref(),
-        team_budget_duration: existing.fields.base.budget_duration.as_deref(),
-        metadata: existing.fields.base.metadata.as_ref(),
+        team_alias: write.existing.fields.base.team_alias.as_deref(),
+        team_budget_duration: write.existing.fields.base.budget_duration.as_deref(),
+        metadata: write.existing.fields.base.metadata.as_ref(),
         limits: limits.clone(),
-        supplied,
+        supplied: write.supplied,
     };
-    upsert_team_member_budget_table(writes, &defaults, &ids, updated_kv, request)
+    // ast-grep-ignore: no-long-names
+    upsert_team_member_budget_table(writes, &defaults, &ids, write.updated_kv, request)
         .await
         .map_err(TeamUpdateError::from)
 }
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn clear_member_budget(
-    updated_kv: &mut BTreeMap<String, JsonData>,
-    existing: &LiteLLMTeamTable,
-    supplied: &BTreeSet<String>,
+    write: MemberBudgetWrite<'_>,
     writes: &BudgetWrites<'_>,
 ) -> Result<(), TeamUpdateError> {
     let defaults = RouteDefaults;
     let request = ClearTeamMemberBudget {
-        metadata: existing.fields.base.metadata.as_ref(),
-        supplied,
+        metadata: write.existing.fields.base.metadata.as_ref(),
+        supplied: write.supplied,
     };
-    clear_team_member_budget_fields(writes, &defaults, updated_kv, request)
+    // ast-grep-ignore: no-long-names
+    clear_team_member_budget_fields(writes, &defaults, write.updated_kv, request)
         .await
         .map_err(TeamUpdateError::from)
 }

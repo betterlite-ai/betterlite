@@ -1,4 +1,7 @@
+#![cfg(test)]
+
 mod grants;
+mod harness;
 mod persistence;
 mod postgres;
 mod request;

@@ -5,7 +5,6 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::team_fields::Settings as TeamFieldsSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_server_base::team_access::access::TeamRole;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
@@ -61,10 +60,18 @@ pub async fn update_team(
     validate_submitted(&request, settings, clocks)?;
     let team_caller = TeamCaller::try_from(caller.auth)?;
     let existing = load_team(&request.team_id, &team_caller, effects).await?;
-    let role = authorize(&team_caller, &existing, effects).await?;
+    let role = effects
+        .strongest_role(&team_caller, &existing.fields.base)
+        .await?
+        .ok_or_else(|| TeamUpdateError::http(403, "You do not have access to this team"))?;
     request = guards::filter_for_team_admin(request, &existing, role, settings)?;
-    guards::check_router_settings(&request, effects).await?;
-    guards::check_admin_only_grants(&request, &existing, caller)?;
+    if let Some(router_settings) = request.fields.router_settings.as_ref() {
+        effects
+            .validate_router_weights(router_settings, &request.team_id)
+            .await?;
+    }
+    guards::check_token_limits(&request, &existing, caller)?;
+    guards::check_metadata_grants(&request, &existing, caller)?;
     steps::check_budget_pair(&request.fields, &existing)?;
     guards::apply_organization_change(&mut request, &existing, &team_caller, effects).await?;
     guards::check_organization_limits(&request, &existing, effects).await?;
@@ -74,7 +81,7 @@ pub async fn update_team(
         settings: *settings,
         effects,
     };
-    guards::check_model_budget_authority(&request, &existing, &team_caller, session).await?;
+    guards::check_model_budget_ceiling(&request, &existing, &team_caller, session).await?;
     write::update_after_guards(request, existing, guard, session).await
 }
 
@@ -99,13 +106,7 @@ fn validate_submitted(
     clocks: ResetClocks<'_>,
 ) -> Result<(), TeamUpdateError> {
     steps::validate_budget_fields(&request.fields)?;
-    steps::validate_durations(
-        &request.fields,
-        settings.budget_reset,
-        clocks,
-        settings.database_tz,
-    )?;
-    steps::validate_model_budgets(
+    steps::validate_budget_limits(
         &request.fields,
         settings.budget_reset,
         clocks,
@@ -131,21 +132,4 @@ async fn load_team(
         ));
     };
     Ok(existing)
-}
-
-async fn authorize(
-    caller: &TeamCaller,
-    existing: &LiteLLMTeamTable,
-    effects: &dyn TeamUpdateEffects,
-) -> Result<TeamRole, TeamUpdateError> {
-    match effects
-        .strongest_role(caller, &existing.fields.base)
-        .await?
-    {
-        Some(role) => Ok(role),
-        None => Err(TeamUpdateError::http(
-            403,
-            "You do not have access to this team",
-        )),
-    }
 }

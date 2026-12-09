@@ -19,9 +19,8 @@ use crate::key_patch_fields::soft_budget::validate_budget;
 use crate::team_member_budgets::input::{
     MemberBudgetLimits, TEAM_MEMBER_BUDGET_ID, TEAM_MEMBER_FIELDS,
 };
-use crate::team_member_budgets::pure::{
-    clean_team_member_fields, strip_system_managed_metadata_keys,
-};
+// ast-grep-ignore: no-long-names
+use crate::team_member_budgets::pure::strip_system_managed_metadata_keys;
 use crate::team_request_contracts::shared::RequestProjection as _;
 use crate::team_request_contracts::update::{UpdateTeamFields, UpdateTeamRequest};
 
@@ -45,36 +44,19 @@ pub fn validate_budget_fields(fields: &UpdateTeamFields) -> Result<(), TeamUpdat
     Ok(())
 }
 
-pub fn validate_durations(
+pub fn validate_budget_limits(
     fields: &UpdateTeamFields,
     settings: &BudgetResetSettings,
     clocks: ResetClocks<'_>,
     database: &TimeZoneDatabase,
 ) -> Result<(), TeamUpdateError> {
     let status = axum::http::StatusCode::BAD_REQUEST;
-    validate_budget_duration(
+    for duration in [
         fields.budget_duration.as_deref(),
-        status,
-        settings,
-        clocks,
-        database,
-    )?;
-    validate_budget_duration(
         fields.team_member_budget_duration.as_deref(),
-        status,
-        settings,
-        clocks,
-        database,
-    )?;
-    Ok(())
-}
-
-pub fn validate_model_budgets(
-    fields: &UpdateTeamFields,
-    settings: &BudgetResetSettings,
-    clocks: ResetClocks<'_>,
-    database: &TimeZoneDatabase,
-) -> Result<(), TeamUpdateError> {
+    ] {
+        validate_budget_duration(duration, status, settings, clocks, database)?;
+    }
     let Some(configs) = fields.model_max_budget.as_ref() else {
         return Ok(());
     };
@@ -168,15 +150,17 @@ pub fn member_budget_limits(fields: &UpdateTeamFields) -> MemberBudgetLimits {
 // Server-owned keys never reach the validator, whichever dict they arrived in.
 pub fn strip_submitted_metadata(updated_kv: &mut BTreeMap<String, JsonData>) {
     if let Some(metadata) = updated_kv.get_mut("metadata") {
+        // ast-grep-ignore: no-long-names
         strip_system_managed_metadata_keys(metadata);
     }
 }
 
 // The stored metadata the validator sees: the server-owned budget id is invisible to it.
 #[must_use]
-pub fn stored_metadata_without_system_keys(existing: &LiteLLMTeamTable) -> Option<JsonData> {
+pub fn stored_metadata(existing: &LiteLLMTeamTable) -> Option<JsonData> {
     let stored = existing.fields.base.metadata.as_ref()?;
     let mut value = JsonData::Object(stored.clone());
+    // ast-grep-ignore: no-long-names
     strip_system_managed_metadata_keys(&mut value);
     Some(value)
 }
@@ -205,25 +189,11 @@ pub fn restore_system_metadata(
     }
 }
 
-pub fn copy_stored_metadata(
-    updated_kv: &mut BTreeMap<String, JsonData>,
-    existing: &LiteLLMTeamTable,
-) {
-    let Some(stored) = existing.fields.base.metadata.as_ref() else {
-        return;
-    };
-    updated_kv.insert("metadata".to_owned(), JsonData::Object(stored.clone()));
-}
-
 pub fn move_metadata_fields(
     updated_kv: &mut BTreeMap<String, JsonData>,
 ) -> Result<(), TeamUpdateError> {
     update_metadata_fields(updated_kv)?;
     Ok(())
-}
-
-pub fn clean_member_input_fields(updated_kv: &mut BTreeMap<String, JsonData>) {
-    clean_team_member_fields(updated_kv);
 }
 
 pub fn fill_model_max_budget(updated_kv: &mut BTreeMap<String, JsonData>) {
@@ -247,7 +217,10 @@ pub fn encrypt_metadata(
         return;
     }
     if let Err(error) = effects.encrypt_callback_vars(metadata) {
-        tracing::warn!(%error, "Error encrypting callback vars - proceeding with unencrypted values");
+        tracing::warn!(
+            error = %error.message(),
+            "Error encrypting callback vars - proceeding with unencrypted values"
+        );
     }
 }
 

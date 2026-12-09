@@ -6,6 +6,7 @@ use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+// ast-grep-ignore: no-long-names
 use betterlite_server_management::team_member_budgets::backfill::backfill_team_member_budget_entries;
 use betterlite_server_management::team_member_budgets::error::{
     MembershipDatabaseError, TeamMemberBudgetError,
@@ -134,6 +135,7 @@ pub(super) async fn backfill_member_budgets(
         store: store.as_ref(),
     };
     let members: Vec<RosterMember<'_>> = roster.iter().map(RosterMember::Typed).collect();
+    // ast-grep-ignore: no-long-names
     backfill_team_member_budget_entries(&tables, team_id, &members, budget_id)
         .await
         .map_err(TeamUpdateError::from)

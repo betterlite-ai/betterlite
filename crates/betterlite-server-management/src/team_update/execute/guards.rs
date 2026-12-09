@@ -47,47 +47,15 @@ pub(super) fn filter_for_team_admin(
     Ok(request_or_raise(verdict)?)
 }
 
-pub(super) async fn check_router_settings(
-    request: &UpdateTeamRequest,
-    effects: &dyn TeamUpdateEffects,
-) -> Result<(), TeamUpdateError> {
-    let Some(router_settings) = request.fields.router_settings.as_ref() else {
-        return Ok(());
-    };
-    effects
-        .validate_router_weights(router_settings, &request.team_id)
-        .await
-}
-
-pub(super) fn check_admin_only_grants(
+pub(super) fn check_token_limits(
     request: &UpdateTeamRequest,
     existing: &LiteLLMTeamTable,
     caller: &TeamUpdateCaller<'_>,
 ) -> Result<(), TeamUpdateError> {
     let stored = existing.fields.base.metadata.as_ref();
     let sent = request.fields.metadata.as_ref();
-    check_output_estimates(request, sent, stored, caller)?;
-    check_batch_limits(request, sent, stored, caller)?;
-    check_metadata_grants(request, existing, caller)
-}
-
-fn check_output_estimates(
-    request: &UpdateTeamRequest,
-    sent: Option<&BTreeMap<String, JsonData>>,
-    stored: Option<&BTreeMap<String, JsonData>>,
-    caller: &TeamUpdateCaller<'_>,
-) -> Result<(), TeamUpdateError> {
-    let per_model: Option<BTreeMap<String, i64>> = request
-        .fields
-        .per_model_output_tokens
-        .as_ref()
-        .map(|estimates| {
-            estimates
-                .iter()
-                .map(|(model, estimate)| (model.clone(), estimate.0))
-                .collect()
-        });
-    let fields_set = estimate_fields_set(request);
+    let per_model = estimate_per_model(request);
+    let estimate_fields = estimate_fields_set(request);
     enforce_estimate_admin_only(
         &OutputTokenEstimateRequest {
             metadata: sent,
@@ -97,25 +65,13 @@ fn check_output_estimates(
                 .as_ref()
                 .map(|value| value.0),
             estimate_per_model: per_model.as_ref(),
-            model_fields_set: &fields_set,
+            model_fields_set: &estimate_fields,
         },
         stored,
         caller.auth,
         ManagementEntity::Team,
     )?;
-    Ok(())
-}
-
-fn check_batch_limits(
-    request: &UpdateTeamRequest,
-    sent: Option<&BTreeMap<String, JsonData>>,
-    stored: Option<&BTreeMap<String, JsonData>>,
-    caller: &TeamUpdateCaller<'_>,
-) -> Result<(), TeamUpdateError> {
-    let mut batch_fields = BTreeSet::new();
-    if submitted(request, "metadata") {
-        batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
-    }
+    let batch_fields = batch_fields_set(request);
     enforce_batch_admin_only(
         &BatchLimitRequest {
             metadata: sent,
@@ -126,6 +82,27 @@ fn check_batch_limits(
         ManagementEntity::Team,
     )?;
     Ok(())
+}
+
+fn estimate_per_model(request: &UpdateTeamRequest) -> Option<BTreeMap<String, i64>> {
+    request
+        .fields
+        .per_model_output_tokens
+        .as_ref()
+        .map(|estimates| {
+            estimates
+                .iter()
+                .map(|(model, estimate)| (model.clone(), estimate.0))
+                .collect()
+        })
+}
+
+fn batch_fields_set(request: &UpdateTeamRequest) -> BTreeSet<BatchEnqueuedTokenLimitField> {
+    let mut fields = BTreeSet::new();
+    if submitted(request, "metadata") {
+        fields.insert(BatchEnqueuedTokenLimitField::Metadata);
+    }
+    fields
 }
 
 fn check_metadata_grants(
@@ -258,7 +235,7 @@ pub(super) fn budget_guard(
     )?)
 }
 
-pub(super) async fn check_model_budget_authority(
+pub(super) async fn check_model_budget_ceiling(
     request: &UpdateTeamRequest,
     existing: &LiteLLMTeamTable,
     caller: &TeamCaller,
@@ -266,10 +243,6 @@ pub(super) async fn check_model_budget_authority(
 ) -> Result<(), TeamUpdateError> {
     session
         .effects
-        .validate_model_budget_authority(
-            request,
-            existing.fields.model_max_budget.0.as_ref(),
-            caller,
-        )
+        .model_budget_ceiling(request, existing.fields.model_max_budget.0.as_ref(), caller)
         .await
 }

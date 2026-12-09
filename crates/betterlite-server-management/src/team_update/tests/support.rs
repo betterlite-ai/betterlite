@@ -5,27 +5,23 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
-use betterlite_config::sections::budget_reset::BudgetResetSettings;
-use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_config::sections::team_fields::Settings as TeamFieldsSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
 use betterlite_server_base::team_access::access::TeamRole;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
-use jiff::tz::TimeZoneDatabase;
 
-use crate::team_fields::rows::GeneralSettingsMap;
+use super::harness::Harness;
 use crate::team_limits::guard::MaxBudgetGuard;
 use crate::team_member_budgets::input::{MemberBudgetLimits, TEAM_MEMBER_BUDGET_ID};
 use crate::team_member_budgets::pure::clean_team_member_fields;
 use crate::team_request_contracts::update::UpdateTeamRequest;
-use crate::team_update::effects::{MetadataValidation, TeamUpdateAudit, TeamUpdateEffects};
-use crate::team_update::error::TeamUpdateError;
-use crate::team_update::execute::{
-    TeamUpdateCaller, TeamUpdateResponse, TeamUpdateSettings, update_team,
+use crate::team_update::effects::{
+    MemberBudgetWrite, MetadataValidation, TeamUpdateAudit, TeamUpdateEffects,
 };
+use crate::team_update::error::TeamUpdateError;
+use crate::team_update::execute::{TeamUpdateCaller, TeamUpdateResponse, update_team};
 
 pub(crate) const TEAM: &str = r#"{
     "team_id": "team-1",
@@ -77,53 +73,15 @@ pub(crate) fn member_auth(user_id: &str) -> UserAPIKeyAuth {
     auth(&[("user_id", user_id), ("token", "sk-user")])
 }
 
-pub(crate) struct Harness {
-    pub general: GeneralSettingsMap,
-    pub team_fields: TeamFieldsSettings,
-    pub budget_reset: BudgetResetSettings,
-    pub zones: TimeZoneDatabase,
-    pub now: DateTime<Utc>,
-}
-
-impl Harness {
-    pub(crate) fn new() -> Self {
-        Self {
-            general: GeneralSettingsMap::from_value(&JsonData::Object(BTreeMap::new()))
-                .expect("an empty general settings map"),
-            team_fields: TeamFieldsSettings::default(),
-            budget_reset: BudgetResetSettings::default(),
-            zones: TimeZoneDatabase::from_env(),
-            now: DateTime::parse_from_rfc3339("2026-05-01T10:00:00Z")
-                .expect("a fixed clock")
-                .with_timezone(&Utc),
-        }
-    }
-
-    pub(crate) fn editable(mut self, fields: &[&str]) -> Self {
-        let names = JsonData::Array(
-            fields
-                .iter()
-                .map(|name| JsonData::String((*name).to_owned()))
-                .collect(),
-        );
-        let entries = JsonData::Object(BTreeMap::from([(
-            EDITABLE_FIELDS_SETTING.to_owned(),
-            names,
-        )]));
-        let value = serde_json::to_value(entries).expect("a settings document");
-        self.general = GeneralSettingsMap::from_value(&value).expect("a settings map");
-        self
-    }
-
-    fn settings(&self) -> TeamUpdateSettings<'_> {
-        TeamUpdateSettings {
-            general: &self.general,
-            team_fields: &self.team_fields,
-            budget_reset: &self.budget_reset,
-            database_tz: &self.zones,
-            now: self.now,
-        }
-    }
+// The behavior switches a test sets on the fake; an absent flag is the fake's default behavior.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FakeFlag {
+    NoDatabase,
+    DestinationAdmin,
+    DenyMcp,
+    EmptyRow,
+    Seal,
+    CipherFails,
 }
 
 #[derive(Clone, Default)]
@@ -152,17 +110,12 @@ pub(crate) struct Records {
 }
 
 pub(crate) struct Fake {
-    pub database: bool,
+    pub flags: BTreeSet<FakeFlag>,
     pub team: Option<LiteLLMTeamTable>,
     pub role: Option<TeamRole>,
-    pub destination_admin: bool,
-    pub allow_mcp: bool,
     pub budget_id: Option<String>,
     pub model_id: Option<i64>,
     pub row: Option<LiteLLMTeamTable>,
-    pub empty_row: bool,
-    pub seal: bool,
-    pub cipher_fails: bool,
     pub failures: BTreeSet<&'static str>,
     records: Mutex<Records>,
 }
@@ -170,17 +123,12 @@ pub(crate) struct Fake {
 impl Fake {
     pub(crate) fn new() -> Self {
         Self {
-            database: true,
+            flags: BTreeSet::new(),
             team: Some(team(TEAM)),
             role: Some(TeamRole::ProxyAdmin),
-            destination_admin: false,
-            allow_mcp: true,
             budget_id: None,
             model_id: None,
             row: None,
-            empty_row: false,
-            seal: false,
-            cipher_fails: false,
             failures: BTreeSet::new(),
             records: Mutex::new(Records::default()),
         }
@@ -248,7 +196,7 @@ fn seal(value: &mut JsonData) {
 impl TeamUpdateEffects for Fake {
     fn database_connected(&self) -> bool {
         self.record("database_connected");
-        self.database
+        !self.flags.contains(&FakeFlag::NoDatabase)
     }
 
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
@@ -302,7 +250,7 @@ impl TeamUpdateEffects for Fake {
     ) -> Result<bool, TeamUpdateError> {
         self.record("destination_org_admin");
         self.failure("destination_org_admin")
-            .map_or(Ok(self.destination_admin), Err)
+            .map_or(Ok(self.flags.contains(&FakeFlag::DestinationAdmin)), Err)
     }
 
     async fn validate_organization_move(
@@ -339,14 +287,14 @@ impl TeamUpdateEffects for Fake {
         Ok(())
     }
 
-    async fn validate_model_budget_authority(
+    async fn model_budget_ceiling(
         &self,
         _request: &UpdateTeamRequest,
         existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
         _caller: &TeamCaller,
     ) -> Result<(), TeamUpdateError> {
-        self.record("validate_model_budget_authority");
-        if let Some(error) = self.failure("validate_model_budget_authority") {
+        self.record("model_budget_ceiling");
+        if let Some(error) = self.failure("model_budget_ceiling") {
             return Err(error);
         }
         self.records
@@ -358,17 +306,16 @@ impl TeamUpdateEffects for Fake {
 
     async fn upsert_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        _existing: &LiteLLMTeamTable,
+        write: MemberBudgetWrite<'_>,
         limits: &MemberBudgetLimits,
-        supplied: &BTreeSet<String>,
     ) -> Result<(), TeamUpdateError> {
         self.record("upsert_member_budget");
         if let Some(error) = self.failure("upsert_member_budget") {
             return Err(error);
         }
         if let Some(budget_id) = self.budget_id.as_ref() {
-            let JsonData::Object(metadata) = updated_kv
+            let JsonData::Object(metadata) = write
+                .updated_kv
                 .entry("metadata".to_owned())
                 .or_insert_with(|| JsonData::Object(BTreeMap::new()))
             else {
@@ -379,28 +326,26 @@ impl TeamUpdateEffects for Fake {
                 JsonData::String(budget_id.clone()),
             );
         }
-        clean_team_member_fields(updated_kv);
+        clean_team_member_fields(write.updated_kv);
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.member_limits = Some(limits.clone());
-        records.supplied = Some(supplied.clone());
+        records.supplied = Some(write.supplied.clone());
         Ok(())
     }
 
     async fn clear_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        _existing: &LiteLLMTeamTable,
-        supplied: &BTreeSet<String>,
+        write: MemberBudgetWrite<'_>,
     ) -> Result<(), TeamUpdateError> {
         self.record("clear_member_budget");
         if let Some(error) = self.failure("clear_member_budget") {
             return Err(error);
         }
-        clean_team_member_fields(updated_kv);
+        clean_team_member_fields(write.updated_kv);
         self.records
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .supplied = Some(supplied.clone());
+            .supplied = Some(write.supplied.clone());
         Ok(())
     }
 
@@ -451,7 +396,7 @@ impl TeamUpdateEffects for Fake {
         if let Some(error) = self.failure("guard_mcp_grant") {
             return Err(error);
         }
-        if !self.allow_mcp {
+        if self.flags.contains(&FakeFlag::DenyMcp) {
             return Err(TeamUpdateError::http(
                 403,
                 "Only proxy admins can grant all-proxy MCP server access on a team.",
@@ -494,10 +439,10 @@ impl TeamUpdateEffects for Fake {
 
     fn encrypt_callback_vars(&self, metadata: &mut JsonData) -> Result<(), TeamUpdateError> {
         self.record("encrypt_callback_vars");
-        if self.cipher_fails {
+        if self.flags.contains(&FakeFlag::CipherFails) {
             return Err(TeamUpdateError::plain("the cipher refused the value"));
         }
-        if self.seal {
+        if self.flags.contains(&FakeFlag::Seal) {
             seal(metadata);
         }
         self.records
@@ -539,7 +484,7 @@ impl TeamUpdateEffects for Fake {
         records.guard = Some(guard);
         records.written_now = Some(now);
         let _ = team_id;
-        if self.empty_row {
+        if self.flags.contains(&FakeFlag::EmptyRow) {
             return Ok(None);
         }
         Ok(self.row.clone().or_else(|| self.team.clone()))
@@ -586,23 +531,17 @@ pub(crate) struct Scenario {
 
 impl Scenario {
     pub(crate) fn new() -> Self {
-        Self {
-            fake: Fake::new(),
-            harness: Harness::new(),
-            auth: proxy_admin_auth(),
-            principal: principal(true),
-        }
+        let mut scenario = Self::member("admin");
+        scenario.fake.role = Some(TeamRole::ProxyAdmin);
+        scenario.auth = proxy_admin_auth();
+        scenario.principal = principal(true);
+        scenario
     }
 
     pub(crate) fn team_admin(editable: &[&str]) -> Self {
-        let mut fake = Fake::new();
-        fake.role = Some(TeamRole::TeamAdmin);
-        Self {
-            fake,
-            harness: Harness::new().editable(editable),
-            auth: member_auth("alice"),
-            principal: principal(false),
-        }
+        let mut scenario = Self::member("alice");
+        scenario.harness = Harness::new().editable(editable);
+        scenario
     }
 
     pub(crate) fn member(user_id: &str) -> Self {

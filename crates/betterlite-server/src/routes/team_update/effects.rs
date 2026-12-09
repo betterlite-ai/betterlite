@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,7 +19,7 @@ use betterlite_server_management::team_limits::guard::MaxBudgetGuard;
 use betterlite_server_management::team_member_budgets::input::MemberBudgetLimits;
 use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
 use betterlite_server_management::team_update::effects::{
-    MetadataValidation, TeamUpdateAudit, TeamUpdateEffects,
+    MemberBudgetWrite, MetadataValidation, TeamUpdateAudit, TeamUpdateEffects,
 };
 use betterlite_server_management::team_update::error::TeamUpdateError;
 use betterlite_server_spend::budget_api::caller::Caller as BudgetCaller;
@@ -119,40 +119,28 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         org::check_org_limits(organization_id, request, self.store).await
     }
 
-    async fn validate_model_budget_authority(
+    async fn model_budget_ceiling(
         &self,
         request: &UpdateTeamRequest,
         existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
         caller: &TeamCaller,
     ) -> Result<(), TeamUpdateError> {
-        org::validate_model_budget_authority(request, existing_model_max_budget, caller, self.zones)
-            .await
+        org::model_budget_ceiling(request, existing_model_max_budget, caller, self.zones).await
     }
 
     async fn upsert_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        existing: &LiteLLMTeamTable,
+        write: MemberBudgetWrite<'_>,
         limits: &MemberBudgetLimits,
-        supplied: &BTreeSet<String>,
     ) -> Result<(), TeamUpdateError> {
-        persist::upsert_member_budget(
-            updated_kv,
-            existing,
-            limits,
-            supplied,
-            &self.budget_writes(),
-        )
-        .await
+        persist::upsert_member_budget(write, limits, &self.budget_writes()).await
     }
 
     async fn clear_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        existing: &LiteLLMTeamTable,
-        supplied: &BTreeSet<String>,
+        write: MemberBudgetWrite<'_>,
     ) -> Result<(), TeamUpdateError> {
-        persist::clear_member_budget(updated_kv, existing, supplied, &self.budget_writes()).await
+        persist::clear_member_budget(write, &self.budget_writes()).await
     }
 
     async fn backfill_member_budgets(

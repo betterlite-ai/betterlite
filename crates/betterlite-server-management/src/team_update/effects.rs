@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use betterlite_auth::user_roles::UserRole;
@@ -36,6 +36,13 @@ pub struct TeamUpdateAudit<'entry> {
     pub after_value: &'entry str,
     pub litellm_changed_by: Option<&'entry str>,
     pub caller: &'entry CallerIdentity,
+}
+
+// The member budget write's payload, stored row and submitted member fields, which always travel together.
+pub struct MemberBudgetWrite<'write> {
+    pub updated_kv: &'write mut BTreeMap<String, JsonData>,
+    pub existing: &'write LiteLLMTeamTable,
+    pub supplied: &'write BTreeSet<String>,
 }
 
 // Every database, cache and external effect update_team runs, in the source's order.
@@ -81,7 +88,7 @@ pub trait TeamUpdateEffects: Send + Sync {
         request: &UpdateTeamRequest,
     ) -> Result<(), TeamUpdateError>;
 
-    async fn validate_model_budget_authority(
+    async fn model_budget_ceiling(
         &self,
         request: &UpdateTeamRequest,
         existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
@@ -90,17 +97,13 @@ pub trait TeamUpdateEffects: Send + Sync {
 
     async fn upsert_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        existing: &LiteLLMTeamTable,
+        write: MemberBudgetWrite<'_>,
         limits: &MemberBudgetLimits,
-        supplied: &std::collections::BTreeSet<String>,
     ) -> Result<(), TeamUpdateError>;
 
     async fn clear_member_budget(
         &self,
-        updated_kv: &mut BTreeMap<String, JsonData>,
-        existing: &LiteLLMTeamTable,
-        supplied: &std::collections::BTreeSet<String>,
+        write: MemberBudgetWrite<'_>,
     ) -> Result<(), TeamUpdateError>;
 
     async fn backfill_member_budgets(

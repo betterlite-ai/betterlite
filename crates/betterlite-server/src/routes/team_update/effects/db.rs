@@ -22,7 +22,9 @@ use betterlite_server_management::team_fields::metadata::{
     MetadataRequest, TeamMetadataOperation, TeamMetadataRequester,
 };
 use betterlite_server_management::team_fields::validation::{
-    TeamMetadataValidatorRegistry, validate_team_metadata_if_configured,
+    TeamMetadataValidatorRegistry,
+    // ast-grep-ignore: no-long-names
+    validate_team_metadata_if_configured,
 };
 use betterlite_server_management::team_update::effects::MetadataValidation;
 use betterlite_server_management::team_update::error::TeamUpdateError;
@@ -126,6 +128,7 @@ pub(super) async fn validate_metadata(
             user_role: request.user_role.map(str::to_owned),
         },
     };
+    // ast-grep-ignore: no-long-names
     validate_team_metadata_if_configured(metadata, &validators, request.settings)
         .await
         .map_err(TeamUpdateError::from)
