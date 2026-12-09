@@ -230,7 +230,7 @@ impl FakeSpend {
 
 #[async_trait]
 impl SpendCounterCache for FakeSpend {
-    fn redis_handle(&self, _key: &str) -> Option<Arc<dyn RedisMarker>> {
+    fn redis_handle(&self) -> Option<Arc<dyn RedisMarker>> {
         None
     }
 

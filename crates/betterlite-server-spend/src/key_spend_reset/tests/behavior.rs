@@ -617,7 +617,12 @@ async fn reset_windows_invalid_duration_unchanged() {
         ResetEvent::Memory { key, .. } | ResetEvent::Redis { key, .. }
             | ResetEvent::Publish { key, .. } if key.contains(":window:")
     )));
-    assert_eq!(events.last(), Some(&eviction("key-1")));
+    // the source raises inside _reset_key_budget_windows, before its final _delete_cache_key_object
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ResetEvent::Evict { .. }))
+    );
 }
 
 #[tokio::test]
