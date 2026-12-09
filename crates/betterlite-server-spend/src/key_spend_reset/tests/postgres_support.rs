@@ -169,20 +169,22 @@ pub(super) async fn pinned_rows() {
         store: database.store.as_ref(),
     };
     let reset = service(&rows, &fakes);
-    assert_lower_budget_rejected(&reset, &database).await;
-    assert_pinned_reset(&reset, &database, &fakes, base).await;
-    assert_plain_reset(&reset, &database).await;
-    database.close().await;
-}
-
-async fn assert_lower_budget_rejected(reset: &KeySpendReset<'_>, database: &Database) {
-    let error = reset
+    let rejected = reset
         .reset(&proxy_admin(), &call("key-pinned", decimal("5")))
         .await
         .expect_err("above the linked budget");
-    assert_eq!(error.to_string(), "reset_to (5) must be <= budget (4)");
-    assert_eq!(error.status(), Some(400));
+    assert_eq!(rejected.to_string(), "reset_to (5) must be <= budget (4)");
+    assert_eq!(rejected.status(), Some(400));
     assert_eq!(database.token_state("key-pinned").await.0, decimal("7.5"));
+    assert_pinned_reset(&reset, &database, &fakes, base).await;
+    let plain = reset
+        .reset(&proxy_admin(), &call("key-plain", decimal("0")))
+        .await
+        .expect("a key without a budget relation");
+    assert_eq!(plain.previous_spend, decimal("1"));
+    assert_eq!(plain.max_budget, None);
+    assert_eq!(database.token_state("key-plain").await.0, decimal("0"));
+    database.close().await;
 }
 
 async fn assert_pinned_reset(
@@ -226,16 +228,6 @@ async fn assert_pinned_reset(
     )));
 }
 
-async fn assert_plain_reset(reset: &KeySpendReset<'_>, database: &Database) {
-    let response = reset
-        .reset(&proxy_admin(), &call("key-plain", decimal("0")))
-        .await
-        .expect("a key without a budget relation");
-    assert_eq!(response.previous_spend, decimal("1"));
-    assert_eq!(response.max_budget, None);
-    assert_eq!(database.token_state("key-plain").await.0, decimal("0"));
-}
-
 pub(super) async fn failure_effects() {
     let database = Database::provision().await;
     database.execute(FAILURE_SEED).await;
@@ -243,95 +235,105 @@ pub(super) async fn failure_effects() {
     let rows = PostgresKeyRows {
         store: database.store.as_ref(),
     };
-    spend_failure(&database, &rows).await;
-    window_failure(&database, &rows).await;
-    counter_failure(&database, &rows).await;
-    eviction_failure(&database, &rows).await;
+    exercise_failure(&database, &rows, Scenario::Spend).await;
+    exercise_failure(&database, &rows, Scenario::Window).await;
+    exercise_failure(&database, &rows, Scenario::Counter).await;
+    exercise_failure(&database, &rows, Scenario::Eviction).await;
     database.close().await;
 }
 
-async fn spend_failure(database: &Database, rows: &dyn KeyRows) {
-    let fakes = Harness::new(None);
-    let reset = service(rows, &fakes);
-    let error = reset
-        .reset(&proxy_admin(), &call("key-spend-fail", decimal("1")))
-        .await
-        .expect_err("the spend trigger");
-    assert_eq!(error.status(), None);
-    assert!(fakes.events().is_empty());
-    let (spend, limits) = database.token_state("key-spend-fail").await;
-    assert_eq!(spend, decimal("5"));
-    assert!(!limits.expect("the seeded windows").contains("reset_at"));
+#[derive(Clone, Copy)]
+enum Scenario {
+    Spend,
+    Window,
+    Counter,
+    Eviction,
 }
 
-async fn window_failure(database: &Database, rows: &dyn KeyRows) {
-    let fakes = Harness::new(None);
-    let reset = service(rows, &fakes);
-    let error = reset
-        .reset(&proxy_admin(), &call("key-window-fail", decimal("1")))
-        .await
-        .expect_err("the window trigger");
-    assert_eq!(error.status(), None);
-    let (spend, limits) = database.token_state("key-window-fail").await;
-    assert_eq!(spend, decimal("1"));
-    assert!(!limits.expect("the seeded windows").contains("reset_at"));
-    let events = fakes.events();
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ResetEvent::Memory { key, .. } if key == "spend:key:key-window-fail"
-    )));
-    assert!(
-        !events
-            .iter()
-            .any(|event| window_event(event).is_some_and(|key| key.contains(":window:")))
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, ResetEvent::Evict { .. }))
-    );
+impl Scenario {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Spend => "key-spend-fail",
+            Self::Window => "key-window-fail",
+            Self::Counter => "key-broadcast-fail",
+            Self::Eviction => "key-evict-fail",
+        }
+    }
+
+    fn stored_spend(self) -> Decimal {
+        match self {
+            Self::Spend => decimal("5"),
+            Self::Window | Self::Counter | Self::Eviction => decimal("1"),
+        }
+    }
+
+    const fn persisted(self) -> bool {
+        matches!(self, Self::Eviction)
+    }
+
+    fn assert_events(self, fakes: &Harness) {
+        let events = fakes.events();
+        match self {
+            Self::Spend => assert!(events.is_empty()),
+            Self::Window => {
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    ResetEvent::Memory { key, .. } if key == "spend:key:key-window-fail"
+                )));
+                assert!(
+                    !events.iter().any(
+                        |event| window_event(event).is_some_and(|key| key.contains(":window:"))
+                    )
+                );
+                assert!(!evicted(&events));
+            }
+            Self::Counter => assert!(!evicted(&events)),
+            Self::Eviction => {
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    ResetEvent::Evict { hashed } if hashed == "key-evict-fail"
+                )));
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    ResetEvent::Memory { key, value, .. }
+                        if key == "spend:key:key-evict-fail:window:1h" && *value == 0.0_f64
+                )));
+            }
+        }
+    }
 }
 
-async fn counter_failure(database: &Database, rows: &dyn KeyRows) {
+fn evicted(events: &[ResetEvent]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, ResetEvent::Evict { .. }))
+}
+
+async fn exercise_failure(database: &Database, rows: &dyn KeyRows, scenario: Scenario) {
     let mut fakes = Harness::new(None);
-    fakes.spend.memory_fails = true;
+    match scenario {
+        Scenario::Spend | Scenario::Window => {}
+        Scenario::Counter => fakes.spend.memory_fails = true,
+        Scenario::Eviction => fakes.eviction.failing = true,
+    }
     let reset = service(rows, &fakes);
-    let error = reset
-        .reset(&proxy_admin(), &call("key-broadcast-fail", decimal("1")))
-        .await
-        .expect_err("the counter memory tier");
-    assert_eq!(error.status(), None);
-    let (spend, limits) = database.token_state("key-broadcast-fail").await;
-    assert_eq!(spend, decimal("1"));
-    assert!(!limits.expect("the seeded windows").contains("reset_at"));
-    assert!(
-        !fakes
-            .events()
-            .iter()
-            .any(|event| matches!(event, ResetEvent::Evict { .. }))
+    let result = reset
+        .reset(&proxy_admin(), &call(scenario.key(), decimal("1")))
+        .await;
+    let (spend, limits) = database.token_state(scenario.key()).await;
+    assert_eq!(spend, scenario.stored_spend());
+    assert_eq!(
+        limits.expect("the seeded windows").contains("reset_at"),
+        scenario.persisted()
     );
-}
-
-async fn eviction_failure(database: &Database, rows: &dyn KeyRows) {
-    let mut fakes = Harness::new(None);
-    fakes.eviction.failing = true;
-    let reset = service(rows, &fakes);
-    let response = reset
-        .reset(&proxy_admin(), &call("key-evict-fail", decimal("1")))
-        .await
-        .expect("a failed eviction is best effort");
-    assert_eq!(response.spend, decimal("1"));
-    let (spend, limits) = database.token_state("key-evict-fail").await;
-    assert_eq!(spend, decimal("1"));
-    assert!(limits.expect("the persisted windows").contains("reset_at"));
-    let events = fakes.events();
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ResetEvent::Evict { hashed } if hashed == "key-evict-fail"
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ResetEvent::Memory { key, value, .. }
-            if key == "spend:key:key-evict-fail:window:1h" && *value == 0.0_f64
-    )));
+    match scenario {
+        Scenario::Eviction => assert_eq!(
+            result.expect("a failed eviction is best effort").spend,
+            decimal("1")
+        ),
+        Scenario::Spend | Scenario::Window | Scenario::Counter => {
+            assert_eq!(result.expect_err("a blocked write").status(), None);
+        }
+    }
+    scenario.assert_events(&fakes);
 }
