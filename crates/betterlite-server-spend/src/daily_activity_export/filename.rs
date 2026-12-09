@@ -1,8 +1,10 @@
+use axum::http::HeaderValue;
 use betterlite_analytics::canonical_date::parse_canonical_date;
 use betterlite_db::daily_activity_contracts::ExportType;
 use chrono::NaiveDate;
 
 use crate::daily_activity_export::FileFormat;
+use crate::daily_activity_export::error::ExportError;
 use crate::daily_activity_scopes::resolvers::Entity;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -30,15 +32,9 @@ pub fn export_filename(
 }
 
 // _content_disposition: attachment with the file name in double quotes
-pub fn content_disposition(
-    entity: Entity,
-    start_date: &str,
-    end_date: &str,
-    export_type: ExportType,
-    file_format: FileFormat,
-) -> Result<String, ScopeDateError> {
-    let name = export_filename(entity, start_date, end_date, export_type, file_format)?;
-    Ok(format!("attachment; filename=\"{name}\""))
+pub fn content_disposition(name: &str) -> Result<HeaderValue, ExportError> {
+    HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+        .map_err(|error| ExportError::Failed(error.to_string()))
 }
 
 // ExportType.value in LiteLLM, which the file name carries

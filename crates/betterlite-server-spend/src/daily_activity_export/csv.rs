@@ -39,12 +39,16 @@ pub fn row(row: &ExportRow) -> String {
     let cells = [
         cell_text(&row.date),
         cell_text(&row.entity_id),
-        option_cell(row.entity_alias.as_deref()),
-        option_cell(row.api_key.as_deref()),
-        option_cell(row.key_alias.as_deref()),
-        option_cell(row.user_id.as_deref()),
-        option_cell(row.user_email.as_deref()),
-        option_cell(row.model.as_deref()),
+        row.entity_alias
+            .as_deref()
+            .map_or_else(String::new, cell_text),
+        row.api_key.as_deref().map_or_else(String::new, cell_text),
+        row.key_alias.as_deref().map_or_else(String::new, cell_text),
+        row.user_id.as_deref().map_or_else(String::new, cell_text),
+        row.user_email
+            .as_deref()
+            .map_or_else(String::new, cell_text),
+        row.model.as_deref().map_or_else(String::new, cell_text),
         row.spend.as_f64().to_string(),
         row.flat_cost.as_f64().to_string(),
         row.prompt_tokens.to_string(),
@@ -92,8 +96,4 @@ fn quote(value: &str) -> String {
     }
     quoted.push('"');
     quoted
-}
-
-fn option_cell(value: Option<&str>) -> String {
-    value.map_or_else(String::new, cell_text)
 }

@@ -25,6 +25,7 @@ use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
+use crate::daily_activity_common::error::DailyActivityScopeError;
 use crate::daily_activity_entities::query::EntityQueryParams;
 use crate::daily_activity_entities::resolvers::{
     AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER,
@@ -625,23 +626,24 @@ fn filename_the_entity_names_are_the_resolver_names(#[case] entity: Entity) {
 
 #[test]
 fn filename_the_content_disposition_wraps_the_name_in_quotes() {
-    let disposition = filename::content_disposition(
+    let name = filename::export_filename(
         Entity::Customer,
         "2024-01-01",
         "2024-01-02",
         ExportType::DailyWithKeys,
         FileFormat::Json,
     )
-    .expect("the disposition");
+    .expect("the file name");
+    let disposition = filename::content_disposition(&name).expect("the disposition");
     assert_eq!(
-        disposition,
+        disposition.to_str().expect("the disposition text"),
         r#"attachment; filename="customer-usage-2024-01-01-2024-01-02-daily_with_keys.json""#
     );
 }
 
 #[test]
 fn filename_a_non_iso_date_is_an_error() {
-    let error = filename::content_disposition(
+    let error = filename::export_filename(
         Entity::User,
         "2024-1-01",
         "2024-01-02",
@@ -784,13 +786,15 @@ fn encode_csv_integral_floats_print_the_shortest_text() {
 #[test]
 fn failure_status_code_is_the_http_status_or_500() {
     assert_eq!(
-        ExportError::http(403, "denied".to_owned()).status_code(),
+        ExportError::Http(403, "denied".to_owned()).status_code(),
         403
     );
-    assert_eq!(ExportError::failed("boom".to_owned()).status_code(), 500);
-    let check = ExportError::from_check(ProxyCheckError::Database {
-        message: "read failed".to_owned(),
-    });
+    assert_eq!(ExportError::Failed("boom".to_owned()).status_code(), 500);
+    let check = ExportError::from_scope(DailyActivityScopeError::Database(
+        ProxyCheckError::Database {
+            message: "read failed".to_owned(),
+        },
+    ));
     assert_eq!(check.status_code(), 500);
     assert_eq!(check.to_string(), "read failed");
 }

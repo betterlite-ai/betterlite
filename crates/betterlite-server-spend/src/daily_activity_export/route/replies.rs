@@ -6,20 +6,10 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
-use crate::daily_activity_export::error::ExportError;
+use crate::daily_activity_export::error::{DetailBody, ExportError};
 use crate::daily_activity_export::query::QueryIssue;
 
 const NO_API_KEY_MESSAGE: &str = "Authentication Error, No api key passed in.";
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
-}
-
-#[derive(Serialize)]
-struct MethodText {
-    detail: &'static str,
-}
 
 #[derive(Serialize)]
 struct AuthenticationBody {
@@ -39,7 +29,7 @@ struct AuthenticationDetail {
 pub(super) async fn method_not_allowed() -> Response {
     let mut response = (
         StatusCode::METHOD_NOT_ALLOWED,
-        Json(MethodText {
+        Json(DetailBody {
             detail: "Method Not Allowed",
         }),
     )
@@ -74,7 +64,7 @@ pub(super) fn no_credentials() -> Response {
 }
 
 pub(super) fn database_not_connected() -> Response {
-    ExportError::http(
+    ExportError::Http(
         500,
         CommonProxyErrors::DbNotConnectedError.as_str().to_owned(),
     )

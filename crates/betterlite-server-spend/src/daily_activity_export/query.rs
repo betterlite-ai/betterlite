@@ -126,28 +126,33 @@ fn entity_params(
 }
 
 fn export_type(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> ExportType {
-    match values.get("export_type").map(String::as_str) {
-        None | Some("daily") => ExportType::Daily,
-        Some("daily_with_keys") => ExportType::DailyWithKeys,
-        Some("daily_with_models") => ExportType::DailyWithModels,
-        Some("daily_with_users") => ExportType::DailyWithUsers,
-        Some(_) => {
-            issues.push(QueryIssue::new("enum", "export_type", ENUM_MESSAGE));
-            ExportType::Daily
-        }
+    let requested = values.get("export_type").map_or("daily", String::as_str);
+    let known = [
+        ("daily", ExportType::Daily),
+        ("daily_with_keys", ExportType::DailyWithKeys),
+        ("daily_with_models", ExportType::DailyWithModels),
+        ("daily_with_users", ExportType::DailyWithUsers),
+    ];
+    let found = known.iter().find(|entry| entry.0 == requested);
+    if let Some(entry) = found {
+        return entry.1;
     }
+    issues.push(QueryIssue::new("enum", "export_type", ENUM_MESSAGE));
+    ExportType::Daily
 }
 
 // The query name is `format`; a `file_format` parameter is unknown to FastAPI and ignored.
 fn file_format(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> FileFormat {
-    match values.get("format").map(String::as_str) {
-        None | Some("csv") => FileFormat::Csv,
-        Some("json") => FileFormat::Json,
-        Some(_) => {
-            issues.push(QueryIssue::new("literal_error", "format", FORMAT_MESSAGE));
-            FileFormat::Csv
-        }
+    let Some(requested) = values.get("format") else {
+        return FileFormat::Csv;
+    };
+    if requested == "json" {
+        return FileFormat::Json;
     }
+    if requested != "csv" {
+        issues.push(QueryIssue::new("literal_error", "format", FORMAT_MESSAGE));
+    }
+    FileFormat::Csv
 }
 
 fn integer(
@@ -165,21 +170,25 @@ fn integer(
     }
 }
 
-// pydantic's accepted boolean words; anything else is the 422, never a default.
+// pydantic's accepted boolean words, case-insensitively; anything else is the 422, never a default.
 fn boolean(
     values: &BTreeMap<String, String>,
     name: &'static str,
     issues: &mut Vec<QueryIssue>,
 ) -> bool {
-    let Some(text) = values.get(name) else {
+    let Some(raw) = values.get(name) else {
         return false;
     };
-    match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" | "t" | "true" | "y" | "yes" => true,
-        "0" | "off" | "f" | "false" | "n" | "no" => false,
-        _ => {
-            issues.push(QueryIssue::new("bool_parsing", name, BOOLEAN_MESSAGE));
-            false
-        }
+    let word = raw.to_ascii_lowercase();
+    if word == "true" || word == "false" {
+        return word == "true";
     }
+    if word == "1" || word == "t" || word == "y" || word == "on" || word == "yes" {
+        return true;
+    }
+    if word == "0" || word == "f" || word == "n" || word == "off" || word == "no" {
+        return false;
+    }
+    issues.push(QueryIssue::new("bool_parsing", name, BOOLEAN_MESSAGE));
+    false
 }

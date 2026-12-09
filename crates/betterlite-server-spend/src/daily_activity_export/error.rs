@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_analytics::canonical_date::ScopeDenied;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
-use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::team_activity::error::TeamActivityError;
 use serde::Serialize;
@@ -14,81 +14,66 @@ use crate::daily_activity_scopes::build::ScopesError;
 // The route's two answers: the HTTPException the handler passes through and the 500 its except block wraps.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
-    #[error("{reason}")]
-    Http { status: u16, reason: String },
-    #[error("{message}")]
-    Failed { message: String },
+    #[error("{1}")]
+    Http(u16, String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+// both resolver errors wrap the same denial, so one conversion carries its status and reason
+impl From<ScopeDenied> for ExportError {
+    fn from(denied: ScopeDenied) -> Self {
+        Self::Http(denied.status.status_code(), denied.reason)
+    }
 }
 
 impl ExportError {
-    #[must_use]
-    pub const fn http(status: u16, reason: String) -> Self {
-        Self::Http { status, reason }
-    }
-
-    #[must_use]
-    pub const fn failed(message: String) -> Self {
-        Self::Failed { message }
-    }
-
-    // get_daily_activity_prisma_client's missing handle is an HTTPException, not the route's generic 500
-    #[must_use]
-    pub fn from_check(error: ProxyCheckError) -> Self {
-        Self::http(error.status_code().as_u16(), error.to_string())
-    }
-
     // _resolved_scope raises its date and scope denials and lets every other failure reach the route
     #[must_use]
     pub fn from_scope(error: DailyActivityScopeError) -> Self {
         match error {
-            DailyActivityScopeError::Database(database) => Self::from_check(database),
-            DailyActivityScopeError::Public(public) => {
-                Self::http(public.status_code, public.detail.error)
+            DailyActivityScopeError::Database(database) => {
+                Self::Http(database.status_code().as_u16(), database.to_string())
             }
-            DailyActivityScopeError::Resolver(resolver) => Self::from_resolver(resolver),
+            DailyActivityScopeError::Public(public) => {
+                Self::Http(public.status_code, public.detail.error)
+            }
+            DailyActivityScopeError::Resolver(resolver) => from_resolver(resolver),
         }
     }
 
     #[must_use]
     pub const fn status_code(&self) -> u16 {
         match self {
-            Self::Http { status, .. } => *status,
-            Self::Failed { .. } => 500,
-        }
-    }
-}
-
-fn from_resolver(error: EntityScopeError) -> ExportError {
-    match error {
-        EntityScopeError::Denied(denied) => {
-            ExportError::http(denied.status.status_code(), denied.reason)
-        }
-        EntityScopeError::Scopes(scopes) => from_scopes(scopes),
-        EntityScopeError::Tag(tag) => ExportError::failed(tag.to_string()),
-        EntityScopeError::Organization(organization) => from_organization(organization),
-        EntityScopeError::Customer(customer) => ExportError::failed(customer.to_string()),
-        EntityScopeError::NotBuilt { entity } => {
-            ExportError::failed(format!("{entity} analytics is not built yet"))
+            Self::Http(status, _) => *status,
+            Self::Failed(_) => 500,
         }
     }
 }
 
 // Only the exceptions the resolvers raise as HTTPException pass through; the daily activity reads' plain errors are wrapped.
-fn from_scopes(error: ScopesError) -> ExportError {
+fn from_resolver(error: EntityScopeError) -> ExportError {
     match error {
-        ScopesError::Denied(denied) => {
-            ExportError::http(denied.status.status_code(), denied.reason)
+        EntityScopeError::Denied(denied) => ExportError::from(denied),
+        EntityScopeError::Scopes(scopes) => match scopes {
+            ScopesError::Denied(denied) => ExportError::from(denied),
+            ScopesError::Caller(caller) => from_caller(caller),
+            ScopesError::Team(team) => from_team(team),
+            ScopesError::Scope(scope) => ExportError::Failed(scope.to_string()),
+        },
+        EntityScopeError::Tag(tag) => ExportError::Failed(tag.to_string()),
+        EntityScopeError::Organization(organization) => from_organization(organization),
+        EntityScopeError::Customer(customer) => ExportError::Failed(customer.to_string()),
+        EntityScopeError::NotBuilt { entity } => {
+            ExportError::Failed(format!("{entity} analytics is not built yet"))
         }
-        ScopesError::Caller(caller) => from_caller(caller),
-        ScopesError::Team(team) => from_team(team),
-        ScopesError::Scope(scope) => ExportError::failed(scope.to_string()),
     }
 }
 
 fn from_caller(error: ManagementGuardError) -> ExportError {
     match error.status_code() {
-        Some(status) => ExportError::http(status.as_u16(), error.to_string()),
-        None => ExportError::failed(error.to_string()),
+        Some(status) => ExportError::Http(status.as_u16(), error.to_string()),
+        None => ExportError::Failed(error.to_string()),
     }
 }
 
@@ -98,25 +83,26 @@ fn from_team(error: TeamActivityError) -> ExportError {
     match error {
         TeamActivityError::UserNotFound { .. }
         | TeamActivityError::TeamMembership { .. }
-        | TeamActivityError::BadRequest { .. } => ExportError::http(status, error.to_string()),
-        TeamActivityError::Internal { .. } => ExportError::failed(error.to_string()),
+        | TeamActivityError::BadRequest { .. } => ExportError::Http(status, error.to_string()),
+        TeamActivityError::Internal { .. } => ExportError::Failed(error.to_string()),
     }
 }
 
 // resolve_organization_daily_activity_scope raises the membership denial; its database failures are plain exceptions.
 fn from_organization(error: OrganizationActivityError) -> ExportError {
     match &error {
-        OrganizationActivityError::Forbidden { .. } => ExportError::http(403, error.to_string()),
+        OrganizationActivityError::Forbidden { .. } => ExportError::Http(403, error.to_string()),
         OrganizationActivityError::DatabaseNotConnected
         | OrganizationActivityError::Database(_)
         | OrganizationActivityError::Organizations(_)
-        | OrganizationActivityError::Activity(_) => ExportError::failed(error.to_string()),
+        | OrganizationActivityError::Activity(_) => ExportError::Failed(error.to_string()),
     }
 }
 
+// The {"detail": ...} envelope both this module's failures and the route's refusals answer with.
 #[derive(Serialize)]
-struct DetailBody {
-    detail: DetailText,
+pub(crate) struct DetailBody<T> {
+    pub(crate) detail: T,
 }
 
 #[derive(Serialize)]
@@ -127,8 +113,8 @@ struct DetailText {
 impl IntoResponse for ExportError {
     fn into_response(self) -> Response {
         let (status, reason) = match self {
-            Self::Http { status, reason } => (status, reason),
-            Self::Failed { message } => {
+            Self::Http(status, reason) => (status, reason),
+            Self::Failed(message) => {
                 tracing::error!("Daily activity export failed: {message}");
                 (500, format!("Failed to fetch analytics: {message}"))
             }

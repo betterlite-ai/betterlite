@@ -16,16 +16,15 @@ pub(super) fn export_headers(
     file_format: FileFormat,
 ) -> Result<HeaderMap, ExportError> {
     let dates = scope.as_ref();
-    let disposition = filename::content_disposition(
+    let name = filename::export_filename(
         entity,
         &dates.start_date,
         &dates.end_date,
         export_type,
         file_format,
     )
-    .map_err(|error| ExportError::failed(error.to_string()))?;
-    let disposition = HeaderValue::from_str(&disposition)
-        .map_err(|error| ExportError::failed(error.to_string()))?;
+    .map_err(|error| ExportError::Failed(error.to_string()))?;
+    let disposition = filename::content_disposition(&name)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,

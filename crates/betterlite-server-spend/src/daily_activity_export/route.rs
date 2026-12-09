@@ -81,7 +81,7 @@ async fn export(
     };
     let auth = match caller_key(&context.principal) {
         Ok(auth) => auth,
-        Err(error) => return ExportError::http(500, error.to_string()).into_response(),
+        Err(error) => return ExportError::Http(500, error.to_string()).into_response(),
     };
     let Some(database) = state.database.as_ref() else {
         return replies::database_not_connected();
@@ -92,38 +92,58 @@ async fn export(
         Arc::new(SpendLogHistory::default()),
     ) {
         Ok(dependencies) => dependencies,
-        Err(error) => return ExportError::from_check(error).into_response(),
+        Err(error) => {
+            let status = error.status_code().as_u16();
+            return ExportError::Http(status, error.to_string()).into_response();
+        }
     };
     let request = match decoded {
         Ok(request) => request,
         Err(issues) => return replies::validation(issues),
     };
-    Box::pin(wrapped(state, resolver, &auth, dependencies, request)).await
+    let call = ExportCall {
+        state,
+        resolver,
+        auth,
+        dependencies,
+        request,
+    };
+    Box::pin(wrapped(call)).await
+}
+
+// One export call's inputs: the route state, the resolver it was mounted for, the caller and the decoded query.
+struct ExportCall {
+    state: ExportState,
+    resolver: EntityScopeResolver,
+    auth: UserAPIKeyAuth,
+    dependencies: DailyActivityDependencies,
+    request: ExportRequest,
 }
 
 // @management_endpoint_wrapper sees the response before the body streams; a later failure never reaches it.
-async fn wrapped(
-    state: ExportState,
-    resolver: EntityScopeResolver,
-    auth: &UserAPIKeyAuth,
-    dependencies: DailyActivityDependencies,
-    request: ExportRequest,
-) -> Response {
+async fn wrapped(call: ExportCall) -> Response {
+    let ExportCall {
+        state,
+        resolver,
+        auth,
+        dependencies,
+        request,
+    } = call;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
-    let call = ManagementCall {
+    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let management_call = ManagementCall {
         function_name: "export",
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: Some(auth),
+        user_api_key_dict: Some(&auth),
         parent_otel_span: None,
         http_request: None,
     };
     let mut response: Option<Response> = None;
     let handler = async {
-        match export_response(state, resolver, auth, dependencies, request).await {
+        match export_response(state, resolver, &auth, dependencies, request).await {
             Ok(answer) => {
                 response = Some(answer);
                 Ok(())
@@ -133,12 +153,14 @@ async fn wrapped(
     };
     let result =
         management_endpoint_wrapper::<(), ExportError, _, NoEffects, NoEffects, NoEffects>(
-            call, deps, handler,
+            management_call,
+            deps,
+            handler,
         )
         .await;
     match result {
         Ok(()) => response.unwrap_or_else(|| {
-            ExportError::failed("the export handler produced no response".to_owned())
+            ExportError::Failed("the export handler produced no response".to_owned())
                 .into_response()
         }),
         Err(error) => error.into_response(),
@@ -179,14 +201,14 @@ async fn export_response(
     )
     .await?;
     let repository: Arc<dyn ExportRepository> = match repository {
-        ExportRepositorySource::Database => Arc::new(PostgresExportRepository::new(dependencies)),
+        ExportRepositorySource::Database => Arc::new(PostgresExportRepository { dependencies }),
         #[cfg(any(test, feature = "testing"))]
         ExportRepositorySource::Scripted(scripted) => scripted,
     };
     let mut rows = repository.export_rows(scope.clone(), request.export_type);
     let first = match rows.next().await {
         Some(Ok(row)) => Some(row),
-        Some(Err(failure)) => return Err(ExportError::failed(failure.message)),
+        Some(Err(failure)) => return Err(ExportError::Failed(failure.message)),
         None => None,
     };
     let response_headers = headers::export_headers(

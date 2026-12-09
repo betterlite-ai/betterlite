@@ -30,14 +30,7 @@ pub trait ExportRepository: Send + Sync {
 }
 
 pub struct PostgresExportRepository {
-    dependencies: DailyActivityDependencies,
-}
-
-impl PostgresExportRepository {
-    #[must_use]
-    pub const fn new(dependencies: DailyActivityDependencies) -> Self {
-        Self { dependencies }
-    }
+    pub(crate) dependencies: DailyActivityDependencies,
 }
 
 impl ExportRepository for PostgresExportRepository {
@@ -95,8 +88,8 @@ pub fn chunks(
             }
             let chunk = match encode(file_format, &row, sent) {
                 Ok(chunk) => chunk,
-                Err(message) => {
-                    yield Err(export_failure(message));
+                Err(error) => {
+                    yield Err(export_failure(error.to_string()));
                     return;
                 }
             };
@@ -113,12 +106,17 @@ fn export_failure(message: String) -> io::Error {
     io::Error::other(message)
 }
 
+// A row the JSON wire form could not build: serde's own error, kept as the cause.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct EncodeError(#[from] serde_json::Error);
+
 // The JSON array opens with the first row object and later objects carry the comma; CSV rows stand alone.
-fn encode(file_format: FileFormat, row: &ExportRow, sent: usize) -> Result<String, String> {
+fn encode(file_format: FileFormat, row: &ExportRow, sent: usize) -> Result<String, EncodeError> {
     match file_format {
         FileFormat::Csv => Ok(csv::row(row)),
         FileFormat::Json => {
-            let object = wire::row(row).map_err(|error| error.to_string())?;
+            let object = wire::row(row)?;
             Ok(if sent == 0 {
                 format!("[{object}")
             } else {
