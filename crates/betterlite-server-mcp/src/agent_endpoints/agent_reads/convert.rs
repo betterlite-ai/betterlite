@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::agent_credentials::kill_switch::parse_agent_kill_switch;
 
 #[derive(Debug, Error)]
-pub enum AgentConvertError {
+pub(crate) enum AgentConvertError {
     #[error("the agent record could not be serialized")]
     Serialize(#[source] serde_json::Error),
     #[error("the agent record does not fit the typed agent model")]

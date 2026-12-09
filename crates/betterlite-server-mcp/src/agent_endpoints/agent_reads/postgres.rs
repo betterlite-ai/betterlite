@@ -122,7 +122,7 @@ fn spend_select_sql() -> String {
     )
 }
 
-fn query_for(sql: &str) -> Query<'_> {
+const fn query_for(sql: &str) -> Query<'_> {
     Query {
         sql,
         parameters: Vec::new(),

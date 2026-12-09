@@ -55,6 +55,7 @@ pub struct AgentModelInfo {
 }
 
 // LiteLLM's default ModelGroupInfoProxy construction for an agent, with providers ["a2a"].
+#[must_use]
 pub fn group_row(group: AgentModelGroup) -> ModelGroupInfoProxy {
     let mut row = ModelGroupInfoProxy::row(None, &group.model_group, false);
     row.mode = Some(group.mode);
@@ -63,6 +64,7 @@ pub fn group_row(group: AgentModelGroup) -> ModelGroupInfoProxy {
 }
 
 // The JSON object /v2/model/info appends, with the keys in LiteLLM's insertion order.
+#[must_use]
 pub fn json_row(info: AgentModelInfo) -> JsonObject {
     let mut params = JsonObject::new();
     params.insert(String::from("model"), Json::Text(info.litellm_params.model));
@@ -75,7 +77,11 @@ pub fn json_row(info: AgentModelInfo) -> JsonObject {
     model_info.insert(String::from("id"), Json::Text(details.id));
     model_info.insert(String::from("mode"), Json::Text(details.mode));
     model_info.insert(String::from("db_model"), Json::Bool(details.db_model));
-    model_info.insert(String::from("created_by"), text_or_null(details.created_by));
+    let created_by = match details.created_by {
+        Some(text) => Json::Text(text),
+        None => Json::Null,
+    };
+    model_info.insert(String::from("created_by"), created_by);
     model_info.insert(
         String::from("created_at"),
         timestamp_or_null(details.created_at),
@@ -89,13 +95,6 @@ pub fn json_row(info: AgentModelInfo) -> JsonObject {
     row.insert(String::from("litellm_params"), Json::Object(params));
     row.insert(String::from("model_info"), Json::Object(model_info));
     row
-}
-
-fn text_or_null(value: Option<String>) -> Json {
-    match value {
-        Some(text) => Json::Text(text),
-        None => Json::Null,
-    }
 }
 
 // B4770's AgentResponse serializes a timestamp the way chrono's serde does, RFC 3339 with Z.
@@ -133,6 +132,7 @@ pub async fn model_rows<T>(
 }
 
 // One /model_group/info row for the agent, named a2a/<agent_name>.
+#[must_use]
 pub fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
     AgentModelGroup {
         model_group: format!("{AGENT_PROVIDER}/{}", agent.agent_name),
@@ -141,8 +141,13 @@ pub fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
     }
 }
 
+#[must_use]
 pub fn model_info(agent: &PolicyAgent) -> AgentModelInfo {
-    let (created_at, updated_at) = timestamps(agent);
+    // The registry's record is the policy shape; the typed record answers the timestamps B4770 writes.
+    let (created_at, updated_at) = match core_agent(agent) {
+        Ok(typed) => (typed.created_at, typed.updated_at),
+        Err(_source) => (None, None),
+    };
     let model_name = format!("{AGENT_PROVIDER}/{}", agent.agent_name);
     AgentModelInfo {
         model_name: model_name.clone(),
@@ -158,13 +163,5 @@ pub fn model_info(agent: &PolicyAgent) -> AgentModelInfo {
             created_at,
             updated_at,
         },
-    }
-}
-
-// The registry's record is the policy shape; the typed record answers the timestamps B4770 writes.
-fn timestamps(agent: &PolicyAgent) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
-    match core_agent(agent) {
-        Ok(typed) => (typed.created_at, typed.updated_at),
-        Err(_source) => (None, None),
     }
 }

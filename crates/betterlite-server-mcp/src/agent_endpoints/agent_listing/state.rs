@@ -35,6 +35,7 @@ pub struct AgentReadState {
 }
 
 impl AgentReadState {
+    #[must_use]
     pub fn new(services: AgentReadServices) -> Self {
         Self {
             settings: services.settings,

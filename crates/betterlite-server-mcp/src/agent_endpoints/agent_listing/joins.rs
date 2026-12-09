@@ -20,6 +20,8 @@ pub enum JoinError {
         #[source]
         source: rust_decimal::Error,
     },
+    #[error("the spend sum overflows")]
+    Overflow,
 }
 
 // The one column the join needs from each row type.
@@ -92,10 +94,9 @@ pub(crate) async fn refresh_spend(
         let mut sum = Decimal::ZERO;
         for row in matched {
             let value = row.spend.to_string();
-            match Decimal::from_str(&value) {
-                Ok(parsed) => sum += parsed,
-                Err(source) => return Err(JoinError::Spend { value, source }),
-            }
+            let parsed =
+                Decimal::from_str(&value).map_err(|source| JoinError::Spend { value, source })?;
+            sum = sum.checked_add(parsed).ok_or(JoinError::Overflow)?;
         }
         agent.spend = Some(sum);
     }

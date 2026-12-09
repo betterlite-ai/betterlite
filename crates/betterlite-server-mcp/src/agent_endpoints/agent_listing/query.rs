@@ -109,7 +109,7 @@ pub fn parse_list_query(raw: Option<&str>) -> Result<AgentListQuery, Vec<QueryIs
 }
 
 // The 422 body FastAPI writes for a request whose query parameters fail validation.
-pub fn validation_response(issues: Vec<QueryIssue>) -> Response {
+pub(crate) fn validation_response(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         Json(ValidationBody { detail: issues }),

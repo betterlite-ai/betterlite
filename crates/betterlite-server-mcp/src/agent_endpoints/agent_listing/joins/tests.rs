@@ -173,6 +173,22 @@ async fn a_non_finite_spend_is_an_error() {
 }
 
 #[tokio::test]
+async fn a_spend_sum_past_the_decimal_maximum_is_an_error() {
+    let registry = FakeRegistry::default();
+    let reads = FakeReads {
+        spend: vec![spend_row("agent-1", 5.0e28), spend_row("agent-1", 5.0e28)],
+        keys: Vec::new(),
+        calls: Arc::default(),
+    };
+    let mut agents = vec![agent("agent-1")];
+    let error = refresh_spend(&mut agents, &registry, &reads)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the spend sum overflows");
+    assert!(matches!(&error, JoinError::Overflow));
+}
+
+#[tokio::test]
 async fn keys_come_from_alias_ids_in_string_order() {
     let registry = FakeRegistry::default()
         .with_legacy("agent-1", "legacy-a")

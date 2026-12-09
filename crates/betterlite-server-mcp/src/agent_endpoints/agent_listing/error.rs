@@ -79,7 +79,7 @@ fn feature_response(error: AgentFeatureError) -> Response {
 }
 
 // LiteLLM's except branch: the error is logged and answered as {"detail": {"error": "Internal server error: ..."}}.
-pub fn internal_failure(detail: &str) -> Response {
+pub(crate) fn internal_failure(detail: &str) -> Response {
     tracing::error!("litellm.proxy.agent_endpoints.get_agents(): Exception occurred - {detail}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,

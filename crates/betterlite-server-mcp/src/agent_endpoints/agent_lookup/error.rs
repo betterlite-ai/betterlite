@@ -8,7 +8,7 @@ use crate::agent_endpoints::agent_reads::features::AgentFeatureError;
 
 // The failures GET /v1/agents/{agent_id} answers: LiteLLM's typed HTTPExceptions as plain string details, and the except branch's 500 with the error text.
 #[derive(Debug, thiserror::Error)]
-pub enum LookupRefusal {
+pub(crate) enum LookupRefusal {
     #[error(transparent)]
     Access(#[from] AgentAccessError),
     #[error("Agent '{agent_id}' is not allowed for your key/team. Contact proxy admin for access.")]
@@ -52,7 +52,7 @@ impl IntoResponse for LookupRefusal {
 }
 
 // check_feature_access_for_user's 403 object, or the 500 the route's other failures answer.
-pub fn feature_failure(error: AgentFeatureError) -> Response {
+pub(crate) fn feature_failure(error: AgentFeatureError) -> Response {
     match error {
         AgentFeatureError::Denied(feature) => (
             StatusCode::FORBIDDEN,
