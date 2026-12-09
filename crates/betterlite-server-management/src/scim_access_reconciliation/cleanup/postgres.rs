@@ -5,7 +5,7 @@ use super::error::ScimReferenceError;
 use super::ports::ScimUserReferences;
 
 const DELETE_INVITATIONS_SQL: &str = r#"DELETE FROM "LiteLLM_InvitationLink" WHERE "user_id" = $1 OR "created_by" = $1 OR "updated_by" = $1"#;
-const DELETE_ORGANIZATION_MEMBERSHIPS_SQL: &str =
+const DELETE_ORG_MEMBERSHIPS_SQL: &str =
     r#"DELETE FROM "LiteLLM_OrganizationMembership" WHERE "user_id" = $1"#;
 const DELETE_TEAM_MEMBERSHIPS_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "user_id" = $1"#;
@@ -35,12 +35,8 @@ impl ScimUserReferences for PostgresScimUserReferences<'_> {
         self.delete(DELETE_INVITATIONS_SQL, user_id).await
     }
 
-    async fn delete_organization_memberships(
-        &self,
-        user_id: &str,
-    ) -> Result<(), ScimReferenceError> {
-        self.delete(DELETE_ORGANIZATION_MEMBERSHIPS_SQL, user_id)
-            .await
+    async fn delete_org_memberships(&self, user_id: &str) -> Result<(), ScimReferenceError> {
+        self.delete(DELETE_ORG_MEMBERSHIPS_SQL, user_id).await
     }
 
     async fn delete_team_memberships(&self, user_id: &str) -> Result<(), ScimReferenceError> {

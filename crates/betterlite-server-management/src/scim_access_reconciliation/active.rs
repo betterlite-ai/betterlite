@@ -12,22 +12,16 @@ pub fn scim_active_value(metadata: Option<&Payload>) -> Option<bool> {
     if payload.0.is_empty() {
         return None;
     }
-    let field = payload.0.get(SCIM_ACTIVE_METADATA_KEY)?;
-    if field == &JsonData::Null {
-        return None;
-    }
-    Some(truthy(field))
-}
-
-fn truthy(field: &JsonData) -> bool {
-    match field {
-        JsonData::Null => false,
-        JsonData::Bool(flag) => *flag,
-        JsonData::Number(number) => number
-            .as_f64()
-            .is_some_and(|magnitude| magnitude.abs() > 0.0),
-        JsonData::String(text) => !text.is_empty(),
-        JsonData::Array(items) => !items.is_empty(),
-        JsonData::Object(entries) => !entries.is_empty(),
+    match payload.0.get(SCIM_ACTIVE_METADATA_KEY)? {
+        JsonData::Null => None,
+        JsonData::Bool(flag) => Some(*flag),
+        JsonData::Number(number) => Some(
+            number
+                .as_f64()
+                .is_some_and(|magnitude| magnitude.abs() > 0.0),
+        ),
+        JsonData::String(text) => Some(!text.is_empty()),
+        JsonData::Array(items) => Some(!items.is_empty()),
+        JsonData::Object(entries) => Some(!entries.is_empty()),
     }
 }

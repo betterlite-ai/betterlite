@@ -65,10 +65,7 @@ impl ScimUserReferences for FakeReferences {
         self.step("invitations")
     }
 
-    async fn delete_organization_memberships(
-        &self,
-        _user_id: &str,
-    ) -> Result<(), ScimReferenceError> {
+    async fn delete_org_memberships(&self, _user_id: &str) -> Result<(), ScimReferenceError> {
         self.step("organization_memberships")
     }
 

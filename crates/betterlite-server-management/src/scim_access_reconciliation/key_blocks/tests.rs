@@ -4,7 +4,7 @@ mod database;
 mod support;
 
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock;
@@ -63,7 +63,9 @@ async fn blocking_tags_every_unblocked_key_and_evicts_only_after_all_writes() {
                 r#"{"token": "key-b", "user_id": "test-user-a", "blocked": false, "metadata": {"owner": "ops"}}"#,
             ),
         ],
-        ..ScriptedRows::default()
+        fail_on: Vec::new(),
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let affected = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)
@@ -98,11 +100,14 @@ async fn blocking_tags_every_unblocked_key_and_evicts_only_after_all_writes() {
 async fn blocking_logs_the_flipped_key_count_for_the_user() {
     let (log, guard) = capture_logs();
     let rows = ScriptedRows {
+        log: EventLog::default(),
         candidates: vec![
             key_row(r#"{"token": "key-a", "user_id": "test-user-a"}"#),
             key_row(r#"{"token": "key-b", "user_id": "test-user-a"}"#),
         ],
-        ..ScriptedRows::default()
+        fail_on: Vec::new(),
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction {
         log: EventLog::default(),
@@ -135,7 +140,9 @@ async fn unblocking_flips_only_the_boolean_marker_and_strips_it() {
                 r#"{"token": "key-manual", "user_id": "test-user-a", "blocked": true, "metadata": {"reason": "admin"}}"#,
             ),
         ],
-        ..ScriptedRows::default()
+        fail_on: Vec::new(),
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let affected = set_user_keys_blocked(&rows, &eviction, "test-user-a", false)
@@ -166,7 +173,10 @@ async fn no_candidates_write_and_evict_nothing() {
     let log = EventLog::default();
     let rows = ScriptedRows {
         log: log.clone(),
-        ..ScriptedRows::default()
+        candidates: Vec::new(),
+        fail_on: Vec::new(),
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let affected = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)
@@ -186,7 +196,9 @@ async fn a_row_without_a_token_fails_before_any_write() {
             key_row(r#"{"token": "key-a", "user_id": "test-user-a"}"#),
             key_row(r#"{"user_id": "test-user-a"}"#),
         ],
-        ..ScriptedRows::default()
+        fail_on: Vec::new(),
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let error = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)
@@ -207,7 +219,8 @@ async fn a_failed_write_keeps_the_rows_before_it_and_evicts_nothing() {
             key_row(r#"{"token": "key-b", "user_id": "test-user-a"}"#),
         ],
         fail_on: vec![String::from("key-b")],
-        ..ScriptedRows::default()
+        read_fails: false,
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let error = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)
@@ -253,8 +266,10 @@ async fn an_unreadable_key_table_writes_nothing() {
     let log = EventLog::default();
     let rows = ScriptedRows {
         log: log.clone(),
+        candidates: Vec::new(),
+        fail_on: Vec::new(),
         read_fails: true,
-        ..ScriptedRows::default()
+        writes: Mutex::new(Vec::new()),
     };
     let eviction = RecordingEviction { log: log.clone() };
     let error = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)

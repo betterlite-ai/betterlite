@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
-use super::{handle_group_membership_changes, handle_team_membership_changes};
+use super::{handle_group_roster_changes, handle_team_roster_changes};
 use crate::scim_access_reconciliation::membership::error::RosterWriteError;
 use crate::scim_access_reconciliation::membership::ports::TeamMembershipWrite;
 use crate::scim_access_reconciliation::membership::{RosterWrite, RosterWrites};
@@ -80,7 +80,7 @@ async fn team_differences_are_sets_and_adds_run_before_removes() {
         fail_on: Vec::new(),
     };
     let batch = writes(&fake);
-    handle_team_membership_changes(
+    handle_team_roster_changes(
         &batch,
         "test-user-a",
         &[
@@ -112,7 +112,7 @@ async fn only_added_teams_are_written_without_a_remove_batch() {
         fail_on: Vec::new(),
     };
     let batch = writes(&fake);
-    handle_team_membership_changes(&batch, "test-user-a", &[], &[String::from("test-team-a")])
+    handle_team_roster_changes(&batch, "test-user-a", &[], &[String::from("test-team-a")])
         .await
         .unwrap();
     assert_eq!(
@@ -129,7 +129,7 @@ async fn identical_team_lists_write_nothing() {
     };
     let batch = writes(&fake);
     let teams = vec![String::from("test-team-a")];
-    handle_team_membership_changes(&batch, "test-user-a", &teams, &teams)
+    handle_team_roster_changes(&batch, "test-user-a", &teams, &teams)
         .await
         .unwrap();
     assert!(fake.log.events().is_empty());
@@ -142,7 +142,7 @@ async fn a_team_write_failure_raises_with_every_attempted_write_counted() {
         fail_on: vec![String::from("add test-user-a to test-team-x")],
     };
     let batch = writes(&fake);
-    let error = handle_team_membership_changes(
+    let error = handle_team_roster_changes(
         &batch,
         "test-user-a",
         &[String::from("test-team-b")],
@@ -168,7 +168,7 @@ async fn group_differences_are_sorted_with_adds_before_removes() {
         fail_on: Vec::new(),
     };
     let batch = writes(&fake);
-    handle_group_membership_changes(
+    handle_group_roster_changes(
         &batch,
         "test-team-a",
         &members(&["test-user-d", "test-user-b"]),
@@ -197,7 +197,7 @@ async fn a_failed_group_batch_attempts_every_member_and_names_each_failure() {
         ],
     };
     let batch = writes(&fake);
-    let error = handle_group_membership_changes(
+    let error = handle_group_roster_changes(
         &batch,
         "test-team-a",
         &members(&["test-user-b", "test-user-c"]),
@@ -234,7 +234,7 @@ async fn an_unchanged_group_roster_returns_ok_without_writes() {
     };
     let batch = writes(&fake);
     let roster = members(&["test-user-a"]);
-    handle_group_membership_changes(&batch, "test-team-a", &roster, &roster)
+    handle_group_roster_changes(&batch, "test-team-a", &roster, &roster)
         .await
         .unwrap();
     assert!(fake.log.events().is_empty());

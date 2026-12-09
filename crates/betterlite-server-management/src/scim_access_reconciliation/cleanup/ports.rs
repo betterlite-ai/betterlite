@@ -7,10 +7,7 @@ use super::error::ScimReferenceError;
 pub trait ScimUserReferences: Send + Sync {
     async fn delete_invitations(&self, user_id: &str) -> Result<(), ScimReferenceError>;
 
-    async fn delete_organization_memberships(
-        &self,
-        user_id: &str,
-    ) -> Result<(), ScimReferenceError>;
+    async fn delete_org_memberships(&self, user_id: &str) -> Result<(), ScimReferenceError>;
 
     async fn delete_team_memberships(&self, user_id: &str) -> Result<(), ScimReferenceError>;
 }

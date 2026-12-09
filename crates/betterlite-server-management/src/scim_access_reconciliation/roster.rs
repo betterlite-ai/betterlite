@@ -6,7 +6,7 @@ use super::membership::{RosterWrite, RosterWrites};
 mod tests;
 
 // _handle_team_membership_changes: the set differences, every write reported together when the batch raises.
-pub async fn handle_team_membership_changes(
+pub async fn handle_team_roster_changes(
     writes: &RosterWrites<'_>,
     user_id: &str,
     existing_teams: &[String],
@@ -31,7 +31,7 @@ pub async fn handle_team_membership_changes(
 }
 
 // _handle_group_membership_changes: sorted member differences, one write per member, and every member attempted before the failures are raised.
-pub async fn handle_group_membership_changes(
+pub async fn handle_group_roster_changes(
     writes: &RosterWrites<'_>,
     group_id: &str,
     current_members: &BTreeSet<String>,

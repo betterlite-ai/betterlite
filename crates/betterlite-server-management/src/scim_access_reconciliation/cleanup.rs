@@ -15,7 +15,7 @@ pub async fn delete_rows_referencing_user(
     rows.delete_invitations(user_id)
         .await
         .map_err(ScimCleanupError::Invitations)?;
-    rows.delete_organization_memberships(user_id)
+    rows.delete_org_memberships(user_id)
         .await
         .map_err(ScimCleanupError::OrganizationMemberships)?;
     rows.delete_team_memberships(user_id)

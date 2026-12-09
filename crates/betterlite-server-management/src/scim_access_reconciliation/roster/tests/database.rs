@@ -3,7 +3,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 
-use super::super::handle_group_membership_changes;
+use super::super::handle_group_roster_changes;
 use super::members;
 use crate::scim_access_reconciliation::membership::error::RosterWriteError;
 use crate::scim_access_reconciliation::membership::ports::TeamMembershipWrite;
@@ -88,7 +88,7 @@ async fn a_failed_group_add_keeps_the_successful_memberships() {
         store: &harness.store,
     };
     let batch = RosterWrites { writes: &port };
-    let error = handle_group_membership_changes(
+    let error = handle_group_roster_changes(
         &batch,
         team_id,
         &members(&[existing]),
