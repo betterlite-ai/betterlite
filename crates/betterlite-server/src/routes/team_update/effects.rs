@@ -4,17 +4,20 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
+use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
 use betterlite_server_base::team_access::access::{TeamAccess, TeamRole};
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::organization_members::service::{MemberCaller, MemberDefaults};
 use betterlite_server_management::team_limits::guard::MaxBudgetGuard;
 use betterlite_server_management::team_member_budgets::input::MemberBudgetLimits;
 use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
@@ -36,6 +39,12 @@ mod persist;
 pub(super) struct UpdateEffects<'state> {
     pub(super) store: Option<&'state Arc<PostgresStore>>,
     pub(super) access: Option<&'state TeamAccess>,
+    pub(super) view: &'state dyn ModelAccessView,
+    pub(super) global_model_aliases: &'state BTreeMap<String, String>,
+    pub(super) catalog: &'state ModelCatalog,
+    pub(super) router_configured: bool,
+    pub(super) member_defaults: &'state MemberDefaults,
+    pub(super) member_caller: &'state MemberCaller,
     pub(super) invalidation: Option<&'state AuthInvalidation>,
     pub(super) inflight: &'state MembershipInflight<()>,
     pub(super) audit: Option<&'state Arc<AuditEventSink>>,
@@ -108,7 +117,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         existing: &LiteLLMTeamTable,
         user_role: Option<UserRole>,
     ) -> Result<(), TeamUpdateError> {
-        org::validate_organization_move(organization_id, existing, user_role, self.store).await
+        org::validate_organization_move(organization_id, existing, user_role, self).await
     }
 
     async fn check_org_limits(

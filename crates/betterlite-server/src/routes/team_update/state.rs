@@ -10,6 +10,9 @@ use betterlite_auth::auth_invalidation::ports::{
 };
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_invalidation::transport::PubSubTransport;
+use betterlite_auth::auth_model_patterns::view::{
+    Deployment, DeploymentView, ModelAccessView, ModelGroupAlias,
+};
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -17,6 +20,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
@@ -26,6 +30,7 @@ use betterlite_server_base::audit_events::settings::{AuditSettings, ConfiguredAu
 use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
+use betterlite_server_management::organization_members::service::MemberDefaults;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
@@ -46,6 +51,11 @@ pub(crate) struct TeamUpdateRouteState {
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) budget: Option<Arc<dyn BudgetStore>>,
     pub(super) access: Option<TeamAccess>,
+    pub(super) view: Arc<dyn ModelAccessView>,
+    pub(super) global_model_aliases: BTreeMap<String, String>,
+    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) router_configured: bool,
+    pub(super) member_defaults: MemberDefaults,
     pub(super) invalidation: Option<AuthInvalidation>,
     pub(super) inflight: MembershipInflight<()>,
     pub(super) audit: Option<Arc<AuditEventSink>>,
@@ -82,6 +92,11 @@ impl TeamUpdateRouteState {
             store,
             budget,
             access,
+            view: router_view(state),
+            global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
+            catalog: Arc::clone(&state.shared.bundled_catalog),
+            router_configured: !state.executor.deployments.is_empty(),
+            member_defaults: member_defaults(state),
             invalidation: local_invalidation(state),
             inflight: MembershipInflight::default(),
             audit_spawner: Arc::new(TrackerSpawner {
@@ -91,6 +106,44 @@ impl TeamUpdateRouteState {
             general: GeneralSettingsMap { entries },
             zones: TimeZoneDatabase::from_env(),
         }
+    }
+}
+
+// the router facts an organization move's model check reads, as organization_create builds them
+#[cfg_attr(test, mutants::skip)]
+fn router_view(state: &Arc<ServerState>) -> Arc<dyn ModelAccessView> {
+    let mut view = DeploymentView::default();
+    for deployment in &state.executor.deployments {
+        view.deployments.push(Deployment {
+            model_name: deployment.model_group.clone(),
+            access_groups: Vec::new(),
+            team_id: None,
+            team_public_model_name: None,
+        });
+    }
+    for (name, alias) in &state.config.sections.deployment_catalog.model_group_alias {
+        view.model_group_alias.insert(
+            name.clone(),
+            ModelGroupAlias {
+                model: alias.model.clone(),
+                hidden: alias.hidden,
+            },
+        );
+    }
+    Arc::new(view)
+}
+
+// litellm.max_internal_user_budget and default_internal_user_params, as organization_member_add reads them
+#[cfg_attr(test, mutants::skip)]
+fn member_defaults(state: &Arc<ServerState>) -> MemberDefaults {
+    MemberDefaults {
+        settings: state.config.sections.member_row_write.clone(),
+        params: state
+            .config
+            .sections
+            .auth_user_lookup
+            .default_internal_user_params
+            .clone(),
     }
 }
 

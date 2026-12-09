@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_model_patterns::pattern::CatalogProviderInference;
-use betterlite_auth::auth_model_patterns::view::DeploymentView;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
 use betterlite_auth::user_roles::UserRole;
@@ -16,14 +14,14 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use betterlite_server_management::organization_members::error::MemberError;
+use betterlite_server_management::organization_members::store::postgres::PostgresMemberStore;
 use betterlite_server_management::organization_read::read::OrganizationReadStore as _;
 use betterlite_server_management::organization_read::store::PostgresOrganizationStore;
 use betterlite_server_management::resource_delegation::admin_grant::guard_all_proxy_team_grant;
 use betterlite_server_management::team_limits::defaults::Caller;
 use betterlite_server_management::team_limits::durations::ZoneDurations;
 use betterlite_server_management::team_limits::model_cap::model_budget_authority;
-use betterlite_server_management::team_org_move::auto_add::OrganizationMemberAdd;
+use betterlite_server_management::team_org_move::auto_add::B828MemberAdd;
 use betterlite_server_management::team_org_move::eviction::{
     AuthMembershipEviction,
     // ast-grep-ignore: no-long-names
@@ -44,20 +42,7 @@ use betterlite_server_management::team_update::error::TeamUpdateError;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 
-// The team update's organization move auto-adds members through B828; that store is not wired to this route yet.
-struct NoMemberAdd;
-
-#[async_trait]
-#[cfg_attr(test, mutants::skip)]
-impl OrganizationMemberAdd for NoMemberAdd {
-    async fn add_member_to_organization(
-        &self,
-        _organization_id: &str,
-        _user_id: &str,
-    ) -> Result<(), MemberError> {
-        Ok(())
-    }
-}
+use super::UpdateEffects;
 
 struct NoBedrockCatalog;
 
@@ -72,38 +57,49 @@ impl BedrockCatalog for NoBedrockCatalog {
     }
 }
 
-// B805's fetch_and_validate_organization over the server's organization read and an empty router view.
+// B805's fetch_and_validate_organization over the server's organization read, B828's member add and the router facts.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate_organization_move(
     organization_id: &str,
     existing: &LiteLLMTeamTable,
     user_role: Option<UserRole>,
-    store: Option<&Arc<PostgresStore>>,
+    effects: &UpdateEffects<'_>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(database) = store else {
+    let Some(database) = effects.store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let organizations = PostgresOrganizationStore {
         store: Arc::clone(database),
     };
-    let members = NoMemberAdd;
+    let member_store = PostgresMemberStore::new(database.as_ref());
+    let members = B828MemberAdd {
+        store: &member_store,
+        caller: effects.member_caller,
+        defaults: effects.member_defaults,
+    };
     let fetch = OrganizationFetch {
         organizations: &organizations,
         members: &members,
     };
-    let view = DeploymentView::default();
-    let provider = CatalogProviderInference::default();
-    let aliases = BTreeMap::new();
-    let router = TeamOrgMoveRouter {
-        view: &view,
-        global_model_aliases: &aliases,
-        provider: &provider,
+    let provider = CatalogProviderInference {
+        catalog: Some(effects.catalog),
     };
+    let router = effects.router_configured.then_some(TeamOrgMoveRouter {
+        view: effects.view,
+        global_model_aliases: effects.global_model_aliases,
+        provider: &provider,
+    });
     // ast-grep-ignore: no-long-names
-    fetch_and_validate_organization(organization_id, existing, user_role, Some(&router), &fetch)
-        .await
-        .map_err(TeamUpdateError::from)
-        .map(|_organization| ())
+    fetch_and_validate_organization(
+        organization_id,
+        existing,
+        user_role,
+        router.as_ref(),
+        &fetch,
+    )
+    .await
+    .map_err(TeamUpdateError::from)
+    .map(|_organization| ())
 }
 
 // B1204's _check_org_team_limits over the destination organization's own row.

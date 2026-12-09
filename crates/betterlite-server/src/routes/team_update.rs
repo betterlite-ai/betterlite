@@ -11,10 +11,13 @@ use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::caller_identity::caller_identity;
+use betterlite_server_base::management_guards::caller::caller_has_admin_view;
 use betterlite_server_management::management_effects::wrapper::{
     ManagementCall, ManagementDeps, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use betterlite_server_management::organization_members::service::MemberCaller;
 use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
 use betterlite_server_management::team_update::error::TeamUpdateError;
 use betterlite_server_management::team_update::execute::{
@@ -49,6 +52,7 @@ struct Presented {
     context: AuthContext,
     auth: UserAPIKeyAuth,
     budget_caller: BudgetCaller,
+    member_caller: MemberCaller,
     changed_by: Option<String>,
 }
 
@@ -64,6 +68,15 @@ impl Presented {
             tracing::error!(error = %error, "the team update budget caller cannot be read");
             Box::new((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response())
         })?;
+        let identity = caller_identity(&context.principal).map_err(|error| {
+            tracing::error!(error = %error, "the team update member caller cannot be read");
+            Box::new((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response())
+        })?;
+        let member_caller = MemberCaller {
+            user_id: identity.user_id,
+            user_role: identity.user_role,
+            admin_view: caller_has_admin_view(&context.principal),
+        };
         let changed_by = headers
             .get("litellm-changed-by")
             .and_then(|value| value.to_str().ok())
@@ -72,6 +85,7 @@ impl Presented {
             context,
             auth,
             budget_caller,
+            member_caller,
             changed_by,
         })
     }
@@ -181,6 +195,12 @@ fn effects_of<'state>(
     UpdateEffects {
         store: state.store.as_ref(),
         access: state.access.as_ref(),
+        view: state.view.as_ref(),
+        global_model_aliases: &state.global_model_aliases,
+        catalog: state.catalog.as_ref(),
+        router_configured: state.router_configured,
+        member_defaults: &state.member_defaults,
+        member_caller: &presented.member_caller,
         invalidation: state.invalidation.as_ref(),
         inflight: &state.inflight,
         audit: state.audit.as_ref(),
@@ -198,3 +218,5 @@ fn effects_of<'state>(
             .map(|user| user.id.as_str()),
     }
 }
+
+mod tests;
