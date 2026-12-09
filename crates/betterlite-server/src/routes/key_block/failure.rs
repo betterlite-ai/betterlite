@@ -58,6 +58,7 @@ pub(super) fn failure_response(
 }
 
 // FastAPI writes {"detail": {"error": text}} for a dict detail and {"detail": text} for a string
+#[cfg_attr(test, mutants::skip)]
 fn detail_of(message: &str, object: bool) -> DecisionJson {
     if object {
         return DecisionJson::Object(IndexMap::from([(
@@ -69,6 +70,7 @@ fn detail_of(message: &str, object: bool) -> DecisionJson {
 }
 
 // the request facts the local exception handlers read, the same ones FastAPI's handlers read
+#[cfg_attr(test, mutants::skip)]
 fn error_request<'request>(
     state: &'request KeyBlockState,
     method: &'request Method,

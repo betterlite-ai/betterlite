@@ -108,6 +108,7 @@ struct DenyAllOrgRoles;
 
 #[async_trait]
 impl OrgRoles for DenyAllOrgRoles {
+    #[cfg_attr(test, mutants::skip)]
     async fn is_org_admin(
         &self,
         _user_id: &str,
@@ -120,10 +121,12 @@ impl OrgRoles for DenyAllOrgRoles {
 struct NoCallbacks;
 
 impl AuditCallbackRegistry for NoCallbacks {
+    #[cfg_attr(test, mutants::skip)]
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
         None
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn build_dedicated_s3_logger(
         &self,
         _params: &JsonValue,

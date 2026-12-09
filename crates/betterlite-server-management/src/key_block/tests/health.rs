@@ -382,3 +382,105 @@ async fn health_details_redacted() {
     assert!(!status.details.contains(secret));
     assert!(status.details.contains("REDACTED"));
 }
+
+// an empty callback_vars value is skipped, so it never turns the details into REDACTED text
+#[tokio::test]
+async fn health_empty_callback_var_ignored() {
+    let value = metadata(&json!([{
+        "callback_name": "gcs_bucket",
+        "callback_vars": {"empty": "", "bucket": "plain-bucket"},
+    }]));
+    let world = World::new(value.clone(), "", FakeProbe::ok());
+    let response = world.run(&value).await.expect("a healthy response");
+    let status = response.logging_callbacks.expect("logging ran");
+    assert_eq!(
+        status.details,
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to ['gcs_bucket'] "
+    );
+}
+
+// `for callback in key_logging` on a value that cannot be iterated, with Python's message
+#[rstest]
+#[case::string(json!("gcs_bucket"), "'str' object has no attribute 'get'")]
+#[case::object(json!({"name": "gcs_bucket"}), "'str' object has no attribute 'get'")]
+#[case::integer(json!(-1), "'int' object is not iterable")]
+#[case::float(json!(1.5), "'float' object is not iterable")]
+#[case::boolean(json!(true), "'bool' object is not iterable")]
+#[case::null_value(json!(null), "'NoneType' object is not iterable")]
+#[tokio::test]
+async fn health_logging_not_a_list(#[case] logging_value: JsonValue, #[case] reason: &str) {
+    let input = metadata(&logging(&["gcs_bucket"]));
+    let world = World::new(json!({"logging": logging_value}), "", FakeProbe::ok());
+    let error = world
+        .run(&input)
+        .await
+        .expect_err("a non-list logging is a 500");
+    let exception = error.proxy_exception().expect("a proxy exception");
+    assert_eq!(
+        exception.message,
+        format!("Key health check failed: {reason}")
+    );
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert_eq!(exception.code, "500");
+    assert!(world.probe.seen().is_none());
+}
+
+// a list entry without .get: the source's callback.get raises AttributeError by Python type
+#[rstest]
+#[case::string_entry(json!("gcs_bucket"), "'str' object has no attribute 'get'")]
+#[case::number_entry(json!(2), "'int' object has no attribute 'get'")]
+#[case::null_entry(json!(null), "'NoneType' object has no attribute 'get'")]
+#[case::list_entry(json!(["gcs_bucket"]), "'list' object has no attribute 'get'")]
+#[tokio::test]
+async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] reason: &str) {
+    let input = metadata(&json!([entry]));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let error = world
+        .run(&input)
+        .await
+        .expect_err("an entry without .get is a 500");
+    let exception = error.proxy_exception().expect("a proxy exception");
+    assert_eq!(
+        exception.message,
+        format!("Key health check failed: {reason}")
+    );
+    assert!(world.probe.seen().is_none());
+}
+
+// Python's repr of each callback_name the healthy details interpolate
+#[rstest]
+#[case::quote_inside(r#"a'b"c"#, r#"'a\'b"c'"#)]
+#[case::escapes("a\\b\nc\rd\te", r#"'a\\b\nc\rd\te'"#)]
+#[case::control("\u{1}\u{7f}", r#"'\x01\x7f'"#)]
+#[case::space("a b", "'a b'")]
+#[tokio::test]
+async fn health_callback_name_repr(#[case] name: &str, #[case] displayed: &str) {
+    let value = metadata(&json!([{"callback_name": name}]));
+    let world = World::new(value.clone(), "", FakeProbe::ok());
+    let response = world.run(&value).await.expect("a healthy response");
+    let status = response.logging_callbacks.expect("logging ran");
+    let expected = format!(
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [{displayed}] "
+    );
+    assert_eq!(status.details, expected);
+}
+
+// the source's f-string writes each Python value of the list, not only strings
+#[tokio::test]
+async fn health_callback_values_render_python_repr() {
+    let value = metadata(&json!([
+        {"callback_name": "gcs_bucket"},
+        {"callback_name": 3},
+        {"callback_name": 1.5},
+        {"callback_name": true},
+        {"callback_name": [1, 2]},
+        {"callback_name": {"a": 1}},
+    ]));
+    let world = World::new(value.clone(), "", FakeProbe::ok());
+    let response = world.run(&value).await.expect("a healthy response");
+    let status = response.logging_callbacks.expect("logging ran");
+    assert_eq!(
+        status.details,
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [['gcs_bucket', 3, 1.5, True, [1, 2], {'a': 1}] "
+    );
+}

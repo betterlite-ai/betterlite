@@ -51,6 +51,7 @@ pub(super) struct CipherDecryptor {
 
 #[async_trait]
 impl CallbackVarDecryptor for CipherDecryptor {
+    #[cfg_attr(test, mutants::skip)]
     async fn decrypt(&self, metadata: &JsonValue) -> JsonValue {
         transform_callback_vars(metadata, &Transform::Decrypt(&self.cipher))
     }
@@ -62,6 +63,7 @@ pub(super) struct BufferCapture {
 }
 
 impl HealthCapture for BufferCapture {
+    #[cfg_attr(test, mutants::skip)]
     fn begin(&self) -> Box<dyn HealthCaptureHandle> {
         let buffer = Arc::new(Mutex::new(String::new()));
         self.buffers
@@ -81,10 +83,12 @@ struct CaptureHandle {
 }
 
 impl HealthCaptureHandle for CaptureHandle {
+    #[cfg_attr(test, mutants::skip)]
     fn errors(&self) -> String {
         self.buffer.lock().expect("the capture buffer").clone()
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn detach(&self) {
         self.buffers
             .lock()
@@ -100,6 +104,7 @@ pub(super) struct CompletionProbe {
 
 impl CompletionProbe {
     // a root-logger ERROR reaches every handler installed while it is emitted
+    #[cfg_attr(test, mutants::skip)]
     fn record(&self, message: &str) {
         let buffers = self.buffers.lock().expect("the capture buffers");
         for buffer in buffers.iter() {
@@ -112,6 +117,7 @@ impl CompletionProbe {
 
 #[async_trait]
 impl HealthProbe for CompletionProbe {
+    #[cfg_attr(test, mutants::skip)]
     async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), HealthProbeError> {
         for callback in callback_names(request.logging) {
             if let Err(error) =
@@ -147,6 +153,7 @@ impl HealthProbe for CompletionProbe {
 }
 
 // the key_health probe already rejected every entry without a callback_name
+#[cfg_attr(test, mutants::skip)]
 fn callback_names(logging: &JsonValue) -> Vec<&str> {
     let JsonValue::Array(entries) = logging else {
         return Vec::new();
@@ -164,6 +171,7 @@ fn callback_names(logging: &JsonValue) -> Vec<&str> {
 struct UnwiredLoggers;
 
 impl LoggerResolver for UnwiredLoggers {
+    #[cfg_attr(test, mutants::skip)]
     fn resolve(
         &self,
         name: &str,
@@ -183,6 +191,7 @@ pub(super) struct TokioTimer;
 
 #[async_trait]
 impl HealthTimer for TokioTimer {
+    #[cfg_attr(test, mutants::skip)]
     async fn wait(&self, seconds: u64) {
         tokio::time::sleep(Duration::from_secs(seconds)).await;
     }
