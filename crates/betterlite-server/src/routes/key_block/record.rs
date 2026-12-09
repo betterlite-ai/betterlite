@@ -3,9 +3,7 @@ use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::ports::UpdatedToken;
 
-// unblock_key carries no return annotation, so FastAPI serializes the raw Prisma record: the
-// relations ride along as null, the column keeps its organization_id name and policies stays.
-// litellm_budget_table and object_permission already sit in the token model as null.
+// unblock_key has no return annotation, so FastAPI serializes the Prisma record: organization_id, the row's policies and every relation, three of them absent from the token model.
 const PRISMA_TOKEN_RELATIONS: [&str; 3] = [
     "litellm_organization_table",
     "litellm_project_table",

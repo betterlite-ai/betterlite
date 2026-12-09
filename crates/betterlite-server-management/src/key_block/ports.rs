@@ -9,8 +9,7 @@ use serde::Serialize;
 
 use super::error::KeyBlockError;
 
-// The update's row plus the policies list its Prisma model carries: the shared token model has
-// no policies field, and unblock_key answers with the Prisma record.
+// The update's row plus the Prisma policies list, which the shared token model does not carry.
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdatedToken {
     pub token: LiteLLMVerificationToken,
