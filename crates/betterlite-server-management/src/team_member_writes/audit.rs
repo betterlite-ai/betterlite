@@ -6,7 +6,7 @@ use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 
-use crate::team_member_writes::error::MemberWriteError;
+use crate::team_member_writes::error::{InternalFailure, MemberWriteError};
 use crate::user_bulk_delete::audit::user_row_dump;
 
 // _schedule_team_member_add_audit_logs' created-user half; the membership record reuses B1207's port.
@@ -36,9 +36,7 @@ impl CreatedUserAudit for SinkCreatedUserAudit {
             return Ok(());
         }
         // LiteLLM evaluates safe_dumps before create_task, so a failure reaches the route
-        let after_value = user_row_dump(user).map_err(|source| MemberWriteError::Internal {
-            message: source.to_string(),
-        })?;
+        let after_value = user_row_dump(user).map_err(InternalFailure::from)?;
         let sink = Arc::clone(&self.sink);
         let event_caller = caller.clone();
         let object_id = user.user_id.clone();

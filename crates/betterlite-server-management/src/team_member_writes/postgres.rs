@@ -19,7 +19,7 @@ use crate::member_request_contracts::members::TeamMemberAddRequest;
 use crate::member_row_write::ports::MemberBudgetSelection;
 use crate::team_member_add_service::{TeamMemberAddDeps, add_team_members_to_team};
 use crate::team_member_identity::role::update_team_member_role;
-use crate::team_member_writes::error::MemberWriteError;
+use crate::team_member_writes::error::{InternalFailure, MemberWriteError};
 use crate::team_member_writes::ports::{
     MemberAddSession, MemberAdditionResult, MemberBudgetUpsert, MemberBudgetWrite,
     MemberUpdateOutcome, MemberUpdatePlan, MemberUpdateSession, RoleChange,
@@ -58,9 +58,7 @@ impl MemberAddSession for PostgresMemberAdd<'_> {
         let mut record = addition.team;
         fill_prisma_team_lists(&mut record);
         let Some(decoded) = decode_team_record(Some(&record)).map_err(TeamQueryError::from)? else {
-            return Err(MemberWriteError::Internal {
-                message: String::from("the updated team row cannot be decoded"),
-            });
+            return Err(MemberWriteError::Internal(InternalFailure::TeamRow));
         };
         Ok(MemberAdditionResult {
             team: decoded,
@@ -98,9 +96,9 @@ impl MemberUpdateSession for PostgresMemberUpdate<'_> {
         let role_change = match timeout(self.timeout, write).await {
             Ok(role_change) => role_change?,
             Err(_) => {
-                return Err(MemberWriteError::Internal {
-                    message: format!("member update timed out after {}s", self.timeout.as_secs()),
-                });
+                return Err(MemberWriteError::Internal(InternalFailure::Timeout {
+                    seconds: self.timeout.as_secs(),
+                }));
             }
         };
         transaction.commit().await.map_err(backend::<Infallible>)?;

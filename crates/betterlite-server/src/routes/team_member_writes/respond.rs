@@ -80,8 +80,13 @@ pub(super) fn respond_error(error: &MemberWriteError) -> Response {
             )
                 .into_response()
         }
-        MemberWriteError::Internal { message } => {
-            tracing::error!(error = %message, "the team member write failed");
+        MemberWriteError::Database(_)
+        | MemberWriteError::Team(_)
+        | MemberWriteError::Invalidation(_)
+        | MemberWriteError::Caller(_)
+        | MemberWriteError::Budget(_)
+        | MemberWriteError::Internal(_) => {
+            tracing::error!(error = %error, "the team member write failed");
             internal_error()
         }
     }

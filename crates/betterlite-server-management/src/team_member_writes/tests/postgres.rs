@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Error;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -194,9 +195,9 @@ impl MemberBudgetWrite for FailingBudget {
         _session: &DbSession<'_>,
         _request: &MemberBudgetUpsert<'_>,
     ) -> Result<(), MemberWriteError> {
-        Err(MemberWriteError::Internal {
-            message: String::from("injected budget failure"),
-        })
+        Err(MemberWriteError::Budget(Box::new(Error::other(
+            "injected budget failure",
+        ))))
     }
 }
 

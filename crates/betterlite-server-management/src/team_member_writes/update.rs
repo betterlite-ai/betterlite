@@ -20,7 +20,7 @@ use crate::team_info::response::{TeamBudgetPolicy, TeamInfoResponse};
 use crate::team_info::source::TeamInfoStore;
 use crate::team_info::{NoSpendCache, TeamInfoRequest, team_info};
 use crate::team_member_delete::membership::MembershipAudit;
-use crate::team_member_writes::error::MemberWriteError;
+use crate::team_member_writes::error::{InternalFailure, MemberWriteError};
 use crate::team_member_writes::ports::{
     MemberBudgetWrite, MemberUpdateInput, MemberUpdateOutcome, MemberUpdatePlan,
     MemberUpdateSession,
@@ -200,9 +200,8 @@ impl TeamMemberUpdate<'_> {
                 caller: &update.caller.identity(),
                 litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
             })
-            .map_err(|source| MemberWriteError::Internal {
-                message: source.to_string(),
-            })
+            .map_err(InternalFailure::from)?;
+        Ok(())
     }
 }
 

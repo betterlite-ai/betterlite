@@ -34,7 +34,7 @@ use crate::team_member_identity::permissions::{
 use crate::team_member_identity::validation::team_call_validation_checks;
 use crate::team_member_resets::ports::ResetTeams;
 use crate::team_member_writes::audit::CreatedUserAudit;
-use crate::team_member_writes::error::MemberWriteError;
+use crate::team_member_writes::error::{InternalFailure, MemberWriteError};
 use crate::team_member_writes::ports::{
     MemberAddSession, MemberAdditionResult, TeamCacheEviction, UserCacheEviction,
 };
@@ -238,9 +238,8 @@ impl<Gauge: Collector + Send + Sync> TeamMemberAdd<'_, Gauge> {
                 caller,
                 litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
             })
-            .map_err(|source| MemberWriteError::Internal {
-                message: source.to_string(),
-            })
+            .map_err(InternalFailure::from)?;
+        Ok(())
     }
 }
 
