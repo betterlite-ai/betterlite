@@ -25,7 +25,8 @@ use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
-use tokio_postgres::{NoTls, ToSql};
+use tokio_postgres::NoTls;
+use tokio_postgres::types::ToSql;
 use tower::ServiceExt as _;
 
 const TEAM_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ($1)"#;

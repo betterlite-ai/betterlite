@@ -38,7 +38,7 @@ pub(crate) async fn dispatch(
             .into_response();
     };
     let query = uri.query().unwrap_or_default().as_bytes();
-    match delete_override(&state, caller, tool_name, query).await {
+    match Box::pin(delete_override(&state, caller, tool_name, query)).await {
         Ok(body) => body.into_response(),
         Err(error) => error.into_response(),
     }
