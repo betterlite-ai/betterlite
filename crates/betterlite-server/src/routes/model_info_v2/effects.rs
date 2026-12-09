@@ -21,7 +21,6 @@ use betterlite_server_management::model_info_v2::pipeline::{
 };
 use futures_util::FutureExt as _;
 
-use self::support::spec_of_row;
 use super::world::RequestWorld;
 use crate::health_access_and_connections::visibility::HealthRouter;
 use crate::model_info_search::enrich::{
@@ -36,9 +35,8 @@ use crate::model_team_scope::error::ScopeDetail as TeamScopeDetail;
 use crate::model_team_scope::error::ScopeError as TeamScopeError;
 use crate::model_team_scope::filter::filter_models_by_team_id;
 use crate::model_team_scope::lookup::find_model_by_id;
+use crate::routes::model_info_shared::spec_of_row;
 use crate::team_access::caller::TeamCaller;
-
-mod support;
 
 #[async_trait]
 impl ModelInfoCatalog for RequestWorld {
