@@ -432,12 +432,12 @@ impl World {
     fn state(&self) -> AgentReadState {
         AgentReadState::new(AgentReadServices {
             settings: Arc::new(self.settings.clone()),
-            reads: Arc::clone(&self.reads),
-            registry: Arc::clone(&self.registry),
-            access: Arc::clone(&self.access),
-            features: Arc::clone(&self.features),
-            health: Arc::clone(&self.health),
-            embedders: Arc::clone(&self.embedders),
+            reads: Arc::<FakeReads>::clone(&self.reads),
+            registry: Arc::<FakeRegistry>::clone(&self.registry),
+            access: Arc::<FakeAccess>::clone(&self.access),
+            features: Arc::<FakeFeature>::clone(&self.features),
+            health: Arc::<FakeHealth>::clone(&self.health),
+            embedders: Arc::<FakeEmbedders>::clone(&self.embedders),
         })
     }
 
@@ -666,7 +666,7 @@ async fn route_accepts_the_python_spellings_and_top_k_bounds(#[case] suffix: &st
     let uri = format!("{LIST_PATH}{suffix}");
     let reply = get(world.state(), &uri, Some(&caller("internal_user"))).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.agents(), Vec::new());
+    assert!(reply.agents().is_empty());
 }
 
 #[tokio::test]

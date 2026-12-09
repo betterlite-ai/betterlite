@@ -330,10 +330,10 @@ impl World {
     fn state(&self) -> AgentReadState {
         AgentReadState::new(AgentReadServices {
             settings: Arc::new(FakeSettings),
-            reads: Arc::clone(&self.reads),
-            registry: Arc::clone(&self.registry),
-            access: Arc::clone(&self.access),
-            features: Arc::clone(&self.features),
+            reads: Arc::<FakeReads>::clone(&self.reads),
+            registry: Arc::<FakeRegistry>::clone(&self.registry),
+            access: Arc::<FakeAccess>::clone(&self.access),
+            features: Arc::<FakeFeature>::clone(&self.features),
             health: Arc::new(NoHealth),
             embedders: Arc::new(NoEmbedders),
         })

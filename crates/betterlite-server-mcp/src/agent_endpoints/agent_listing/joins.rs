@@ -15,7 +15,11 @@ pub enum JoinError {
     #[error(transparent)]
     Read(#[from] AgentReadError),
     #[error("the stored spend {value} is not a decimal")]
-    Spend { value: String },
+    Spend {
+        value: String,
+        #[source]
+        source: rust_decimal::Error,
+    },
 }
 
 // The one column the join needs from each row type.
@@ -88,7 +92,10 @@ pub(crate) async fn refresh_spend(
         let mut sum = Decimal::ZERO;
         for row in matched {
             let value = row.spend.to_string();
-            sum += Decimal::from_str(&value).map_err(|_error| JoinError::Spend { value })?;
+            match Decimal::from_str(&value) {
+                Ok(parsed) => sum += parsed,
+                Err(source) => return Err(JoinError::Spend { value, source }),
+            }
         }
         agent.spend = Some(sum);
     }

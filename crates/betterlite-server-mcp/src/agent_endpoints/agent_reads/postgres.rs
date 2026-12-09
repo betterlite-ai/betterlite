@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::agent_policy::AgentResponse;
+use betterlite_core::agents::AgentResponse;
 use betterlite_db::auxiliary_repository::bindings::AgentsTable;
 use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;

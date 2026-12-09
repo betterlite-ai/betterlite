@@ -19,12 +19,7 @@ use self::error::{DetailBody, LookupRefusal, feature_failure};
 use crate::agent_credentials::response::redact_sensitive_agent_fields;
 use crate::agent_endpoints::agent_listing::joins::attach_agent_keys;
 use crate::agent_endpoints::agent_listing::state::AgentReadState;
-use crate::agent_endpoints::agent_reads::access::{
-    AgentAccessPolicy as _, AgentRegistryAccess as _,
-};
 use crate::agent_endpoints::agent_reads::convert::core_agent;
-use crate::agent_endpoints::agent_reads::features::AgentFeatureGate as _;
-use crate::agent_endpoints::agent_reads::{AgentListSettings as _, AgentReads as _};
 
 // LiteLLM's get_agent_by_id: the feature check, the admin-view skip, the registry-then-database lookup, the spend refresh, keys and redaction.
 pub async fn get_agent_by_id(
