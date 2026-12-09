@@ -128,7 +128,7 @@ async fn load_team(
         }
         return Err(TeamUpdateError::http(
             404,
-            format!("Team not found, passed team_id={team_id}"),
+            &format!("Team not found, passed team_id={team_id}"),
         ));
     };
     Ok(existing)

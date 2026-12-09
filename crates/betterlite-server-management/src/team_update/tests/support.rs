@@ -150,7 +150,7 @@ impl Fake {
     pub(crate) fn failure(&self, method: &'static str) -> Option<TeamUpdateError> {
         self.failures
             .contains(method)
-            .then(|| TeamUpdateError::plain(format!("{method} failed in the test")))
+            .then(|| TeamUpdateError::plain(&format!("{method} failed in the test")))
     }
 
     pub(crate) fn record(&self, call: &str) {
@@ -593,7 +593,7 @@ pub(crate) struct Run<'run> {
 impl Run<'_> {
     pub(crate) async fn call(self) -> Result<TeamUpdateResponse, TeamUpdateError> {
         let request = UpdateTeamRequest::from_value(&json(self.text))
-            .map_err(|error| TeamUpdateError::http(422, error.to_string()))?;
+            .map_err(|error| TeamUpdateError::http(422, &error.to_string()))?;
         let caller = TeamUpdateCaller {
             auth: &self.scenario.auth,
             principal: &self.scenario.principal,

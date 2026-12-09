@@ -95,9 +95,9 @@ pub(super) async fn validate_router_weights(
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let text = serde_json::to_string(router_settings)
-        .map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let settings: Json =
-        serde_json::from_str(&text).map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        serde_json::from_str(&text).map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let availability = Availability::default();
     let models = ModelRepository::new(
         Some(prisma(store.as_ref(), &availability)),
@@ -141,11 +141,11 @@ pub(super) fn encrypt_callback_vars(
     metadata: &mut JsonData,
 ) -> Result<(), TeamUpdateError> {
     let payload = serde_json::to_value(&*metadata)
-        .map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let cipher = db_cipher(settings);
     let transformed = transform_callback_vars(&payload, &Transform::Encrypt(&cipher));
     *metadata = serde_json::from_value(transformed)
-        .map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     Ok(())
 }
 

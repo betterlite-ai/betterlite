@@ -31,23 +31,17 @@ pub enum TeamUpdateError {
 
 impl TeamUpdateError {
     #[must_use]
-    pub fn http<Message>(status: u16, message: Message) -> Self
-    where
-        Message: AsRef<str>,
-    {
+    pub fn http(status: u16, message: &str) -> Self {
         Self::Http {
             status,
-            message: message.as_ref().to_owned(),
+            message: message.to_owned(),
         }
     }
 
     #[must_use]
-    pub fn plain<Message>(message: Message) -> Self
-    where
-        Message: AsRef<str>,
-    {
+    pub fn plain(message: &str) -> Self {
         Self::Plain {
-            message: message.as_ref().to_owned(),
+            message: message.to_owned(),
         }
     }
 

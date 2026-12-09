@@ -101,7 +101,7 @@ pub fn check_budget_pair(
         {
             return Err(TeamUpdateError::http(
                 400,
-                format!(
+                &format!(
                     "soft_budget ({}) must be strictly lower than max_budget ({})",
                     soft.0, max.0
                 ),
@@ -117,7 +117,7 @@ pub fn check_budget_pair(
         {
             return Err(TeamUpdateError::http(
                 400,
-                format!(
+                &format!(
                     "max_budget ({}) must be strictly greater than soft_budget ({})",
                     max.0, soft.0
                 ),

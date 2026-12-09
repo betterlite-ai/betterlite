@@ -178,7 +178,7 @@ pub(super) async fn write_team(
     let columns = team_write_values(data)?;
     write_team_update(store.as_ref(), team_id, &columns, guard.as_ref(), now)
         .await
-        .map_err(|error| TeamUpdateError::http(error.status_code().as_u16(), error.to_string()))
+        .map_err(|error| TeamUpdateError::http(error.status_code().as_u16(), &error.to_string()))
 }
 
 #[cfg_attr(test, mutants::skip)]

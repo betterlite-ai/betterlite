@@ -78,5 +78,5 @@ pub fn safe_dump_router_settings(value: &JsonData) -> Result<String, TeamUpdateE
         betterlite_logging::private_json::safe_json::DEFAULT_MAX_RECURSE_DEPTH,
         None,
     )
-    .map_err(|error| TeamUpdateError::plain(error.to_string()))
+    .map_err(|error| TeamUpdateError::plain(&error.to_string()))
 }

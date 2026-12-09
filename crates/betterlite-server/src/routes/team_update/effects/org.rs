@@ -122,7 +122,7 @@ pub(super) async fn check_org_limits(
     let found = organizations
         .find_organization(organization_id)
         .await
-        .map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let Some(organization) = found else {
         return Err(TeamUpdateError::from(TeamLimitError::MissingOrganization));
     };
@@ -165,7 +165,7 @@ pub(super) async fn model_budget_ceiling(
         &NoBedrockCatalog,
         runtime,
     )
-    .map_err(|error| TeamUpdateError::http(403, error.to_string()))
+    .map_err(|error| TeamUpdateError::http(403, &error.to_string()))
 }
 
 #[cfg_attr(test, mutants::skip)]

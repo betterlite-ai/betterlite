@@ -50,7 +50,7 @@ fn integer_token(value: &JsonData, field: &str) -> Result<TokenValue, TeamUpdate
 fn decimal_token(number: &Number, field: &str) -> Result<TokenValue, TeamUpdateError> {
     match number.to_string().parse::<Decimal>() {
         Ok(amount) => Ok(TokenValue::Number(amount)),
-        Err(_error) => Err(TeamUpdateError::plain(format!("{field} is not a number"))),
+        Err(_error) => Err(TeamUpdateError::plain(&format!("{field} is not a number"))),
     }
 }
 
@@ -58,7 +58,7 @@ fn whole_token(number: &Number, field: &str) -> Result<TokenValue, TeamUpdateErr
     number
         .as_i64()
         .map(TokenValue::Integer)
-        .ok_or_else(|| TeamUpdateError::plain(format!("{field} is not a whole number")))
+        .ok_or_else(|| TeamUpdateError::plain(&format!("{field} is not a whole number")))
 }
 
 fn array_token(value: &JsonData, field: &str) -> Result<TokenValue, TeamUpdateError> {
@@ -68,7 +68,7 @@ fn array_token(value: &JsonData, field: &str) -> Result<TokenValue, TeamUpdateEr
     let mut strings = Vec::with_capacity(items.len());
     for item in items {
         let JsonData::String(text) = item else {
-            return Err(TeamUpdateError::plain(format!(
+            return Err(TeamUpdateError::plain(&format!(
                 "{field} is not a list of strings"
             )));
         };
@@ -81,7 +81,7 @@ fn null_or_error(value: &JsonData, field: &str, noun: &str) -> Result<TokenValue
     if matches!(value, JsonData::Null) {
         return Ok(TokenValue::Null);
     }
-    Err(TeamUpdateError::plain(format!("{field} is not a {noun}")))
+    Err(TeamUpdateError::plain(&format!("{field} is not a {noun}")))
 }
 
 fn json_token(value: &JsonData) -> TokenValue {
@@ -148,7 +148,7 @@ pub fn team_write_values(
     let mut payload = BTreeMap::new();
     for (name, value) in updated_kv {
         let Some((column, kind)) = column_of(name) else {
-            return Err(TeamUpdateError::plain(format!(
+            return Err(TeamUpdateError::plain(&format!(
                 "Unknown argument `{name}` for the team update"
             )));
         };

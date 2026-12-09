@@ -273,11 +273,11 @@ fn schedule_audit(
     session: TeamUpdateSession<'_>,
 ) -> Result<(), TeamUpdateError> {
     let before =
-        team_audit_value(existing).map_err(|error| TeamUpdateError::plain(error.to_string()))?;
-    let after =
-        serde_json::to_string(stored).map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        team_audit_value(existing).map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
+    let after = serde_json::to_string(stored)
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let identity: CallerIdentity = audit_identity(session.caller.principal)
-        .map_err(|error| TeamUpdateError::plain(error.to_string()))?;
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     session.effects.schedule_audit(&TeamUpdateAudit {
         team_id,
         before_value: &before,
