@@ -262,8 +262,12 @@ impl Effects for RequestWorld {
         sort_models(&models, Some(sort_by), sort_order)
     }
 
-    async fn agent_rows(&self, rows: Vec<JsonObject>, auth: &UserAPIKeyAuth) -> Vec<JsonObject> {
-        self.append_agents(rows, auth).await
+    async fn agent_rows(
+        &self,
+        models: Vec<JsonObject>,
+        caller: &UserAPIKeyAuth,
+    ) -> Vec<JsonObject> {
+        self.append_agents(models, caller).await
     }
 
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {

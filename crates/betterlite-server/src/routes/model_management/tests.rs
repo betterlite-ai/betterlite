@@ -157,22 +157,22 @@ async fn agent_rows_append_after_the_model_group_filter() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(names(&body), vec!["first", "a2a/planner"]);
-    let (status, body) = call_with_agents(
+    let (missing_status, missing_body) = call_with_agents(
         &state,
         Some(&master),
         "/model_group/info?model_group=missing",
         Some(agent_sources(false)),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(&body), vec!["a2a/planner"]);
-    let (status, body) = call_with_agents(
+    assert_eq!(missing_status, StatusCode::OK);
+    assert_eq!(names(&missing_body), vec!["a2a/planner"]);
+    let (failed_status, failed_body) = call_with_agents(
         &state,
         Some(&master),
         "/model_group/info?model_group=first",
         Some(agent_sources(true)),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(&body), vec!["first"]);
+    assert_eq!(failed_status, StatusCode::OK);
+    assert_eq!(names(&failed_body), vec!["first"]);
 }

@@ -206,10 +206,10 @@ mod tests {
             names(&matched),
             vec![String::from("gpt-4o"), String::from("a2a/planner")]
         );
-        let unmatched = model_group_info(Some(&ports), &auth, &request(Some("missing")), &rows)
+        let missing_group = model_group_info(Some(&ports), &auth, &request(Some("missing")), &rows)
             .await
             .unwrap();
-        assert_eq!(names(&unmatched), vec![String::from("a2a/planner")]);
+        assert_eq!(names(&missing_group), vec![String::from("a2a/planner")]);
         assert_eq!(
             ports.hidden_calls(),
             vec![
