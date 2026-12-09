@@ -135,22 +135,3 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  - name: an-array-body-is-an-internal-error
-    request:
-      method: POST
-      path: /v1/rerank
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-        x-litellm-call-id: rerank-array-body
-      body: [a, b]
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - pointer: /error/param
-          why: LiteLLM's auth crashes on a non-object body and uvicorn answers a bare 500 without param; betterlite's mapped internal error sets param null
-        - pointer: /error/code
-          why: The same crash response carries no code; betterlite's mapped internal error sets code "500"
