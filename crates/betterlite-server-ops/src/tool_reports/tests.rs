@@ -3,11 +3,13 @@
 use std::fs::read;
 use std::path::PathBuf;
 
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::tool_records::records::ToolInputPolicy;
 use chrono::{DateTime, NaiveDateTime, TimeZone as _, Utc};
 use rstest::rstest;
 
 use crate::tool_reports::days::{log_bounds, parse_day_text, spend_window};
-use crate::tool_reports::decode::{decode_stored_snippet, decode_tool_report};
+use crate::tool_reports::decode::decode_tool_report;
 use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::handlers::{input_policy_filter, policy_options};
 use crate::tool_reports::logs::{LogPagination, log_pagination, logs_response};
@@ -50,13 +52,13 @@ fn input_policy_filter_reads_the_literal_values() {
     assert_eq!(
         input_policy_filter(b"input_policy=trusted&input_policy=blocked")
             .unwrap()
-            .map(|policy| policy.as_str()),
+            .map(ToolInputPolicy::as_str),
         Some("blocked")
     );
     assert_eq!(
         input_policy_filter(b"input_policy=untrusted")
             .unwrap()
-            .map(|policy| policy.as_str()),
+            .map(ToolInputPolicy::as_str),
         Some("untrusted")
     );
     let issues = match input_policy_filter(b"input_policy=dual_llm") {
@@ -142,13 +144,25 @@ fn spend_window_parses_the_end_before_the_start() {
     let short_start = spend_window(b"start_date=2026-1-2", fixed_now()).unwrap();
     assert_eq!(short_start.start_date, "2026-01-02");
     assert_eq!(short_start.end_date, "2026-06-15");
+}
+
+#[test]
+fn spend_window_accepts_the_space_before_a_one_digit_day() {
     let spaced_day =
         spend_window(b"start_date=2026-01-%205&end_date=2026-01-09", fixed_now()).unwrap();
     assert_eq!(spaced_day.start_date, "2026-01-05");
     assert_eq!(spaced_day.end_date, "2026-01-09");
+}
+
+#[test]
+fn spend_window_reads_empty_as_unset() {
     let empty = spend_window(b"start_date=&end_date=", fixed_now()).unwrap();
     assert_eq!(empty.start_date, "2026-05-16");
     assert_eq!(empty.end_date, "2026-06-15");
+}
+
+#[test]
+fn spend_window_rejects_a_bad_day() {
     let rejected_end = spend_window(b"start_date=bad&end_date=worse", fixed_now()).unwrap_err();
     assert_eq!(
         rejected_end.to_string(),
@@ -159,8 +173,16 @@ fn spend_window_parses_the_end_before_the_start() {
         rejected_start.to_string(),
         "Invalid date format:  2026-13-01. Expected: 'YYYY-MM-DD'"
     );
+}
+
+#[test]
+fn parse_day_text_accepts_strptime_forms() {
     assert!(parse_day_text("2026-01-01").is_some());
     assert!(parse_day_text("2026-01- 5").is_some());
+}
+
+#[test]
+fn parse_day_text_rejects_other_forms() {
     assert!(parse_day_text("2026-01- 05").is_none());
     assert!(parse_day_text("2026-01- 0").is_none());
     assert!(parse_day_text("0000-01-01").is_none());
@@ -226,17 +248,21 @@ fn log_bounds_ignore_dates_that_do_not_parse() {
     assert_eq!(log_bounds(None, None), (None, None));
 }
 
+fn stored_json(stored: &[u8]) -> Option<JsonData> {
+    serde_json::from_slice::<JsonData>(stored).ok()
+}
+
 fn stored_snippet(stored: &[u8]) -> Option<String> {
-    input_snippet_for_tool_log(decode_stored_snippet(stored).as_ref(), None)
+    input_snippet_for_tool_log(stored_json(stored).as_ref(), None)
 }
 
 fn request_snippet(stored: &[u8]) -> Option<String> {
-    input_snippet_for_tool_log(None, decode_stored_snippet(stored).as_ref())
+    input_snippet_for_tool_log(None, stored_json(stored).as_ref())
 }
 
 #[test]
 fn snippet_prefers_messages_and_falls_back_to_the_request() {
-    let messages = decode_stored_snippet(br#"[{"role":"user","content":"hi"},{"content":2}]"#);
+    let messages = stored_json(br#"[{"role":"user","content":"hi"},{"content":2}]"#);
     assert_eq!(
         input_snippet_for_tool_log(messages.as_ref(), None).as_deref(),
         Some("hi 2")
@@ -267,7 +293,7 @@ fn snippet_renders_scalars_and_rejects_empty_values() {
     assert_eq!(stored_snippet(br#""""#), None);
     assert_eq!(stored_snippet(b"null"), None);
     assert_eq!(request_snippet(b"\"{}\""), None);
-    let null_messages = decode_stored_snippet(b"null");
+    let null_messages = stored_json(b"null");
     assert_eq!(
         input_snippet_for_tool_log(null_messages.as_ref(), None),
         None
@@ -278,12 +304,12 @@ fn snippet_renders_scalars_and_rejects_empty_values() {
 fn snippet_truncates_by_unicode_characters_only_when_longer() {
     let exactly_200 = "\u{e9}".repeat(200);
     let twenty_one = format!("\"{}\"", "\u{e9}".repeat(201));
-    let long = decode_stored_snippet(twenty_one.as_bytes());
+    let long = stored_json(twenty_one.as_bytes());
     let snippet = input_snippet_for_tool_log(long.as_ref(), None).expect("a snippet");
     assert_eq!(snippet.chars().count(), 203);
     assert!(snippet.ends_with("..."));
     let short = format!("\"{exactly_200}\"");
-    let exact = decode_stored_snippet(short.as_bytes());
+    let exact = stored_json(short.as_bytes());
     assert_eq!(
         input_snippet_for_tool_log(exact.as_ref(), None),
         Some(exactly_200)
@@ -311,7 +337,7 @@ fn spent_row(request_id: &str, start_time: NaiveDateTime) -> SpendLogRow {
         model: String::new(),
         spend: decimal_money("2").unwrap(),
         total_tokens: 3,
-        messages: decode_stored_snippet(br#"[{"content":"hi"}]"#),
+        messages: stored_json(br#"[{"content":"hi"}]"#),
         proxy_server_request: None,
     }
 }

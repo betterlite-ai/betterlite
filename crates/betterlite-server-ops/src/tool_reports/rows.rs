@@ -6,7 +6,6 @@ use tokio_postgres::types::ToSql;
 use betterlite_db::budget_permission_rows::JsonData;
 
 use crate::tool_reports::days::SpendWindow;
-use crate::tool_reports::decode::decode_stored_snippet;
 use crate::tool_reports::error::ToolReportError;
 
 pub const TOP_TOOL_LIMIT: i64 = 100;
@@ -157,6 +156,7 @@ pub(crate) async fn spend_logs(
         let total_tokens: i32 = row.try_get(4)?;
         let messages: Option<String> = row.try_get(5)?;
         let request: Option<String> = row.try_get(6)?;
+        // The columns come back as JSONB text, and a value that does not parse leaves the field empty.
         logs.push(SpendLogRow {
             request_id,
             start_time,
@@ -165,10 +165,10 @@ pub(crate) async fn spend_logs(
             total_tokens,
             messages: messages
                 .as_deref()
-                .and_then(|text| decode_stored_snippet(text.as_bytes())),
+                .and_then(|text| serde_json::from_slice::<JsonData>(text.as_bytes()).ok()),
             proxy_server_request: request
                 .as_deref()
-                .and_then(|text| decode_stored_snippet(text.as_bytes())),
+                .and_then(|text| serde_json::from_slice::<JsonData>(text.as_bytes()).ok()),
         });
     }
     Ok(logs)

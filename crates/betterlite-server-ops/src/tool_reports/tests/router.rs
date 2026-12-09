@@ -520,6 +520,7 @@ async fn options_answer_without_a_database() {
     assert_eq!(body.output_policies.len(), 2);
     assert_eq!(body.input_policies[2].value, "blocked");
     assert_eq!(body.output_policies[0].label, "Untrusted");
+    assert!(!body.input_policies[0].description.is_empty());
 }
 
 #[tokio::test]

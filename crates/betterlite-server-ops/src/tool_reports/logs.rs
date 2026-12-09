@@ -105,13 +105,13 @@ fn bounded_integer(
             msg: String::from("Input should be greater than or equal to 1"),
         });
     }
-    if let Some(maximum) = maximum
-        && value > maximum
+    if let Some(limit) = maximum
+        && value > limit
     {
         issues.push(QueryIssue {
             kind: "less_than_equal",
             loc: ["query", name],
-            msg: format!("Input should be less than or equal to {maximum}"),
+            msg: format!("Input should be less than or equal to {limit}"),
         });
     }
     value

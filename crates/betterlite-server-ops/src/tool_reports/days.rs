@@ -15,10 +15,8 @@ pub struct SpendWindow {
 // LiteLLM parses end_date first, then start_date, and an absent or empty param takes the default.
 pub fn spend_window(raw_query: &[u8], now: DateTime<Utc>) -> Result<SpendWindow, ToolReportError> {
     let query = decode_list_query(raw_query);
-    let end_day = match day_start(query.last_value.get("end_date").map(String::as_str))? {
-        Some(day) => day,
-        None => now.date_naive(),
-    };
+    let end_day = day_start(query.last_value.get("end_date").map(String::as_str))?
+        .unwrap_or_else(|| now.date_naive());
     let start_day = match day_start(query.last_value.get("start_date").map(String::as_str))? {
         Some(day) => day,
         None => end_day
@@ -41,12 +39,12 @@ fn day_start(value: Option<&str>) -> Result<Option<NaiveDate>, ToolReportError> 
     if text.is_empty() {
         return Ok(None);
     }
-    match parse_day_text(text.trim()) {
-        Some(day) => Ok(Some(day)),
-        None => Err(ToolReportError::InvalidDate {
+    let Some(day) = parse_day_text(text.trim()) else {
+        return Err(ToolReportError::InvalidDate {
             value: text.to_owned(),
-        }),
-    }
+        });
+    };
+    Ok(Some(day))
 }
 
 // The logs filter appends a clock time to the raw param and ignores a value that does not parse.
@@ -77,7 +75,7 @@ pub(crate) fn parse_day_text(text: &str) -> Option<NaiveDate> {
         return None;
     }
     let year_number: i32 = year.parse().ok()?;
-    if year_number == 0 {
+    if year_number == 0_i32 {
         return None;
     }
     let month_value = short_number(month)?;
