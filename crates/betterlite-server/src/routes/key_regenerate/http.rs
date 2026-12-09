@@ -72,7 +72,7 @@ async fn regenerate(
     ),
     body: Bytes,
 ) -> Response {
-    respond(
+    Box::pin(respond(
         &state,
         context,
         &Call {
@@ -81,7 +81,7 @@ async fn regenerate(
             headers: &headers,
             body: &body,
         },
-    )
+    ))
     .await
 }
 
@@ -100,7 +100,7 @@ async fn regenerate_at_key(
     let Some(key) = tail.strip_suffix("/regenerate") else {
         return ModelError::Detail(StatusCode::NOT_FOUND, "Not Found".to_owned()).into_response();
     };
-    respond(
+    Box::pin(respond(
         &state,
         context,
         &Call {
@@ -109,7 +109,7 @@ async fn regenerate_at_key(
             headers: &headers,
             body: &body,
         },
-    )
+    ))
     .await
 }
 
@@ -142,7 +142,8 @@ async fn respond(
         data: data.as_mut(),
         changed_by,
     };
-    let handler = regenerate_handler(&state.collabs, state.collabs.server.as_ref(), run_call);
+    let future = regenerate_handler(&state.collabs, state.collabs.server.as_ref(), run_call);
+    let handler = async move { future.await.map_err(|failure| *failure) };
     match Box::pin(management_endpoint_wrapper::<
         JsonData,
         Response,
@@ -203,20 +204,24 @@ async fn regenerate_handler(
     collabs: &Collaborators,
     server: &ServerState,
     call: run::Call<'_>,
-) -> Result<JsonData, ManagementFailure<Response>> {
+) -> Result<JsonData, Box<ManagementFailure<Response>>> {
     run::regenerate(collabs, call)
         .await
-        .map_err(|failure| ManagementFailure {
-            exception: ExceptionFacts::default(),
-            error: errors::failure_response(server, &failure),
+        .map_err(|failure| {
+            Box::new(ManagementFailure {
+                exception: ExceptionFacts::default(),
+                error: errors::failure_response(server, &failure),
+            })
         })
         .and_then(|response| {
             response
                 .project()
                 .map(|projection| JsonData::Object(projection.resolved))
-                .map_err(|error| ManagementFailure {
-                    exception: ExceptionFacts::default(),
-                    error: errors::failure_response(server, &CaughtFailure::from(error)),
+                .map_err(|error| {
+                    Box::new(ManagementFailure {
+                        exception: ExceptionFacts::default(),
+                        error: errors::failure_response(server, &CaughtFailure::from(error)),
+                    })
                 })
         })
 }

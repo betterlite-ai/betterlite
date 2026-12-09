@@ -30,11 +30,11 @@ use crate::mcp_rotation::tables::{
 };
 
 // B785's _rotate_master_key, reached only from regenerate_key_fn's master branch.
-pub(super) struct RotatingMaster<'a> {
-    pub(super) store: Option<&'a PostgresStore>,
-    pub(super) cipher: &'a Arc<DbCipher>,
-    pub(super) environment: &'a BTreeMap<String, String>,
-    pub(super) tasks: &'a TaskTracker,
+pub(super) struct RotatingMaster<'deps> {
+    pub(super) store: Option<&'deps PostgresStore>,
+    pub(super) cipher: &'deps Arc<DbCipher>,
+    pub(super) environment: &'deps BTreeMap<String, String>,
+    pub(super) tasks: &'deps TaskTracker,
 }
 
 #[async_trait]
