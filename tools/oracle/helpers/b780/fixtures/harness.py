@@ -62,10 +62,14 @@ class Overrides(dict[AuthCheck, AuthAnswer]):
 class App(FastAPI):
     dependency_overrides: dict[AuthCheck, AuthAnswer]
 
-    def __init__(self, answer: AuthAnswer) -> None:
+    def __init__(self, caller: UserAPIKeyAuth) -> None:
         super().__init__()
-        self.dependency_overrides = Overrides(answer)
+        self.caller = caller
+        self.dependency_overrides = Overrides(self.auth)
         self.include_router(router)
+
+    def auth(self) -> UserAPIKeyAuth:
+        return self.caller
 
 
 def key_row(fields: RecordFields | None) -> KeyRow | None:
@@ -98,7 +102,8 @@ def proxy_body(failure: ProxyException) -> JsonValue:
     return {"error": detail}
 
 
-def request(input_value: Input, answer: UserAPIKeyAuth, log: EventLog) -> Answer:
+def run_input(input_value: Input, answer: UserAPIKeyAuth) -> Answer:
+    log = EventLog()
     row = key_row(input_value["record"])
     key_table = KeyTable(
         row=row,
@@ -123,7 +128,7 @@ def request(input_value: Input, answer: UserAPIKeyAuth, log: EventLog) -> Answer
     frozen = FrozenNow(datetime.fromisoformat(input_value["now"]))
     key_management_endpoints.datetime = frozen  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6107-L6131
     try:
-        app = App(lambda: answer)
+        app = App(answer)
         client = TestClient(app, raise_server_exceptions=True)
         path = f"/key/{input_value['key']}/reset_spend"
         try:
@@ -135,7 +140,3 @@ def request(input_value: Input, answer: UserAPIKeyAuth, log: EventLog) -> Answer
     finally:
         key_management_endpoints.datetime = datetime
         restore_proxy(saved)
-
-
-def run_input(input_value: Input, auth: UserAPIKeyAuth) -> Answer:
-    return request(input_value, auth, EventLog())

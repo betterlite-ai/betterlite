@@ -23,4 +23,5 @@ def caller_auth(caller: Caller) -> UserAPIKeyAuth:
 
 
 def run(input_value: Input) -> Answer:
-    return HARNESS.run_input(input_value, caller_auth(input_value["caller"]))
+    auth = caller_auth(input_value["caller"])
+    return HARNESS.run_input(input_value, auth)

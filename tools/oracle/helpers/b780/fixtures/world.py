@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from types import ModuleType
 
+from litellm._service_logger import ServiceLogging
 from litellm.models.team import LiteLLM_TeamTable
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from pydantic import JsonValue
@@ -26,9 +27,6 @@ from .types import (
 class EventLog:
     def __init__(self) -> None:
         self.events: list[EventFields] = []
-
-    def record(self, event: EventFields) -> None:
-        self.events.append(event)
 
 
 @dataclass
@@ -65,7 +63,7 @@ class KeyTable:
     ) -> KeyRow | None:
         del include
         token = TOKEN.validate_python(where)["token"]
-        self.log.record({"kind": "find", "hashed": token})
+        self.log.events.append({"kind": "find", "hashed": token})
         if self.fail_find:
             raise RuntimeError("injected find failure")
         return self.row
@@ -77,13 +75,13 @@ class KeyTable:
         written = WRITE.validate_python(data)
         spend = written.get("spend")
         if spend is not None:
-            self.log.record({"kind": "spend_write", "hashed": token, "spend": spend})
+            self.log.events.append({"kind": "spend_write", "hashed": token, "spend": spend})
             if self.fail_spend:
                 return None
             return self.updated
         limits = written.get("budget_limits")
         window_text = "" if limits is None else limits
-        self.log.record(
+        self.log.events.append(
             {"kind": "window_write", "hashed": token, "windows": JSON.validate_json(window_text)}
         )
         if self.fail_windows:
@@ -101,7 +99,7 @@ class TeamTable:
     ) -> LiteLLM_TeamTable | None:
         del include
         team_id = TEAM_KEY.validate_python(where)["team_id"]
-        self.log.record({"kind": "team_read", "team_id": team_id})
+        self.log.events.append({"kind": "team_read", "team_id": team_id})
         if self.team is None:
             return None
         members: list[dict[str, JsonValue]] = [
@@ -127,7 +125,7 @@ class InMemoryTier:
         self.log = log
 
     def set_cache(self, key: str, value: float, ttl: float) -> None:
-        self.log.record(
+        self.log.events.append(
             {"kind": "memory", "key": key, "value": value, "ttl": float(ttl)}
         )
 
@@ -138,7 +136,7 @@ class RedisTier:
         self.failing = failing
 
     async def async_set_cache(self, key: str, value: float, ttl: float) -> None:
-        self.log.record({"kind": "redis", "key": key, "value": value, "ttl": float(ttl)})
+        self.log.events.append({"kind": "redis", "key": key, "value": value, "ttl": float(ttl)})
         if self.failing:
             raise RuntimeError("injected redis failure")
 
@@ -156,7 +154,7 @@ class PubSubClient:
     async def publish(self, channel: str, message: str) -> None:
         del channel
         published = PUBLISHED.validate_json(message)
-        self.log.record(
+        self.log.events.append(
             {
                 "kind": "publish",
                 "key": published["cache_key"],
@@ -172,7 +170,7 @@ class RedisUsage:
     def __init__(self, log: EventLog) -> None:
         self.log = log
 
-    def init_pubsub_client(self) -> PubSubClient:
+    def init_pubsub_client(self) -> PubSubClient:  # ast-grep-ignore: no-one-line-functions
         return PubSubClient(self.log)
 
 
@@ -183,7 +181,7 @@ class RecordingCache(UserApiKeyCache):
 
     @override
     def delete_cache(self, key: str) -> None:
-        self.log.record({"kind": "evict", "hashed": key})
+        self.log.events.append({"kind": "evict", "hashed": key})
         super().delete_cache(key)
 
 
@@ -202,19 +200,10 @@ class ProxyConfig:
     config: dict[str, JsonValue]
 
 
-class ServiceLogger:
-    async def async_service_success_hook(self, **kwargs: object) -> None:
-        del kwargs
-
-    async def async_service_failure_hook(self, **kwargs: object) -> None:
-        del kwargs
-
-
 class UsageDualCache:
     redis_cache: None = None
 
-    async def async_delete_cache(self, key: str) -> None:
-        del key
+    async def async_delete_cache(self, **_kwargs: JsonValue) -> None: ...
 
 
 class UsageCache:
@@ -224,7 +213,7 @@ class UsageCache:
 
 class ProxyLogging:
     def __init__(self) -> None:
-        self.service_logging_obj = ServiceLogger()
+        self.service_logging_obj = ServiceLogging()
         self.internal_usage_cache = UsageCache()
 
 
@@ -236,7 +225,7 @@ class ProxyServer(ModuleType):
     redis_usage_cache: RedisUsage | None = None
     proxy_config: ProxyConfig | None = None
     general_settings: dict[str, JsonValue]
-    SPEND_DB_FLOOR_CACHE_TTL_SECONDS: int = FLOOR_TTL
+    SPEND_DB_FLOOR_CACHE_TTL_SECONDS: int = FLOOR_TTL  # ast-grep-ignore: no-long-names
     hash_token: Callable[[str], str]
 
 
