@@ -122,7 +122,7 @@ const SELECT_ROSTER: &str =
 pub(super) const COUNT_ALIASES: &str = r#"SELECT count(*) FROM "LiteLLM_ModelTable""#;
 pub(super) const COUNT_PERMISSIONS: &str =
     r#"SELECT count(*) FROM "LiteLLM_ObjectPermissionTable""#;
-const COUNT_AUDIT: &str = r#"SELECT count(*) FROM "LiteLLM_AuditLogTable""#;
+const COUNT_AUDIT: &str = r#"SELECT count(*) FROM "LiteLLM_AuditLog""#;
 
 pub(super) const NO_PARAMETERS: &[&(dyn ToSql + Sync)] = &[];
 
