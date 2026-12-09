@@ -208,7 +208,7 @@ fn truncate_appended_guardrails_keeps_the_stored_prefix() {
 
 #[test]
 fn guardrail_metadata_keeps_both_lists() {
-    let metadata: IndexMap<String, Json> = IndexMap::from([
+    let metadata = IndexMap::from([
         (
             GUARDRAILS_KEY.to_owned(),
             Json::List(vec![text("guard-a"), Json::Bool(true), text("guard-b")]),
