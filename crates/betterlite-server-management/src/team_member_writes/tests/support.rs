@@ -278,7 +278,7 @@ pub(crate) fn org_access() -> (Arc<OrgAdmins>, TeamAccess) {
         admins: Mutex::new(BTreeSet::new()),
     });
     let access = TeamAccess {
-        org_roles: Arc::clone(&admins),
+        org_roles: Arc::<OrgAdmins>::clone(&admins),
     };
     (admins, access)
 }
@@ -325,7 +325,10 @@ impl Collector for SilentGauge {
     fn update(&self, _update: MetricUpdate) {}
 }
 
-pub(crate) fn gauge_field<Gauge: Collector>(collector: Gauge) -> GaugeField<Gauge> {
+pub(crate) fn gauge_field<Gauge>(collector: Gauge) -> GaugeField<Gauge>
+where
+    Gauge: Collector,
+{
     GaugeField {
         metric_name: "litellm_team_members_metric",
         supported_labels: vec!["team".to_owned(), "team_alias".to_owned()],

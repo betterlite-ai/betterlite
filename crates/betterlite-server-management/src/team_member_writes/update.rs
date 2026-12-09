@@ -89,7 +89,7 @@ impl TeamMemberUpdate<'_> {
             info: &info,
             caller: &caller,
         };
-        let outcome = self.write(session, &update, auth).await?;
+        let outcome = self.write(session, &update).await?;
         self.finish(&update, &outcome).await?;
         Ok(TeamMemberUpdateResponse::echo(team_id, user_id, request))
     }
@@ -159,7 +159,6 @@ impl TeamMemberUpdate<'_> {
         &self,
         session: &dyn MemberUpdateSession,
         update: &Update<'_, '_>,
-        auth: &UserAPIKeyAuth,
     ) -> Result<MemberUpdateOutcome, MemberWriteError> {
         let request = update.input.request;
         let existing_budget_id = identified_budget_id(update.info, update.user_id);
@@ -174,7 +173,7 @@ impl TeamMemberUpdate<'_> {
             existing_budget_id: existing_budget_id.as_deref(),
             team_default_budget_id,
             provided: update.input.provided,
-            actor: auth.user_id.as_deref().unwrap_or(""),
+            actor: update.caller.user_id.as_deref().unwrap_or(""),
         };
         session.update(&plan, self.budget).await
     }

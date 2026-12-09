@@ -12,7 +12,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
 use clap::Parser;
-use deadpool_postgres::{Client, Manager, Pool};
+use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Config, NoTls};
@@ -23,7 +23,8 @@ use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
 use crate::team_member_writes::error::MemberWriteError;
 use crate::team_member_writes::ports::{
-    MemberAdditionResult, MemberBudgetUpsert, MemberBudgetWrite, MemberUpdatePlan,
+    MemberAddSession, MemberAdditionResult, MemberBudgetUpsert, MemberBudgetWrite,
+    MemberUpdatePlan, MemberUpdateSession,
 };
 use crate::team_member_writes::postgres::{PostgresMemberAdd, PostgresMemberUpdate};
 
