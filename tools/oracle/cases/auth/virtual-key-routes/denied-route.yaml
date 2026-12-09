@@ -1,4 +1,5 @@
-# A seeded key's allowed_routes deny a route it does not name, before any upstream call.
+# A seeded key's allowed_routes deny a route it does not name, before any upstream call. Both
+# proxies answer 403, and each words and wraps the denial in its own body.
 name: virtual-key-routes-seeded-denied-route
 config: |
   general_settings:
@@ -32,4 +33,5 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - {pointer: /error/message, why: betterlite writes its own route-denial message}
+    - {pointer: /detail, why: "LiteLLM raises HTTPException for a virtual-key route denial, so its whole body is this detail string"}
+    - {pointer: /error, why: "betterlite answers the same denial with its proxy error envelope; the 403 status, the content type and the empty upstream list are this case's contract"}
