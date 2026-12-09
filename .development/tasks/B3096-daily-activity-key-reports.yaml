@@ -75,6 +75,7 @@ scope:
   paths:
     - crates/betterlite-server-spend/src/daily_activity_routes.rs
     - crates/betterlite-server-spend/src/daily_activity_routes/**
+    - crates/betterlite-server-management/src/user_activity/query.rs
     - tools/oracle/helpers/b3096.py
     - tools/oracle/helpers/b3096/**
     - tools/oracle/src/helpers/server/b3096.rs
