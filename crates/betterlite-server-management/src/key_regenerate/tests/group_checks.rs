@@ -2,8 +2,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 
 use super::{World, body, caller, http, row, text};
 
-// enforce_member_can_assign_access_groups: a personal key has no team, so a non-admin caller is
-// refused before the MCP, search-tool and vector-store grants run
+// enforce_member_can_assign_access_groups: a personal key has no team, so the gate denies
 #[tokio::test]
 async fn personal_key_groups_denied() {
     let world = World::new(Some(row(Some("user-1"), None)));
