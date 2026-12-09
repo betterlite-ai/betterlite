@@ -8,14 +8,10 @@ use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_block::error::KeyBlockError;
-use betterlite_server_management::key_block::health::{
-    HealthDependencies, KeyHealthResponse, key_health,
-};
 use betterlite_server_management::key_block::ports::KeyBlockStore;
 use betterlite_server_management::key_block::postgres::PostgresKeyBlock;
 use betterlite_server_management::key_block::request::BlockKeyRequest;
@@ -41,7 +37,6 @@ const UNBLOCK_PATH: &str = "/key/unblock";
 const HEALTH_PATH: &str = "/key/health";
 const BLOCK_FUNCTION: &str = "block_key";
 const UNBLOCK_FUNCTION: &str = "unblock_key";
-const HEALTH_FUNCTION: &str = "key_health";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 // 16 MiB in bytes
 const MAX_BODY_BYTES: usize = 0x0100_0000;
@@ -77,7 +72,7 @@ pub(super) fn mount(state: Arc<KeyBlockState>) -> Router {
     Router::new()
         .route(BLOCK_PATH, post(block))
         .route(UNBLOCK_PATH, post(unblock))
-        .route(HEALTH_PATH, post(health))
+        .route(HEALTH_PATH, post(super::health::health))
         .with_state(state)
 }
 
@@ -229,85 +224,6 @@ async fn run_block(change: &Change<'_>) -> Result<Option<LiteLLMVerificationToke
         now: Utc::now(),
     };
     set_blocked(&request, change.caller, &team_caller, &deps).await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn health(State(state): State<Arc<KeyBlockState>>, request: Request<Body>) -> Response {
-    let method = request.method().clone();
-    let path = request.uri().path().to_owned();
-    let headers = request.headers().clone();
-    let context = request.extensions().get::<AuthContext>().cloned();
-    let Some(context) = context else {
-        return unauthenticated();
-    };
-    let source_key = context.principal.source_key.0;
-    let Ok(auth) = default_management_auth(source_key.as_ref()) else {
-        return authentication_error(&AuthenticationFailure::Invalid);
-    };
-    let caller = match CreateCaller::from_auth(&auth) {
-        Ok(caller) => caller,
-        Err(error) => {
-            let failure = KeyBlockError::Caller(error);
-            return failure_response(&state, &method, path.as_str(), &headers, &failure);
-        }
-    };
-    let metadata = caller.metadata.clone().unwrap_or(JsonValue::Null);
-    let outcome = Box::pin(manage_health(&state, &auth, &metadata)).await;
-    match outcome {
-        Ok(reply) => Json(reply).into_response(),
-        Err(error) => failure_response(&state, &method, path.as_str(), &headers, &error),
-    }
-}
-
-// B865's wrapper around key_health: no alert, no span and no cached key
-#[cfg_attr(test, mutants::skip)]
-async fn manage_health(
-    state: &KeyBlockState,
-    auth: &UserAPIKeyAuth,
-    metadata: &JsonValue,
-) -> Result<KeyHealthResponse, KeyBlockError> {
-    let limits = ApiLimits::default();
-    let body_settings = RequestBodySettings::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
-    let call = ManagementCall {
-        function_name: HEALTH_FUNCTION,
-        request_kwargs: JsonObject::new(),
-        data: None,
-        user_api_key_dict: Some(auth),
-        parent_otel_span: None,
-        http_request: None,
-    };
-    management_endpoint_wrapper::<
-        KeyHealthResponse,
-        KeyBlockError,
-        _,
-        NoEffects,
-        NoEffects,
-        NoEffects,
-    >(call, deps, async move {
-        run_health(state, metadata)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: facts(&error),
-                error,
-            })
-    })
-    .await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn run_health(
-    state: &KeyBlockState,
-    metadata: &JsonValue,
-) -> Result<KeyHealthResponse, KeyBlockError> {
-    let deps = HealthDependencies {
-        decryptor: &state.decryptor,
-        capture: &state.capture,
-        probe: &state.probe,
-        timer: &state.timer,
-    };
-    key_health(metadata, &deps).await
 }
 
 #[cfg_attr(test, mutants::skip)]
