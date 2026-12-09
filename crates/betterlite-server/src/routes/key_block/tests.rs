@@ -4,7 +4,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_management::key_block::ports::UpdatedToken;
 
-use super::handlers::prisma_record;
+use super::record::prisma_record;
 
 fn row(fields: &str) -> LiteLLMVerificationToken {
     serde_json::from_str(fields).expect("a token row")
