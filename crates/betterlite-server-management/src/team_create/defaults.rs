@@ -70,9 +70,12 @@ fn apply_legacy_budget(
     if request.team.max_budget.is_some() {
         return;
     }
-    request.team.max_budget = legacy
-        .legacy_max_budget()
-        .or_else(|| effective_max_budget(settings.default_team_params.as_ref(), legacy));
+    let stored = match legacy.default_team_settings.as_slice() {
+        [] => None,
+        [first, ..] => first.max_budget,
+    };
+    request.team.max_budget =
+        stored.or_else(|| effective_max_budget(settings.default_team_params.as_ref(), legacy));
 }
 
 fn apply_budget(

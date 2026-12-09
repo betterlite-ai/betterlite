@@ -483,11 +483,11 @@ async fn alias_actor_and_json() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .expect("the create");
-    let model_id: Option<i64> = fixture
+    let model_id: i64 = fixture
         .database
         .optional(SELECT_MODEL_ID, &[&"alias-team"])
-        .await;
-    let model_id = model_id.expect("the model id points at the alias row");
+        .await
+        .expect("the model id points at the alias row");
     let id = i32::try_from(model_id).expect("the alias row id");
     let aliases: String = fixture.database.one(SELECT_ALIASES, &[&id]).await;
     let created_by: String = fixture.database.one(SELECT_ALIAS_CREATED, &[&id]).await;
@@ -598,15 +598,15 @@ async fn budget_reset_and_windows() {
         .optional(SELECT_RESET_AT, &[&"reset-team"])
         .await;
     assert!(reset_at.is_some(), "budget_reset_at is set");
-    let limits: Option<String> = fixture
+    let stored_limits: String = fixture
         .database
         .optional(SELECT_LIMITS, &[&"reset-team"])
-        .await;
-    let limits = limits.expect("budget_limits is stored");
-    assert!(limits.contains("reset_at"), "{limits}");
+        .await
+        .expect("budget_limits is stored");
+    assert!(stored_limits.contains("reset_at"), "{stored_limits}");
     assert!(
-        limits.contains('T'),
-        "the window reset_at is an ISO timestamp: {limits}"
+        stored_limits.contains('T'),
+        "the window reset_at is an ISO timestamp: {stored_limits}"
     );
     fixture.close().await;
 }

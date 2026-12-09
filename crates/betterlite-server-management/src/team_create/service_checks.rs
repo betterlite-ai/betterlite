@@ -27,7 +27,7 @@ use betterlite_server_base::management_guards::caller::{
 use super::error::{TeamCreateError, UI_TEAM_ID};
 use super::fields::Snapshot;
 use super::ports::{TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
-use super::service::{TeamCreatePorts, TeamCreateSettings};
+use super::service::{TeamCreateCall, TeamCreatePorts, TeamCreateSettings};
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct CallerFacts {
@@ -233,10 +233,8 @@ pub(super) fn schedule_audit(
     audit: &dyn TeamCreateAudit,
     snapshot: &Snapshot,
     team: &LiteLLMTeamTable,
-    team_id: &str,
-    litellm_changed_by: Option<&str>,
-    caller: &UserAPIKeyAuth,
-    proxy_admin_name: &str,
+    call: &TeamCreateCall<'_>,
+    settings: &TeamCreateSettings<'_>,
 ) -> Result<(), TeamCreateError> {
     if !audit.is_enabled() {
         return Ok(());
@@ -244,15 +242,15 @@ pub(super) fn schedule_audit(
     let after_value = snapshot
         .with_roster(&team.fields.base.members_with_roles)
         .encode()?;
-    let logging = LoggingCaller::from_auth(caller)
+    let logging = LoggingCaller::from_auth(call.caller)
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let identity = logging.identity();
     audit.schedule(&TeamCreateAuditEntry {
-        object_id: team_id,
+        object_id: team.fields.base.team_id.as_str(),
         after_value: &after_value,
-        litellm_changed_by,
+        litellm_changed_by: call.litellm_changed_by,
         caller: &identity,
-        litellm_proxy_admin_name: Some(proxy_admin_name),
+        litellm_proxy_admin_name: Some(settings.proxy_admin_name),
     });
     Ok(())
 }

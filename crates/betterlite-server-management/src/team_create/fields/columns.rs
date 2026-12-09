@@ -73,10 +73,7 @@ pub(super) fn insert_defaults(fields: &mut BTreeMap<String, JsonData>) {
 }
 
 pub(super) fn insert_model_id(fields: &mut BTreeMap<String, JsonData>, model_id: Option<i64>) {
-    if let Some(model_id) = model_id {
-        fields.insert(
-            "model_id".to_owned(),
-            JsonData::Number(Number::from(model_id)),
-        );
+    if let Some(id) = model_id {
+        fields.insert("model_id".to_owned(), JsonData::Number(Number::from(id)));
     }
 }

@@ -77,8 +77,8 @@ pub fn move_metadata_fields(
         }
         set_object_metadata_field(&mut metadata, name, value.clone());
     }
-    if let Some(metadata) = metadata {
-        fields.insert("metadata".to_owned(), JsonData::Object(metadata));
+    if let Some(updated) = metadata {
+        fields.insert("metadata".to_owned(), JsonData::Object(updated));
     }
     Ok(())
 }
@@ -226,9 +226,9 @@ fn encrypt_metadata(
     let Ok(encrypted) = cipher.encrypt(&plain) else {
         return Ok(());
     };
-    let encrypted: JsonData = serde_json::to_value(&encrypted)
+    let stored: JsonData = serde_json::to_value(&encrypted)
         .and_then(serde_json::from_value)
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
-    fields.insert("metadata".to_owned(), encrypted);
+    fields.insert("metadata".to_owned(), stored);
     Ok(())
 }

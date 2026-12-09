@@ -173,10 +173,7 @@ pub fn check_admin_only(
         caller,
         ManagementEntity::Team,
     )?;
-    let mut batch_fields = BTreeSet::new();
-    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
-        batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
-    }
+    let batch_fields = batch_fields(request);
     enforce_batch_admin_only(
         &BatchLimitRequest {
             metadata: request.team.metadata.as_ref(),
@@ -187,6 +184,14 @@ pub fn check_admin_only(
         ManagementEntity::Team,
     )?;
     Ok(())
+}
+
+fn batch_fields(request: &NewTeamRequest) -> BTreeSet<BatchEnqueuedTokenLimitField> {
+    let mut set = BTreeSet::new();
+    if matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("metadata")) {
+        set.insert(BatchEnqueuedTokenLimitField::Metadata);
+    }
+    set
 }
 
 fn estimate_fields(request: &NewTeamRequest) -> BTreeSet<OutputTokenEstimateField> {

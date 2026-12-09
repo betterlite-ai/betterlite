@@ -54,7 +54,7 @@ fn status_or_failure(status: Option<u16>, error: &dyn Display) -> TeamCreateErro
 impl From<TeamLimitError> for TeamCreateError {
     fn from(error: TeamLimitError) -> Self {
         let TeamLimitError::Rejected(rejection) = &error else {
-            return TeamCreateError::Failure(error.to_string());
+            return Self::Failure(error.to_string());
         };
         let message = match rejection.detail() {
             RejectionDetail::Error { error: detail } => detail,
@@ -80,7 +80,7 @@ impl From<AuthLimitInputsError> for TeamCreateError {
 
 impl From<TeamMetadataError> for TeamCreateError {
     fn from(error: TeamMetadataError) -> Self {
-        TeamCreateError::Http {
+        Self::Http {
             status: error.status(),
             message: error.message().to_owned(),
         }
@@ -97,7 +97,7 @@ impl From<AdminGrantError> for TeamCreateError {
     fn from(error: AdminGrantError) -> Self {
         match error {
             AdminGrantError::Denied(denial) => refused(Denial::STATUS_CODE, &denial.detail),
-            AdminGrantError::Existing(existing) => TeamCreateError::Failure(existing.to_string()),
+            AdminGrantError::Existing(existing) => Self::Failure(existing.to_string()),
         }
     }
 }
@@ -112,7 +112,7 @@ impl From<ObjectPermissionError> for TeamCreateError {
 impl From<TeamMemberBudgetError> for TeamCreateError {
     fn from(error: TeamMemberBudgetError) -> Self {
         let TeamMemberBudgetError::Budget(BudgetWriteError::Rejected { detail }) = &error else {
-            return TeamCreateError::Failure(error.to_string());
+            return Self::Failure(error.to_string());
         };
         refused(400, detail)
     }
@@ -120,7 +120,7 @@ impl From<TeamMemberBudgetError> for TeamCreateError {
 
 impl From<MemberAddError> for TeamCreateError {
     fn from(error: MemberAddError) -> Self {
-        TeamCreateError::Http {
+        Self::Http {
             status: error.status(),
             message: error.to_string(),
         }
@@ -129,6 +129,6 @@ impl From<MemberAddError> for TeamCreateError {
 
 impl From<DbError> for TeamCreateError {
     fn from(error: DbError) -> Self {
-        TeamCreateError::Failure(error.to_string())
+        Self::Failure(error.to_string())
     }
 }

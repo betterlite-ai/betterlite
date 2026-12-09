@@ -70,15 +70,7 @@ pub async fn create_team(
     let (team_id, facts) = prepare(ports, settings, &call, &mut data).await?;
     let (snapshot, inserted) = write_rows(ports, settings, &data, &team_id, &facts).await?;
     let team = add_members(ports, settings, &call, &data, inserted).await?;
-    service_checks::schedule_audit(
-        ports.audit,
-        &snapshot,
-        &team,
-        &team_id,
-        call.litellm_changed_by,
-        call.caller,
-        settings.proxy_admin_name,
-    )?;
+    service_checks::schedule_audit(ports.audit, &snapshot, &team, &call, settings)?;
     Ok(team)
 }
 
