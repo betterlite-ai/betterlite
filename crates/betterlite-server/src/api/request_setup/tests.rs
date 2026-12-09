@@ -275,7 +275,7 @@ fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
     let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
     let (_, result) = prepared(&call, CHAT);
     assert_eq!(text(&result.data, "model"), Some("team-g"));
-    let snapshot = object(&object(&result.data, "proxy_server_request"), "body");
+    let snapshot = object(object(&result.data, "proxy_server_request"), "body");
     assert!(!snapshot.contains_key("api_key"));
     assert!(!snapshot.contains_key("api_base"));
     if applied {
@@ -321,9 +321,8 @@ fn enforced_param_missing_is_a_400() {
     let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
     let request = ChatRequest::parse(CHAT.as_bytes()).expect("the chat request");
     let target = call.server.as_deref().expect("the caller's server");
-    let failure = match prepare(target, &call, &request, CHAT.as_bytes()) {
-        Ok(_) => panic!("the enforced param must fail"),
-        Err(failure) => failure,
+    let Err(failure) = prepare(target, &call, &request, CHAT.as_bytes()) else {
+        panic!("the enforced param must fail");
     };
     assert_eq!(failure.status, StatusCode::BAD_REQUEST);
     assert_eq!(failure.error_type, "invalid_request_error");

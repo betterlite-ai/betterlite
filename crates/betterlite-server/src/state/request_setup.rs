@@ -30,7 +30,7 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, _shared: &Shared) -> Self {
-        let credentials = snapshot(credential_list(config));
+        let credentials = snapshot(&credential_list(config));
         Self {
             settings: config.sections.request_setup,
             overrides: RequestModelOverridesService::new(
@@ -68,7 +68,7 @@ impl Slot {
 }
 
 // the request tail reads credentials through the auth check's snapshot type, so the config rows become one
-fn snapshot(credentials: Vec<CredentialItem>) -> CredentialSnapshot {
+fn snapshot(credentials: &[CredentialItem]) -> CredentialSnapshot {
     CredentialSnapshot::new(
         credentials
             .iter()
