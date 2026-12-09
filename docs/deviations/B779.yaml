@@ -9,6 +9,12 @@ deviations:
   - what: Rotation success/failure logs omit the first eight token characters when the key has no name.
     why: Secrets-stay-secret requires safe diagnostics even for unnamed keys and collaborator failures.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L94-L105
+  - what: The regeneration lookup's debug line names the key alias and whether a token is stored instead of dumping the stored verification-token row.
+    why: Secrets-stay-secret; LiteLLM's key_in_db debug log prints the whole row, its token included, so no working setup can rely on the dump.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5963-L5966
+  - what: The 403 for a non-admin assigning access groups to a personal key carries betterlite's shared TeamAccessError sentence instead of LiteLLM's "Key is not in a team..." wording.
+    why: The status, the plain-string detail and the failure ordering stay as LiteLLM sends them; the enforcement and its error type are B800's shared member-permission gate, so only the sentence is betterlite's own.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/team_member_permission_checks.py#L166-L174
 kept_bugs:
   - what: A master-key rotation does not install the new master key in the running process, so requests keep authenticating with the old one until a restart.
     why: A working proxy relies on the second rotation in a row authenticating with the master key it already knows.
