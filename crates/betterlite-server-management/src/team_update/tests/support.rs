@@ -119,7 +119,7 @@ pub(crate) struct Records {
     pub encrypted: Vec<JsonData>,
 }
 
-// The derive would demand T: Default from every recorded value, which the recorded types lack.
+// Deriving it would demand T: Default from every recorded value; the recorded types lack it.
 impl Default for Records {
     fn default() -> Self {
         Self {
