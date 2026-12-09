@@ -1,0 +1,27 @@
+kind: helper
+name: string-member-ids
+call:
+  team_org_move:
+    calls:
+      - function: member_user_ids
+        members_with_roles:
+          - {user_id: u1, user_email: null, role: user}
+          - {user_id: u1, user_email: null, role: user}
+          - {user_id: '', user_email: null, role: user}
+calls:
+  - team_org_move:
+      calls:
+        - function: member_user_ids
+          members_with_roles:
+            - {user_id: null, user_email: x@example.com, role: user}
+  - team_org_move:
+      calls:
+        - function: member_user_ids
+          members_with_roles:
+            - {user_email: x@example.com, role: user}
+  - team_org_move:
+      calls:
+        - function: member_user_ids
+          members_with_roles: []
+env: {}
+compare: {ignore: []}

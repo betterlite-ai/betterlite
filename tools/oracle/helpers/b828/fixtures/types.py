@@ -5,8 +5,8 @@ from litellm.models.budget import LiteLLM_BudgetTable
 from litellm.models.user import LiteLLM_UserTable
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-CREATED_AT: Final = datetime(2026, 1, 1)
-UPDATED_AT: Final = datetime(2026, 1, 1, 0, 0, 1)
+CREATED_AT: Final = datetime.fromisoformat("2026-01-01T00:00:00")
+UPDATED_AT: Final = datetime.fromisoformat("2026-01-01T00:00:01")
 
 
 class Caller(TypedDict):
