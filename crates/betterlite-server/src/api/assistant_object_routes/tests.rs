@@ -103,6 +103,11 @@ const PLAIN_500_BODY: &str =
 const NO_DEPLOYMENTS_429_BODY: &str =
     r#"{"error":{"message":"No deployments available","type":"None","param":"None","code":"429"}}"#;
 
+// an assistants SDK 500 whose body carries a param, which only the provider's own mapping reads
+const SDK_FAILURE_BODY: &str = r#"{"error":{"message":"sdk boom","param":"p1"}}"#;
+
+const SDK_FAILURE_ENVELOPE: &str = r#"{"error":{"message":"Error code: 500 - {\"error\":{\"message\":\"sdk boom\",\"param\":\"p1\"}}","type":"internal_server_error","param":"p1","code":"500"}}"#;
+
 const NULL_404_LIST_BODY: &str =
     r#"{"error":{"message":"missing assistant","type":null,"param":null,"code":"404"}}"#;
 

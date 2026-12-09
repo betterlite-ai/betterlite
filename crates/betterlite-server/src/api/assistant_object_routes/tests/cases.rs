@@ -316,6 +316,25 @@ async fn assert_exception_conversions() {
 #[tokio::test]
 async fn assistant_list_and_write_error_codes() {
     assert_error_code_conversions().await;
+    assert_sdk_status_failure().await;
+}
+
+async fn assert_sdk_status_failure() {
+    let server = state_for(&load_config(ASSISTANT_CONFIG));
+    let recorder = Arc::new(Recorder::default());
+    recorder.queue(500, SDK_FAILURE_BODY);
+    let objects = dispatcher_objects(&server, &recorder);
+    let hooks = Arc::new(RecordingHooks::default());
+    let application = routes(object_state(objects, hooks));
+    let reply = respond(
+        &application,
+        Exchange::get("/v1/assistants"),
+        &Caller::direct(&server),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.body, SDK_FAILURE_ENVELOPE);
+    assert_eq!(recorder.seen().len(), 1);
 }
 
 async fn assert_error_code_conversions() {
