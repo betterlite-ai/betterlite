@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::transport::InvalidationTransport as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -105,4 +107,19 @@ pub struct MemberUpdateInput<'input> {
     pub request: &'input TeamMemberUpdateRequest,
     pub team_id: Option<&'input str>,
     pub provided: &'input BTreeMap<String, JsonData>,
+}
+
+// B734's team-key deletion and B878's user-key broadcast, over the gateway's own invalidation handle.
+#[async_trait]
+impl TeamCacheEviction for AuthInvalidation {
+    async fn delete_team_object(&self, team_id: &str, team_alias: Option<&str>) {
+        self.delete_cache_team_object(team_id, team_alias).await;
+    }
+}
+
+#[async_trait]
+impl UserCacheEviction for AuthInvalidation {
+    async fn evict_users(&self, user_ids: &[String]) {
+        self.transport.evict_and_broadcast(user_ids, self).await;
+    }
 }
