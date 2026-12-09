@@ -229,7 +229,13 @@ impl RealtimeCallsHooks for Fake {
             .take();
         match failure {
             Some(error) => Err(error),
-            None => Ok(data),
+            None => {
+                let mut hooked = data;
+                hooked
+                    .fields
+                    .insert(String::from("pre_called"), Json::Text(String::from("yes")));
+                Ok(hooked)
+            }
         }
     }
 
