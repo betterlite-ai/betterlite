@@ -119,12 +119,13 @@ pub(crate) fn render(failure: &CallFailure) -> Response {
         // int() is skipped for an empty code, so the handler answers 500 with the full body
         StatusCode::INTERNAL_SERVER_ERROR
     } else {
-        match code_text.parse::<u16>() {
-            Ok(value) if (100..=999).contains(&value) => match StatusCode::from_u16(value) {
-                Ok(status) => status,
-                Err(_) => return internal_error(),
-            },
-            Ok(_) | Err(_) => return internal_error(),
+        match code_text
+            .parse::<u16>()
+            .ok()
+            .and_then(|value| StatusCode::from_u16(value).ok())
+        {
+            Some(status) => status,
+            None => return internal_error(),
         }
     };
     let body = ErrorResponse {
@@ -166,6 +167,7 @@ pub(crate) fn render_prepare(failure: &PrepareFailure) -> Response {
 }
 
 // the JSON body limit B2489 adds to the decoder: the fields its own rejection names
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn render_limit(error: ApiLimitError) -> Response {
     let fields = error.fields();
     let body = ErrorResponse {

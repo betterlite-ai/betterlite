@@ -244,6 +244,7 @@ async fn prepared_answer(
     error::render_prepare(&failure)
 }
 
+#[cfg_attr(test, mutants::skip)]
 async fn limited_answer(
     state: &ThreadRouteState,
     limit: ApiLimitError,

@@ -710,6 +710,33 @@ async fn message_body_and_path_collision() {
         message(&answer),
         "Input is a zero-length, empty document: line 1 column 1 (char 0)"
     );
+    let (status, _, answer) = send(
+        Arc::clone(&state),
+        "POST",
+        "/v1/threads/thread_a/messages",
+        Some(String::from(r#"{"role": user}"#)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message(&answer).contains("expected a JSON value"),
+        "{answer}"
+    );
+    // the byte offset counts from the document start across the newlines serde reports
+    let (status, _, answer) = send(
+        Arc::clone(&state),
+        "POST",
+        "/v1/threads/thread_a/messages",
+        Some(String::from("{\n\"a\":\n")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        message(&answer),
+        "unexpected end of data: line 3 column 1 (char 7)"
+    );
     for body in ["null", "[]"] {
         let (status, _, answer) = send(
             Arc::clone(&state),
@@ -727,7 +754,7 @@ async fn message_body_and_path_collision() {
     assert_eq!(bodies.len(), 4);
     assert_eq!(bodies[2], b"null");
     assert_eq!(bodies[3], b"[]");
-    assert_eq!(hooks.failures().len(), 6);
+    assert_eq!(hooks.failures().len(), 8);
 }
 
 #[tokio::test]
