@@ -7,20 +7,26 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::body::to_bytes;
+use axum::http::HeaderMap;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use tower::ServiceExt as _;
 
+use crate::custom_headers::input::{KeyHeaderView, LoggingHeaderView};
+
 use super::super::error::DecisionsRouteError;
 use super::super::routes::routes;
 use super::super::state::{
-    DecisionDispatch, DecisionPreparation, DecisionRoute, DecisionsRouteState, DispatchInput,
-    ExceptionInput, PreCallInput, PreparationInput, SharedExceptionHandler,
+    DecisionDispatch, DecisionHooks, DecisionPreparation, DecisionRoute, DecisionsRouteState,
+    DispatchAnswer, DispatchInput, ExceptionInput, PreCallInput, PreparationInput,
+    PreparedDecision, ResponseHeadersInput, SharedExceptionHandler, SuccessHookInput,
 };
 
 pub(crate) const SYSTEMONE: &str = r#"{"model":"judge","state":"heavy traffic","questions":{"urgent":{"type":"noul","instructions":"Urgent?"}}}"#;
@@ -32,6 +38,9 @@ pub(crate) struct Log {
     pub(crate) hooks: Vec<(DecisionRoute, RequestData)>,
     pub(crate) dispatches: Vec<(DecisionRoute, RequestData)>,
     pub(crate) failures: Vec<(RequestData, DecisionsRouteError)>,
+    pub(crate) statuses: Vec<(String, String)>,
+    pub(crate) successes: Vec<(String, RequestData, Json)>,
+    pub(crate) header_bodies: Vec<Json>,
 }
 
 impl Log {
@@ -48,7 +57,20 @@ impl Log {
     }
 }
 
-// the three ports answer from these fields and record each call, so a test reads what the route handed on
+// the success step's inputs and answers: what preparation and dispatch hand on, and what the post-call fakes answer
+#[derive(Default)]
+pub(crate) struct AnswerPorts {
+    pub(crate) call_id: String,
+    pub(crate) key: KeyHeaderView,
+    pub(crate) logging: Option<LoggingHeaderView>,
+    pub(crate) version: Option<String>,
+    pub(crate) hidden_params: JsonMap,
+    pub(crate) success_response: Option<Json>,
+    pub(crate) success_error: Option<ProxyHookError>,
+    pub(crate) response_headers: HeaderMap,
+}
+
+// the ports answer from these fields and record each call, so a test reads what the route handed on
 #[derive(Default)]
 pub(crate) struct Ports {
     pub(crate) log: Arc<Mutex<Log>>,
@@ -58,6 +80,7 @@ pub(crate) struct Ports {
     pub(crate) prepare_error: Option<ProxyHookError>,
     pub(crate) hook_error: Option<ProxyHookError>,
     pub(crate) dispatch_error: Option<ProxyHookError>,
+    pub(crate) answer: AnswerPorts,
 }
 
 type Reply<T> = Result<T, DecisionsRouteError>;
@@ -70,12 +93,18 @@ impl Ports {
 
 #[async_trait]
 impl DecisionPreparation for Ports {
-    async fn prepare(&self, input: PreparationInput<'_>) -> Reply<RequestData> {
+    async fn prepare(&self, input: PreparationInput<'_>) -> Reply<PreparedDecision> {
         self.lock().record_prepare(input.data);
         if let Some(error) = &self.prepare_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        Ok(self.prepared.clone().unwrap_or_else(|| input.data.clone()))
+        Ok(PreparedDecision {
+            data: self.prepared.clone().unwrap_or_else(|| input.data.clone()),
+            call_id: self.answer.call_id.clone(),
+            key: self.answer.key.clone(),
+            logging: self.answer.logging.clone(),
+            version: self.answer.version.clone(),
+        })
     }
 
     async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Reply<RequestData> {
@@ -89,12 +118,48 @@ impl DecisionPreparation for Ports {
 
 #[async_trait]
 impl DecisionDispatch for Ports {
-    async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<Json> {
+    async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<DispatchAnswer> {
         self.lock().record_dispatch(input.route, input.data);
         if let Some(error) = &self.dispatch_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        Ok(self.response.clone().unwrap_or(Json::Null))
+        Ok(DispatchAnswer {
+            response: self.response.clone().unwrap_or(Json::Null),
+            hidden_params: self.answer.hidden_params.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl DecisionHooks for Ports {
+    fn update_request_status(&self, call_id: &str, status: &str) {
+        self.lock()
+            .statuses
+            .push((call_id.to_owned(), status.to_owned()));
+    }
+
+    async fn post_call_success_hook(&self, input: SuccessHookInput<'_>) -> Reply<DispatchAnswer> {
+        self.lock().successes.push((
+            input.call_id.to_owned(),
+            input.data.clone(),
+            input.answer.response.clone(),
+        ));
+        if let Some(error) = &self.answer.success_error {
+            return Err(DecisionsRouteError::Pipeline(error.clone()));
+        }
+        Ok(DispatchAnswer {
+            response: self
+                .answer
+                .success_response
+                .clone()
+                .unwrap_or_else(|| input.answer.response.clone()),
+            hidden_params: input.answer.hidden_params.clone(),
+        })
+    }
+
+    async fn post_call_response_headers_hook(&self, input: ResponseHeadersInput<'_>) -> HeaderMap {
+        self.lock().header_bodies.push(input.response.clone());
+        self.answer.response_headers.clone()
     }
 }
 
@@ -121,11 +186,14 @@ pub(crate) fn harness(ports: Ports) -> (Router, Arc<Mutex<Log>>) {
     let shared = Arc::new(ports);
     let preparation: Arc<dyn DecisionPreparation> = Arc::<Ports>::clone(&shared);
     let dispatch: Arc<dyn DecisionDispatch> = Arc::<Ports>::clone(&shared);
+    let hooks: Arc<dyn DecisionHooks> = Arc::<Ports>::clone(&shared);
     let exception_handler: Arc<dyn SharedExceptionHandler> = Arc::<Ports>::clone(&shared);
     let state = DecisionsRouteState {
         preparation,
         dispatch,
+        hooks,
         exception_handler,
+        timing: DetailedTiming::default(),
     };
     (routes(state), log)
 }
@@ -182,4 +250,16 @@ pub(crate) fn data(text: &str) -> RequestData {
 
 pub(crate) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("a JSON fixture")
+}
+
+pub(crate) fn json_map(text: &str) -> JsonMap {
+    serde_json::from_str(text).expect("a JSON object fixture")
+}
+
+pub(crate) fn header_value(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }

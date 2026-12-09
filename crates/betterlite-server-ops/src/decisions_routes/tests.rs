@@ -5,18 +5,21 @@ pub(crate) mod support;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use betterlite_core::routes::CallType;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use rstest::rstest;
 
 use self::support::{
-    DECISIONS, Ports, SYSTEMONE, body_json, body_text, data, get, harness, json, post,
+    AnswerPorts, DECISIONS, Ports, SYSTEMONE, body_json, body_text, data, get, harness,
+    header_value, json, json_map, post,
 };
 use super::error::DecisionsRouteError;
 use super::state::DecisionRoute;
+use crate::custom_headers::input::{KeyHeaderView, LoggingHeaderView};
 
 #[rstest]
 #[case::v1_systemone("/v1/systemone")]
@@ -297,10 +300,27 @@ async fn flow_stream_true_is_not_special_cased() {
     drop(recorded);
 }
 
+fn decision_body_with_input(input: &str) -> String {
+    let encoded = serde_json::to_string(input).expect("a JSON string");
+    format!(
+        r#"{{"model":"judge","input":{encoded},"questions":[{{"type":"predicate","name":"spam","instructions":"Spam?"}}]}}"#
+    )
+}
+
+fn decision_body_of_size(bytes: usize) -> String {
+    let empty = decision_body_with_input("");
+    let padding = bytes
+        .checked_sub(empty.len())
+        .expect("the size fits the fixture");
+    let text = decision_body_with_input(&"x".repeat(padding));
+    assert_eq!(text.len(), bytes);
+    text
+}
+
 #[tokio::test]
 async fn flow_oversized_body_answers_invalid_request() {
-    const OVER_LIMIT: usize = TransportLimits::DEFAULT.body_bytes + 1;
-    let text = "x".repeat(OVER_LIMIT);
+    let limit = TransportLimits::DEFAULT.body_bytes;
+    let text = decision_body_of_size(limit.saturating_add(1));
     let (application, log) = harness(Ports::default());
     let response = post(&application, Some(master_caller()), "/decisions", &text).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -320,6 +340,19 @@ async fn flow_oversized_body_answers_invalid_request() {
 }
 
 #[tokio::test]
+async fn flow_body_at_the_limit_still_dispatches() {
+    let text = decision_body_of_size(TransportLimits::DEFAULT.body_bytes);
+    let (application, log) = harness(Ports::default());
+    let response = post(&application, Some(master_caller()), "/decisions", &text).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.dispatches.len(), 1);
+    assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
+}
+
+#[tokio::test]
 async fn flow_pipeline_runs_preparation_then_hook_then_dispatch() {
     let ports = Ports {
         log: Arc::default(),
@@ -329,6 +362,7 @@ async fn flow_pipeline_runs_preparation_then_hook_then_dispatch() {
         prepare_error: None,
         hook_error: None,
         dispatch_error: None,
+        answer: AnswerPorts::default(),
     };
     let (application, log) = harness(ports);
     let response = post(
@@ -368,6 +402,7 @@ async fn flow_preparation_failure_runs_the_exception_handler() {
         prepare_error: Some(failure.clone()),
         hook_error: None,
         dispatch_error: None,
+        answer: AnswerPorts::default(),
     };
     let (application, log) = harness(ports);
     let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
@@ -397,6 +432,7 @@ async fn flow_pre_call_hook_failure_runs_the_exception_handler() {
         prepare_error: None,
         hook_error: Some(failure.clone()),
         dispatch_error: None,
+        answer: AnswerPorts::default(),
     };
     let (application, log) = harness(ports);
     let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
@@ -429,6 +465,7 @@ async fn flow_dispatch_failure_runs_the_exception_handler() {
         prepare_error: None,
         hook_error: None,
         dispatch_error: Some(failure.clone()),
+        answer: AnswerPorts::default(),
     };
     let (application, log) = harness(ports);
     let response = post(
@@ -463,6 +500,7 @@ async fn flow_success_returns_the_pipeline_response_as_json() {
         prepare_error: None,
         hook_error: None,
         dispatch_error: None,
+        answer: AnswerPorts::default(),
     };
     let (application, log) = harness(ports);
     let response = post(
@@ -488,4 +526,155 @@ async fn flow_success_returns_the_pipeline_response_as_json() {
             .failures
             .is_empty()
     );
+}
+
+fn answering(response: Json, answer: AnswerPorts) -> Ports {
+    Ports {
+        log: Arc::default(),
+        prepared: None,
+        hooked: None,
+        response: Some(response),
+        prepare_error: None,
+        hook_error: None,
+        dispatch_error: None,
+        answer,
+    }
+}
+
+#[tokio::test]
+async fn flow_success_sends_the_litellm_headers() {
+    let answer = AnswerPorts {
+        call_id: "call-1".to_owned(),
+        key: KeyHeaderView {
+            tpm_limit: Some(10),
+            rpm_limit: None,
+            max_budget: None,
+            spend: None,
+            allowed_model_region: None,
+        },
+        logging: Some(LoggingHeaderView {
+            cost_breakdown: None,
+            call_type: "adecisions".to_owned(),
+            litellm_params: Some(json_map(r#"{"litellm_metadata":{"deployment":"judge"}}"#)),
+            response_timing_metrics: None,
+        }),
+        version: Some("1.105.1".to_owned()),
+        hidden_params: json_map(r#"{"model_id":"deployment-1"}"#),
+        success_response: None,
+        success_error: None,
+        response_headers: HeaderMap::new(),
+    };
+    let payload = json(r#"{"model":"judge","answers":[]}"#);
+    let (application, _log) = harness(answering(payload.clone(), answer));
+    let response = post(
+        &application,
+        Some(master_caller()),
+        "/v1/decisions",
+        DECISIONS,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "x-litellm-call-id").as_deref(),
+        Some("call-1")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-model-id").as_deref(),
+        Some("deployment-1")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-model-name").as_deref(),
+        Some("judge")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-key-tpm-limit").as_deref(),
+        Some("10")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-version").as_deref(),
+        Some("1.105.1")
+    );
+    assert_eq!(body_json(response).await, payload);
+}
+
+#[tokio::test]
+async fn flow_post_call_hook_replaces_the_answer_and_its_headers_reach_the_client() {
+    let mut guardrail_headers = HeaderMap::new();
+    guardrail_headers.insert("x-guardrail-ran", HeaderValue::from_static("yes"));
+    let answer = AnswerPorts {
+        call_id: "call-2".to_owned(),
+        key: KeyHeaderView::default(),
+        logging: None,
+        version: None,
+        hidden_params: json_map(r#"{"model_id":"deployment-1"}"#),
+        success_response: Some(json(
+            r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}],"_hidden_params":{"model_id":"deployment-1"}}"#,
+        )),
+        success_error: None,
+        response_headers: guardrail_headers,
+    };
+    let original =
+        json(r#"{"model":"judge","answers":[],"_hidden_params":{"model_id":"deployment-1"}}"#);
+    let (application, log) = harness(answering(original.clone(), answer));
+    let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "x-litellm-call-id").as_deref(),
+        Some("call-2")
+    );
+    assert_eq!(
+        header_value(&response, "x-guardrail-ran").as_deref(),
+        Some("yes")
+    );
+    let rewritten = json(r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}]}"#);
+    assert_eq!(body_json(response).await, rewritten);
+    let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        recorded.statuses,
+        vec![("call-2".to_owned(), "success".to_owned())]
+    );
+    assert_eq!(recorded.successes.len(), 1);
+    assert_eq!(recorded.successes[0].0, "call-2");
+    assert_eq!(recorded.successes[0].1, data(DECISIONS));
+    assert_eq!(recorded.successes[0].2, original);
+    assert_eq!(recorded.header_bodies, vec![rewritten]);
+    assert!(recorded.failures.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
+}
+
+#[tokio::test]
+async fn flow_success_hook_failure_runs_the_exception_handler() {
+    let failure = ProxyHookError::Http {
+        status: 502,
+        detail: "the guardrail is down".to_owned(),
+    };
+    let answer = AnswerPorts {
+        call_id: "call-3".to_owned(),
+        key: KeyHeaderView::default(),
+        logging: None,
+        version: None,
+        hidden_params: JsonMap::new(),
+        success_response: None,
+        success_error: Some(failure.clone()),
+        response_headers: HeaderMap::new(),
+    };
+    let (application, log) = harness(answering(json(r#"{"model":"judge"}"#), answer));
+    let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_text(response).await, "the guardrail is down");
+    let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        recorded.statuses,
+        vec![("call-3".to_owned(), "success".to_owned())]
+    );
+    assert_eq!(recorded.failures.len(), 1);
+    assert_eq!(recorded.failures[0].0, data(DECISIONS));
+    assert_eq!(
+        recorded.failures[0].1,
+        DecisionsRouteError::Pipeline(failure)
+    );
+    assert!(recorded.header_bodies.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(recorded);
 }
