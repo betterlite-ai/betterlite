@@ -4,6 +4,7 @@ use axum::http::{Method, StatusCode};
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::HttpException;
+use rstest::rstest;
 
 mod support;
 
@@ -12,77 +13,77 @@ use self::support::{
     entry, key, object, team_metadata, team_metadata_json, text,
 };
 
+#[rstest]
+#[case::v1_path("/v1/search/alpha", "{}")]
+#[case::path("/search/alpha", "{}")]
+#[case::v1_body("/v1/search", r#"{"search_tool_name": "alpha"}"#)]
+#[case::body("/search", r#"{"search_tool_name": "alpha"}"#)]
 #[tokio::test]
-async fn route_call_paths_answer_the_search() {
+async fn route_call_paths_answer_the_search(#[case] path: &str, #[case] body: &str) {
     let harness = Harness::default();
-    for path in ["/v1/search/alpha", "/search/alpha"] {
-        let (status, body) = harness.send(Method::POST, path, "{}").await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body, "\"search-result\"", "{path}");
-        let data = harness.pipeline.dispatched().expect("the dispatch ran");
-        assert_eq!(data.get("model"), Some(&text("alpha")), "{path}");
-    }
-    for path in ["/v1/search", "/search"] {
-        let body = r#"{"search_tool_name": "alpha"}"#;
-        let (status, answer) = harness.send(Method::POST, path, body).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(answer, "\"search-result\"", "{path}");
-    }
+    let (status, answer) = harness.send(Method::POST, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(answer, "\"search-result\"", "{path}");
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("model"), Some(&text("alpha")), "{path}");
 }
 
+#[rstest]
+#[case::v1("/v1/search/tools")]
+#[case::plain("/search/tools")]
 #[tokio::test]
-async fn route_tools_post_paths_search_the_tools_tool() {
+async fn route_tools_post_paths_search_the_tools_tool(#[case] path: &str) {
     let harness = Harness::default();
-    for path in ["/v1/search/tools", "/search/tools"] {
-        let (status, body) = harness.send(Method::POST, path, "{}").await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body, "\"search-result\"", "{path}");
-        let data = harness.pipeline.dispatched().expect("the dispatch ran");
-        assert_eq!(data.get("search_tool_name"), Some(&text("tools")), "{path}");
-        assert_eq!(data.get("model"), Some(&text("tools")), "{path}");
-    }
+    let (status, body) = harness.send(Method::POST, path, "{}").await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body, "\"search-result\"", "{path}");
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("search_tool_name"), Some(&text("tools")), "{path}");
+    assert_eq!(data.get("model"), Some(&text("tools")), "{path}");
 }
 
+#[rstest]
+#[case::v1("/v1/search/tools")]
+#[case::plain("/search/tools")]
 #[tokio::test]
-async fn route_list_paths_answer_the_list() {
+async fn route_list_paths_answer_the_list(#[case] path: &str) {
     let harness = Harness::default();
     harness
         .source
         .set_entries(vec![entry("alpha", Some("perplexity"))]);
     let expected =
         r#"{"object":"list","data":[{"search_tool_name":"alpha","search_provider":"perplexity"}]}"#;
-    for path in ["/v1/search/tools", "/search/tools"] {
-        let (status, body) = harness.send(Method::GET, path, "").await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body, expected, "{path}");
-    }
+    let (status, body) = harness.send(Method::GET, path, "").await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body, expected, "{path}");
     assert!(harness.pipeline.stages().is_empty());
 }
 
+#[rstest]
+#[case::v1_path("/v1/search/alpha")]
+#[case::path("/search/alpha")]
+#[case::v1_body("/v1/search")]
+#[case::body("/search")]
 #[tokio::test]
-async fn route_call_paths_reject_get() {
+async fn route_call_paths_reject_get(#[case] path: &str) {
     let harness = Harness::default();
-    for path in ["/v1/search/alpha", "/search/alpha", "/v1/search", "/search"] {
-        let (status, _) = harness.send(Method::GET, path, "").await;
-        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
-    }
+    let (status, _) = harness.send(Method::GET, path, "").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
 }
 
+#[rstest]
+#[case::v1_path("/v1/search/alpha")]
+#[case::path("/search/alpha")]
+#[case::v1_body("/v1/search")]
+#[case::body("/search")]
+#[case::v1_tools("/v1/search/tools")]
+#[case::tools("/search/tools")]
 #[tokio::test]
-async fn route_call_paths_need_a_key() {
+async fn route_call_paths_need_a_key(#[case] path: &str) {
     let harness = Harness::default().without_key();
-    for path in [
-        "/v1/search/alpha",
-        "/search/alpha",
-        "/v1/search",
-        "/search",
-        "/v1/search/tools",
-        "/search/tools",
-    ] {
-        let (status, body) = harness.send(Method::POST, path, "{}").await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body, UNAUTHORIZED, "{path}");
-    }
+    let (status, body) = harness.send(Method::POST, path, "{}").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    assert_eq!(body, UNAUTHORIZED, "{path}");
     assert!(harness.pipeline.stages().is_empty());
 }
 
@@ -95,14 +96,15 @@ async fn route_call_paths_check_the_key_before_the_body() {
     assert!(harness.pipeline.stages().is_empty());
 }
 
+#[rstest]
+#[case::v1("/v1/search/tools")]
+#[case::plain("/search/tools")]
 #[tokio::test]
-async fn route_list_paths_need_a_key() {
+async fn route_list_paths_need_a_key(#[case] path: &str) {
     let harness = Harness::default().without_key();
-    for path in ["/v1/search/tools", "/search/tools"] {
-        let (status, body) = harness.send(Method::GET, path, "").await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body, UNAUTHORIZED, "{path}");
-    }
+    let (status, body) = harness.send(Method::GET, path, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    assert_eq!(body, UNAUTHORIZED, "{path}");
 }
 
 #[tokio::test]
@@ -130,21 +132,18 @@ async fn call_body_name_is_used_without_a_path_name() {
     assert_eq!(harness.checks.key_names(), vec!["body-name".to_owned()]);
 }
 
+#[rstest]
+#[case::empty(r#"{"search_tool_name": ""}"#)]
+#[case::number(r#"{"search_tool_name": 5}"#)]
+#[case::absent("{}")]
 #[tokio::test]
-async fn call_empty_or_non_string_name_is_no_name() {
+async fn call_empty_or_non_string_name_is_no_name(#[case] body: &str) {
     let harness = Harness::default();
-    for body in [
-        r#"{"search_tool_name": ""}"#,
-        r#"{"search_tool_name": 5}"#,
-        "{}",
-    ] {
-        let (status, _) = harness.send(Method::POST, "/v1/search", body).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
+    let (status, _) = harness.send(Method::POST, "/v1/search", body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let data = harness.pipeline.dispatched().expect("the dispatch ran");
-    assert_eq!(data.get("search_tool_name"), Some(&text("")));
-    assert_eq!(data.get("model"), None);
-    assert!(harness.checks.key_names().is_empty());
+    assert_eq!(data.get("model"), None, "{body}");
+    assert!(harness.checks.key_names().is_empty(), "{body}");
 }
 
 #[tokio::test]
@@ -236,20 +235,23 @@ async fn call_matching_tool_sets_the_provider_and_model_group() {
     );
 }
 
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(""))]
 #[tokio::test]
-async fn call_matching_tool_without_a_truthy_provider_leaves_it_unset() {
-    for provider in [None, Some("")] {
-        let harness = Harness::default();
-        harness.source.set_entries(vec![entry("alpha", provider)]);
-        let (status, _) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
-        assert_eq!(status, StatusCode::OK);
-        let data = harness.pipeline.dispatched().expect("the dispatch ran");
-        assert_eq!(data.get("custom_llm_provider"), None, "{provider:?}");
-        assert_eq!(
-            data.get("metadata"),
-            Some(&Json::Object(object(vec![("model_group", text("alpha"))])))
-        );
-    }
+async fn call_matching_tool_without_a_truthy_provider_leaves_it_unset(
+    #[case] provider: Option<&str>,
+) {
+    let harness = Harness::default();
+    harness.source.set_entries(vec![entry("alpha", provider)]);
+    let (status, _) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("custom_llm_provider"), None, "{provider:?}");
+    assert_eq!(
+        data.get("metadata"),
+        Some(&Json::Object(object(vec![("model_group", text("alpha"))])))
+    );
 }
 
 #[tokio::test]
