@@ -70,7 +70,7 @@ pub(crate) enum Call {
         team_id: String,
     },
     OrgAdmin {
-        user: Option<LiteLLMUserTable>,
+        user: Option<Box<LiteLLMUserTable>>,
         organization_id: String,
     },
 }

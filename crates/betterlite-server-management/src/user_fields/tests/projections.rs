@@ -104,17 +104,14 @@ async fn org_lookup_no_upsert() {
         failure: false,
         requests: Mutex::new(Vec::new()),
     };
-    assert!(is_org_admin(&lookup, "user-1", "org-1").await.unwrap());
-    let requests = lookup.requests.lock().unwrap();
-    assert_eq!(requests.as_slice(), &[("user-1".to_owned(), false)]);
-    drop(requests);
+    let admin = is_org_admin(&lookup, "user-1", "org-1").await.unwrap();
 
     let viewer = ScriptedOrgUsers {
         user: Some(membership_user("internal_user")),
         failure: false,
         requests: Mutex::new(Vec::new()),
     };
-    assert!(!is_org_admin(&viewer, "user-1", "org-1").await.unwrap());
+    let viewer_is_admin = is_org_admin(&viewer, "user-1", "org-1").await.unwrap();
 
     let failing = ScriptedOrgUsers {
         user: None,
@@ -122,6 +119,13 @@ async fn org_lookup_no_upsert() {
         requests: Mutex::new(Vec::new()),
     };
     let failure = is_org_admin(&failing, "user-1", "org-1").await.unwrap_err();
+
+    assert!(admin);
+    assert_eq!(
+        lookup.requests.lock().unwrap().as_slice(),
+        &[("user-1".to_owned(), false)]
+    );
+    assert!(!viewer_is_admin);
     assert!(matches!(failure, UserLookupError::NoDatabase));
     assert_eq!(
         failing.requests.lock().unwrap().as_slice(),

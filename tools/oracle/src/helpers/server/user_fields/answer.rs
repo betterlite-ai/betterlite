@@ -68,11 +68,13 @@ async fn outcome(call: &Call) -> HelperResult {
             failure,
         } => team_add_outcome(user_id, caller, team_id, *failure).await,
         Call::FetchTeams { user_id, teams } => fetch_teams_outcome(user_id, teams.as_ref()).await,
-        Call::TeamFromList { teams, team_id } => Ok(team_from_list_outcome(teams, team_id)),
+        Call::TeamFromList { teams, team_id } => {
+            Ok(team_from_list_outcome(teams.as_deref(), team_id))
+        }
         Call::OrgAdmin {
             user,
             organization_id,
-        } => Ok(json!({"holds": holds_org_admin(user.as_ref(), organization_id)})),
+        } => Ok(json!({"holds": holds_org_admin(user.as_deref(), organization_id)})),
     }
 }
 
@@ -82,8 +84,8 @@ fn strip_outcome(response: &JsonData) -> Value {
     json!(stripped)
 }
 
-fn team_from_list_outcome(teams: &Option<Vec<LiteLLMTeamTable>>, team_id: &str) -> Value {
-    get_team_from_list(teams.as_deref(), team_id).map_or(Value::Null, |team| {
+fn team_from_list_outcome(teams: Option<&[LiteLLMTeamTable]>, team_id: &str) -> Value {
+    get_team_from_list(teams, team_id).map_or(Value::Null, |team| {
         json!(team.fields.base.team_alias.clone())
     })
 }

@@ -98,8 +98,8 @@ impl UserTeamRow for ScriptedTeams {
 }
 
 pub(crate) fn recorded_query(queries: &Mutex<Vec<(String, String, bool)>>) -> Value {
-    let queries = queries.lock().unwrap_or_else(PoisonError::into_inner);
-    match queries.first() {
+    let recorded = queries.lock().unwrap_or_else(PoisonError::into_inner);
+    match recorded.first() {
         Some((field, value, insensitive)) => serde_json::json!({
             "field": field,
             "value": value,
