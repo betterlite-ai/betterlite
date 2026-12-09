@@ -7,6 +7,7 @@ use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::password_policy;
 use betterlite_config::sections::user_fields::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::password_policy::breach::BreachChecker;
@@ -40,11 +41,7 @@ pub(crate) async fn answer(input: &Input) -> HelperResult {
 async fn outcome(call: &Call) -> HelperResult {
     match call {
         Call::Password { data, prevalidated } => Ok(password_outcome(data, *prevalidated).await),
-        Call::StripPassword { response } => {
-            let mut stripped = response.clone();
-            strip_password_from_response(&mut stripped);
-            Ok(json!(stripped))
-        }
+        Call::StripPassword { response } => Ok(strip_outcome(response)),
         Call::NewUser {
             data,
             user_role,
@@ -71,17 +68,24 @@ async fn outcome(call: &Call) -> HelperResult {
             failure,
         } => team_add_outcome(user_id, caller, team_id, *failure).await,
         Call::FetchTeams { user_id, teams } => fetch_teams_outcome(user_id, teams.as_ref()).await,
-        Call::TeamFromList { teams, team_id } => {
-            let listed = teams.as_ref().map(Vec::as_slice);
-            Ok(json!(
-                get_team_from_list(listed, team_id).map(|team| team.fields.base.team_alias.clone())
-            ))
-        }
+        Call::TeamFromList { teams, team_id } => Ok(team_from_list_outcome(teams, team_id)),
         Call::OrgAdmin {
             user,
             organization_id,
         } => Ok(json!({"holds": holds_org_admin(user.as_ref(), organization_id)})),
     }
+}
+
+fn strip_outcome(response: &JsonData) -> Value {
+    let mut stripped = response.clone();
+    strip_password_from_response(&mut stripped);
+    json!(stripped)
+}
+
+fn team_from_list_outcome(teams: &Option<Vec<LiteLLMTeamTable>>, team_id: &str) -> Value {
+    get_team_from_list(teams.as_deref(), team_id).map_or(Value::Null, |team| {
+        json!(team.fields.base.team_alias.clone())
+    })
 }
 
 async fn password_outcome(data: &BTreeMap<String, JsonData>, prevalidated: bool) -> Value {
