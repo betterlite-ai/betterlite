@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "the one test walks every alias to prove the auth gate covers all eight"
+)]
+
 use std::sync::atomic::AtomicBool;
 
 use axum::Router;

@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each scenario drives one request through the shared harness and asserts the whole answer"
+)]
 
 mod auth;
 mod metadata;

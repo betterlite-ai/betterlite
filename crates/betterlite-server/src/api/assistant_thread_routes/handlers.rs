@@ -92,6 +92,10 @@ pub(crate) async fn list_messages(
     .await
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the four handlers share one linear pipeline: decode, prepare, router check, call, answer"
+)]
 async fn serve(
     state: Arc<ThreadRouteState>,
     caller: IntakeCaller,

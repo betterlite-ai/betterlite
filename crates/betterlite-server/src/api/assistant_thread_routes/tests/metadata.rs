@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "the scenario checks every header of one answer and the empty-call-id fallback"
+)]
+
 use super::*;
 
 #[tokio::test]
