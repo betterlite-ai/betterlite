@@ -1,0 +1,21 @@
+task: B062
+deviations:
+  - what: >-
+      Until B1607 adds the report suffixes, the shared /v1/tool dispatcher answers the generic 404
+      Not Found to every request that is not the /v1/tool/policy write or the overrides delete;
+      LiteLLM's get_tool serves GET /v1/tool/{tool_name:path} with the tool row or its own 404 and
+      500, and Starlette answers 405 for every other method on that path.
+    why: >-
+      B1607 owns get_tool and every remaining function in tool_management_endpoints.py, and this
+      task limits the dispatcher it builds to the /overrides arm so B1607 can add the GET suffixes
+      without a second route owner.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
+kept_bugs:
+  - what: >-
+      A scoped policy update decides add versus remove only from input_policy == "blocked", so an
+      update that sends only output_policy removes an existing block, and the output_policy is
+      echoed in the response without being stored anywhere.
+    why: >-
+      The pinned LiteLLM does this, the task pins the same branch, and a caller that sends an
+      output policy with a team_id or key_hash sees the same clearing of the override.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L634-L655
