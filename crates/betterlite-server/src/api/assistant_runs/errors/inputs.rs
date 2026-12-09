@@ -2,7 +2,6 @@ use betterlite_error::envelope::WireField;
 use betterlite_models::decisions::Json;
 
 use crate::api::assistant_dispatch::body::AssistantBodyError;
-use crate::api::request_intake::IntakeFailure;
 
 use super::ExceptionView;
 
@@ -38,11 +37,6 @@ pub(crate) fn attribute_error(value: &Json) -> ExceptionView {
         Json::Object(_) => "dict",
     };
     ExceptionView::plain(format!("'{kind}' object has no attribute 'pop'"))
-}
-
-// the shared request preparation raises FastAPI's HTTPException, whose detail is the message
-pub(crate) fn intake_exception(failure: &IntakeFailure) -> ExceptionView {
-    ExceptionView::http(failure.message.clone(), failure.status.as_u16())
 }
 
 // raise HTTPException(status_code=500, detail={"error": CommonProxyErrors.no_llm_router.value})

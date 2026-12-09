@@ -24,23 +24,18 @@ use crate::api::request_setup;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::keepalive_interval::{DeploymentLookup, ttft_interval_for};
+use crate::sse_error_frames::SseFailure;
 use crate::state::ServerState;
 
 use super::dispatch::{RunDispatch, RunDispatched};
 use super::errors::ExceptionView;
 use super::errors::failures::dispatch_exception;
-use super::errors::inputs::{
-    attribute_error, body_decode_exception, intake_exception, no_router_exception,
-};
+use super::errors::inputs::{attribute_error, body_decode_exception, no_router_exception};
 use super::errors::route_error;
 use super::hooks::RunHookError;
 use super::state::RunRouteState;
 
 mod stream;
-
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    routes_with(Arc::new(RunRouteState::production(state)))
-}
 
 pub(crate) fn routes_with(run_state: Arc<RunRouteState>) -> Router {
     Router::new()
@@ -49,8 +44,7 @@ pub(crate) fn routes_with(run_state: Arc<RunRouteState>) -> Router {
         .layer(Extension(run_state))
 }
 
-// Both aliases reach one handler, which decodes the body, prepares it, and only a literal true in
-// data.stream takes the streaming branch (proxy_server.py#L13679).
+// Both aliases reach one handler; only a literal true in data.stream takes the streaming branch (proxy_server.py#L13679).
 async fn run_thread(
     Extension(server): Extension<Arc<ServerState>>,
     Extension(run): Extension<Arc<RunRouteState>>,
@@ -118,8 +112,7 @@ fn key_of(caller: &IntakeCaller) -> Option<UserAPIKeyAuth> {
         .and_then(|auth| auth.principal.source_key.0.clone())
 }
 
-// orjson.loads, then add_litellm_data_to_request's data.pop: a body that is not an object is the
-// AttributeError that pop raises.
+// orjson.loads, then add_litellm_data_to_request's data.pop: a non-object body is pop's AttributeError.
 fn decoded_data(body: &[u8]) -> Result<BTreeMap<String, Json>, ExceptionView> {
     let decoded = decode_assistant_body(body, &ApiLimits::default())
         .map_err(|error| body_decode_exception(&error))?;
@@ -140,7 +133,7 @@ fn prepare_data(
         return Ok(());
     }
     let outcome = request_setup::prepare(server, caller, &placeholder_request(), body)
-        .map_err(|failure| intake_exception(&failure))?;
+        .map_err(|failure| ExceptionView::http(failure.message.clone(), failure.status.as_u16()))?;
     *data = outcome.result.data.into_iter().collect();
     Ok(())
 }
@@ -246,10 +239,20 @@ fn polling_response(
     let headers = custom_headers(
         &CustomHeadersInput {
             key: key_view,
-            model_region,
+            call_id: None,
+            model_id: None,
+            cache_key: None,
+            api_base: None,
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            model_region,
+            response_cost: None,
+            hidden_params: JsonMap::new(),
+            fastest_batch: None,
             request_data: hook_data.clone(),
-            ..CustomHeadersInput::default()
+            timeout: None,
+            logging: None,
+            read_timing_from_logging: false,
+            extra: Vec::new(),
         },
         server.config.sections.detailed_timing,
     );
@@ -265,6 +268,7 @@ pub(super) fn keepalive_interval(
         .config
         .sections
         .assistant_keepalive
+        // ast-grep-ignore: no-long-names
         .sse_keepalive_ping_interval_seconds
         .clone();
     let request = serde_json::to_value(data).ok()?;
@@ -284,8 +288,10 @@ pub(super) fn keepalive_interval(
 // A late failure's sanitized view: the dispatch failure produce recorded, or a reconstruction.
 pub(super) fn slot_view(
     slot: &Mutex<Option<ExceptionView>>,
-    failure: &crate::sse_error_frames::SseFailure,
+    failure: &SseFailure,
 ) -> ExceptionView {
-    let stored = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    stored.unwrap_or_else(|| ExceptionView::from_sse_failure(failure))
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(|| ExceptionView::from_sse_failure(failure))
 }

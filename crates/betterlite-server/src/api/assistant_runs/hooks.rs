@@ -35,8 +35,7 @@ pub(crate) enum RunHookError {
     Broken(String),
 }
 
-// B8394/B8395's proxy hook operations as this route calls them. B8399 wires the real
-// ProxyLogging object here once it exists; until then every hook passes through.
+// B8394/B8395's proxy hook operations; B8399 wires the real ProxyLogging object here, and until then every hook passes through.
 #[async_trait]
 pub(crate) trait RunHooks: Send + Sync {
     // async_post_call_streaming_hook: one call on the entered iterator, which it may replace

@@ -44,7 +44,8 @@ pub(crate) enum RunDispatched {
 
 // The run manager, entered when the generator is first polled: the SDK opens the provider stream there.
 pub(crate) struct RunEntry {
-    enter: Pin<Box<dyn Future<Output = Result<RunEventSource, RunStreamFailure>> + Send>>,
+    pub(crate) enter:
+        Pin<Box<dyn Future<Output = Result<RunEventSource, RunStreamFailure>> + Send>>,
 }
 
 impl RunEntry {
@@ -70,21 +71,13 @@ impl RunEntry {
             enter: Box::pin(async move { Err(failure) }),
         }
     }
-
-    pub(crate) async fn enter(self) -> Result<RunEventSource, RunStreamFailure> {
-        self.enter.await
-    }
 }
 
 pub(crate) struct ProductionDispatch {
-    server: Arc<ServerState>,
+    pub(crate) server: Arc<ServerState>,
 }
 
 impl ProductionDispatch {
-    pub(crate) fn new(server: Arc<ServerState>) -> Self {
-        Self { server }
-    }
-
     fn resolution<'a>(
         &'a self,
         known_model_names: &'a BTreeSet<String>,

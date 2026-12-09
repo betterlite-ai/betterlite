@@ -49,7 +49,7 @@ fn status_exception(status: u16, body: &[u8]) -> ExceptionView {
         Ok(value) => {
             let (error_type, param, code) = sdk_attributes(&value);
             ExceptionView {
-                message: format!("Error code: {status} - {}", python_str(&value)),
+                message: format!("Error code: {status} - {}", value_text(&value)),
                 error_type,
                 param,
                 code,
@@ -99,7 +99,7 @@ fn stream_error_exception(body: &[u8]) -> ExceptionView {
 }
 
 // f"{body}" calls str(): a string is bare and every other JSON value is its own text
-fn python_str(value: &JsonValue) -> String {
+fn value_text(value: &JsonValue) -> String {
     match value {
         JsonValue::String(text) => text.clone(),
         JsonValue::Bool(flag) => String::from(if *flag { "True" } else { "False" }),

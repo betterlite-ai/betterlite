@@ -20,7 +20,9 @@ impl RunRouteState {
         let dispatch: Option<Arc<dyn RunDispatch>> = if server.executor.deployments.is_empty() {
             None
         } else {
-            Some(Arc::new(ProductionDispatch::new(Arc::clone(server))))
+            Some(Arc::new(ProductionDispatch {
+                server: Arc::clone(server),
+            }))
         };
         Self {
             dispatch,

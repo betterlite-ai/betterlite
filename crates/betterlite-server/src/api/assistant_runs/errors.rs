@@ -126,8 +126,7 @@ impl ExceptionView {
         })
     }
 
-    // sse_error_payload reads the raw exception run_thread's streaming branch raised: its
-    // status_code, code, type and param attributes, and a detail only where the class has one.
+    // sse_error_payload reads the raw exception's status_code, code, type, param and detail attributes.
     pub(crate) fn to_late_failure(&self) -> SseFailure {
         SseFailure {
             status_code: self.status,

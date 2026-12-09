@@ -20,23 +20,30 @@ use super::hooks::{RunEventSource, RunHookError, RunHooks, RunStreamFailure};
 // The two model_dump_json calls' boundaries, as the generator's inner try and outer except read them.
 pub(crate) trait GeneratorSteps: Send + Sync {
     // c.model_dump_json(exclude_none=True), its own exception escaping the inner try
-    fn serialize(&self, event: &RunEvent) -> Result<String, ExceptionView>;
+    fn event_text(&self, event: &RunEvent) -> Result<String, ExceptionView>;
     // the yield inside the inner try, whose except frames the failure's text and continues
-    fn write(&self, frame: &str) -> Result<(), String>;
+    fn write(&self, frame: &str) -> Result<(), WriteError>;
+}
+
+// The client sink's failed yield: a plain exception whose str() is the whole frame text.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WriteError {
+    #[error("{message}")]
+    Failed { message: String },
 }
 
 // pydantic serializes an SDK event with its None fields left out; false, 0, "" and [] stay
 pub(crate) struct PlainSteps;
 
 impl GeneratorSteps for PlainSteps {
-    fn serialize(&self, event: &RunEvent) -> Result<String, ExceptionView> {
+    fn event_text(&self, event: &RunEvent) -> Result<String, ExceptionView> {
         let mut value =
             serde_json::to_value(event).map_err(|error| ExceptionView::plain(error.to_string()))?;
         prune_nulls(&mut value);
         serde_json::to_string(&value).map_err(|error| ExceptionView::plain(error.to_string()))
     }
 
-    fn write(&self, _frame: &str) -> Result<(), String> {
+    fn write(&self, _frame: &str) -> Result<(), WriteError> {
         Ok(())
     }
 }
@@ -78,7 +85,7 @@ pub(crate) fn assistant_stream(
                 Ok(event) => event,
                 Err(failure) => { for item in failure_frames(failure, &hooks, key.as_ref(), &data).await { yield item; } return; }
             };
-            let text = match steps.serialize(&event) {
+            let text = match steps.event_text(&event) {
                 Ok(text) => text,
                 Err(view) => { for item in failure_frames(RunStreamFailure::Exception(view), &hooks, key.as_ref(), &data).await { yield item; } return; }
             };
@@ -100,7 +107,7 @@ async fn open(
     hooks: &Arc<dyn RunHooks>,
     data: &JsonMap,
 ) -> Result<RunEventSource, RunStreamFailure> {
-    let events = entry.enter().await?;
+    let events = entry.enter.await?;
     hooks
         .streaming(key, events, data)
         .await

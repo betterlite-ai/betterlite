@@ -12,6 +12,7 @@ use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFai
 use crate::api::request_intake::IntakeCaller;
 use crate::state::ServerState;
 
+use super::super::errors::provider::provider_exception;
 use super::super::errors::{ExceptionView, route_error};
 use super::super::generator::PlainSteps;
 use super::super::state::RunRouteState;
@@ -25,7 +26,6 @@ const RUN_URI: &str = "/v1/threads/thread_a/runs";
 #[tokio::test]
 async fn assistant_run_input_errors() {
     malformed_bodies().await;
-    non_object_bodies().await;
     duplicate_thread_id().await;
     no_router().await;
     no_router_without_deployments().await;
@@ -34,7 +34,7 @@ async fn assistant_run_input_errors() {
     numeric_code_wins_over_status().await;
     failure_hooks_see_the_request_data().await;
     provider_stream_error_attributes().await;
-    provider_stream_error_fallbacks().await;
+    provider_stream_error_fallbacks();
     provider_status_error_message().await;
     failure_hooks_see_the_exception_detail().await;
 }
@@ -55,7 +55,16 @@ async fn failure_response(
 }
 
 async fn malformed_bodies() {
-    for body in ["{", ""] {
+    for (body, expected) in [
+        ("{", "JSON"),
+        ("", "JSON"),
+        ("null", "'NoneType' object has no attribute 'pop'"),
+        ("[]", "'list' object has no attribute 'pop'"),
+        ("1", "'int' object has no attribute 'pop'"),
+        ("1.5", "'float' object has no attribute 'pop'"),
+        ("true", "'bool' object has no attribute 'pop'"),
+        ("\"x\"", "'str' object has no attribute 'pop'"),
+    ] {
         let dispatch = FakeDispatch::polled(run_reply("run_a", "completed"));
         let (status, envelope, hooks) = failure_response(body, dispatch).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {body:?}");
@@ -63,29 +72,7 @@ async fn malformed_bodies() {
         assert_eq!(envelope["error"]["param"], json!("None"));
         assert_eq!(envelope["error"]["code"], json!("500"));
         let message = envelope["error"]["message"].as_str().expect("a message");
-        assert!(message.contains("JSON"), "body {body:?}: {message}");
-        assert_eq!(hooks.failure_calls().len(), 1);
-    }
-}
-
-async fn non_object_bodies() {
-    for (body, kind) in [
-        ("null", "NoneType"),
-        ("[]", "list"),
-        ("1", "int"),
-        ("1.5", "float"),
-        ("true", "bool"),
-        ("\"x\"", "str"),
-    ] {
-        let dispatch = FakeDispatch::polled(run_reply("run_a", "completed"));
-        let (status, envelope, hooks) = failure_response(body, dispatch).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {body}");
-        let message = envelope["error"]["message"].as_str().expect("a message");
-        assert!(message.contains(kind), "body {body}: {message}");
-        assert!(
-            message.contains("has no attribute 'pop'"),
-            "body {body}: {message}"
-        );
+        assert!(message.contains(expected), "body {body:?}: {message}");
         assert_eq!(hooks.failure_calls().len(), 1);
     }
 }
@@ -242,7 +229,7 @@ async fn provider_stream_error_attributes() {
     assert_eq!(view.status, None);
 }
 
-async fn provider_stream_error_fallbacks() {
+fn provider_stream_error_fallbacks() {
     for (body, message, code) in [
         (
             br#"{"message":""}"#.as_slice(),
@@ -260,19 +247,14 @@ async fn provider_stream_error_fallbacks() {
             WireField::Null,
         ),
     ] {
-        let (status, _envelope, hooks) = failure_response(
-            r#"{"assistant_id":"asst_a"}"#,
-            FakeDispatch::error(provider_error(ThreadRunsError::ProviderError {
-                body: body.to_vec(),
-            })),
-        )
-        .await;
-        assert_ne!(status, StatusCode::OK);
-        let view = &hooks.failure_calls()[0].view;
+        let view = provider_exception(&ThreadRunsError::ProviderError {
+            body: body.to_vec(),
+        });
         assert_eq!(view.message, message);
         assert_eq!(view.code, code);
         assert_eq!(view.error_type, WireField::Null);
         assert_eq!(view.param, WireField::Null);
+        assert_eq!(view.status, None);
     }
 }
 

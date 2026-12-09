@@ -1,6 +1,6 @@
 use betterlite_core::api::assistant_read_delete::error::AssistantReadDeleteError;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::AssistantSdkError;
-use betterlite_core::api::assistant_run_sdk::error::{AssistantRunError, RunFailure};
+use betterlite_core::api::assistant_run_sdk::error::AssistantRunError;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 
@@ -57,10 +57,6 @@ fn read_delete_exception(error: &AssistantReadDeleteError<AssistantSdkError>) ->
     }
 }
 
-fn mapped_exception(failure: &RunFailure) -> ExceptionView {
-    class_exception(failure.message.clone(), &failure.class)
-}
-
 // the exception the run SDK's own call raised, as the route's except reads it
 pub(crate) fn run_exception(error: &AssistantRunError) -> ExceptionView {
     match error {
@@ -73,7 +69,9 @@ pub(crate) fn run_exception(error: &AssistantRunError) -> ExceptionView {
             status: Some(400),
             detail: None,
         },
-        AssistantRunError::Mapped(failure) => mapped_exception(failure),
+        AssistantRunError::Mapped(failure) => {
+            class_exception(failure.message.clone(), &failure.class)
+        }
         AssistantRunError::Dispatch(source) => match source {
             betterlite_azure::assistants::error::AssistantsRunError::Runs(inner) => {
                 provider_exception(inner)

@@ -3,6 +3,5 @@ mod errors;
 mod generator;
 pub(crate) mod handler;
 mod hooks;
-mod state;
-#[cfg(test)]
+pub(crate) mod state;
 mod tests;

@@ -23,8 +23,7 @@ use super::super::hooks::{HttpExceptionView, RunHookError, RunHooks};
 use super::super::state::RunRouteState;
 use super::{RunCall, keepalive_interval, slot_view};
 
-// produce_run_stream wrapped by open_sse_before_first_byte: the manager, the generator and the
-// streaming hook all run lazily inside produce, so a keepalive can precede the first event.
+// produce_run_stream wrapped by open_sse_before_first_byte: the manager, the generator and the streaming hook all run lazily, so a keepalive can precede the first event.
 pub(super) async fn respond(
     call: &RunCall<'_>,
     dispatch: Arc<dyn RunDispatch>,
@@ -72,7 +71,10 @@ async fn produce_run_stream(
     let entry = match dispatch.dispatch(&thread_id, &data).await {
         Ok(RunDispatched::Streaming(entry)) => entry,
         Ok(RunDispatched::Polled(_reply)) => {
-            return stash_failure(&slot, "the streaming request returned a polled run");
+            return stash_view(
+                &slot,
+                ExceptionView::plain(String::from("the streaming request returned a polled run")),
+            );
         }
         Err(error) => return stash_view(&slot, dispatch_exception(&error)),
     };
@@ -95,13 +97,6 @@ fn stash_view(
 ) -> Result<ProducedResponse, SseFailure> {
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
     Err(view.to_late_failure())
-}
-
-fn stash_failure(
-    slot: &Mutex<Option<ExceptionView>>,
-    message: &str,
-) -> Result<ProducedResponse, SseFailure> {
-    stash_view(slot, ExceptionView::plain(String::from(message)))
 }
 
 // audit_late_failure: report once; the hook's HTTPException decides the frame, anything else keeps the real error.

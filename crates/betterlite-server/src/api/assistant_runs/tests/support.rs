@@ -36,7 +36,7 @@ use crate::state::ServerState;
 
 use super::super::dispatch::{RunDispatch, RunDispatched, RunEntry};
 use super::super::errors::ExceptionView;
-use super::super::generator::{GeneratorSteps, PlainSteps};
+use super::super::generator::{GeneratorSteps, PlainSteps, WriteError};
 use super::super::handler::routes_with;
 use super::super::hooks::{
     HttpExceptionView, RunEventSource, RunHookError, RunHooks, RunStreamFailure,
@@ -595,7 +595,7 @@ impl FakeSteps {
 }
 
 impl GeneratorSteps for FakeSteps {
-    fn serialize(&self, event: &RunEvent) -> Result<String, ExceptionView> {
+    fn event_text(&self, event: &RunEvent) -> Result<String, ExceptionView> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.serialize_calls += 1;
         if Some(state.serialize_calls) == state.fail_serialize_at {
@@ -604,14 +604,16 @@ impl GeneratorSteps for FakeSteps {
             )));
         }
         drop(state);
-        PlainSteps.serialize(event)
+        PlainSteps.event_text(event)
     }
 
-    fn write(&self, _frame: &str) -> Result<(), String> {
+    fn write(&self, _frame: &str) -> Result<(), WriteError> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         state.write_calls += 1;
         if Some(state.write_calls) == state.fail_write_at {
-            return Err(String::from("the client went away"));
+            return Err(WriteError::Failed {
+                message: String::from("the client went away"),
+            });
         }
         Ok(())
     }

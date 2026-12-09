@@ -104,15 +104,7 @@ async fn assistant_run_event_frames() {
     );
     let frames = read_frames(response).await;
     assert_eq!(frames.len(), 5);
-    for (index, frame) in frames.iter().take(4).enumerate() {
-        assert!(frame.starts_with("data: "), "{frame}");
-        assert!(frame.ends_with("\n\n"), "{frame}");
-        assert!(
-            !frame.lines().any(|line| line.starts_with("event:")),
-            "{frame}"
-        );
-        assert_eq!(frame_json(frame)["event"], json!(EVENT_NAMES[index]));
-    }
+    assert_data_frames(&frames);
     assert_pruned_created(&frame_json(&frames[0]));
     assert_eq!(
         frame_json(&frames[2])["data"]["required_action"]["submit_tool_outputs"]["tool_calls"][0]["id"],
@@ -123,6 +115,18 @@ async fn assistant_run_event_frames() {
         json!("boom")
     );
     assert_eq!(frames[4], "data: [DONE]\n\n");
+}
+
+fn assert_data_frames(frames: &[String]) {
+    for (index, frame) in frames.iter().take(4).enumerate() {
+        assert!(frame.starts_with("data: "), "{frame}");
+        assert!(frame.ends_with("\n\n"), "{frame}");
+        assert!(
+            !frame.lines().any(|line| line.starts_with("event:")),
+            "{frame}"
+        );
+        assert_eq!(frame_json(frame)["event"], json!(EVENT_NAMES[index]));
+    }
 }
 
 fn assert_pruned_created(created: &JsonValue) {

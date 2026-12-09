@@ -13,12 +13,12 @@ use tower::ServiceExt as _;
 
 use super::super::errors::ExceptionView;
 use super::super::generator::PlainSteps;
-use super::super::handler::routes as production_routes;
+use super::super::handler::routes_with;
 use super::super::hooks::RunHooks;
 use super::super::state::RunRouteState;
 use super::support::{
-    FakeDispatch, FakeHooks, KEY_FIELDS, body_json, named, ok_events, post, post_with_key,
-    run_reply, run_state, send, server_with,
+    DispatchCall, FakeDispatch, FakeHooks, KEY_FIELDS, body_json, named, ok_events, post,
+    post_with_key, run_reply, run_state, send, server_with,
 };
 
 const ALIAS_BODY: &str = r#"{"assistant_id":"asst_a","stream":false,"additional_instructions":"extra","metadata":{"turn":"first"}}"#;
@@ -28,12 +28,15 @@ async fn assistant_run_aliases() {
     let reply = run_reply("run_a", "completed");
     let dispatch = Arc::new(FakeDispatch::polled(reply.clone()));
     let expected = serde_json::to_value(&reply).expect("the reply encodes");
-    for uri in ["/v1/threads/thread_a/runs", "/threads/thread_a/runs"] {
-        assert_alias(uri, &dispatch, &expected).await;
-    }
+    assert_alias("/v1/threads/thread_a/runs", &dispatch, &expected).await;
+    assert_alias("/threads/thread_a/runs", &dispatch, &expected).await;
     let calls = dispatch.calls();
     assert_eq!(calls.len(), 2);
-    for call in &calls {
+    assert_alias_calls(&calls);
+}
+
+fn assert_alias_calls(calls: &[DispatchCall]) {
+    for call in calls {
         assert_eq!(call.thread_id, "thread_a");
         assert!(
             matches!(call.data.get("assistant_id"), Some(Json::Text(value)) if value == "asst_a")
@@ -47,24 +50,27 @@ async fn assistant_run_aliases() {
     }
 }
 
-// handler::routes, not the test seam: both aliases are registered on the production router.
+// The production router builder, not the test seam: both aliases are registered.
 #[tokio::test]
 async fn assistant_run_production_routes_register_both_aliases() {
-    for uri in ["/v1/threads/thread_a/runs", "/threads/thread_a/runs"] {
-        let server = server_with("");
-        let app = Router::new()
-            .merge(production_routes(&server))
-            .layer(Extension(Arc::clone(&server)));
-        let response = app
-            .oneshot(post(uri, "{"))
-            .await
-            .expect("the route answers");
-        assert_eq!(
-            response.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{uri}"
-        );
-    }
+    assert_production_route("/v1/threads/thread_a/runs").await;
+    assert_production_route("/threads/thread_a/runs").await;
+}
+
+async fn assert_production_route(uri: &str) {
+    let server = server_with("");
+    let app = Router::new()
+        .merge(routes_with(Arc::new(RunRouteState::production(&server))))
+        .layer(Extension(Arc::clone(&server)));
+    let response = app
+        .oneshot(post(uri, "{"))
+        .await
+        .expect("the route answers");
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{uri}"
+    );
 }
 
 async fn assert_alias(uri: &str, dispatch: &Arc<FakeDispatch>, expected: &JsonValue) {
@@ -144,8 +150,7 @@ async fn failed_keeps_its_last_error() {
     assert_eq!(body["last_error"]["message"], json!("boom"));
 }
 
-// Production installs pass-through hooks until B8399 wires the real ProxyLogging callbacks:
-// the streaming hook returns the iterator unchanged, the failure hook reports nothing.
+// Production installs pass-through hooks until B8399 wires the real ProxyLogging callbacks.
 #[tokio::test]
 async fn assistant_run_production_hooks_pass_through() {
     let server = server_with("");
@@ -172,25 +177,25 @@ async fn assistant_run_production_hooks_pass_through() {
 
 #[tokio::test]
 async fn assistant_run_stream_values_other_than_true_poll() {
-    for body in [
-        "{}",
-        r#"{"stream":null}"#,
-        r#"{"stream":false}"#,
-        r#"{"stream":1}"#,
-        r#"{"stream":"true"}"#,
-    ] {
-        let dispatch = Arc::new(FakeDispatch::polled(run_reply("run_a", "completed")));
-        let hooks = Arc::new(FakeHooks::new());
-        let run = run_state(Some(dispatch.clone()), hooks, Arc::new(PlainSteps));
-        let response = send(server_with(""), run, post("/threads/thread_a/runs", body)).await;
-        assert_eq!(response.status(), StatusCode::OK, "body {body}");
-        assert_eq!(
-            response.headers().get(CONTENT_TYPE),
-            Some(&HeaderValue::from_static("application/json")),
-            "body {body}"
-        );
-        assert_eq!(dispatch.calls().len(), 1, "body {body}");
-    }
+    assert_stream_value_polls("{}").await;
+    assert_stream_value_polls(r#"{"stream":null}"#).await;
+    assert_stream_value_polls(r#"{"stream":false}"#).await;
+    assert_stream_value_polls(r#"{"stream":1}"#).await;
+    assert_stream_value_polls(r#"{"stream":"true"}"#).await;
+}
+
+async fn assert_stream_value_polls(body: &str) {
+    let dispatch = Arc::new(FakeDispatch::polled(run_reply("run_a", "completed")));
+    let hooks = Arc::new(FakeHooks::new());
+    let run = run_state(Some(dispatch.clone()), hooks, Arc::new(PlainSteps));
+    let response = send(server_with(""), run, post("/threads/thread_a/runs", body)).await;
+    assert_eq!(response.status(), StatusCode::OK, "body {body}");
+    assert_eq!(
+        response.headers().get(CONTENT_TYPE),
+        Some(&HeaderValue::from_static("application/json")),
+        "body {body}"
+    );
+    assert_eq!(dispatch.calls().len(), 1, "body {body}");
 }
 
 #[tokio::test]
