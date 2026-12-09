@@ -262,6 +262,13 @@ impl RotationEffects for Recorder {
     }
 }
 
+// the four team columns the team lookup selects, which the fixture's baseline team table predates
+const TEAM_COLUMNS: &str = r#"ALTER TABLE "LiteLLM_TeamTable"
+    ADD COLUMN IF NOT EXISTS "team_member_permissions" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "access_group_ids" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "policies" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    ADD COLUMN IF NOT EXISTS "default_team_member_models" TEXT[] DEFAULT ARRAY[]::TEXT[]"#;
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -280,6 +287,7 @@ impl TestDatabase {
             .map(SecretString::from);
         let statements = vec![
             BASELINE.to_owned(),
+            TEAM_COLUMNS.to_owned(),
             TOKEN_ALTERS_SQL.to_owned(),
             DEPRECATED_TABLE_SQL.to_owned(),
             DELETED_TABLE_SQL.to_owned(),

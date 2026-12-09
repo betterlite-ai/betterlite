@@ -540,7 +540,12 @@ async fn team_member_missing_permission() {
         .await
         .err()
         .expect("a member without the route permission is refused");
-    assert_eq!(http(&error).0, 403);
+    let CaughtFailure::Proxy(proxy) = error else {
+        panic!("a member without the route permission raises the team member ProxyException");
+    };
+    assert_eq!(proxy.code, "401");
+    assert_eq!(proxy.param.as_deref(), Some("/key/regenerate"));
+    assert_eq!(proxy.error_type, "team_member_permission_error");
     database.close().await;
 }
 
@@ -768,7 +773,8 @@ async fn master_rotation_response() {
         response.response.key_name,
         Some(Some(String::from("sk-new-master")))
     );
-    assert!(response.response.expires.is_none());
+    // the master branch sends an explicit JSON null, which double_option keeps apart from an absent field
+    assert_eq!(response.response.expires, Some(None));
 }
 
 #[tokio::test]
