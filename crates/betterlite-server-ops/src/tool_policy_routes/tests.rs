@@ -36,6 +36,8 @@ const TEAM_PERMISSION_SQL: &str =
     r#"SELECT object_permission_id FROM "LiteLLM_TeamTable" WHERE team_id = $1"#;
 const TOKEN_PERMISSION_SQL: &str =
     r#"SELECT object_permission_id FROM "LiteLLM_VerificationToken" WHERE token = $1"#;
+const TOKEN_ATTACH_FIXTURE_SQL: &str =
+    r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1"#;
 const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#;
 const DROP_PERMISSION_TABLE_SQL: &str = r#"DROP TABLE "LiteLLM_ObjectPermissionTable""#;
 
@@ -319,6 +321,59 @@ async fn key_scope_resolves_a_raw_sk_key() {
     assert_eq!(
         harness.permissions().await,
         vec![(attached, vec![String::from("get_weather")])]
+    );
+    harness.close().await;
+}
+
+// The insert trigger turns a needless allocation into a visible failure, so the reused permission must be found first.
+const REJECT_INSERT_FUNCTION_SQL: &str = r#"
+CREATE FUNCTION b062_reject_permission_insert() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'b062: an existing permission must be reused';
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+"#;
+
+const REJECT_INSERT_TRIGGER_SQL: &str = r#"CREATE TRIGGER b062_reject_permission_insert BEFORE INSERT ON "LiteLLM_ObjectPermissionTable" FOR EACH ROW EXECUTE FUNCTION b062_reject_permission_insert()"#;
+
+#[tokio::test]
+async fn key_reuses_existing_permission() {
+    let harness = Harness::start().await;
+    let hashed = harness.insert_token("sk-attached-key").await;
+    let blocked: Vec<String> = Vec::new();
+    harness
+        .execute(PERMISSION_INSERT_SQL, &[&"key-permission", &blocked])
+        .await;
+    harness
+        .execute(TOKEN_ATTACH_FIXTURE_SQL, &[&hashed, &"key-permission"])
+        .await;
+    harness.execute(REJECT_INSERT_FUNCTION_SQL, &[]).await;
+    harness.execute(REJECT_INSERT_TRIGGER_SQL, &[]).await;
+    let reply = send(
+        harness.router(),
+        Method::POST,
+        "/v1/tool/policy",
+        Some(
+            r#"{"tool_name":"get_weather","input_policy":"blocked","key_hash":"sk-attached-key"}"#,
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        harness.permissions().await,
+        vec![(
+            String::from("key-permission"),
+            vec![String::from("get_weather")],
+        )]
+    );
+    assert_eq!(
+        harness
+            .scope_permission(TOKEN_PERMISSION_SQL, &hashed)
+            .await
+            .as_deref(),
+        Some("key-permission")
     );
     harness.close().await;
 }
