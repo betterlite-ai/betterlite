@@ -1,0 +1,152 @@
+kind: http_scenario
+name: rerank-error-envelopes
+config: |-
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params:
+        model: cohere/rerank-english-v3.0
+        api_base: "{{upstream}}"
+        api_key: oracle-cohere-key
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: missing-query-is-an-internal-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-missing-query
+      body:
+        model: cohere/rerank-english-v3.0
+        documents: [a, b]
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-empty-body-is-an-internal-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-empty-body
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-array-body-is-an-internal-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-array-body
+      body: [a, b]
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-upstream-400-is-an-invalid-request
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-upstream-400
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 400
+        headers:
+          content-type: text/plain
+        body: the upstream refused the request
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-upstream-401-is-an-authentication-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-upstream-401
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 401
+        headers:
+          content-type: text/plain
+        body: the upstream rejected the key
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-upstream-403-is-a-permission-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-upstream-403
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 403
+        headers:
+          content-type: text/plain
+        body: the upstream forbade the request
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: an-upstream-500-is-an-internal-error
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-upstream-500
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 500
+        headers:
+          content-type: text/plain
+        body: the upstream failed
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
