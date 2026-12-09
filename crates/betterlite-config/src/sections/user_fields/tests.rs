@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use betterlite_db::budget_permission_rows::JsonData;
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::auth_user_lookup::DefaultUserParams;
@@ -35,9 +36,14 @@ fn settings_with(source: &str, lookup: BTreeMap<String, String>) -> Settings {
         .user_fields
 }
 
-fn object_fields(value: Value) -> BTreeMap<String, JsonData> {
-    match serde_json::from_value::<JsonData>(value).expect("the test value is JSON") {
-        JsonData::Object(fields) => fields,
+fn data<T: Serialize>(value: T) -> JsonData {
+    serde_json::from_value(serde_json::to_value(value).expect("the test value is JSON"))
+        .expect("the test value is JSON")
+}
+
+fn object_fields(value: &JsonData) -> BTreeMap<String, JsonData> {
+    match value {
+        JsonData::Object(fields) => fields.clone(),
         JsonData::Null
         | JsonData::Bool(_)
         | JsonData::Number(_)
@@ -46,13 +52,13 @@ fn object_fields(value: Value) -> BTreeMap<String, JsonData> {
     }
 }
 
-fn prepared(source: &str, data: Value, user_role: Option<&str>) -> BTreeMap<String, JsonData> {
+fn prepared(source: &str, value: &JsonData, user_role: Option<&str>) -> BTreeMap<String, JsonData> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .expect("the settings load");
-    let mut prepared_fields = object_fields(data);
+    let mut prepared_fields = object_fields(value);
     config.sections.user_fields.apply_new_user_defaults(
         &mut prepared_fields,
         user_role,
@@ -62,17 +68,17 @@ fn prepared(source: &str, data: Value, user_role: Option<&str>) -> BTreeMap<Stri
             .default_internal_user_params
             .as_ref(),
     );
-    fields
+    prepared_fields
 }
 
 fn prepared_with_defaults(
-    data: Value,
+    value: &JsonData,
     defaults: Option<&DefaultUserParams>,
     user_role: Option<&str>,
 ) -> BTreeMap<String, JsonData> {
-    let mut prepared_fields = object_fields(data);
-    Settings::default().apply_new_user_defaults(&mut fields, user_role, defaults);
-    fields
+    let mut prepared_fields = object_fields(value);
+    Settings::default().apply_new_user_defaults(&mut prepared_fields, user_role, defaults);
+    prepared_fields
 }
 
 const PARAMS: &str = "\
@@ -95,37 +101,37 @@ fn settings_default_to_none() {
 fn defaults_null_and_empty_models() {
     let prepared_fields = prepared(
         PARAMS,
-        json!({"user_id": "user-1", "models": [], "user_email": null}),
+        &data(json!({"user_id": "user-1", "models": [], "user_email": null})),
         None,
     );
     assert_eq!(
         prepared_fields,
-        object_fields(json!({
+        object_fields(&data(json!({
             "user_id": "user-1",
             "models": ["gpt-4o"],
             "user_email": "default@example.com",
             "max_budget": 5.5,
-        }))
+        })))
     );
     // a non-empty models list and an applied max_budget are kept
     let kept = prepared(
         PARAMS,
-        json!({"user_id": "user-1", "models": ["kept"], "max_budget": 1.0}),
+        &data(json!({"user_id": "user-1", "models": ["kept"], "max_budget": 1.0})),
         None,
     );
     assert_eq!(
         kept,
-        object_fields(json!({
+        object_fields(&data(json!({
             "user_id": "user-1",
             "models": ["kept"],
             "user_email": "default@example.com",
             "max_budget": 1.0,
-        }))
+        })))
     );
     // a written null is the same as an absent key
     let nulled = prepared(
         PARAMS,
-        json!({"user_id": "user-1", "models": null}),
+        &data(json!({"user_id": "user-1", "models": null})),
         Some("internal_user_viewer"),
     );
     assert_eq!(
@@ -148,7 +154,7 @@ litellm_settings:
     metadata: {tier: default}
     available_teams: [team-a]
 ";
-    let data = json!({
+    let input = data(json!({
         "user_id": "user-1",
         "max_budget": 0,
         "budget_duration": "",
@@ -156,10 +162,10 @@ litellm_settings:
         "tpm_limit": 0,
         "metadata": false,
         "available_teams": ["own-team"],
-    });
-    assert_eq!(prepared(source, data.clone(), None), object_fields(data));
+    }));
+    assert_eq!(prepared(source, &input, None), object_fields(&input));
     // a null value is replaced, and available_teams is never written from the defaults
-    let nulled = prepared(source, json!({"tpm_limit": null}), None);
+    let nulled = prepared(source, &data(json!({"tpm_limit": null})), None);
     assert_eq!(
         nulled.get("tpm_limit"),
         Some(&JsonData::Number(serde_json::Number::from(10_u64)))
@@ -169,10 +175,10 @@ litellm_settings:
     let empty = DefaultUserParams {
         values: IndexMap::new(),
     };
-    let untouched = json!({"max_budget": 0});
+    let untouched = data(json!({"max_budget": 0}));
     assert_eq!(
-        prepared_with_defaults(untouched.clone(), Some(&empty), None),
-        object_fields(untouched)
+        prepared_with_defaults(&untouched, Some(&empty), None),
+        object_fields(&untouched)
     );
 }
 
@@ -186,51 +192,57 @@ litellm_settings:
     models: [gpt-4o]
 ";
     assert_eq!(
-        prepared(source, json!({}), Some("internal_user")),
-        object_fields(json!({
+        prepared(source, &data(json!({})), Some("internal_user")),
+        object_fields(&data(json!({
             "max_budget": 20,
             "budget_duration": "1d",
             "models": ["gpt-4o"],
-        }))
+        })))
     );
     // explicit falsey budgets win over the globals
     assert_eq!(
         prepared(
             source,
-            json!({"max_budget": 0, "budget_duration": ""}),
+            &data(json!({"max_budget": 0, "budget_duration": ""})),
             Some("internal_user")
         ),
-        object_fields(json!({"max_budget": 0, "budget_duration": "", "models": ["gpt-4o"]}))
+        object_fields(&data(
+            json!({"max_budget": 0, "budget_duration": "", "models": ["gpt-4o"]})
+        ))
     );
     // null budgets take the globals
     assert_eq!(
         prepared(
             source,
-            json!({"max_budget": null, "budget_duration": null}),
+            &data(json!({"max_budget": null, "budget_duration": null})),
             Some("internal_user")
         ),
-        object_fields(json!({
+        object_fields(&data(json!({
             "max_budget": 20,
             "budget_duration": "1d",
             "models": ["gpt-4o"],
-        }))
+        })))
     );
     // only the exact internal_user role takes the budget globals, while the params apply to every other role
     assert_eq!(
-        prepared(source, json!({}), Some("internal_user_viewer")),
-        object_fields(json!({"models": ["gpt-4o"]}))
+        prepared(source, &data(json!({})), Some("internal_user_viewer")),
+        object_fields(&data(json!({"models": ["gpt-4o"]})))
     );
     assert_eq!(
-        prepared(source, json!({}), None),
-        object_fields(json!({"models": ["gpt-4o"]}))
+        prepared(source, &data(json!({})), None),
+        object_fields(&data(json!({"models": ["gpt-4o"]})))
     );
     assert_eq!(
-        prepared(source, json!({}), Some("proxy_admin")),
-        object_fields(json!({}))
+        prepared(source, &data(json!({})), Some("proxy_admin")),
+        object_fields(&data(json!({})))
     );
     assert_eq!(
-        prepared("litellm_settings: {}\n", json!({}), Some("internal_user")),
-        object_fields(json!({}))
+        prepared(
+            "litellm_settings: {}\n",
+            &data(json!({})),
+            Some("internal_user")
+        ),
+        object_fields(&data(json!({})))
     );
 }
 
@@ -317,7 +329,7 @@ fn replays_the_config_yaml_corpus(#[files("fuzz/corpus/config_yaml/user-fields-*
     let config = ConfigLoader { lookup }
         .load(&source)
         .expect("every corpus seed loads");
-    let mut prepared_fields = object_fields(json!({"models": []}));
+    let mut prepared_fields = object_fields(&data(json!({"models": []})));
     config.sections.user_fields.apply_new_user_defaults(
         &mut prepared_fields,
         Some("internal_user"),
@@ -329,11 +341,11 @@ fn replays_the_config_yaml_corpus(#[files("fuzz/corpus/config_yaml/user-fields-*
     );
     assert_eq!(
         prepared_fields,
-        self::object_fields(json!({
+        object_fields(&data(json!({
             "models": ["gpt-4o"],
             "user_email": "corpus@example.com",
             "max_budget": 5.5,
             "budget_duration": "30d",
-        }))
+        })))
     );
 }

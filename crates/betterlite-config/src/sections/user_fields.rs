@@ -107,35 +107,26 @@ fn apply_configured_defaults(
         if key == AVAILABLE_TEAMS_KEY {
             continue;
         }
-        let replace = match data.get(key) {
-            None | Some(JsonData::Null) => true,
-            Some(JsonData::Array(items)) => key == MODELS_KEY && items.is_empty(),
-            Some(
-                JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_),
-            ) => false,
-        };
-        if replace {
+        let current = data.get(key);
+        let empty_models = key == MODELS_KEY
+            && matches!(current, Some(JsonData::Array(items)) if items.is_empty());
+        if is_absent_or_null(current) || empty_models {
             data.insert(key.clone(), value.clone());
         }
     }
 }
 
-fn is_absent_or_null(value: Option<&JsonData>) -> bool {
-    match value {
-        None | Some(JsonData::Null) => true,
-        Some(
-            JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        ) => false,
-    }
+const fn is_absent_or_null(value: Option<&JsonData>) -> bool {
+    matches!(value, None | Some(JsonData::Null))
 }
 
 // the same JSON number the config wrote, so an integer 0 and a float 0.5 both reach the user row as written
 fn budget_number(text: &str, path: &str) -> Result<Number, ConfigError> {
-    text.parse::<Number>().map_err(|_source| invalid(path))
+    text.parse::<Number>()
+        .map_err(|_source| ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        })
 }
 
 // an os.environ/ reference with an empty value counts as unset; a written empty string is kept
@@ -156,11 +147,4 @@ where
         return Ok(None);
     }
     Ok(Some(resolved))
-}
-
-fn invalid(path: &str) -> ConfigError {
-    ConfigError::InvalidScalar {
-        path: path.to_owned(),
-        value: false,
-    }
 }
