@@ -265,7 +265,8 @@ impl Fakes {
     where
         Audit: TeamCreateAudit + 'static,
     {
-        self.audit = audit;
+        let port: Arc<dyn TeamCreateAudit> = audit;
+        self.audit = port;
         self
     }
 
