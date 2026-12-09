@@ -1,5 +1,3 @@
-use std::error::Error as StdError;
-
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -23,7 +21,7 @@ pub enum ToolPolicyError {
     NotFound { detail: String },
     #[error("{detail}")]
     Failed { detail: String },
-    // Store failures keep their typed source; the 500 body names the whole cause chain.
+    // Store failures carry their typed source; the 500 body renders it at response time.
     #[error("the database handle could not be used")]
     Database {
         #[from]
@@ -118,10 +116,10 @@ impl IntoResponse for ToolPolicyError {
                 (StatusCode::NOT_FOUND, Json(DetailBody { detail })).into_response()
             }
             Self::Failed { detail } => internal(detail),
-            Self::Database { source } => internal(describe(&source)),
-            Self::PermissionWrite { source } => internal(describe(&source)),
-            Self::Attach { source } => internal(describe(&source)),
-            Self::Refresh { source } => internal(describe(&source)),
+            Self::Database { source } => internal(source.to_string()),
+            Self::PermissionWrite { source } => internal(source.to_string()),
+            Self::Attach { source } => internal(source.to_string()),
+            Self::Refresh { source } => internal(source.to_string()),
         }
     }
 }
@@ -132,16 +130,4 @@ fn internal(detail: String) -> Response {
         Json(DetailBody { detail }),
     )
         .into_response()
-}
-
-// DriverError ends the chain at SQLSTATE and constraint names, so no parameter or row value reaches the body.
-fn describe(source: &(dyn StdError + 'static)) -> String {
-    let mut text = source.to_string();
-    let mut current = source.source();
-    while let Some(cause) = current {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        current = cause.source();
-    }
-    text
 }
