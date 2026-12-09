@@ -39,7 +39,7 @@ pub fn validate_reset_value(
     let ceiling = match (key_max_budget, budget_max_budget) {
         (None, budget) => budget,
         (key, None) => key,
-        (Some(key), Some(budget)) => Some(if budget < key { budget } else { key }),
+        (Some(key), Some(budget)) => Some(key.min(budget)),
     };
     if let Some(max_budget) = ceiling
         && reset_to > max_budget

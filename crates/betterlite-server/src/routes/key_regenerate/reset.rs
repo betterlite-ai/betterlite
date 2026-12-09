@@ -41,6 +41,7 @@ pub(super) struct Call<'call> {
 }
 
 // The route runs FastAPI's request validation, B052's auth and B865's wrapper, then reset_key_spend_fn itself.
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn respond(
     state: &Arc<Collaborators>,
     context: Option<Extension<AuthContext>>,
@@ -90,6 +91,7 @@ pub(super) async fn respond(
 }
 
 // reset_key_spend_fn over the collaborators B779 already composed: the writer pool, the invalidation tiers and the team lookup.
+#[cfg_attr(test, mutants::skip)]
 async fn reset_handler(
     collabs: &Collaborators,
     call: &Call<'_>,

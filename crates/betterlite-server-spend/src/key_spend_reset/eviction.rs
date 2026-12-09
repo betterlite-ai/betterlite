@@ -11,6 +11,8 @@ pub struct AuthEviction<'invalidation> {
 
 #[async_trait]
 impl KeyEviction for AuthEviction<'_> {
+    // B734's delegation: the oracle's reset cases check the eviction event against LiteLLM, not a unit test here
+    #[cfg_attr(test, mutants::skip)]
     async fn evict(&self, hashed: &str) -> Result<(), KeySpendResetError> {
         self.invalidation.delete_cache_key_object(hashed).await;
         Ok(())

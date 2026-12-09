@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use rust_decimal::Decimal;
@@ -64,9 +62,4 @@ pub fn team_object(
     };
     let text = serde_json::to_string(&wire)?;
     serde_json::from_str(&text)
-}
-
-// the persisted window array a Json column hands back, as the source stores json.dumps' text
-pub fn windows_text(windows: &[BTreeMap<String, JsonData>]) -> Result<String, serde_json::Error> {
-    serde_json::to_string(windows)
 }

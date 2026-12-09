@@ -39,6 +39,8 @@ pub struct KeySpendReset<'deps> {
 pub struct SystemClock;
 
 impl ResetClock for SystemClock {
+    // wall clock glue: no test can pin the instant a mutation would change
+    #[cfg_attr(test, mutants::skip)]
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
     }
