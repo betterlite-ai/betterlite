@@ -571,15 +571,11 @@ fn litellm_header_answer() -> AnswerPorts {
 
 #[tokio::test]
 async fn flow_success_sends_the_litellm_headers() {
+    // the request model differs from the logging deployment, so the model-name header proves its source
+    let body = r#"{"model":"luna","input":"heavy traffic","questions":[{"type":"predicate","name":"spam","instructions":"Spam?"}]}"#;
     let payload = json(r#"{"model":"judge","answers":[]}"#);
     let (application, _log) = harness(answering(payload.clone(), litellm_header_answer()));
-    let response = post(
-        &application,
-        Some(master_caller()),
-        "/v1/decisions",
-        DECISIONS,
-    )
-    .await;
+    let response = post(&application, Some(master_caller()), "/v1/decisions", body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_header(&response, "x-litellm-call-id", "call-1");
     assert_header(&response, "x-litellm-model-id", "deployment-1");
