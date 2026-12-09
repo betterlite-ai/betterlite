@@ -564,7 +564,7 @@ async fn thread_and_message_aliases(
         assert_eq!(seen[0].url, upstream, "{method} {path}");
     }
     if object == "thread" {
-        assert_eq!(parsed["tool_resources"], JsonValue::Null, "{method} {path}");
+        assert_eq!(parsed.get("tool_resources"), None, "{method} {path}");
     }
     if method == "POST" && object == "thread" {
         assert_eq!(seen[0].body, json_of("{}"), "{method} {path}");

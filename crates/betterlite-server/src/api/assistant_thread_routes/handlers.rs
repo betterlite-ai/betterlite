@@ -12,7 +12,6 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_models::decisions::Json;
-use betterlite_openai::threads::records::ThreadRecord;
 use serde::Serialize;
 
 use crate::api::assistant_dispatch::operation::AssistantOperation;
@@ -174,22 +173,14 @@ async fn success_answer(
     (StatusCode::OK, headers, AxumJson(body)).into_response()
 }
 
-// The wrapper's record as FastAPI serializes it: the SDK's Thread adds tool_resources to the stored record.
+// LiteLLM answers the Thread model its provider layer builds: id, created_at, metadata and object.
 fn success_body(outcome: ThreadOutcome) -> Result<JsonValue, CallFailure> {
     match outcome {
-        ThreadOutcome::Thread(Some(record)) => thread_response(&record),
+        ThreadOutcome::Thread(Some(record)) => serialized(&record),
         ThreadOutcome::Thread(None) => Ok(JsonValue::Null),
         ThreadOutcome::Message(message) => serialized(&message),
         ThreadOutcome::Messages(page) => serialized(&page),
     }
-}
-
-fn thread_response(record: &ThreadRecord) -> Result<JsonValue, CallFailure> {
-    let mut value = serialized(record)?;
-    if let JsonValue::Object(fields) = &mut value {
-        fields.insert(String::from("tool_resources"), JsonValue::Null);
-    }
-    Ok(value)
 }
 
 fn serialized<T>(value: &T) -> Result<JsonValue, CallFailure>
