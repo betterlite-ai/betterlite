@@ -24,8 +24,7 @@ use crate::state::ServerState;
 
 use super::error::CallFailure;
 use super::ports::{
-    PassThroughHooks, PrepareFailure, ThreadCall, ThreadCalls, ThreadHooks, ThreadOutcome,
-    ThreadPrepare, ThreadReply,
+    PrepareFailure, ThreadCall, ThreadCalls, ThreadHooks, ThreadOutcome, ThreadPrepare, ThreadReply,
 };
 
 pub(crate) struct ThreadRouteState {
