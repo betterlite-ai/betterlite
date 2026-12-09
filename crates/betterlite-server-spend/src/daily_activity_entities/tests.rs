@@ -42,3 +42,4 @@ include!("tests/organization.rs");
 include!("tests/customer.rs");
 include!("tests/agent.rs");
 include!("tests/resolvers.rs");
+include!("tests/testing.rs");
