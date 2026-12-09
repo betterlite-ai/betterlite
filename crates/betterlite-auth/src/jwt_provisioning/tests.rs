@@ -2,6 +2,7 @@
 
 mod objects;
 mod postgres;
+mod provision;
 mod sync;
 mod team_mapping;
 mod user_info;
