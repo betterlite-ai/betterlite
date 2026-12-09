@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -70,6 +72,17 @@ impl ToolPolicyError {
         Self::NotFound {
             detail: format!("No override found for tool '{tool_name}' with the given scope"),
         }
+    }
+}
+
+// Every store failure reaches LiteLLM's `raise HTTPException(status_code=500, detail=str(e))` handler through one mapper.
+#[must_use]
+pub(crate) fn failure<E>(source: E) -> ToolPolicyError
+where
+    E: Display,
+{
+    ToolPolicyError::Failed {
+        detail: source.to_string(),
     }
 }
 

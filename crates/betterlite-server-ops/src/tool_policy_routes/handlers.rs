@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::db_settings_reload::ports::NoReconnect;
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
-use crate::tool_policy_routes::error::ToolPolicyError;
+use crate::tool_policy_routes::error::{ToolPolicyError, failure};
 use crate::tool_policy_routes::resolve::{Scoped, object_permission_id};
 use crate::tool_policy_routes::state::ToolPolicyState;
 
@@ -181,10 +181,4 @@ async fn refresh_if_initialized(
     sync_tool_policy_from_db(&store, None::<&mut NoReconnect>)
         .await
         .map_err(failure)
-}
-
-fn failure(source: impl std::fmt::Display) -> ToolPolicyError {
-    ToolPolicyError::Failed {
-        detail: source.to_string(),
-    }
 }

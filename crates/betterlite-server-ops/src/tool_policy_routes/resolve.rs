@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt::Display;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -14,7 +13,7 @@ use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use uuid::Uuid;
 
-use crate::tool_policy_routes::error::ToolPolicyError;
+use crate::tool_policy_routes::error::{ToolPolicyError, failure};
 
 const TOKEN_ROW_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_VerificationToken" AS entry WHERE entry.token = $1"#;
 const TOKEN_ATTACH_SQL: &str = r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1 AND object_permission_id IS NULL"#;
@@ -61,7 +60,7 @@ async fn key_to_object_permission_id(
     }
     delete_permission(database, &created).await?;
     let reloaded = read_token(database, &hashed).await?;
-    Ok(reloaded.and_then(|row| non_empty(&row.object_permission_id).map(str::to_owned)))
+    Ok(reloaded.and_then(|row| row.object_permission_id))
 }
 
 async fn team_to_object_permission_id(
@@ -91,7 +90,7 @@ async fn team_to_object_permission_id(
     }
     delete_permission(database, &created).await?;
     let reloaded = repository.find_by_id(clean).await.map_err(failure)?;
-    Ok(reloaded.and_then(|row| non_empty(&row.fields.object_permission_id).map(str::to_owned)))
+    Ok(reloaded.and_then(|row| row.fields.object_permission_id))
 }
 
 async fn read_token(
@@ -181,10 +180,4 @@ async fn attach_team(
 
 fn non_empty(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|text| !text.is_empty())
-}
-
-fn failure(source: impl Display) -> ToolPolicyError {
-    ToolPolicyError::Failed {
-        detail: source.to_string(),
-    }
 }

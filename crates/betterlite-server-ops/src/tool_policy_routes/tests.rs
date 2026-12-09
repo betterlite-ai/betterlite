@@ -20,7 +20,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::AuthContext;
 use chrono::Utc;
-use clap::Parser;
+use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -32,7 +32,7 @@ use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_polic
 use crate::tool_policy_routes::routes::routes;
 use crate::tool_policy_routes::state::ToolPolicyState;
 
-#[derive(Parser)]
+#[derive(clap::Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
     url: Option<String>,
