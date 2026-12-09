@@ -17,7 +17,7 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::{
@@ -93,7 +93,7 @@ fn source_key_of(
 }
 
 fn decode_add(body: &[u8]) -> Result<TeamMemberAddRequest, Box<Response>> {
-    let value = serde_json::from_slice::<Json>(body)
+    let value = serde_json::from_slice::<JsonValue>(body)
         .map_err(|error| Box::new(unprocessable(&MemberContractError::from(error))))?;
     TeamMemberAddRequest::from_value(&value).map_err(|error| Box::new(unprocessable(&error)))
 }
@@ -102,7 +102,7 @@ fn decode_add(body: &[u8]) -> Result<TeamMemberAddRequest, Box<Response>> {
 fn decode_update(
     body: &[u8],
 ) -> Result<(TeamMemberUpdateRequest, BTreeMap<String, JsonData>), Box<Response>> {
-    let value = serde_json::from_slice::<Json>(body)
+    let value = serde_json::from_slice::<JsonValue>(body)
         .map_err(|error| Box::new(unprocessable(&MemberContractError::from(error))))?;
     let request = TeamMemberUpdateRequest::from_value(&value)
         .map_err(|error| Box::new(unprocessable(&error)))?;
@@ -117,11 +117,12 @@ enum MemberWriteCall {
     Update(TeamMemberUpdateRequest, BTreeMap<String, JsonData>),
 }
 
+// boxed, as team_callbacks' reply is: the expanded team row dwarfs the update's echoed limits.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum MemberResponse {
-    Add(TeamAddMemberResponse),
-    Update(TeamMemberUpdateResponse),
+    Add(Box<TeamAddMemberResponse>),
+    Update(Box<TeamMemberUpdateResponse>),
 }
 
 // The auth and database the wrapper needs, checked once before either route's call starts.
@@ -164,11 +165,11 @@ impl MemberWriteCall {
             Self::Add(request) => service::AddWiring::new(engine, store)?
                 .add(&request, auth)
                 .await
-                .map(MemberResponse::Add),
+                .map(|response| MemberResponse::Add(Box::new(response))),
             Self::Update(request, provided) => {
                 service::update(engine, store, &request, &provided, auth)
                     .await
-                    .map(MemberResponse::Update)
+                    .map(|response| MemberResponse::Update(Box::new(response)))
             }
         }
     }

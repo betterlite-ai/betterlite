@@ -93,6 +93,7 @@ pub(super) struct Engine {
 #[must_use]
 pub(super) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
+    let audit = store.as_ref().map(|writer| audit_stack(state, writer));
     Engine {
         access: state
             .auth_key_validation
@@ -100,7 +101,7 @@ pub(super) fn build(state: &Arc<ServerState>) -> Engine {
             .map(TeamAccess::from),
         invalidation: local_invalidation(state),
         inflight: MembershipInflight::default(),
-        audit: store.as_ref().map(|writer| audit_stack(state, writer)),
+        audit,
         gauge: GaugeField {
             metric_name: TEAM_MEMBERS_METRIC,
             supported_labels: vec![String::from("team"), String::from("team_alias")],
