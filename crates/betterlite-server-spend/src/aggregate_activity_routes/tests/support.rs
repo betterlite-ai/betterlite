@@ -200,7 +200,7 @@ fn aggregate_state(
     database: Option<Arc<PostgresStore>>,
     reports: &Arc<FakeReports>,
 ) -> AggregateActivityState {
-    let reporter: Arc<dyn ActivityReports> = Arc::clone(reports);
+    let reporter: Arc<dyn ActivityReports> = Arc::<FakeReports>::clone(reports);
     let lookup = Arc::new(user_lookup().unwrap());
     AggregateActivityState::new(database, Some(lookup)).with_reporter(reporter)
 }
