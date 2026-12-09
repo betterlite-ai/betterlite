@@ -63,12 +63,17 @@ impl TeamUpdateError {
     }
 }
 
+// The shape a failed guard takes: its HTTP status and text, or the plain 500 text when it carries none.
+fn status_or_plain(status: Option<u16>, message: &str) -> TeamUpdateError {
+    status.map_or_else(
+        || TeamUpdateError::plain(message),
+        |code| TeamUpdateError::http(code, message),
+    )
+}
+
 impl From<ManagementGuardError> for TeamUpdateError {
     fn from(error: ManagementGuardError) -> Self {
-        error.status_code().map_or_else(
-            || Self::plain(&error.to_string()),
-            |status| Self::http(u16::from(status), &error.to_string()),
-        )
+        status_or_plain(error.status_code().map(u16::from), &error.to_string())
     }
 }
 
@@ -80,10 +85,7 @@ impl From<AuthLimitInputsError> for TeamUpdateError {
 
 impl From<TeamAccessError> for TeamUpdateError {
     fn from(error: TeamAccessError) -> Self {
-        error.status().map_or_else(
-            || Self::plain(&error.to_string()),
-            |status| Self::http(status, &error.to_string()),
-        )
+        status_or_plain(error.status(), &error.to_string())
     }
 }
 
@@ -132,10 +134,7 @@ impl From<TeamContractError> for TeamUpdateError {
 
 impl From<RouterWeightError> for TeamUpdateError {
     fn from(error: RouterWeightError) -> Self {
-        error.status_code().map_or_else(
-            || Self::plain(&error.to_string()),
-            |status| Self::http(u16::from(status), &error.to_string()),
-        )
+        status_or_plain(error.status_code().map(u16::from), &error.to_string())
     }
 }
 
@@ -150,10 +149,7 @@ impl From<TeamOrgMoveError> for TeamUpdateError {
         if let Some(exception) = error.proxy_exception() {
             return Self::Proxy(Box::new(exception.clone()));
         }
-        error.status_code().map_or_else(
-            || Self::plain(&error.to_string()),
-            |status| Self::http(u16::from(status), &error.to_string()),
-        )
+        status_or_plain(error.status_code().map(u16::from), &error.to_string())
     }
 }
 
@@ -177,10 +173,7 @@ impl From<AdminGrantError> for TeamUpdateError {
 
 impl From<ObjectPermissionError> for TeamUpdateError {
     fn from(error: ObjectPermissionError) -> Self {
-        error.status_code().map_or_else(
-            || Self::plain(&error.to_string()),
-            |status| Self::http(u16::from(status), &error.to_string()),
-        )
+        status_or_plain(error.status_code().map(u16::from), &error.to_string())
     }
 }
 
