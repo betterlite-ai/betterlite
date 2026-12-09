@@ -70,16 +70,16 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input {
-            Input::ParseUser { query } => query_value(EntityQueryParams::User(query.clone())),
-            Input::ParseTeam { query } => query_value(EntityQueryParams::Team(query.clone())),
-            Input::ParseTag { query } => query_value(EntityQueryParams::Tag(query.clone())),
+            Input::ParseUser { query } => Ok(query_value(EntityQueryParams::User(query.clone()))),
+            Input::ParseTeam { query } => Ok(query_value(EntityQueryParams::Team(query.clone()))),
+            Input::ParseTag { query } => Ok(query_value(EntityQueryParams::Tag(query.clone()))),
             Input::ParseOrganization { query } => {
-                query_value(EntityQueryParams::Organization(query.clone()))
+                Ok(query_value(EntityQueryParams::Organization(query.clone())))
             }
             Input::ParseCustomer { query } => {
-                query_value(EntityQueryParams::Customer(query.clone()))
+                Ok(query_value(EntityQueryParams::Customer(query.clone())))
             }
-            Input::ParseAgent { query } => query_value(EntityQueryParams::Agent(query.clone())),
+            Input::ParseAgent { query } => Ok(query_value(EntityQueryParams::Agent(query.clone()))),
             Input::DispatchTag { caller, query } => {
                 let parsed = parse_entity_query(EntityQueryParams::Tag(query.clone()));
                 dispatch_value(caller, Entity::Tag, &parsed)
@@ -136,9 +136,9 @@ fn dispatch_value(caller: &Caller, entity: Entity, query: &EntityQuery) -> Helpe
     }
 }
 
-fn query_value(params: EntityQueryParams) -> HelperResult {
+fn query_value(params: EntityQueryParams) -> serde_json::Value {
     let query = parse_entity_query(params);
-    Ok(json!({
+    json!({
         "entity_ids": query.entity_ids,
         "exclude_entity_ids": query.exclude_entity_ids,
         "api_key": query.api_key_hash,
@@ -147,7 +147,7 @@ fn query_value(params: EntityQueryParams) -> HelperResult {
         "model": query.model,
         "timezone_offset_minutes": query.timezone_offset_minutes,
         "include_current_utc_day": query.include_current_utc_day,
-    }))
+    })
 }
 
 fn resolution_value(resolved: &ResolvedScope) -> HelperResult {
