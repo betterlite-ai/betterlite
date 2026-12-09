@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::fmt;
 
 use betterlite_auth::resolved_key::auth::AuthError;
@@ -34,7 +35,7 @@ pub fn roster_write_status(error: &RosterWriteError) -> u16 {
 }
 
 // The delete endpoint answers its rejections with their own status and every other failure with a 500.
-fn remove_status(error: &MemberDeleteError) -> u16 {
+const fn remove_status(error: &MemberDeleteError) -> u16 {
     match error {
         MemberDeleteError::Rejection(rejection) => match rejection.status() {
             FailureStatus::Internal => 500,
@@ -98,4 +99,4 @@ impl fmt::Display for ScimRosterSyncError {
     }
 }
 
-impl std::error::Error for ScimRosterSyncError {}
+impl Error for ScimRosterSyncError {}

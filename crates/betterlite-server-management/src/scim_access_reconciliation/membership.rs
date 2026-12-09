@@ -41,6 +41,7 @@ pub struct RosterWrites<'deps> {
 }
 
 impl RosterWrites<'_> {
+    #[must_use]
     pub async fn run_roster_writes(&self, writes: &[RosterWrite]) -> Vec<RosterWriteFailure> {
         let mut failures = Vec::new();
         for write in writes {
