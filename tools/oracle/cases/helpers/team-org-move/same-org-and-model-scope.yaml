@@ -1,0 +1,99 @@
+kind: helper
+name: same-org-and-model-scope
+call:
+  team_org_move:
+    calls:
+      - function: validate_team_org_change
+        team:
+          team_id: team-a
+          organization_id: org-1
+          models: [claude-3]
+          members_with_roles:
+            - {user_id: u9, user_email: null, role: user}
+          max_budget: 9999.0
+          tpm_limit: 9999
+          rpm_limit: 9999
+        organization:
+          organization_id: org-1
+          organization_alias: Org One
+          budget_id: budget-org-1
+          spend: 0.0
+          metadata: {}
+          models: [gpt-4]
+          model_spend: {}
+          created_by: seed
+          updated_by: seed
+          litellm_budget_table:
+            budget_id: budget-org-1
+            max_budget: 100.0
+            tpm_limit: 1000
+            rpm_limit: 1000
+          members: []
+          teams: []
+          created_at: '2026-01-01T00:00:00Z'
+          updated_at: '2026-01-01T00:00:00Z'
+        is_proxy_admin: false
+calls:
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            models: [claude-3]
+            members_with_roles:
+              - {user_id: u1, user_email: null, role: user}
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: []
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+            members:
+              - user_id: u1
+                organization_id: org-1
+                user_role: user
+                spend: 0.0
+                budget_id: null
+                created_at: '2026-01-01T00:00:00Z'
+                updated_at: '2026-01-01T00:00:00Z'
+                user: null
+                litellm_budget_table: null
+                user_email: null
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: false
+  - team_org_move:
+      calls:
+        - function: validate_team_org_change
+          team:
+            team_id: team-a
+            models: [claude-3]
+            members_with_roles: []
+          organization:
+            organization_id: org-1
+            organization_alias: Org One
+            budget_id: budget-org-1
+            spend: 0.0
+            metadata: {}
+            models: ['*']
+            model_spend: {}
+            created_by: seed
+            updated_by: seed
+            litellm_budget_table:
+              budget_id: budget-org-1
+              max_budget: 100.0
+            members: []
+            teams: []
+            created_at: '2026-01-01T00:00:00Z'
+            updated_at: '2026-01-01T00:00:00Z'
+          is_proxy_admin: true
+env: {}
+compare: {ignore: []}

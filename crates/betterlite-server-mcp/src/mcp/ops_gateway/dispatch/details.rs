@@ -1,11 +1,11 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::types::GetPromptRequestParams;
 use betterlite_core::api::responses_mcp_selection::tools::split_server_prefix_from_name;
-use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use url::Url;
 
 use super::GatewayOperations;
+use crate::mcp::debug::auth_diagnostics::request_context;
 use crate::mcp::ops_auth::prepare_headers;
 use crate::mcp::ops_gateway::backend::{
     DetailCall, GatewayBackend, ListingCall, ScopedCall, context_headers,
@@ -183,7 +183,7 @@ fn detail_call<'call>(
     let headers = prepare_headers(
         server,
         &context_headers(context),
-        &mut McpContext::default(),
+        &mut request_context(context.diagnostics.as_ref()),
     )
     .map_err(|error| GatewayError::Other {
         error_type: "AuthError".to_owned(),

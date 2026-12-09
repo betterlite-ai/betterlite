@@ -7,6 +7,7 @@ use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::mcp::debug::auth_diagnostics::SharedAuthDiagnostics;
 use crate::mcp::upstream_auth::Headers;
 
 // LiteLLM's prepare_context arguments, still in their session-storage shapes
@@ -35,6 +36,7 @@ pub struct OperationContext {
     pub mcp_proxy_mode: bool,
     pub wire_compat: WireCompat,
     pub protocol_version: Option<String>,
+    pub diagnostics: Option<SharedAuthDiagnostics>,
 }
 
 #[must_use]
@@ -52,6 +54,7 @@ pub fn prepare_context(input: PrepareInput) -> OperationContext {
         mcp_proxy_mode: input.mcp_proxy_mode,
         wire_compat: input.wire_compat,
         protocol_version: input.protocol_version,
+        diagnostics: None,
     }
 }
 
@@ -68,6 +71,7 @@ impl Default for OperationContext {
             mcp_proxy_mode: false,
             wire_compat: WireCompat::Legacy,
             protocol_version: None,
+            diagnostics: None,
         }
     }
 }

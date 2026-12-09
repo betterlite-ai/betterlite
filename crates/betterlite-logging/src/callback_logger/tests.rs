@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use super::CallbackLogger;
 use super::error::LoggerError;
-use super::event::{GuardrailRequestSnapshot, LoggerEvent};
+use super::event::{GuardrailRequestSnapshot, LoggerEvent, SuccessCall};
 use super::resolver::LoggerResolver;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::mcp_tool_hook::types::{
@@ -248,6 +248,41 @@ async fn callback_logger_defaults_do_nothing_and_return_ok() {
         .async_log_stream_event(Arc::clone(&event))
         .await
         .unwrap();
+}
+
+#[test]
+fn success_call_reads_no_details_by_default() {
+    let base = BaseLogger {
+        name: "base".to_owned(),
+    };
+    assert!(!base.reads_call_details());
+    let success_only = SuccessOnlyLogger {
+        name: "custom".to_owned(),
+        calls: Calls::default(),
+    };
+    assert!(!success_only.reads_call_details());
+}
+
+#[tokio::test]
+async fn success_call_default_runs_the_success_event() {
+    let calls = Calls::default();
+    let logger = SuccessOnlyLogger {
+        name: "custom".to_owned(),
+        calls: calls.clone(),
+    };
+    let call = SuccessCall {
+        call_details: IndexMap::from([(
+            "log_event_type".to_owned(),
+            Json::Text("successful_api_call".to_owned()),
+        )]),
+        response: Json::Null,
+        message_logging_redacted: false,
+    };
+    logger
+        .async_log_success_call(event(false), Arc::new(call))
+        .await
+        .unwrap();
+    assert_eq!(calls.names(), ["async_log_success_event"]);
 }
 
 #[tokio::test]

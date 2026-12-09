@@ -63,6 +63,9 @@ description: >-
   and Postgres tests, 75 adapters and 30 wiring lines, 690 within a 725-line gate.
 scope:
   paths:
+    - "tools/oracle/helpers/b828/fixtures/types.py"
+    - "tools/oracle/helpers/b828/fixtures/fakes.py"
+    - "tools/oracle/helpers/b828/fixtures/answers.py"
     - crates/betterlite-server-management/src/team_org_move.rs
     - crates/betterlite-server-management/src/team_org_move/**
     - crates/betterlite-server-management/Cargo.toml
