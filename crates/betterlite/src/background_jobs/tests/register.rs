@@ -166,6 +166,23 @@ async fn daily_tag_interval_truncates_and_logs_the_ratio() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_zero_batch_interval_logs_a_zero_ratio_instead_of_dividing_by_zero() {
+    let harness = harness_with(&[("proxy_batch_write_at", JsonValue::from(0))]);
+    let (logs, _guard) = capture_logs();
+    let scheduler = registered(&harness, 0).await;
+    assert!(
+        scheduler
+            .inner
+            .get_job(UPDATE_DAILY_TAG_SPEND_JOB_ID)
+            .is_some()
+    );
+    assert!(
+        logs.contents()
+            .contains("Tag spend update job scheduled at 0s interval (0.0x main job interval)")
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn disable_reset_budget_skips_the_reset_job() {
     let harness = harness_with(&[("disable_reset_budget", JsonValue::from(true))]);
     let scheduler = registered(&harness, 0).await;
