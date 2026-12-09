@@ -277,20 +277,20 @@ async fn provider_stream_error_fallbacks() {
 }
 
 async fn provider_status_error_message() {
-    let (status, envelope, hooks) = failure_response(
-        r#"{"assistant_id":"asst_a"}"#,
-        FakeDispatch::error(provider_error(ThreadRunsError::Status(
-            400,
-            br#""boom""#.to_vec(),
-        ))),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(envelope["error"]["code"], json!("400"));
-    assert_eq!(
-        hooks.failure_calls()[0].view.message,
-        "Error code: 400 - boom"
-    );
+    for (body, message) in [
+        (br#""boom""#.to_vec(), "Error code: 400 - boom"),
+        // a body that is not UTF-8 loses its text: the message is only the status line
+        (vec![0xff, 0xfe], "Error code: 400"),
+    ] {
+        let (status, envelope, hooks) = failure_response(
+            r#"{"assistant_id":"asst_a"}"#,
+            FakeDispatch::error(provider_error(ThreadRunsError::Status(400, body))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(envelope["error"]["code"], json!("400"));
+        assert_eq!(hooks.failure_calls()[0].view.message, message);
+    }
 }
 
 async fn failure_hooks_see_the_exception_detail() {

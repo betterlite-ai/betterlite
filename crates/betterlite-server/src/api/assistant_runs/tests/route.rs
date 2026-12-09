@@ -6,14 +6,19 @@ use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::StreamExt as _;
 use serde_json::json;
 use tower::ServiceExt as _;
 
+use super::super::errors::ExceptionView;
 use super::super::generator::PlainSteps;
 use super::super::handler::routes as production_routes;
+use super::super::hooks::RunHooks;
+use super::super::state::RunRouteState;
 use super::support::{
-    FakeDispatch, FakeHooks, KEY_FIELDS, body_json, post, post_with_key, run_reply, run_state,
-    send, server_with,
+    FakeDispatch, FakeHooks, KEY_FIELDS, body_json, named, ok_events, post, post_with_key,
+    run_reply, run_state, send, server_with,
 };
 
 const ALIAS_BODY: &str = r#"{"assistant_id":"asst_a","stream":false,"additional_instructions":"extra","metadata":{"turn":"first"}}"#;
@@ -137,6 +142,32 @@ async fn failed_keeps_its_last_error() {
     let body = body_json(response).await;
     assert_eq!(body["status"], json!("failed"));
     assert_eq!(body["last_error"]["message"], json!("boom"));
+}
+
+// Production installs pass-through hooks until B8399 wires the real ProxyLogging callbacks:
+// the streaming hook returns the iterator unchanged, the failure hook reports nothing.
+#[tokio::test]
+async fn assistant_run_production_hooks_pass_through() {
+    let server = server_with("");
+    let run = RunRouteState::production(&server);
+    let data = JsonMap::new();
+    let source = ok_events(vec![named("thread.run.created", json!({"id": "run_1"}))]);
+    let mut passed = run
+        .hooks
+        .streaming(None, source, &data)
+        .await
+        .expect("the production streaming hook passes through");
+    assert!(passed.next().await.is_some());
+    assert!(passed.next().await.is_none());
+    let failure = ExceptionView::plain(String::from("boom"));
+    assert!(
+        run.hooks
+            .failure(None, &failure, &data)
+            .await
+            .expect("the production failure hook reports nothing")
+            .is_none()
+    );
+    run.hooks.success_status("call_9");
 }
 
 #[tokio::test]
