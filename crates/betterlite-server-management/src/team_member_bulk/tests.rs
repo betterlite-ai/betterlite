@@ -1,13 +1,20 @@
 #![cfg(test)]
+#![allow(
+    clippy::shadow_unrelated,
+    clippy::too_many_lines,
+    reason = "each name states one LiteLLM behavior and asserts it end to end, and a scenario rebinds the error or response as it moves to the next call"
+)]
 
 mod postgres;
 mod support;
 
 use betterlite_auth::management_routes::KEY_MANAGEMENT_ROUTES;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::{Member, MemberRole};
 use betterlite_server_base::key_fields::values::Amount;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::bulk_add::BulkTeamMemberAdd;
@@ -130,14 +137,21 @@ async fn bulk_empty_and_501() {
     let service = BulkTeamMemberAdd {
         member_add: Some(&delegate),
     };
-    for body in [r#"{"team_id":"t1","members":[]}"#, r#"{"team_id":"t1"}"#] {
-        let error = service
-            .run(&bulk_add_request(body), &proxy_admin())
-            .await
-            .unwrap_err();
-        assert_eq!(error.status(), 400);
-        assert_eq!(error.to_string(), "At least one member is required");
-    }
+    let empty = service
+        .run(
+            &bulk_add_request(r#"{"team_id":"t1","members":[]}"#),
+            &proxy_admin(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty.status(), 400);
+    assert_eq!(empty.to_string(), "At least one member is required");
+    let omitted = service
+        .run(&bulk_add_request(r#"{"team_id":"t1"}"#), &proxy_admin())
+        .await
+        .unwrap_err();
+    assert_eq!(omitted.status(), 400);
+    assert_eq!(omitted.to_string(), "At least one member is required");
     let too_many = request_with_members("t1", members(501), None);
     let error = service.run(&too_many, &proxy_admin()).await.unwrap_err();
     assert_eq!(error.status(), 400);
@@ -258,8 +272,13 @@ async fn bulk_delegate_failure_is_200() {
     );
 }
 
+#[rstest]
+#[case::proxy_admin(proxy_admin())]
+#[case::admin_viewer(admin_viewer())]
+#[case::team_admin(plain_user("boss"))]
+#[case::org_admin(plain_user("org-admin"))]
 #[tokio::test]
-async fn read_scope_matrix() {
+async fn read_scope_matrix(#[case] caller: UserAPIKeyAuth) {
     let roster = vec![team_admin_member("boss")];
     let lookup = FakeLookup::new(team(
         "t1",
@@ -275,26 +294,19 @@ async fn read_scope_matrix() {
         access: Some(&access),
         available_teams: &absent,
     };
-    for caller in [
-        proxy_admin(),
-        admin_viewer(),
-        plain_user("boss"),
-        plain_user("org-admin"),
-    ] {
-        let response = service.read("t1", &caller).await.unwrap();
-        assert_eq!(
-            response.team_member_permissions,
-            Some(strings(&["/key/generate"]))
-        );
-        assert_eq!(response.team_id, "t1");
-        assert_eq!(
-            response.all_available_permissions,
-            KEY_MANAGEMENT_ROUTES
-                .iter()
-                .map(|route| (*route).to_owned())
-                .collect::<Vec<String>>()
-        );
-    }
+    let response = service.read("t1", &caller).await.unwrap();
+    assert_eq!(
+        response.team_member_permissions,
+        Some(strings(&["/key/generate"]))
+    );
+    assert_eq!(response.team_id, "t1");
+    assert_eq!(
+        response.all_available_permissions,
+        KEY_MANAGEMENT_ROUTES
+            .iter()
+            .map(|route| (*route).to_owned())
+            .collect::<Vec<String>>()
+    );
 
     let error = service
         .read("t1", &plain_user("stranger"))
@@ -524,6 +536,27 @@ async fn merge_sorted_changed_only() {
 }
 
 #[tokio::test]
+async fn zero_change_merge_updates_nothing() {
+    let tables = FakeTables::new(&[
+        ("t1", Some(&["/key/generate"])),
+        ("t2", Some(&["/key/generate", "/key/health"])),
+    ]);
+    let service = BulkTeamMemberPermissions {
+        tables: Some(&tables),
+    };
+    let request =
+        bulk_permission_update(r#"{"permissions":["/key/generate"],"team_ids":["t1","t2"]}"#);
+    let response = service.run(&request, &proxy_admin()).await.unwrap();
+    assert_eq!(response.message, "Team permissions updated successfully");
+    assert_eq!(response.teams_updated, 0);
+    assert_eq!(
+        response.permissions_appended,
+        Some(strings(&["/key/generate"]))
+    );
+    assert!(tables.written().is_empty());
+}
+
+#[tokio::test]
 async fn original_append_echo() {
     let tables = FakeTables::new(&[("t1", None)]);
     let service = BulkTeamMemberPermissions {
@@ -607,4 +640,9 @@ async fn write_scope_and_exact_list() {
 #[tokio::test]
 async fn later_page_failure_preserves_batch() {
     postgres::later_page_failure_preserves_batch().await;
+}
+
+#[tokio::test]
+async fn specific_teams_append() {
+    postgres::specific_teams_append().await;
 }

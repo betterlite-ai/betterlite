@@ -64,7 +64,7 @@ impl TeamPermissionTables for PostgresTeamPermissions {
     ) -> Result<Vec<TeamPermissionRow>, MemberWriteError> {
         let client = self.store.session().await?;
         let cursor = cursor.map(str::to_owned);
-        let limit = i64::try_from(limit).map_or(i64::MAX, |value| value);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let params: [&(dyn ToSql + Sync); 2] = [&cursor, &limit];
         let rows = client
             .query(PAGE_SQL, &params)

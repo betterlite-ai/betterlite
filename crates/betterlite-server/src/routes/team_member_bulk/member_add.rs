@@ -21,7 +21,8 @@ const MEMBER_ADD_PATH: &str = "/team/member_add";
 const CONTENT_TYPE_JSON: &str = "application/json";
 const USERS_SQL: &str =
     "SELECT \"user_id\", \"user_email\" FROM \"LiteLLM_UserTable\" ORDER BY \"created_at\" DESC";
-const RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
+// to_bytes needs a bound; 64 MiB is far past any team_member_add response
+const RESPONSE_LIMIT: usize = 67_108_864;
 
 // bulk_team_member_add delegates to the mounted team_member_add route, the way LiteLLM calls that function.
 pub(super) struct MemberAddCall {
@@ -97,10 +98,9 @@ impl BulkMemberAdd for MemberAddCall {
 }
 
 // The inner route's envelope keeps the message team_member_add raised, for the failed result's error.
-fn inner_message(body: &[u8]) -> String {
-    let fallback = || String::from_utf8_lossy(body).into_owned();
-    match serde_json::from_slice::<JsonData>(body) {
-        Ok(JsonData::Object(fields)) => message_of(&fields).unwrap_or_else(fallback),
+pub(super) fn inner_message(body: &[u8]) -> String {
+    let decoded = match serde_json::from_slice::<JsonData>(body) {
+        Ok(JsonData::Object(fields)) => message_of(&fields),
         Ok(
             JsonData::Null
             | JsonData::Bool(_)
@@ -108,11 +108,15 @@ fn inner_message(body: &[u8]) -> String {
             | JsonData::String(_)
             | JsonData::Array(_),
         )
-        | Err(_) => fallback(),
+        | Err(_) => None,
+    };
+    match decoded {
+        Some(message) => message,
+        None => String::from_utf8(body.to_vec()).unwrap_or_default(),
     }
 }
 
-fn message_of(fields: &BTreeMap<String, JsonData>) -> Option<String> {
+pub(super) fn message_of(fields: &BTreeMap<String, JsonData>) -> Option<String> {
     if let Some(detail) = fields.get("detail") {
         return match detail {
             JsonData::String(text) => Some(text.clone()),
@@ -135,7 +139,7 @@ fn message_of(fields: &BTreeMap<String, JsonData>) -> Option<String> {
     }
 }
 
-fn text_of(fields: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
+pub(super) fn text_of(fields: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
     match fields.get(name) {
         Some(JsonData::String(text)) => Some(text.clone()),
         Some(
@@ -150,7 +154,10 @@ fn text_of(fields: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
 }
 
 // The model dump's two expanded arrays, each entry kept as the object the route serialized.
-fn rows(fields: &BTreeMap<String, JsonData>, name: &str) -> Vec<BTreeMap<String, JsonData>> {
+pub(super) fn rows(
+    fields: &BTreeMap<String, JsonData>,
+    name: &str,
+) -> Vec<BTreeMap<String, JsonData>> {
     match fields.get(name) {
         Some(JsonData::Array(entries)) => entries
             .iter()

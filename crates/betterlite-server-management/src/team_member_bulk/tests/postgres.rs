@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "each name states one LiteLLM behavior and asserts it end to end"
+)]
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -244,9 +249,9 @@ pub(super) async fn write_scope_and_exact_list() {
         Some(strings(&["/key/generate"]))
     );
 
-    let returned = service.update(&exact, &proxy_admin()).await.unwrap();
+    let exact_returned = service.update(&exact, &proxy_admin()).await.unwrap();
     assert_eq!(
-        returned.fields.base.team_member_permissions,
+        exact_returned.fields.base.team_member_permissions,
         Some(strings(&["/key/health", "/key/generate", "/key/health"]))
     );
     assert_eq!(
@@ -254,6 +259,43 @@ pub(super) async fn write_scope_and_exact_list() {
         Some(strings(&["/key/health", "/key/generate", "/key/health"]))
     );
     assert_eq!(harness.audit_rows().await, 0_i64);
+    harness.close().await;
+}
+
+pub(super) async fn specific_teams_append() {
+    let harness = Harness::open().await;
+    harness.seed_team("team-a", "[]").await;
+    harness.seed_team("team-b", "[]").await;
+    harness
+        .exec(
+            r#"UPDATE "LiteLLM_TeamTable" SET "team_member_permissions" = ARRAY['/key/health']::TEXT[] WHERE "team_id" = 'team-b'"#,
+            &[],
+        )
+        .await;
+    let tables = PostgresTeamPermissions {
+        store: Arc::clone(&harness.store),
+    };
+    let service = BulkTeamMemberPermissions {
+        tables: Some(&tables),
+    };
+    let request: BulkPermissionUpdateRequest =
+        serde_json::from_str(r#"{"permissions":["/key/generate"],"team_ids":["team-b","team-a"]}"#)
+            .unwrap();
+    let response = service.run(&request, &proxy_admin()).await.unwrap();
+    assert_eq!(response.message, "Team permissions updated successfully");
+    assert_eq!(response.teams_updated, 2);
+    assert_eq!(
+        response.permissions_appended,
+        Some(strings(&["/key/generate"]))
+    );
+    assert_eq!(
+        harness.permissions("team-a").await,
+        Some(strings(&["/key/generate"]))
+    );
+    assert_eq!(
+        harness.permissions("team-b").await,
+        Some(strings(&["/key/generate", "/key/health"]))
+    );
     harness.close().await;
 }
 

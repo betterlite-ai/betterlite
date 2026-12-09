@@ -100,7 +100,7 @@ async fn members_for(
 }
 
 fn succeeded(team_id: &str, members: &[Member], added: &AddedMembers) -> BulkTeamMemberAddResponse {
-    let total = i64::try_from(members.len()).map_or(i64::MAX, |number| number);
+    let total = i64::try_from(members.len()).unwrap_or(i64::MAX);
     BulkTeamMemberAddResponse {
         team_id: team_id.to_owned(),
         results: matched_results(members, added),
@@ -128,7 +128,7 @@ fn all_failed(
             updated_team_membership: None,
         })
         .collect();
-    let total = i64::try_from(members.len()).map_or(i64::MAX, |number| number);
+    let total = i64::try_from(members.len()).unwrap_or(i64::MAX);
     BulkTeamMemberAddResponse {
         team_id: team_id.to_owned(),
         results,

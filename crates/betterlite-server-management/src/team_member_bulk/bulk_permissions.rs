@@ -45,20 +45,7 @@ impl BulkTeamMemberPermissions<'_> {
                 permissions_appended: None,
             });
         }
-        let targets = request
-            .team_ids
-            .as_deref()
-            .filter(|team_ids| !team_ids.is_empty());
-        if !request.apply_to_all_teams && targets.is_none() {
-            return Err(bad_request(
-                "Must provide team_ids or set apply_to_all_teams=true",
-            ));
-        }
-        if request.apply_to_all_teams && targets.is_some() {
-            return Err(bad_request(
-                "Cannot set both apply_to_all_teams=true and team_ids",
-            ));
-        }
+        let targets = target_mode(request)?;
         let appended = permission_strings(&request.permissions)?;
         let additions: BTreeSet<&str> = appended.iter().map(String::as_str).collect();
         let teams_updated = match targets {
@@ -71,6 +58,27 @@ impl BulkTeamMemberPermissions<'_> {
             permissions_appended: Some(appended),
         })
     }
+}
+
+// LiteLLM validates the target mode only after the empty-list answer, so an empty list skips both checks.
+fn target_mode(
+    request: &BulkPermissionUpdateRequest,
+) -> Result<Option<&[String]>, MemberWriteError> {
+    let team_ids = request
+        .team_ids
+        .as_deref()
+        .filter(|team_ids| !team_ids.is_empty());
+    if !request.apply_to_all_teams && team_ids.is_none() {
+        return Err(bad_request(
+            "Must provide team_ids or set apply_to_all_teams=true",
+        ));
+    }
+    if request.apply_to_all_teams && team_ids.is_some() {
+        return Err(bad_request(
+            "Cannot set both apply_to_all_teams=true and team_ids",
+        ));
+    }
+    Ok(team_ids)
 }
 
 async fn specific(
@@ -154,7 +162,7 @@ async fn commit(
         return Ok(0_i64);
     }
     tables.write_permissions(updates).await?;
-    Ok(i64::try_from(updates.len()).map_or(i64::MAX, |number| number))
+    Ok(i64::try_from(updates.len()).unwrap_or(i64::MAX))
 }
 
 // KeyManagementRoutes keeps its string private; the validated values cross back through serde.
