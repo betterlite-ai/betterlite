@@ -6,13 +6,14 @@
 )]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::body::to_bytes;
 use axum::extract::{Extension, FromRequestParts, Request, State};
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::routing::post;
 use betterlite_config::sections::team_state::AvailableTeams;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -78,7 +79,7 @@ async fn member_add_success(request: Request) -> (StatusCode, String) {
         || parts
             .headers
             .get(header::CONTENT_TYPE)
-            .map(header::HeaderValue::as_bytes)
+            .map(HeaderValue::as_bytes)
             != Some(&b"application/json"[..]);
     if wrong {
         return (
@@ -104,7 +105,7 @@ async fn member_add_failure() -> (StatusCode, String) {
 #[tokio::test]
 async fn unauthenticated_requests_answer_401() {
     let state = Arc::new(empty_state());
-    let (mut parts, _) = axum::http::Request::new(()).into_parts();
+    let (mut parts, _) = Request::new(()).into_parts();
     let rejected =
         <Caller as FromRequestParts<Arc<BulkState>>>::from_request_parts(&mut parts, &state)
             .await
@@ -125,11 +126,7 @@ async fn authenticated_requests_report_the_missing_database() {
     .await;
     assert_eq!(bulk.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bulk_body = to_bytes(bulk.into_body(), usize::MAX).await.unwrap();
-    assert!(
-        std::str::from_utf8(&bulk_body)
-            .unwrap()
-            .contains("DB not connected")
-    );
+    assert!(from_utf8(&bulk_body).unwrap().contains("DB not connected"));
     let read = permissions_list(
         State(Arc::clone(&state)),
         caller(),
@@ -225,11 +222,7 @@ async fn body_request_decodes_and_rejects() {
     let refused = *response;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let refused_body = to_bytes(refused.into_body(), usize::MAX).await.unwrap();
-    assert!(
-        std::str::from_utf8(&refused_body)
-            .unwrap()
-            .contains("team_id")
-    );
+    assert!(from_utf8(&refused_body).unwrap().contains("team_id"));
 }
 
 #[tokio::test]

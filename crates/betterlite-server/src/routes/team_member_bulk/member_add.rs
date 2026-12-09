@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Method, Request, Uri, header};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -73,11 +73,11 @@ impl BulkMemberAdd for MemberAddCall {
             Err(never) => match never {},
         };
         let status = response.status();
-        let payload = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
+        let payload = to_bytes(response.into_body(), RESPONSE_LIMIT)
             .await
-            .map_err(|_| MemberWriteError::Detail {
+            .map_err(|error| MemberWriteError::Detail {
                 status: 500_u16,
-                message: String::from("the team member add response cannot be read"),
+                message: format!("the team member add response cannot be read: {error}"),
             })?;
         if !status.is_success() {
             return Err(MemberWriteError::Detail {
