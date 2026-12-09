@@ -10,11 +10,14 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_spend::key_spend_reset::error::KeySpendResetError;
 use betterlite_server_spend::key_spend_reset::eviction::AuthEviction;
-use betterlite_server_spend::key_spend_reset::record::{BudgetRelation, KeyRecord, UpdatedKey};
+use betterlite_server_spend::key_spend_reset::record::{
+    BudgetRelation, KeyRecord, ResetSpendResponse, UpdatedKey,
+};
 use betterlite_server_spend::key_spend_reset::service::{KeySpendReset, ResetCall};
 use betterlite_server_spend::key_spend_reset::value::reset_request;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
@@ -37,72 +40,109 @@ impl Helper for Op {
     }
 }
 
+// Every collaborator the reset runs against, built from the case input.
+struct Fakes {
+    log: Arc<EventLog>,
+    rows: FakeRows,
+    teams: FakeTeams,
+    invalidation: AuthInvalidation,
+    clock: FixedClock,
+    timezone: TimeZoneDatabase,
+}
+
+impl Fakes {
+    fn build(input: &Input) -> Result<Self, Box<HelperError>> {
+        let log = Arc::new(EventLog::default());
+        let clock = FixedClock {
+            at: moment(&input.now)?,
+        };
+        let rows = FakeRows {
+            record: input.record.as_ref().map(key_record),
+            updated: updated_key(input),
+            fail_find: input.fail_find.0,
+            fail_windows: input.fail_windows.0,
+            log: Arc::clone(&log),
+        };
+        let teams = FakeTeams {
+            team: input.team.as_ref().map(team_object).transpose()?,
+            log: Arc::clone(&log),
+        };
+        let invalidation = Self::invalidation(&log, input, clock);
+        Ok(Self {
+            log,
+            rows,
+            teams,
+            invalidation,
+            clock,
+            timezone: TimeZoneDatabase::from_env(),
+        })
+    }
+
+    fn invalidation(log: &Arc<EventLog>, input: &Input, clock: FixedClock) -> AuthInvalidation {
+        AuthInvalidation {
+            auth: Arc::new(RecordingAuth {
+                log: Arc::clone(log),
+            }),
+            usage: None,
+            spend: Arc::new(FakeSpend {
+                fail_redis: input.fail_redis.0,
+                log: Arc::clone(log),
+            }),
+            transport: Arc::new(FakeTransport {
+                log: Arc::clone(log),
+            }),
+            clock: Arc::new(clock),
+            access_group_ttl: 0.0,
+        }
+    }
+
+    async fn run(
+        &self,
+        input: &Input,
+        caller: &TeamCaller,
+        reset_to: Decimal,
+    ) -> Result<ResetSpendResponse, KeySpendResetError> {
+        let eviction = AuthEviction {
+            invalidation: &self.invalidation,
+        };
+        let reset = KeySpendReset {
+            rows: input.database.0.then_some(&self.rows),
+            teams: &self.teams,
+            spend: self.invalidation.spend.as_ref(),
+            transport: self.invalidation.transport.as_ref(),
+            eviction: &eviction,
+            clock: &self.clock,
+            timezone: &self.timezone,
+        };
+        reset
+            .reset(
+                caller,
+                &ResetCall {
+                    key: &input.key,
+                    reset_to,
+                    changed_by: None,
+                },
+            )
+            .await
+    }
+}
+
 async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
-    let log = Arc::new(EventLog::default());
+    let fakes = Fakes::build(input)?;
     let reset_to = reset_request(&JsonData::Object(input.body.clone())).or_value_error()?;
     let caller = team_caller(input)?;
-    let team = input.team.as_ref().map(team_object).transpose()?;
-    let record = input.record.as_ref().map(key_record);
-    let updated = updated_key(input);
-    let rows = FakeRows {
-        record,
-        updated,
-        fail_find: input.fail_find.0,
-        fail_windows: input.fail_windows.0,
-        log: Arc::clone(&log),
-    };
-    let teams = FakeTeams {
-        team,
-        log: Arc::clone(&log),
-    };
-    let spend = Arc::new(FakeSpend {
-        fail_redis: input.fail_redis.0,
-        log: Arc::clone(&log),
-    });
-    let transport = Arc::new(FakeTransport {
-        log: Arc::clone(&log),
-    });
-    let auth = Arc::new(RecordingAuth {
-        log: Arc::clone(&log),
-    });
-    let clock = FixedClock {
-        at: moment(&input.now)?,
-    };
-    let invalidation = AuthInvalidation {
-        auth,
-        usage: None,
-        spend: spend.clone(),
-        transport: transport.clone(),
-        clock: Arc::new(FixedClock { at: clock.at }),
-        access_group_ttl: 0.0,
-    };
-    let eviction = AuthEviction {
-        invalidation: &invalidation,
-    };
-    let timezone = TimeZoneDatabase::from_env();
-    let reset = KeySpendReset {
-        rows: input.database.0.then_some(&rows),
-        teams: &teams,
-        spend: invalidation.spend.as_ref(),
-        transport: invalidation.transport.as_ref(),
-        eviction: &eviction,
-        clock: &clock,
-        timezone: &timezone,
-    };
-    let outcome = reset
-        .reset(
-            &caller,
-            &ResetCall {
-                key: &input.key,
-                reset_to,
-                changed_by: None,
-            },
-        )
-        .await;
-    let events = serde_json::to_value(log.events())?;
+    let outcome = fakes.run(input, &caller, reset_to).await;
+    let events = serde_json::to_value(fakes.log.events())?;
+    answer(outcome, events)
+}
+
+fn answer(
+    outcome: Result<ResetSpendResponse, KeySpendResetError>,
+    events: Value,
+) -> Result<Value, Box<HelperError>> {
     match outcome {
         Ok(response) => Ok(json!({
-            "status": 200,
+            "status": 200_i32,
             "body": serde_json::to_value(response)?,
             "events": events,
         })),

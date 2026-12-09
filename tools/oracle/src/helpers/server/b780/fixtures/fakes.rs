@@ -270,6 +270,7 @@ impl AuthInvalidationCache for RecordingAuth {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct FixedClock {
     pub(crate) at: DateTime<Utc>,
 }
