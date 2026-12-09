@@ -97,12 +97,11 @@ async fn second_alias_gets_its_own_row() {
         .run_case(&case(&second, &caller, &crypto, &fakes))
         .await
         .expect("the second create");
-    let model_id: i64 = fixture
+    let id: i32 = fixture
         .database
         .optional(SELECT_MODEL_ID, &[&"second-alias-team"])
         .await
         .expect("the second team points at its alias row");
-    let id = i32::try_from(model_id).expect("the alias row id");
     let aliases: String = fixture.database.one(SELECT_ALIASES, &[&id]).await;
     assert!(aliases.contains("deployment-b"), "{aliases}");
     assert!(!aliases.contains("deployment-a"), "{aliases}");
@@ -204,12 +203,11 @@ async fn empty_actor_alias_uses_the_proxy_admin_name() {
         .run_case(&case(&team, &anonymous, &crypto, &fakes))
         .await
         .expect("the create");
-    let model_id: i64 = fixture
+    let id: i32 = fixture
         .database
         .optional(SELECT_MODEL_ID, &[&"anonymous-alias-team"])
         .await
         .expect("the alias row");
-    let id = i32::try_from(model_id).expect("the alias row id");
     let created_by: String = fixture.database.one(SELECT_ALIAS_CREATED, &[&id]).await;
     assert_eq!(created_by, "litellm_proxy_admin");
     fixture.close().await;

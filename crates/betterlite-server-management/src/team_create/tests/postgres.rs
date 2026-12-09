@@ -489,12 +489,11 @@ async fn alias_actor_and_json() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .expect("the create");
-    let model_id: i64 = fixture
+    let id: i32 = fixture
         .database
         .optional(SELECT_MODEL_ID, &[&"alias-team"])
         .await
         .expect("the model id points at the alias row");
-    let id = i32::try_from(model_id).expect("the alias row id");
     let aliases: String = fixture.database.one(SELECT_ALIASES, &[&id]).await;
     let created_by: String = fixture.database.one(SELECT_ALIAS_CREATED, &[&id]).await;
     let updated_by: String = fixture.database.one(SELECT_ALIAS_UPDATED, &[&id]).await;
