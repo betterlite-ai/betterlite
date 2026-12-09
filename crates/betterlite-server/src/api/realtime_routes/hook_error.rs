@@ -41,9 +41,9 @@ pub(crate) fn hook_failure(error: &ProxyHookError) -> RealtimeFailure {
 
 // error_status_code: a ProxyException's stringified decimal code, else the generic branch's default.
 fn code_status(code: &str) -> u16 {
-    if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
-        code.parse().unwrap_or(GENERIC_DEFAULT_STATUS)
-    } else {
-        GENERIC_DEFAULT_STATUS
+    // str.isdecimal() rejects a sign, and u16's parse is the only other text it accepts.
+    if code.starts_with('+') {
+        return GENERIC_DEFAULT_STATUS;
     }
+    code.parse().unwrap_or(GENERIC_DEFAULT_STATUS)
 }

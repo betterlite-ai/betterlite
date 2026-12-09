@@ -1,3 +1,4 @@
+mod body;
 mod support;
 
 use axum::http::StatusCode;
@@ -11,9 +12,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use super::data::RealtimeCallsData;
 use super::error::RealtimeFailure;
 use super::ports::UpstreamAnswer;
-use support::{
-    ROUTED_MODEL, app, call, content_type, fake, mint, read, services, small_body_services,
-};
+use support::{ROUTED_MODEL, app, call, content_type, fake, mint, read, services};
 
 const SDP: &[u8] = b"v=0\r\n";
 
@@ -692,6 +691,28 @@ async fn webrtc_dispatch_errors() {
         }})
     );
 
+    // isdecimal rejects a sign, so a signed code takes the generic branch's default.
+    fake.pre_call_failure(proxy_exception(
+        "signed",
+        "provider_error",
+        None,
+        ExceptionCode::Text(String::from("+429")),
+    ));
+    let (status, _, body) = read(
+        call(
+            &application,
+            "/v1/realtime/calls",
+            "",
+            Some(&format!("Bearer {token}")),
+            None,
+            SDP,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(&body)["error"]["code"], "500");
+
     // A missing status and the literal "None" fall back through B003's mapping.
     fake.pre_call_failure(proxy_exception(
         "plain",
@@ -776,7 +797,7 @@ async fn webrtc_dispatch_errors() {
             "code": "500",
         }})
     );
-    assert_eq!(fake.post_failures().len(), 5);
+    assert_eq!(fake.post_failures().len(), 6);
 
     // A failure after routing calls the failure hook once with the current data.
     fake.dispatch_failure(RealtimeFailure::internal(String::from("boom")));
@@ -802,8 +823,8 @@ async fn webrtc_dispatch_errors() {
             "code": "500",
         }})
     );
-    assert_eq!(fake.post_failures().len(), 6);
-    assert_eq!(fake.post_failures()[5].message, "boom");
+    assert_eq!(fake.post_failures().len(), 7);
+    assert_eq!(fake.post_failures()[6].message, "boom");
 
     fake.dispatch_failure(RealtimeFailure {
         message: String::from("no route"),
@@ -927,78 +948,4 @@ async fn webrtc_dispatch_errors() {
     assert_eq!(body_json(&body)["error"]["message"], "enrich broke");
     assert_eq!(fake.post_failures().len(), failures_before + 1);
     assert_eq!(fake.routed_models().len(), routed_before);
-}
-
-#[tokio::test]
-async fn webrtc_bounded_body() {
-    let fake = fake();
-    let application = app(&services(&fake));
-    let token = encoded(json!({
-        "v": "realtime_v1",
-        "ephemeral_key": "ep-test",
-        "model_id": "allowed",
-        "expires_at": 5000,
-    }));
-
-    let oversized = vec![b'x'; 16 * 1024 * 1024 + 1];
-    let (status, headers, body) = read(
-        call(
-            &application,
-            "/v1/realtime/calls",
-            "",
-            Some(&format!("Bearer {token}")),
-            None,
-            &oversized,
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(content_type(&headers), "application/json");
-    let error = body_json(&body);
-    assert_eq!(error["error"]["type"], "invalid_request_error");
-    assert_eq!(error["error"]["param"], "body");
-    assert_eq!(error["error"]["code"], "request_too_large");
-    assert!(fake.events().is_empty());
-    assert!(fake.exchanges().is_empty());
-    assert!(fake.post_failures().is_empty());
-
-    // The body is read before the token's expiry is checked, so the size answer wins.
-    let expired = encoded(json!({
-        "v": "realtime_v1",
-        "ephemeral_key": "ep-test",
-        "model_id": "allowed",
-        "expires_at": 999,
-    }));
-    let small = app(&small_body_services(&fake));
-    let (status, _, body) = read(
-        call(
-            &small,
-            "/v1/realtime/calls",
-            "",
-            Some(&format!("Bearer {expired}")),
-            None,
-            &[b'x'; 9],
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body_json(&body)["error"]["code"], "request_too_large");
-
-    // An ordinary body below the limit still reaches the provider.
-    let (status, _, _) = read(
-        call(
-            &application,
-            "/v1/realtime/calls",
-            "",
-            Some(&format!("Bearer {token}")),
-            None,
-            SDP,
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(fake.exchanges().len(), 1);
 }
