@@ -156,9 +156,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
         || MODEL_DEPRECATION_ROUTES.contains(&route)
-        || route == ORGANIZATION_ACTIVITY_PATH
-        // organization_create mounts this path itself; the organization role check keys on the same constant
-        || route == ORGANIZATION_CREATE_ROUTE
+        || [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
         || route == CALLBACK_LOGS_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
