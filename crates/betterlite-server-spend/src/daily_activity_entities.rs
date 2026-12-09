@@ -27,21 +27,20 @@ use self::query::{
     EntityQueryParams, agent_entity_query, customer_entity_query, organization_entity_query,
     tag_entity_query,
 };
-use self::resolvers::{
-    AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER, TEAM_RESOLVER,
-    USER_RESOLVER,
-};
+use self::resolvers::{AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER};
 use self::tag::resolve_tag;
 use crate::daily_activity_scopes::build::{ResolvedScope, ScopesError};
 use crate::daily_activity_scopes::query::{EntityQuery, team_entity_query, user_entity_query};
-use crate::daily_activity_scopes::resolvers::{Entity, EntityScopeResolver};
+use crate::daily_activity_scopes::resolvers::{
+    Entity, EntityScopeResolver, TEAM_RESOLVER, USER_RESOLVER,
+};
 use crate::daily_activity_scopes::team::resolve_team;
 use crate::daily_activity_scopes::user::resolve_user;
 
 // Everything a resolver reads, bundled from the request: the caller key, the writer pool and the user lookup.
-pub struct EntityScopeContext<'a> {
-    pub auth: &'a UserAPIKeyAuth,
-    pub lookup: &'a UserLookup,
+pub struct EntityScopeContext<'caller> {
+    pub auth: &'caller UserAPIKeyAuth,
+    pub lookup: &'caller UserLookup,
     pub database: Option<Arc<PostgresStore>>,
 }
 

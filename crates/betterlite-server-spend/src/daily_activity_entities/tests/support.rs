@@ -68,11 +68,11 @@ pub(super) fn auth(user_id: Option<&str>, user_role: Option<&str>) -> UserAPIKey
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-pub(super) const fn context<'a>(
-    auth: &'a UserAPIKeyAuth,
-    lookup: &'a UserLookup,
+pub(super) const fn context<'caller>(
+    auth: &'caller UserAPIKeyAuth,
+    lookup: &'caller UserLookup,
     database: Option<Arc<PostgresStore>>,
-) -> EntityScopeContext<'a> {
+) -> EntityScopeContext<'caller> {
     EntityScopeContext {
         auth,
         lookup,

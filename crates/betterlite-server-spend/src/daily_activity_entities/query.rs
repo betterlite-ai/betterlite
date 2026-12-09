@@ -2,7 +2,6 @@ use serde::Deserialize;
 
 use crate::daily_activity_scopes::query::{
     EntityQuery, TeamQueryParams, UserQueryParams, split_excluded_ids, split_ids,
-    team_entity_query, user_entity_query,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

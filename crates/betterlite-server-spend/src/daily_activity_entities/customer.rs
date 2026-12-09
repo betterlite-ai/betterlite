@@ -18,6 +18,7 @@ pub async fn resolve_customer(
 ) -> Result<ResolvedScope, EntityScopeError> {
     let role = auth_key_lookup::key_identity(context.auth)
         .user_role
+        .as_ref()
         .map(ToString::to_string);
     if !customer_activity_is_admin(role.as_deref()) {
         let label = role.as_deref().unwrap_or("None");
