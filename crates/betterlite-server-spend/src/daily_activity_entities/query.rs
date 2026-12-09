@@ -87,91 +87,63 @@ pub enum EntityQueryParams {
 
 #[must_use]
 pub fn tag_entity_query(params: TagQueryParams) -> EntityQuery {
-    let TagQueryParams {
-        start_date,
-        end_date,
-        model,
-        api_key_hash,
-        tags,
-        timezone,
-    } = params;
+    let entity_ids = split_ids(params.tags.as_deref());
     EntityQuery {
-        entity_ids: split_ids(tags.as_deref()),
+        entity_ids,
         exclude_entity_ids: Vec::new(),
-        api_key_hash,
-        start_date,
-        end_date,
-        model,
-        timezone_offset_minutes: timezone,
+        api_key_hash: params.api_key_hash,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        model: params.model,
+        timezone_offset_minutes: params.timezone,
         include_current_utc_day: false,
     }
 }
 
 #[must_use]
 pub fn organization_entity_query(params: OrganizationQueryParams) -> EntityQuery {
-    let OrganizationQueryParams {
-        organization_ids,
-        start_date,
-        end_date,
-        model,
-        api_key_hash,
-        exclude_organization_ids,
-        timezone,
-    } = params;
+    let entity_ids = split_ids(params.organization_ids.as_deref());
+    let exclude_entity_ids = split_excluded_ids(params.exclude_organization_ids.as_deref());
     EntityQuery {
-        entity_ids: split_ids(organization_ids.as_deref()),
-        exclude_entity_ids: split_excluded_ids(exclude_organization_ids.as_deref()),
-        api_key_hash,
-        start_date,
-        end_date,
-        model,
-        timezone_offset_minutes: timezone,
+        entity_ids,
+        exclude_entity_ids,
+        api_key_hash: params.api_key_hash,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        model: params.model,
+        timezone_offset_minutes: params.timezone,
         include_current_utc_day: false,
     }
 }
 
 #[must_use]
 pub fn customer_entity_query(params: CustomerQueryParams) -> EntityQuery {
-    let CustomerQueryParams {
-        end_user_ids,
-        start_date,
-        end_date,
-        model,
-        api_key_hash,
-        exclude_end_user_ids,
-        timezone,
-    } = params;
+    let entity_ids = split_ids(params.end_user_ids.as_deref());
+    let exclude_entity_ids = split_excluded_ids(params.exclude_end_user_ids.as_deref());
     EntityQuery {
-        entity_ids: split_ids(end_user_ids.as_deref()),
-        exclude_entity_ids: split_excluded_ids(exclude_end_user_ids.as_deref()),
-        api_key_hash,
-        start_date,
-        end_date,
-        model,
-        timezone_offset_minutes: timezone,
+        entity_ids,
+        exclude_entity_ids,
+        api_key_hash: params.api_key_hash,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        model: params.model,
+        timezone_offset_minutes: params.timezone,
         include_current_utc_day: false,
     }
 }
 
 #[must_use]
 pub fn agent_entity_query(params: AgentQueryParams) -> EntityQuery {
-    let AgentQueryParams {
-        agent_ids,
-        start_date,
-        end_date,
-        model,
-        api_key_hash,
-        exclude_agent_ids,
-        timezone,
-    } = params;
+    let entity_ids = split_ids(params.agent_ids.as_deref());
+    let exclude_entity_ids = split_excluded_ids(params.exclude_agent_ids.as_deref());
     EntityQuery {
-        entity_ids: split_ids(agent_ids.as_deref()),
-        exclude_entity_ids: split_excluded_ids(exclude_agent_ids.as_deref()),
-        api_key_hash,
-        start_date,
-        end_date,
-        model,
-        timezone_offset_minutes: timezone,
+        entity_ids,
+        exclude_entity_ids,
+        api_key_hash: params.api_key_hash,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        model: params.model,
+        timezone_offset_minutes: params.timezone,
         include_current_utc_day: false,
     }
 }
