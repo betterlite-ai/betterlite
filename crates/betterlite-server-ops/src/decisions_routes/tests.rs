@@ -559,7 +559,9 @@ async fn flow_success_sends_the_litellm_headers() {
             response_timing_metrics: None,
         }),
         version: Some("1.105.1".to_owned()),
-        hidden_params: json_map(r#"{"model_id":"deployment-1"}"#),
+        hidden_params: json_map(
+            r#"{"model_id":"deployment-1","cache_key":"cache-1","api_base":"https://judge.example?key=secret","additional_headers":{"x-judge-region":"eu"}}"#,
+        ),
         success_response: None,
         success_error: None,
         response_headers: HeaderMap::new(),
@@ -587,6 +589,18 @@ async fn flow_success_sends_the_litellm_headers() {
         Some("judge")
     );
     assert_eq!(
+        header_value(&response, "x-litellm-cache-key").as_deref(),
+        Some("cache-1")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-model-api-base").as_deref(),
+        Some("https://judge.example")
+    );
+    assert_eq!(
+        header_value(&response, "x-judge-region").as_deref(),
+        Some("eu")
+    );
+    assert_eq!(
         header_value(&response, "x-litellm-key-tpm-limit").as_deref(),
         Some("10")
     );
@@ -595,6 +609,33 @@ async fn flow_success_sends_the_litellm_headers() {
         Some("1.105.1")
     );
     assert_eq!(body_json(response).await, payload);
+}
+
+#[tokio::test]
+async fn flow_success_reads_the_model_and_limits_from_the_request() {
+    let body = r#"{"model":"judge","input":"heavy traffic","questions":[{"type":"predicate","name":"spam","instructions":"Spam?"}],"litellm_metadata":{"model_info":{"id":"deployment-2"}},"metadata":{"model_group":"judge","litellm-key-remaining-requests-judge":5}}"#;
+    let answer = AnswerPorts {
+        call_id: "call-4".to_owned(),
+        key: KeyHeaderView::default(),
+        logging: None,
+        version: None,
+        hidden_params: JsonMap::new(),
+        success_response: None,
+        success_error: None,
+        response_headers: HeaderMap::new(),
+    };
+    let (application, _log) = harness(answering(json(r#"{"model":"judge"}"#), answer));
+    let response = post(&application, Some(master_caller()), "/decisions", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_value(&response, "x-litellm-model-id").as_deref(),
+        Some("deployment-2")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-key-remaining-requests-judge").as_deref(),
+        Some("5")
+    );
+    assert_eq!(body_json(response).await, json(r#"{"model":"judge"}"#));
 }
 
 #[tokio::test]
