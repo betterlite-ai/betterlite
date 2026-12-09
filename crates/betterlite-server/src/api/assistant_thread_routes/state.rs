@@ -37,23 +37,6 @@ pub(crate) struct ThreadRouteState {
     pub(crate) router_configured: bool,
 }
 
-impl ThreadRouteState {
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn production(state: &Arc<ServerState>) -> Self {
-        Self {
-            calls: Arc::new(ProductionCalls {
-                state: Arc::clone(state),
-                transport: Arc::new(state.shared.client.clone()),
-            }),
-            hooks: Arc::new(PassThroughHooks),
-            prepare: Arc::new(LivePrepare),
-            limits: ApiLimits::default(),
-            timing: state.config.sections.detailed_timing,
-            router_configured: !state.executor.deployments.is_empty(),
-        }
-    }
-}
-
 // B1103's preparation on the authenticated edge; a route test without the auth stage decorates nothing.
 pub(crate) struct LivePrepare;
 

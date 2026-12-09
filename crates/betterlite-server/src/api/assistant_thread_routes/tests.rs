@@ -734,19 +734,6 @@ async fn collision_body_answers_thread_id_conflict(state: &Arc<ThreadRouteState>
     );
 }
 
-async fn non_object_body_answers_bad_request(state: &Arc<ThreadRouteState>, body: &str) {
-    let (status, _, answer) = send(
-        Arc::clone(state),
-        "POST",
-        "/v1/threads/thread_a/messages",
-        Some(String::from(body)),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
-}
-
 #[tokio::test]
 async fn message_body_and_path_collision() {
     let recorder = Arc::new(Recorder::default());
@@ -816,8 +803,26 @@ async fn message_body_and_path_collision() {
         message(&answer),
         "unexpected end of data: line 3 column 1 (char 7)"
     );
-    non_object_body_answers_bad_request(&state, "null").await;
-    non_object_body_answers_bad_request(&state, "[]").await;
+    let (status, _, answer) = send(
+        Arc::clone(&state),
+        "POST",
+        "/v1/threads/thread_a/messages",
+        Some(String::from("null")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
+    let (status, _, answer) = send(
+        Arc::clone(&state),
+        "POST",
+        "/v1/threads/thread_a/messages",
+        Some(String::from("[]")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_envelope(&answer, "\"invalid_request_error\"", None, "\"400\"");
     assert_eq!(recorder.seen().len(), 0);
     let bodies = prepare.bodies();
     assert_eq!(bodies.len(), 4);
