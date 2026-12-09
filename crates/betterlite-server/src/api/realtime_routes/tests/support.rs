@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{IntakePrincipal, RequestFacts};
+use betterlite_models::decisions::Json;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, StoredCipher, StoredValue,
@@ -197,7 +198,11 @@ impl RealtimeCallsEnrich for Fake {
             .take();
         match failure {
             Some(failure) => Err(failure),
-            None => Ok(fields),
+            None => {
+                let mut enriched = fields;
+                enriched.insert(String::from("enriched"), Json::Text(String::from("yes")));
+                Ok(enriched)
+            }
         }
     }
 }

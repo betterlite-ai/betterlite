@@ -46,6 +46,8 @@ fn assert_alias_exchange(data: &RealtimeCallsData) {
     assert_eq!(data.text_field("openai_ephemeral_key").unwrap(), "ep-test");
     assert_eq!(data.sdp_body.as_ref(), SDP);
     assert_eq!(data.text_field("model").unwrap(), "allowed");
+    // The fields add_litellm_data_to_request returned are the ones the call receives.
+    assert_eq!(data.text_field("enriched").unwrap(), "yes");
 }
 
 async fn expiry_response(application: &Router, expires_at: Value) -> axum::response::Response {
