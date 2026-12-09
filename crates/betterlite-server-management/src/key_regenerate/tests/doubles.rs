@@ -23,9 +23,9 @@ use crate::access_group_sync::key::KeyAccessGroupUpdate;
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
 use crate::key_patch_fields::Row;
 use crate::key_rotation_write::effects::RotationEffects;
-use crate::key_rotation_write::error::RotationError;
+use crate::key_rotation_write::error::{RotationError, TokenError};
 use crate::key_rotation_write::service::RotationTime;
-use crate::key_rotation_write::token::{CustomKeyPolicy, RandomSource, TokenError};
+use crate::key_rotation_write::token::{CustomKeyPolicy, RandomSource};
 
 const OLD_KEY: &str = "sk-old-key-0123456789abcdef";
 

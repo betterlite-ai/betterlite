@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::{
-    AuthMethod, CredentialRef, NetworkContext, Principal, PrincipalType, Role, SourceKey,
+    CredentialRef, NetworkContext, Principal, SourceKey,
 };
+use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::postgres_store::session::PostgresStore;

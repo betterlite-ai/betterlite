@@ -18,5 +18,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         return Router::new();
     };
     scheduler::install(&route);
-    http::mount(route)
+    http::mount(Arc::new(route))
 }

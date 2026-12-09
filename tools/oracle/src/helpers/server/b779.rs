@@ -71,15 +71,14 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
         regenerate_key::<NoResourceGrants>(&early, None, input.key.as_deref(), data.as_mut()).await;
     Ok(match outcome {
         Ok(_response) => view(None, None, None),
-        Err(CaughtFailure::Http { status, .. }) => view(
-            Some("internal_server_error"),
-            None,
-            Some(&status.to_string()),
-        ),
+        Err(CaughtFailure::Http { status, .. }) => {
+            let code = status.to_string();
+            view(Some("internal_server_error"), None, Some(code.as_str()))
+        }
         Err(CaughtFailure::Proxy(proxy)) => view(
-            Some(&proxy.error_type),
+            Some(proxy.error_type.as_str()),
             proxy.param.as_deref(),
-            Some(&proxy.code),
+            Some(proxy.code.as_str()),
         ),
         Err(CaughtFailure::Failure { .. }) => {
             view(Some("internal_server_error"), None, Some("500"))

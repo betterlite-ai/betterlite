@@ -142,9 +142,9 @@ fn lock_ttl_floor(#[case] value: &str, #[case] expected: i64) {
 
 #[rstest]
 #[case::unset(None, None)]
-#[case::empty("", None)]
-#[case::text("2d", Some("2d"))]
-#[case::spaces_are_a_value(" ", Some(" "))]
+#[case::empty(Some(""), None)]
+#[case::text(Some("2d"), Some("2d"))]
+#[case::spaces_are_a_value(Some(" "), Some(" "))]
 fn grace_empty_to_none(
     #[case] value: Option<&'static str>,
     #[case] expected: Option<&'static str>,
