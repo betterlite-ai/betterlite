@@ -70,26 +70,6 @@ fn facts_naming_an_unknown_policy(policy: &str) -> PrincipalFacts {
     facts
 }
 
-fn caller_tail() -> [(&'static str, Json); 5] {
-    [
-        (MODEL_FIELD, text("caller-model")),
-        (POLICIES_FIELD, Json::List(vec![text("caller-policy")])),
-        (GUARDRAILS_FIELD, Json::List(vec![text("caller-guardrail")])),
-        (GUARDRAIL_CONFIG_FIELD, Json::Object(IndexMap::new())),
-        (INCLUDE_RESPONSE_FIELD, Json::Bool(true)),
-    ]
-}
-
-fn intake_tail() -> [(&'static str, Json); 5] {
-    [
-        (MODEL_FIELD, text("intake-model")),
-        (POLICIES_FIELD, Json::List(vec![text("intake-policy")])),
-        (GUARDRAILS_FIELD, Json::List(vec![text("intake-guardrail")])),
-        (GUARDRAIL_CONFIG_FIELD, Json::Null),
-        (INCLUDE_RESPONSE_FIELD, Json::Bool(false)),
-    ]
-}
-
 fn assert_requester_ip(
     configured: Option<bool>,
     forwarded_for: Option<&str>,
@@ -180,8 +160,20 @@ fn apply_model_overrides_applies_the_key_alias() {
 
 #[test]
 fn restore_tail_restores_the_caller_fields() {
-    let source = request_data(&caller_tail());
-    let mut prepared = request_data(&intake_tail());
+    let source = request_data(&[
+        (MODEL_FIELD, text("caller-model")),
+        (POLICIES_FIELD, Json::List(vec![text("caller-policy")])),
+        (GUARDRAILS_FIELD, Json::List(vec![text("caller-guardrail")])),
+        (GUARDRAIL_CONFIG_FIELD, Json::Object(IndexMap::new())),
+        (INCLUDE_RESPONSE_FIELD, Json::Bool(true)),
+    ]);
+    let mut prepared = request_data(&[
+        (MODEL_FIELD, text("intake-model")),
+        (POLICIES_FIELD, Json::List(vec![text("intake-policy")])),
+        (GUARDRAILS_FIELD, Json::List(vec![text("intake-guardrail")])),
+        (GUARDRAIL_CONFIG_FIELD, Json::Null),
+        (INCLUDE_RESPONSE_FIELD, Json::Bool(false)),
+    ]);
     restore_tail(&mut prepared, &source, MetadataField::Metadata);
     assert_eq!(prepared, source);
 }
