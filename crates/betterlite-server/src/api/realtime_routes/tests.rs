@@ -263,6 +263,29 @@ async fn webrtc_authorization_failures() {
     )
     .await;
 
+    // isinstance(-1, int) holds too, so a negative integer expiry is checked and long past.
+    authorization_error(
+        call(
+            &application,
+            "/v1/realtime/calls",
+            "",
+            Some(&format!(
+                "Bearer {}",
+                encoded(json!({
+                    "v": "realtime_v1",
+                    "ephemeral_key": "ep-test",
+                    "model_id": "allowed",
+                    "expires_at": -1,
+                }))
+            )),
+            None,
+            SDP,
+        )
+        .await,
+        "Token has expired",
+    )
+    .await;
+
     // A ciphertext that decrypts to an empty string is not a token either.
     authorization_error(
         call(
