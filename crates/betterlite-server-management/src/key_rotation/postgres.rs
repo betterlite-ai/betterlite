@@ -18,10 +18,10 @@ use chrono::{DateTime, Utc};
 use super::ports::{DueKeys, ExpiredDeprecatedRows, RotationScheduleWrites, RotationStoreError};
 
 // B722's filter has no OR or comparison, so the pinned find_many runs as raw SQL through the shared row decoder
-const FIND_DUE_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."auto_rotate" = true AND (entry."key_rotation_at" IS NULL OR entry."key_rotation_at" <= $1::timestamp)"#;
+const FIND_DUE_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."auto_rotate" = true AND (entry."key_rotation_at" IS NULL OR entry."key_rotation_at" <= $1::text::timestamp)"#;
 
 // delete_many(where={"revoke_at": {"lt": now}}), strict so a row revoked at the very instant stays
-const DELETE_DEPRECATED_SQL: &str = r#"DELETE FROM "LiteLLM_DeprecatedVerificationToken" AS entry WHERE entry."revoke_at" < $1::timestamp"#;
+const DELETE_DEPRECATED_SQL: &str = r#"DELETE FROM "LiteLLM_DeprecatedVerificationToken" AS entry WHERE entry."revoke_at" < $1::text::timestamp"#;
 
 pub struct PostgresRotationStore<'store> {
     pub store: &'store PostgresStore,
