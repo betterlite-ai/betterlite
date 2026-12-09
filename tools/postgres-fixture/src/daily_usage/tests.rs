@@ -325,6 +325,7 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
             access_group_ids: Vec::new(),
         }],
         memberships: Vec::new(),
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
         projects: Vec::new(),
         access_groups: Vec::new(),

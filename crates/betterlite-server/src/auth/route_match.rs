@@ -5,6 +5,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auxiliary_routes;
 use betterlite_auth::management_routes;
+use betterlite_auth::organization_route_policy::role_check::ORGANIZATION_CREATE_ROUTE;
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
@@ -155,7 +156,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
         || MODEL_DEPRECATION_ROUTES.contains(&route)
-        || route == ORGANIZATION_ACTIVITY_PATH
+        || [ORGANIZATION_ACTIVITY_PATH, ORGANIZATION_CREATE_ROUTE].contains(&route)
         || route == CALLBACK_LOGS_PATH
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)

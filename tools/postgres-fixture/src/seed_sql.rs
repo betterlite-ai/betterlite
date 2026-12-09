@@ -2,8 +2,11 @@ use secrecy::ExposeSecret as _;
 use tokio_postgres::{Client, types::ToSql};
 
 use crate::{
-    daily_usage, dashboard, dashboard_governance, discovery_skills, error::FixtureError, finops,
-    pinned_schema, scim, search_tools, seed::FixtureSeed, sql::BASELINE,
+    daily_usage, dashboard, dashboard_governance, discovery_skills,
+    error::FixtureError,
+    finops, pinned_schema, scim, search_tools,
+    seed::{CallerRole, FixtureSeed},
+    sql::BASELINE,
 };
 
 macro_rules! insert_rows {
@@ -46,6 +49,8 @@ const KEY_PINNED_UPDATE: &str = "UPDATE \"LiteLLM_VerificationToken\" SET \"allo
 const ROLE_UPDATE: &str =
     "UPDATE \"LiteLLM_UserTable\" SET \"user_role\" = $1 WHERE \"user_id\" = $2";
 
+const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
+
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
 pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
@@ -55,7 +60,9 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
-    seed_extensions(client, seed).await
+    seed_extensions(client, seed).await?;
+    // the organizations the memberships name come from the finops seed, which runs above
+    seed_organization_memberships(client, seed).await
 }
 
 // the rows every other table's foreign keys point at come first
@@ -148,6 +155,22 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     }
     if let Some(governance) = &seed.dashboard_governance {
         dashboard_governance::seed(client, governance, seed).await?;
+    }
+    Ok(())
+}
+
+async fn seed_organization_memberships(
+    client: &Client,
+    seed: &FixtureSeed,
+) -> Result<(), FixtureError> {
+    for row in &seed.organization_memberships {
+        let role = row.user_role.map(CallerRole::as_wire);
+        execute(
+            client,
+            ORGANIZATION_MEMBERS_INSERT,
+            &[&row.user_id, &row.organization_id, &role],
+        )
+        .await?;
     }
     Ok(())
 }

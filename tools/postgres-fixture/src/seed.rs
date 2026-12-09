@@ -36,6 +36,8 @@ pub struct FixtureSeed {
     #[serde(default)]
     pub memberships: Vec<Membership>,
     #[serde(default)]
+    pub organization_memberships: Vec<OrganizationMembershipRow>,
+    #[serde(default)]
     pub budgets: Vec<BudgetRow>,
     #[serde(default)]
     pub projects: Vec<ProjectRow>,
@@ -132,6 +134,15 @@ pub struct Membership {
     pub team_id: String,
     #[serde(default)]
     pub budget_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationMembershipRow {
+    pub user_id: String,
+    pub organization_id: String,
+    #[serde(default)]
+    pub user_role: Option<CallerRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
