@@ -1,0 +1,34 @@
+kind: helper
+name: daily-activity-entities-customer-denial
+call:
+  b3095:
+    function: dispatch_customer
+    caller: {user_id: alice, user_role: internal_user}
+    query: {end_user_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+calls:
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: alice, user_role: internal_user_viewer}
+      query: {end_user_ids: "a,b", start_date: "2026-01-01", end_date: "2026-01-31", model: "gpt-4o", api_key: "sk-1", exclude_end_user_ids: "c", timezone: 60}
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: external, user_role: customer}
+      query: {end_user_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: team-member, user_role: team}
+      query: {end_user_ids: "", start_date: null, end_date: null, model: "", api_key: "", exclude_end_user_ids: "", timezone: 0}
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: org-admin, user_role: org_admin}
+      query: {end_user_ids: "e1", start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: alice, user_role: null}
+      query: {end_user_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+  - b3095:
+      function: dispatch_customer
+      caller: {user_id: null, user_role: null}
+      query: {end_user_ids: "x,y,z", start_date: null, end_date: null, model: null, api_key: "sk-x", exclude_end_user_ids: null, timezone: -60}
+env: {}
+compare: {ignore: []}
