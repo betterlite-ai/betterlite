@@ -69,9 +69,7 @@ impl RequestSetup<'_> {
             client.forwarded_for.as_deref(),
         ) {
             (true, Some(forwarded)) => forwarded.to_owned(),
-            (true, None) | (false, Some(_)) | (false, None) => {
-                client.client_host.clone().unwrap_or_default()
-            }
+            (true, None) | (false, _) => client.client_host.clone().unwrap_or_default(),
         };
         if let Some(Json::Object(bucket)) = data.get_mut(slot.as_str()) {
             bucket.insert(REQUESTER_IP_KEY.to_owned(), Json::Text(address));
