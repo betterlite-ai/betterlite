@@ -72,7 +72,7 @@ async fn list_body(
 ) -> Result<Vec<AgentJson>, ListingRefusal> {
     state.features.check(&context.principal).await?;
     let accessible = state.access.accessible(auth).await?;
-    let mut agents = convert_agents(accessible)?;
+    let mut agents = convert_agents(&accessible)?;
     if state.reads.has_database() && !agents.is_empty() {
         joins::join::<AgentSpendRow>(&mut agents, state.registry.as_ref(), state.reads.as_ref())
             .await?;
@@ -104,15 +104,28 @@ async fn list_body(
         )
         .await?;
     }
+    redact_listing(state, context, &agents)
+}
+
+// The caller's admin standing and JWT settings over the listed agents, as B4774's redaction reads them.
+fn redact_listing(
+    state: &AgentReadState,
+    context: &AuthContext,
+    agents: &[AgentResponse],
+) -> Result<Vec<AgentJson>, ListingRefusal> {
     let identity = caller_identity(&context.principal).map_err(ListingRefusal::Identity)?;
     let is_admin = identity.user_role.as_deref() == Some(PROXY_ADMIN_ROLE);
     let jwt = state.settings.jwt_agent_settings();
-    let redacted = redact_sensitive_agent_fields(&agents, is_admin, jwt, state.masker.as_ref())?;
-    Ok(redacted)
+    Ok(redact_sensitive_agent_fields(
+        agents,
+        is_admin,
+        jwt,
+        state.masker.as_ref(),
+    )?)
 }
 
 // B4776's registry stores the policy record; the typed core record is what health, ranking and redaction read.
-fn convert_agents(agents: Vec<PolicyAgent>) -> Result<Vec<AgentResponse>, ListingRefusal> {
+fn convert_agents(agents: &[PolicyAgent]) -> Result<Vec<AgentResponse>, ListingRefusal> {
     let converted = agents
         .iter()
         .map(core_agent)

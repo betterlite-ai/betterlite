@@ -201,27 +201,16 @@ impl AgentReads for FakeReads {
 }
 
 fn failure(message: Option<&str>) -> Result<(), AgentReadError> {
-    match message {
-        Some(detail) => Err(AgentReadError::Database {
+    message.map_or(Ok(()), |detail| {
+        Err(AgentReadError::Database {
             detail: detail.to_owned(),
-        }),
-        None => Ok(()),
-    }
+        })
+    })
 }
 
 #[derive(Default)]
 struct FakeRegistry {
     aliases: BTreeMap<String, BTreeSet<String>>,
-}
-
-impl FakeRegistry {
-    fn with_legacy(mut self, stable: &str, legacy: &str) -> Self {
-        self.aliases
-            .entry(String::from(stable))
-            .or_default()
-            .insert(String::from(legacy));
-        self
-    }
 }
 
 impl AgentRegistryAccess for FakeRegistry {
@@ -318,7 +307,7 @@ impl AgentFeatureGate for FakeFeature {
     async fn check(&self, _principal: &Principal) -> Result<(), AgentFeatureError> {
         match self.mode {
             FeatureMode::Allow => Ok(()),
-            FeatureMode::Deny => Err(AgentFeatureError::Denied(FeatureName::Agents)),
+            FeatureMode::Deny => Err(AgentFeatureError::Denied(Box::new(FeatureName::Agents))),
             FeatureMode::Failure => Err(AgentFeatureError::Privileges),
         }
     }
@@ -983,7 +972,7 @@ async fn flow_passes_an_embedding_http_error_through() {
 #[tokio::test]
 async fn flow_keeps_the_default_top_k_of_five() {
     let mut world = World::empty();
-    let agents: Vec<PolicyAgent> = (1..=6)
+    let agents: Vec<PolicyAgent> = (1_i32..=6_i32)
         .map(|index| policy_agent(&format!("agent-{index}"), "{}"))
         .collect();
     world.grant(agents);

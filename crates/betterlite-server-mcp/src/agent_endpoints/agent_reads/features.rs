@@ -14,7 +14,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum AgentFeatureError {
     #[error("{}", .0.denial().error)]
-    Denied(FeatureName),
+    Denied(Box<FeatureName>),
     #[error("the admin privilege check failed")]
     Privileges,
     #[error("the caller identity could not be read")]
@@ -51,7 +51,9 @@ impl AgentFeatureGate for StoreAgentFeatureGate {
         match outcome {
             Ok(()) => Ok(()),
             Err(error) => Err(match error {
-                FeatureAccessError::Disabled(feature) => AgentFeatureError::Denied(feature),
+                FeatureAccessError::Disabled(feature) => {
+                    AgentFeatureError::Denied(Box::new(feature))
+                }
                 FeatureAccessError::Privileges(never) => match never {},
             }),
         }

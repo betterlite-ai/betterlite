@@ -110,12 +110,11 @@ fn key_row(agent_id: &str, token: &str) -> AgentKeyRow {
 }
 
 fn failure(message: Option<&str>) -> Result<(), AgentReadError> {
-    match message {
-        Some(detail) => Err(AgentReadError::Database {
+    message.map_or(Ok(()), |detail| {
+        Err(AgentReadError::Database {
             detail: detail.to_owned(),
-        }),
-        None => Ok(()),
-    }
+        })
+    })
 }
 
 struct FakeSettings;
@@ -275,7 +274,7 @@ impl AgentFeatureGate for FakeFeature {
     async fn check(&self, _principal: &Principal) -> Result<(), AgentFeatureError> {
         match self.mode {
             FeatureMode::Allow => Ok(()),
-            FeatureMode::Deny => Err(AgentFeatureError::Denied(FeatureName::Agents)),
+            FeatureMode::Deny => Err(AgentFeatureError::Denied(Box::new(FeatureName::Agents))),
             FeatureMode::Failure => Err(AgentFeatureError::Privileges),
         }
     }

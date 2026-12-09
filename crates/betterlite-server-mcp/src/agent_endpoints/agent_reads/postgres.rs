@@ -58,7 +58,9 @@ impl AgentReads for PgAgentReads {
         let Some(row) = found else {
             return Ok(None);
         };
-        let decoded = AgentRowCodec.decode(&row).map_err(row_error)?;
+        let decoded = AgentRowCodec
+            .decode(&row)
+            .map_err(|source| row_error(&source))?;
         Ok(decoded.map(|stored| stored.agent))
     }
 }
@@ -109,7 +111,7 @@ fn no_database() -> AgentReadError {
     }
 }
 
-fn row_error(source: RowDecodeError) -> AgentReadError {
+fn row_error(source: &RowDecodeError) -> AgentReadError {
     AgentReadError::Database {
         detail: source.to_string(),
     }
@@ -228,12 +230,12 @@ impl RowCodec for AgentKeyTable {
         let text = serde_json::to_string(&fields).map_err(KeyRowError::Projection)?;
         let stored: LiteLLMVerificationToken =
             decode_token_record(text.as_bytes()).map_err(KeyRowError::Record)?;
-        let (Some(agent_id), Some(token)) = (stored.agent_id, stored.token) else {
+        let (Some(owner), Some(secret)) = (stored.agent_id, stored.token) else {
             return Ok(None);
         };
         Ok(Some(AgentKeyRow {
-            agent_id,
-            token: token.expose_secret().to_owned(),
+            agent_id: owner,
+            token: secret.expose_secret().to_owned(),
             key_alias: stored.key_alias,
             key_name: stored.key_name,
         }))

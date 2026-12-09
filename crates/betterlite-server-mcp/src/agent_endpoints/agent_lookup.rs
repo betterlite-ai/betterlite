@@ -83,12 +83,12 @@ async fn lookup_body(
             .map_err(|source| LookupRefusal::Failed {
                 detail: source.to_string(),
             })?;
-    match redacted.into_iter().next() {
-        Some(value) => Ok(value),
-        None => Err(LookupRefusal::Failed {
+    redacted
+        .into_iter()
+        .next()
+        .ok_or_else(|| LookupRefusal::Failed {
             detail: String::from("the agent record was not redacted"),
-        }),
-    }
+        })
 }
 
 // The registry's object first (it resolves legacy ids), then the exact-id database row; an in-memory agent takes only the row's spend.

@@ -31,7 +31,7 @@ use secrecy::SecretString;
 
 use self::support::Database;
 use super::access::{AgentAccessPolicy as _, AgentRegistryAccess};
-use super::features::{AgentFeatureError, AgentFeatureGate, StoreAgentFeatureGate};
+use super::features::{AgentFeatureError, AgentFeatureGate as _, StoreAgentFeatureGate};
 use super::postgres::PgAgentReads;
 use super::{AgentKeyRow, AgentReads as _, AgentSpendRow};
 
@@ -451,7 +451,7 @@ fn agents_disabled(team_admins_allowed: bool) -> FeatureSettings {
 async fn a_disabled_feature_refuses_a_non_admin() {
     let gate = store_gate(agents_disabled(false), false);
     match gate.check(&caller_principal("internal_user")).await {
-        Err(AgentFeatureError::Denied(FeatureName::Agents)) => {}
+        Err(AgentFeatureError::Denied(feature)) if *feature == FeatureName::Agents => {}
         other => panic!("expected a denial, got {other:?}"),
     }
 }

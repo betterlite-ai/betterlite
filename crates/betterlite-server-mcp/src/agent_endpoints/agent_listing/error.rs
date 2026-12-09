@@ -12,7 +12,7 @@ use crate::agent_endpoints::search::rank::{AgentSearchErrorBody, AgentSearchRout
 
 // The failures GET /v1/agents answers after its typed steps, each with LiteLLM's status and detail.
 #[derive(Debug, thiserror::Error)]
-pub enum ListingRefusal {
+pub(crate) enum ListingRefusal {
     #[error(transparent)]
     Feature(#[from] AgentFeatureError),
     #[error(transparent)]

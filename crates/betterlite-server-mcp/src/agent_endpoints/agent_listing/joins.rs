@@ -98,11 +98,14 @@ fn matched_rows<'row, T>(
 }
 
 // One left join: the alias ids of every agent, one read of the row type, its rows applied per agent.
-pub(crate) async fn join<T: AgentJoin>(
+pub(crate) async fn join<T>(
     agents: &mut [AgentResponse],
     registry: &dyn AgentRegistryAccess,
     reads: &dyn AgentReads,
-) -> Result<(), JoinError> {
+) -> Result<(), JoinError>
+where
+    T: AgentJoin,
+{
     let mut ids = Vec::new();
     for agent in agents.iter() {
         ids.extend(registry.ids_for_agent(&agent.agent_id));

@@ -80,5 +80,5 @@ pub(crate) fn feature_failure(error: AgentFeatureError) -> Response {
 
 #[derive(Serialize)]
 pub(super) struct DetailBody<Detail> {
-    detail: Detail,
+    pub(super) detail: Detail,
 }

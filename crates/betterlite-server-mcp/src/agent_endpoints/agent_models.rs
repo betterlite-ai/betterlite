@@ -77,10 +77,7 @@ pub fn json_row(info: AgentModelInfo) -> JsonObject {
     model_info.insert(String::from("id"), Json::Text(details.id));
     model_info.insert(String::from("mode"), Json::Text(details.mode));
     model_info.insert(String::from("db_model"), Json::Bool(details.db_model));
-    let created_by = match details.created_by {
-        Some(text) => Json::Text(text),
-        None => Json::Null,
-    };
+    let created_by = details.created_by.map_or_else(|| Json::Null, Json::Text);
     model_info.insert(String::from("created_by"), created_by);
     model_info.insert(
         String::from("created_at"),
@@ -99,10 +96,10 @@ pub fn json_row(info: AgentModelInfo) -> JsonObject {
 
 // B4770's AgentResponse serializes a timestamp the way chrono's serde does, RFC 3339 with Z.
 fn timestamp_or_null(value: Option<DateTime<Utc>>) -> Json {
-    match value {
-        Some(moment) => Json::Text(moment.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
-        None => Json::Null,
-    }
+    value.map_or_else(
+        || Json::Null,
+        |moment| Json::Text(moment.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+    )
 }
 
 // LiteLLM's append_agents_to_model_group and append_agents_to_model_info: only a Restricted caller gets rows, ids in string order, a legacy id resolving through the registry; an access failure logs debug and adds nothing.
