@@ -108,21 +108,23 @@ pub async fn check_duplicate_user_field(
     field: DuplicateField,
     value: Option<&str>,
 ) -> Result<(), DuplicateError> {
-    let Some(value) = value.filter(|text| !text.is_empty()) else {
+    let Some(non_empty) = value.filter(|text| !text.is_empty()) else {
         return Ok(());
     };
-    let Some(lookup) = lookup else {
+    let Some(backend) = lookup else {
         return Err(DuplicateError::DatabaseNotConnected);
     };
     let query = DuplicateQuery {
         field,
-        value: value.trim(),
+        value: non_empty.trim(),
     };
-    match lookup.existing_value(&query).await? {
-        Some(existing) => Err(DuplicateError::Conflict(DuplicateConflict {
-            label: field.label(),
-            existing,
-        })),
-        None => Ok(()),
-    }
+    backend.existing_value(&query).await?.map_or_else(
+        || Ok(()),
+        |existing| {
+            Err(DuplicateError::Conflict(DuplicateConflict {
+                label: field.label(),
+                existing,
+            }))
+        },
+    )
 }

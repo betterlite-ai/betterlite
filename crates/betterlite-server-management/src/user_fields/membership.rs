@@ -141,9 +141,9 @@ fn classify_team_failure(
             tracing::debug!(user_id, team_id, "user is already a member of the team");
             Ok(())
         }
-        failure => {
+        remaining @ (TeamAddError::Proxy { .. } | TeamAddError::Other { .. }) => {
             tracing::error!(user_id, team_id, "failed to add the user to the team");
-            Err(failure)
+            Err(remaining)
         }
     }
 }
