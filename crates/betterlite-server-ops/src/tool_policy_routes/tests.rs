@@ -40,6 +40,8 @@ const TOKEN_PERMISSION_SQL: &str =
     r#"SELECT object_permission_id FROM "LiteLLM_VerificationToken" WHERE token = $1"#;
 const TOKEN_ATTACH_FIXTURE_SQL: &str =
     r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1"#;
+const TEAM_ATTACH_FIXTURE_SQL: &str =
+    r#"UPDATE "LiteLLM_TeamTable" SET object_permission_id = $2 WHERE team_id = $1"#;
 const TOOL_ROW_SQL: &str = r#"SELECT input_policy, output_policy, updated_by FROM "LiteLLM_ToolTable" WHERE tool_name = $1"#;
 // A rename hides the relation from the refresh and leaves the seven keys that reference it intact.
 const HIDE_PERMISSION_TABLE_SQL: &str =
@@ -396,6 +398,53 @@ async fn key_reuses_existing_permission() {
             .await
             .as_deref(),
         Some("key-permission")
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn team_reuses_existing_permission() {
+    let harness = Harness::start().await;
+    harness.execute(TEAM_INSERT_SQL, &[&"team-attached"]).await;
+    let blocked: Vec<String> = Vec::new();
+    harness
+        .execute(PERMISSION_INSERT_SQL, &[&"team-permission", &blocked])
+        .await;
+    harness
+        .execute(
+            TEAM_ATTACH_FIXTURE_SQL,
+            &[&"team-attached", &"team-permission"],
+        )
+        .await;
+    harness.execute(REJECT_INSERT_FUNCTION_SQL, &[]).await;
+    harness.execute(REJECT_INSERT_TRIGGER_SQL, &[]).await;
+    let reply = send(
+        harness.router(),
+        Method::POST,
+        "/v1/tool/policy",
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-attached"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "betterlite answered {}",
+        reply.body_text()
+    );
+    assert_eq!(
+        harness.permissions().await,
+        vec![(
+            String::from("team-permission"),
+            vec![String::from("get_weather")],
+        )]
+    );
+    assert_eq!(
+        harness
+            .scope_permission(TEAM_PERMISSION_SQL, "team-attached")
+            .await
+            .as_deref(),
+        Some("team-permission")
     );
     harness.close().await;
 }
