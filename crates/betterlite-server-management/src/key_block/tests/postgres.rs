@@ -63,22 +63,11 @@ impl Harness {
         }
     }
 
-    async fn insert_key(&self, token: &str) {
-        let client = self.pool.get().await.expect("a pooled client");
-        client
-            // a Prisma create leaves the required list fields as [], never NULL
-            .execute(
-                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"models\") VALUES ($1, ARRAY[]::TEXT[])",
-                &[&token],
-            )
-            .await
-            .expect("the fixture write");
-    }
-
-    async fn insert_key_with_policies(&self, token: &str, policies: &[&str]) {
+    async fn insert_key(&self, token: &str, policies: &[&str]) {
         let stored: Vec<String> = policies.iter().map(|policy| (*policy).to_owned()).collect();
         let client = self.pool.get().await.expect("a pooled client");
         client
+            // a Prisma create leaves the required list fields as [], never NULL
             .execute(
                 "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"models\", \"policies\") VALUES ($1, ARRAY[]::TEXT[], $2)",
                 &[&token, &stored],
@@ -123,7 +112,7 @@ impl Harness {
 #[tokio::test]
 async fn postgres_find_and_update_round_trip() {
     let harness = Harness::open().await;
-    harness.insert_key("hash-round-trip").await;
+    harness.insert_key("hash-round-trip", &[]).await;
     let table = PostgresKeyBlock {
         store: &harness.store,
     };
@@ -160,7 +149,7 @@ async fn postgres_find_and_update_round_trip() {
 async fn postgres_update_reads_the_policies_column() {
     let harness = Harness::open().await;
     harness
-        .insert_key_with_policies("hash-policies", &["policy-one", "policy-two"])
+        .insert_key("hash-policies", &["policy-one", "policy-two"])
         .await;
     let table = PostgresKeyBlock {
         store: &harness.store,

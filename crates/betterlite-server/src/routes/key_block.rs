@@ -3,7 +3,6 @@ mod failure;
 mod handlers;
 mod health;
 mod record;
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
