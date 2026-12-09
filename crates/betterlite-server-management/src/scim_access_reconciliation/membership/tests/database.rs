@@ -205,12 +205,7 @@ async fn patch_adds_to_two_teams_and_removes_from_a_third() {
     );
     assert!(harness.roster("test-team-c").await.is_empty());
     let roster_a = harness.json(SELECT_ROSTER, &[&"test-team-a"]).await;
-    let role = roster_a
-        .as_array()
-        .and_then(|entries| entries.first())
-        .and_then(|entry| entry.get("role"))
-        .and_then(JsonValue::as_str);
-    assert_eq!(role, Some("user"));
+    assert_eq!(roster_a[0]["role"], JsonValue::String(String::from("user")));
     assert!(harness.has_membership("test-team-a", "test-user-a").await);
     assert!(harness.has_membership("test-team-b", "test-user-a").await);
     assert!(!harness.has_membership("test-team-c", "test-user-a").await);
