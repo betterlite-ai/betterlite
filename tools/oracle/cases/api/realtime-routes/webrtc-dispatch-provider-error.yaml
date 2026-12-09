@@ -47,3 +47,5 @@ compare:
   ignore:
     - pointer: /upstream/0/body
       why: "Python serializes the multipart session part with json.dumps spacing while Rust serializes it compactly; the provider path and headers carry the routing proof"
+    - pointer: /error/message
+      why: "betterlite writes its own message"
