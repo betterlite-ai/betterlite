@@ -10,13 +10,13 @@ use betterlite_core::api::realtime_ephemeral_ids::token::{
 };
 use betterlite_core::api::request_intake::input::IntakePrincipal;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_secrets::secret_codec::decrypt_if_encrypted_with;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::data::RealtimeCallsData;
+use super::RealtimeCallsData;
 
 const BEARER_PREFIX: &str = "Bearer ";
 const TOKEN_DECODE_MAX_BYTES: usize = 1 << 20;
@@ -74,7 +74,7 @@ pub(crate) fn decrypt(
     };
     match decrypt_if_encrypted_with(token, key) {
         Some(plaintext) if !plaintext.expose_secret().is_empty() => Ok(plaintext),
-        Some(_empty) | None => Err(AuthRejection::InvalidToken),
+        Some(_) | None => Err(AuthRejection::InvalidToken),
     }
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn prepare(
         },
     );
     match decoded {
-        Some(decoded) => versioned_calls(decoded, &pairs, sdp_body, now),
+        Some(token) => versioned_calls(token, &pairs, sdp_body, now),
         None => Ok(legacy_calls(decrypted, &pairs, sdp_body)),
     }
 }
@@ -104,38 +104,55 @@ fn versioned_calls(
     sdp_body: Bytes,
     now: f64,
 ) -> Result<PreparedCalls, AuthRejection> {
+    check_expiry(&decoded, now)?;
+    let model = versioned_model(&decoded, pairs);
+    let session_type =
+        RealtimeSessionType::from_request(decoded.fields.get("session_type").and_then(text_of));
+    let facts = principal_facts(&decoded.fields);
+    Ok(prepared(
+        model,
+        decoded.ephemeral_key,
+        session_type,
+        facts,
+        sdp_body,
+    ))
+}
+
+// isinstance(expires_at, int) and time.time() > expires_at: an equality passes, and every other JSON type is unchecked.
+fn check_expiry(decoded: &DecodedRealtimeToken, now: f64) -> Result<(), AuthRejection> {
     if let Some(expires_at) = decoded.fields.get("expires_at").and_then(integer_expiry)
         && now > expires_at
     {
         return Err(AuthRejection::Expired);
     }
+    Ok(())
+}
+
+// A nonempty model_id first, then a nonempty query model, then the default.
+fn versioned_model(decoded: &DecodedRealtimeToken, pairs: &[(String, String)]) -> String {
     let query_model = query_value(pairs, "model").filter(|text| !text.is_empty());
-    let model = non_empty(decoded.model_id.as_str())
+    non_empty(decoded.model_id.as_str())
         .or(query_model)
         .unwrap_or(DEFAULT_REALTIME_MODEL)
-        .to_owned();
-    let user_id = decoded
-        .fields
-        .get("user_id")
+        .to_owned()
+}
+
+// The minimal UserAPIKeyAuth: only the token's two IDs, each kept only when it is a nonempty string.
+fn principal_facts(fields: &IndexMap<String, DecisionsJson>) -> PrincipalFacts {
+    // ast-grep-ignore: no-default-struct-update - the minimal UserAPIKeyAuth sets only the token's two IDs
+    PrincipalFacts {
+        user_id: principal_id(fields, "user_id"),
+        team_id: principal_id(fields, "team_id"),
+        ..PrincipalFacts::default()
+    }
+}
+
+fn principal_id(fields: &IndexMap<String, DecisionsJson>, name: &str) -> Option<String> {
+    fields
+        .get(name)
         .and_then(text_of)
         .filter(|text| !text.is_empty())
-        .map(str::to_owned);
-    let team_id = decoded
-        .fields
-        .get("team_id")
-        .and_then(text_of)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
-    let session_type =
-        RealtimeSessionType::from_request(decoded.fields.get("session_type").and_then(text_of));
-    Ok(prepared(
-        model,
-        decoded.ephemeral_key,
-        session_type,
-        user_id,
-        team_id,
-        sdp_body,
-    ))
+        .map(str::to_owned)
 }
 
 // Backward compatibility: the decrypted text is the upstream key and the query names the model.
@@ -151,8 +168,7 @@ fn legacy_calls(
         model,
         decrypted.expose_secret().to_owned(),
         RealtimeSessionType::Realtime,
-        None,
-        None,
+        PrincipalFacts::default(),
         sdp_body,
     )
 }
@@ -161,36 +177,29 @@ fn prepared(
     model: String,
     ephemeral_key: String,
     session_type: RealtimeSessionType,
-    user_id: Option<String>,
-    team_id: Option<String>,
+    facts: PrincipalFacts,
     sdp_body: Bytes,
 ) -> PreparedCalls {
     let mut session = IndexMap::new();
     session.insert(
         String::from("type"),
-        Json::Text(session_type.as_str().to_owned()),
+        DecisionsJson::Text(session_type.as_str().to_owned()),
     );
     match session_type {
         RealtimeSessionType::Transcription => {
             set_transcription_model(&mut session, &model, true);
         }
         RealtimeSessionType::Realtime => {
-            session.insert(String::from("model"), Json::Text(model.clone()));
+            session.insert(String::from("model"), DecisionsJson::Text(model.clone()));
         }
     }
     let mut fields = IndexMap::new();
-    fields.insert(String::from("model"), Json::Text(model));
+    fields.insert(String::from("model"), DecisionsJson::Text(model));
     fields.insert(
         String::from("openai_ephemeral_key"),
-        Json::Text(ephemeral_key),
+        DecisionsJson::Text(ephemeral_key),
     );
-    fields.insert(String::from("session"), Json::Object(session));
-    let facts = PrincipalFacts {
-        user_id,
-        team_id,
-        // ast-grep-ignore: no-default-struct-update - the minimal UserAPIKeyAuth sets only the token's two IDs
-        ..PrincipalFacts::default()
-    };
+    fields.insert(String::from("session"), DecisionsJson::Object(session));
     PreparedCalls {
         data: RealtimeCallsData { fields, sdp_body },
         principal: IntakePrincipal {
@@ -202,18 +211,26 @@ fn prepared(
 }
 
 // isinstance(expires_at, int): a bool behaves as 0 or 1, a float and every other JSON value go unchecked.
-fn integer_expiry(value: &Json) -> Option<f64> {
+fn integer_expiry(value: &DecisionsJson) -> Option<f64> {
     match value {
-        Json::Bool(flag) => Some(if *flag { 1.0_f64 } else { 0.0_f64 }),
-        Json::Number(number) if number.is_i64() || number.is_u64() => number.as_f64(),
-        Json::Number(_) | Json::Null | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+        DecisionsJson::Bool(flag) => Some(if *flag { 1.0_f64 } else { 0.0_f64 }),
+        DecisionsJson::Number(number) if number.is_i64() || number.is_u64() => number.as_f64(),
+        DecisionsJson::Number(_)
+        | DecisionsJson::Null
+        | DecisionsJson::Text(_)
+        | DecisionsJson::List(_)
+        | DecisionsJson::Object(_) => None,
     }
 }
 
-fn text_of(value: &Json) -> Option<&str> {
+fn text_of(value: &DecisionsJson) -> Option<&str> {
     match value {
-        Json::Text(text) => Some(text.as_str()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        DecisionsJson::Text(text) => Some(text.as_str()),
+        DecisionsJson::Null
+        | DecisionsJson::Bool(_)
+        | DecisionsJson::Number(_)
+        | DecisionsJson::List(_)
+        | DecisionsJson::Object(_) => None,
     }
 }
 
@@ -221,7 +238,8 @@ fn non_empty(text: &str) -> Option<&str> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
+// Starlette's QueryParams: '+' and percent escapes decode, and a repeated name keeps its last value.
+pub(super) fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
     query.map_or_else(Vec::new, |text| {
         form_urlencoded::parse(text.as_bytes())
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
@@ -229,7 +247,6 @@ fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
     })
 }
 
-// Starlette's QueryParams maps a repeated name to its last occurrence.
 fn query_value<'pairs>(pairs: &'pairs [(String, String)], name: &str) -> Option<&'pairs str> {
     pairs
         .iter()
