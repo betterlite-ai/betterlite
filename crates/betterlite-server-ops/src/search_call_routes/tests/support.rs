@@ -492,9 +492,14 @@ impl Harness {
 }
 
 fn state(harness: &Harness) -> SearchCallState {
-    let source = Arc::clone(&harness.source);
-    let checks = Arc::clone(&harness.checks);
-    let teams = Arc::clone(&harness.teams);
-    let pipeline = Arc::clone(&harness.pipeline);
-    SearchCallState::new(source, checks, teams, pipeline)
+    let source: Arc<dyn SearchToolSource> = Arc::clone(&harness.source);
+    let checks: Arc<dyn SearchToolChecks> = Arc::clone(&harness.checks);
+    let teams: Arc<dyn SearchTeamLookup> = Arc::clone(&harness.teams);
+    let pipeline: Arc<dyn SearchPipeline> = Arc::clone(&harness.pipeline);
+    SearchCallState {
+        source,
+        checks,
+        teams,
+        pipeline,
+    }
 }

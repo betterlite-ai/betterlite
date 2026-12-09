@@ -89,20 +89,3 @@ pub struct SearchCallState {
     pub teams: Arc<dyn SearchTeamLookup>,
     pub pipeline: Arc<dyn SearchPipeline>,
 }
-
-impl SearchCallState {
-    #[must_use]
-    pub fn new(
-        source: Arc<dyn SearchToolSource>,
-        checks: Arc<dyn SearchToolChecks>,
-        teams: Arc<dyn SearchTeamLookup>,
-        pipeline: Arc<dyn SearchPipeline>,
-    ) -> Self {
-        Self {
-            source,
-            checks,
-            teams,
-            pipeline,
-        }
-    }
-}
