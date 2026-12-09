@@ -1,0 +1,252 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::header::CONTENT_TYPE;
+use betterlite_config::api::realtime_http_calls::RealtimeHttpCallSettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::realtime_http_calls::RealtimeHttpCalls;
+use betterlite_core::api::realtime_http_calls::call::{CallCommon, RealtimeCallsCall};
+use betterlite_core::api::realtime_http_calls::dispatch::{
+    RealtimeHttpDispatch, RealtimeHttpRequest,
+};
+use betterlite_core::api::realtime_http_calls::provider::RealtimeHttpConfig;
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_http::client_kind::SuppliedClient;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::types::{
+    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::api::realtime_http_transport::TransportDeps;
+use betterlite_provider::api::realtime_http_transport::calls::calls_post;
+use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
+use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
+use betterlite_provider::api::realtime_http_transport::session::session_post;
+use bytes::Bytes;
+use chrono::Utc;
+use indexmap::IndexMap;
+use uuid::Uuid;
+
+use crate::api::realtime_routes::dispatch_error::calls_failure;
+use crate::api::realtime_routes::{
+    RealtimeCallsDispatch, RealtimeCallsExchange, RealtimeFailure, RoutedCalls, UpstreamAnswer,
+};
+use crate::state::ServerState;
+
+use self::endpoint::{EndpointCall, endpoint_request};
+use super::production::http_settings;
+
+mod endpoint;
+
+const CALL_TYPE: &str = "arealtime_calls";
+
+// The provider transport behind the handler's dispatch port, with the server's pooled client and resolution state.
+pub(super) struct Transport {
+    executor: Arc<ChatExecutor>,
+    client: ProxiedClient,
+    catalog: Arc<ModelCatalog>,
+    environment: BTreeMap<String, String>,
+    known_model_names: BTreeSet<String>,
+    custom_providers: BTreeSet<String>,
+    registry: JSONProviderRegistry,
+    settings: RealtimeHttpCallSettings,
+}
+
+impl Transport {
+    pub(super) fn build(state: &Arc<ServerState>, request_timeout_seconds: f64) -> Self {
+        let config = &state.config;
+        Self {
+            executor: Arc::clone(&state.executor),
+            client: state.shared.client.clone(),
+            catalog: Arc::clone(&state.shared.bundled_catalog),
+            environment: state.shared.environment.clone(),
+            known_model_names: config
+                .model_list
+                .iter()
+                .map(|deployment| deployment.model_name.clone())
+                .collect(),
+            custom_providers: BTreeSet::new(),
+            registry: JSONProviderRegistry::load(),
+            settings: http_settings(config, request_timeout_seconds),
+        }
+    }
+
+    fn resolution(&self) -> ResolutionContext<'_> {
+        ResolutionContext {
+            catalog: self.catalog.as_ref(),
+            known_model_names: &self.known_model_names,
+            custom_providers: &self.custom_providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        }
+    }
+
+    // B247's state for one call, with no callbacks registered to hand records to.
+    fn logging_state(&self) -> Result<LoggingState, LoggingStateError> {
+        LoggingState::new(
+            LoggingInit {
+                model: String::new(),
+                call_type: CALL_TYPE.to_owned(),
+                start_time: Utc::now().fixed_offset(),
+                litellm_call_id: Uuid::new_v4().to_string(),
+                function_id: String::new(),
+                messages: None,
+                stream: None,
+                litellm_trace_id: None,
+                kwargs: IndexMap::new(),
+                litellm_params: IndexMap::new(),
+                callback_dynamic_params: IndexMap::new(),
+                trusted_callback_vars: Vec::new(),
+                standard_built_in_tools_params: IndexMap::new(),
+                dynamic_callbacks: DynamicCallbacks::default(),
+                applied_guardrails: None,
+                request_logging: RequestLoggingFlags::default(),
+                callback_policy: CallbackPolicy::default(),
+            },
+            CorrelationSetup {
+                context: &mut CorrelationContext::default(),
+                settings: CorrelationSettings::default(),
+            },
+            &self.executor.redactor,
+            || Uuid::new_v4().to_string(),
+            Duration::default,
+        )
+    }
+
+    fn deps<'deps>(
+        &'deps self,
+        config: Option<&'deps RealtimeHttpConfig>,
+        supplied: Option<SuppliedClient<'deps, ProxiedClient>>,
+    ) -> TransportDeps<'deps, RealtimeHttpConfig> {
+        TransportDeps {
+            config,
+            source: self,
+            supplied,
+            limits: ApiLimits::default(),
+        }
+    }
+
+    async fn perform(
+        &self,
+        request: RealtimeHttpRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<UpstreamResponse, RealtimeHttpError> {
+        let env = PrePostEnv {
+            debug: DebugSettings::default(),
+            globals: GlobalFlags::default(),
+            decision: Decision {
+                content: false,
+                key_info: false,
+            },
+            redactor: &self.executor.redactor,
+            log: &TracingSink,
+            input_callbacks: &[],
+            sentry: None,
+            logger_fn: None,
+            now: logging.start_time,
+        };
+        let mut log = LogContext {
+            state: logging,
+            env: &env,
+        };
+        let endpoint = endpoint_request(request);
+        let deps = self.deps(endpoint.config, endpoint.supplied);
+        match endpoint.call {
+            EndpointCall::Calls(call) => calls_post(&deps, &call, &mut log).await,
+            EndpointCall::Session(call) => session_post(&deps, &call, &mut log).await,
+        }
+    }
+}
+
+impl RealtimeClientSource for Transport {
+    fn client(&self) -> Result<ProxiedClient, ClientError> {
+        Ok(self.client.clone())
+    }
+}
+
+impl RealtimeHttpDispatch for Transport {
+    type Error = RealtimeHttpError;
+
+    fn exchange(
+        &self,
+        request: RealtimeHttpRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> impl Future<Output = Result<UpstreamResponse, RealtimeHttpError>> + Send {
+        self.perform(request, logging)
+    }
+}
+
+// The handler-level port: the SDK call over the router's chosen deployment.
+#[async_trait]
+impl RealtimeCallsDispatch for Transport {
+    async fn exchange(
+        &self,
+        exchange: RealtimeCallsExchange<'_>,
+    ) -> Result<UpstreamAnswer, RealtimeFailure> {
+        let ephemeral_key = exchange.data.ephemeral_key()?;
+        let call = RealtimeCallsCall {
+            common: call_common(exchange.routed, &exchange.data.fields),
+            openai_ephemeral_key: ephemeral_key,
+            sdp_body: exchange.data.sdp_body.as_ref(),
+            session: exchange.data.fields.get("session"),
+        };
+        let mut logging = self
+            .logging_state()
+            .map_err(|error| RealtimeFailure::internal(error.to_string()))?;
+        let calls = RealtimeHttpCalls {
+            dispatch: self,
+            settings: &self.settings,
+            resolution: self.resolution(),
+        };
+        match calls.arealtime_calls(call, &mut logging).await {
+            Ok(response) => Ok(answer(response)),
+            Err(error) => Err(calls_failure(&error)),
+        }
+    }
+}
+
+fn call_common<'call>(routed: &'call RoutedCalls, kwargs: &'call RequestData) -> CallCommon<'call> {
+    CallCommon {
+        model: Some(routed.litellm_model.as_str()),
+        timeout: Some(routed.timeout_seconds),
+        api_base: routed.api_base.as_deref(),
+        api_key: routed.api_key.as_ref(),
+        api_version: routed.api_version.as_deref(),
+        extra_headers: routed.extra_headers.as_ref(),
+        client: None,
+        kwargs,
+    }
+}
+
+fn answer(response: UpstreamResponse) -> UpstreamAnswer {
+    let content_type = response
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    UpstreamAnswer {
+        status: response.status,
+        content_type,
+        body: Bytes::from(response.body),
+    }
+}
