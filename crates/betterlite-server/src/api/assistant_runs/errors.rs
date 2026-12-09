@@ -200,8 +200,7 @@ pub(crate) fn route_error(
 ) -> Response {
     let exception = view.to_proxy_exception();
     if exception.code.parse::<i64>().is_ok() {
-        // to_dict writes the attributes as getattr found them: the shared type string serves an absent or
-        // textual type, and only a present-null type keeps the view's null
+        // to_dict writes the attributes as getattr found them: the shared type string serves an absent or textual type, and only a present-null type keeps the view's null
         let body = ErrorResponse {
             error: ErrorObject {
                 message: exception.message.clone(),
