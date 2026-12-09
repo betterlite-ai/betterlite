@@ -137,13 +137,6 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     let caller = team_caller(input)?;
     let outcome = fakes.run(input, &caller, reset_to).await;
     let events = serde_json::to_value(fakes.log.events())?;
-    answer(outcome, events)
-}
-
-fn answer(
-    outcome: Result<ResetSpendResponse, KeySpendResetError>,
-    events: Value,
-) -> Result<Value, Box<HelperError>> {
     match outcome {
         Ok(response) => Ok(json!({
             "status": 200_i32,
