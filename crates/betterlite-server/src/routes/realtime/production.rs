@@ -2,8 +2,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use betterlite_config::api::realtime_http_calls::RealtimeHttpCallSettings;
-use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput,
@@ -13,7 +11,6 @@ use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_end
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::realtime_routes::{
     RealtimeCallsEnrich, RealtimeCallsRouting, RealtimeFailure, RoutedCalls,
@@ -149,40 +146,4 @@ fn preparation_failure(
         param,
         status: Some(status),
     }
-}
-
-// RealtimeHttpCallSettings as load_settings builds them, from the config the server already holds.
-#[cfg_attr(test, mutants::skip)]
-pub(super) fn http_settings(
-    config: &Config,
-    request_timeout_seconds: f64,
-) -> RealtimeHttpCallSettings {
-    let resource = &config.sections.resource_sdk_settings;
-    RealtimeHttpCallSettings {
-        api_base: resource.api_base.clone().filter(|text| !text.is_empty()),
-        api_key: non_empty_secret(resource.api_key.as_ref()),
-        openai_key: non_empty_secret(resource.openai_key.as_ref()),
-        openai_api_base: resource
-            .openai_api_base
-            .clone()
-            .filter(|text| !text.is_empty()),
-        openai_api_key: non_empty_secret(resource.openai_api_key.as_ref()),
-        azure_api_base: resource
-            .azure_api_base
-            .clone()
-            .filter(|text| !text.is_empty()),
-        azure_api_key: non_empty_secret(resource.azure_api_key.as_ref()),
-        azure_api_version: resource
-            .azure_api_version
-            .clone()
-            .filter(|text| !text.is_empty()),
-        request_timeout_seconds,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn non_empty_secret(value: Option<&SecretString>) -> Option<SecretString> {
-    value
-        .filter(|secret| !secret.expose_secret().is_empty())
-        .cloned()
 }

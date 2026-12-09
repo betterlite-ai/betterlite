@@ -52,7 +52,6 @@ use crate::api::realtime_routes::{
 use crate::state::ServerState;
 
 use self::endpoint::{EndpointCall, endpoint_request};
-use super::production::http_settings;
 
 mod endpoint;
 
@@ -87,7 +86,7 @@ impl Transport {
                 .collect(),
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
-            settings: http_settings(config, request_timeout_seconds),
+            settings: RealtimeHttpCallSettings::from_config(config, request_timeout_seconds),
         }
     }
 
