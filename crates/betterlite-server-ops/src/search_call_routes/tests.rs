@@ -2,6 +2,7 @@
 
 use axum::http::{Method, StatusCode};
 use betterlite_core::routes::CallType;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::HttpException;
 use rstest::rstest;
@@ -544,6 +545,18 @@ async fn call_bad_json_is_a_generic_500() {
 async fn call_non_object_body_is_a_generic_500() {
     let harness = Harness::default();
     let (status, body) = harness.send(Method::POST, "/v1/search/alpha", "[]").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, INTERNAL);
+    assert!(harness.pipeline.stages().is_empty());
+}
+
+#[tokio::test]
+async fn call_body_over_the_transport_limit_is_a_generic_500() {
+    let harness = Harness::default();
+    let oversized = "x".repeat(TransportLimits::DEFAULT.body_bytes + 1);
+    let (status, body) = harness
+        .send(Method::POST, "/v1/search/alpha", &oversized)
+        .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, INTERNAL);
     assert!(harness.pipeline.stages().is_empty());
