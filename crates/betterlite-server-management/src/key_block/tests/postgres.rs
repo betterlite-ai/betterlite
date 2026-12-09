@@ -1,0 +1,162 @@
+use betterlite_db::identity_rows::PydanticBool;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_postgres_fixture::sql::BASELINE;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::{Config, NoTls};
+
+use super::super::ports::KeyBlockStore;
+use super::super::postgres::PostgresKeyBlock;
+use super::support::now;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+struct Harness {
+    fixture: PostgresFixture,
+    pool: Pool,
+    store: PostgresStore,
+}
+
+impl Harness {
+    async fn open() -> Self {
+        let url = Environment::parse_from(["key-block-tests"])
+            .url
+            .filter(|url| !url.is_empty())
+            .map(SecretString::from);
+        let mut task =
+            PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()]);
+        let fixture = task.resolve().await.expect("a Postgres fixture");
+        let config: Config = fixture
+            .options
+            .url
+            .expose_secret()
+            .parse()
+            .expect("the fixture url");
+        let pool = Pool::builder(Manager::new(config, NoTls))
+            .build()
+            .expect("a connection pool");
+        let store = PostgresStore {
+            pool: Some(pool.clone()),
+        };
+        Self {
+            fixture,
+            pool,
+            store,
+        }
+    }
+
+    async fn insert_key(&self, token: &str) {
+        let client = self.pool.get().await.expect("a pooled client");
+        client
+            .execute(
+                "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\") VALUES ($1)",
+                &[&token],
+            )
+            .await
+            .expect("the fixture write");
+    }
+
+    async fn blocked(&self, token: &str) -> bool {
+        let client = self.pool.get().await.expect("a pooled client");
+        client
+            .query_one(
+                "SELECT COALESCE(\"blocked\", FALSE) FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = $1",
+                &[&token],
+            )
+            .await
+            .expect("the fixture read")
+            .get(0)
+    }
+
+    async fn settings_stamp(&self, token: &str) -> Option<String> {
+        let client = self.pool.get().await.expect("a pooled client");
+        client
+            .query_one(
+                "SELECT \"settings_updated_at\"::text FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = $1",
+                &[&token],
+            )
+            .await
+            .expect("the fixture read")
+            .get(0)
+    }
+
+    async fn close(self) {
+        self.pool.close();
+        self.fixture
+            .close_async()
+            .await
+            .expect("the fixture closes");
+    }
+}
+
+#[tokio::test]
+async fn postgres_find_and_update_round_trip() {
+    let harness = Harness::open().await;
+    harness.insert_key("hash-round-trip").await;
+    let table = PostgresKeyBlock {
+        store: &harness.store,
+    };
+    let found = table.find("hash-round-trip").await.expect("the row reads");
+    let found = found.expect("the row exists");
+    assert_eq!(
+        found
+            .token
+            .as_ref()
+            .map(|token| token.expose_secret().to_owned()),
+        Some(String::from("hash-round-trip"))
+    );
+    let updated = table
+        .update_blocked("hash-round-trip", true, now())
+        .await
+        .expect("the row writes");
+    let updated = updated.expect("the update returns the row");
+    assert_eq!(updated.blocked, Some(PydanticBool(true)));
+    assert!(harness.blocked("hash-round-trip").await);
+    assert!(harness.settings_stamp("hash-round-trip").await.is_some());
+    let unblocked = table
+        .update_blocked("hash-round-trip", false, now())
+        .await
+        .expect("the row writes again");
+    assert_eq!(
+        unblocked.expect("the update returns the row").blocked,
+        Some(PydanticBool(false))
+    );
+    assert!(!harness.blocked("hash-round-trip").await);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn postgres_update_missing_row_is_null() {
+    let harness = Harness::open().await;
+    let table = PostgresKeyBlock {
+        store: &harness.store,
+    };
+    let updated = table
+        .update_blocked("hash-absent", true, now())
+        .await
+        .expect("a missing row is not an error");
+    assert!(updated.is_none());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn postgres_find_missing_is_none() {
+    let harness = Harness::open().await;
+    let table = PostgresKeyBlock {
+        store: &harness.store,
+    };
+    assert!(
+        table
+            .find("hash-absent")
+            .await
+            .expect("the read succeeds")
+            .is_none()
+    );
+    harness.close().await;
+}
