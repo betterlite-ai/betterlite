@@ -212,7 +212,7 @@ fn apply_team_metadata(data: &mut JsonObject, fields: CallerFields) {
     }
 }
 
-// (4) preparation, pre-call and the asearch dispatch; a failure runs the failure hook and the shared exception answer
+// (4) preparation, pre-call and the asearch dispatch
 async fn run_pipeline(
     state: &SearchCallState,
     key: &UserAPIKeyAuth,
@@ -246,17 +246,26 @@ async fn run_pipeline(
             .await
     }
     .await;
-    let error = match outcome {
-        Ok(body) => return (StatusCode::OK, AxumJson(body)).into_response(),
-        Err(error) => error,
-    };
+    match outcome {
+        Ok(body) => (StatusCode::OK, AxumJson(body)).into_response(),
+        Err(error) => failure_answer(state, key, &mut data, &error).await,
+    }
+}
+
+// a failure runs the failure hook, and a hook replacement becomes the answer
+async fn failure_answer(
+    state: &SearchCallState,
+    key: &UserAPIKeyAuth,
+    data: &mut JsonObject,
+    error: &ProxyHookError,
+) -> Response {
     let transformed = state
         .pipeline
-        .post_call_failure_hook(key, &mut data, &error)
+        .post_call_failure_hook(key, data, error)
         .await;
     let exception = match transformed {
         Some(exception) => exception_with(exception.status, exception.detail),
-        None => exception_from_hook(&error),
+        None => exception_from_hook(error),
     };
     denial_response(&exception)
 }

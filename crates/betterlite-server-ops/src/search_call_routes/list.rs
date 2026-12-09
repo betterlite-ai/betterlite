@@ -1,3 +1,5 @@
+use std::future::ready;
+
 use axum::Json as AxumJson;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -11,7 +13,7 @@ use serde::Serialize;
 use super::errors::DetailBody;
 use super::ports::SearchCallState;
 
-pub(super) fn list_search_tools(
+pub(super) async fn list_search_tools(
     State(state): State<SearchCallState>,
     caller: Option<Extension<AuthContext>>,
 ) -> Response {
@@ -32,14 +34,11 @@ pub(super) fn list_search_tools(
         }
     };
     let data: Vec<SearchToolItem> = entries.iter().map(search_tool_item).collect();
-    (
-        StatusCode::OK,
-        AxumJson(SearchToolListBody {
-            object: "list",
-            data,
-        }),
-    )
-        .into_response()
+    let body = SearchToolListBody {
+        object: "list",
+        data,
+    };
+    ready((StatusCode::OK, AxumJson(body)).into_response()).await
 }
 
 #[derive(Serialize)]

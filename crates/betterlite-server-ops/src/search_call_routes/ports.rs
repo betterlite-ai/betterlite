@@ -44,23 +44,23 @@ pub trait SearchTeamLookup: Send + Sync {
 }
 
 // B1103's preparation reads the caller's key, the body and the request parts
-pub struct PrepareCall<'a> {
-    pub key: &'a UserAPIKeyAuth,
-    pub data: &'a mut JsonObject,
-    pub request: &'a Parts,
+pub struct PrepareCall<'call> {
+    pub key: &'call UserAPIKeyAuth,
+    pub data: &'call mut JsonObject,
+    pub request: &'call Parts,
 }
 
 // B8393's pre-call hook reads the caller's key and the body, and edits the body
-pub struct PreCallCall<'a> {
-    pub key: &'a UserAPIKeyAuth,
-    pub data: &'a mut JsonObject,
+pub struct PreCallCall<'call> {
+    pub key: &'call UserAPIKeyAuth,
+    pub data: &'call mut JsonObject,
     pub route_type: CallType,
 }
 
 // the dispatch handle reads the caller's key and the finished body
-pub struct DispatchCall<'a> {
-    pub key: &'a UserAPIKeyAuth,
-    pub data: &'a JsonObject,
+pub struct DispatchCall<'call> {
+    pub key: &'call UserAPIKeyAuth,
+    pub data: &'call JsonObject,
     pub route_type: CallType,
 }
 
