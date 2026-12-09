@@ -16,7 +16,7 @@ pub(super) struct Parts<'route> {
 }
 
 // the source checks the database before it reads any other input
-pub(super) fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError> {
+pub(super) const fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError> {
     let Some(store) = engine.store.as_ref() else {
         return Err(TeamCreateError::NoDatabase);
     };
