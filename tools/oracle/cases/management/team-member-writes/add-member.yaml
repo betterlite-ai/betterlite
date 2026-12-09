@@ -1,0 +1,59 @@
+name: team-member-add
+config: |
+  general_settings:
+    master_key: oracle-master-add-member
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: add-user
+        user_email: add-user@example.com
+    teams:
+      - team_id: team-add
+        team_alias: Team Add
+    scim:
+      teams:
+        - team_id: team-add
+          members_with_roles: []
+request:
+  method: POST
+  path: /team/member_add
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master-add-member
+  body:
+    team_id: team-add
+    member:
+      user_id: add-user
+      role: user
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /created_at
+      why: the two fixtures seed their team rows at different instants
+    - pointer: /updated_at
+      why: each gateway stamps the team row's update at its own instant
+    - pointer: /updated_users/0/created_at
+      why: the two fixtures seed their user rows at different instants
+    - pointer: /updated_users/0/updated_at
+      why: each gateway stamps the user row's update at its own instant
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's team spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+    - pointer: /updated_team_memberships/0/spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L788
+    - pointer: /updated_team_memberships/0/total_spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership total_spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L789
