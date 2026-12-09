@@ -43,21 +43,26 @@ async fn tag_resolve_admin_empty_key_has_no_filter() {
     assert_eq!(resolved.scope.as_ref().api_keys, None);
 }
 
+#[rstest]
+#[case::no_role(None)]
+#[case::customer(Some("customer"))]
+#[case::team(Some("team"))]
+#[case::org_admin(Some("org_admin"))]
 #[tokio::test]
-async fn tag_resolve_roles_outside_the_internal_users_skip_the_database() {
+async fn tag_resolve_roles_outside_the_internal_users_skip_the_database(
+    #[case] role: Option<&'static str>,
+) {
     let lookup = user_lookup().unwrap();
-    for role in [None, Some("customer"), Some("team"), Some("org_admin")] {
-        let caller = auth(Some("user-1"), role);
-        let mut query = EMPTY_QUERY;
-        query.api_key_hash = Some(String::from("sk-1"));
-        let resolved = resolve_tag(&context(&caller, &lookup, None), &query)
-            .await
-            .unwrap();
-        assert_eq!(
-            resolved.scope.as_ref().api_keys,
-            Some(vec![String::from("sk-1")])
-        );
-    }
+    let caller = auth(Some("user-1"), role);
+    let mut query = EMPTY_QUERY;
+    query.api_key_hash = Some(String::from("sk-1"));
+    let resolved = resolve_tag(&context(&caller, &lookup, None), &query)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved.scope.as_ref().api_keys,
+        Some(vec![String::from("sk-1")])
+    );
 }
 
 #[tokio::test]
