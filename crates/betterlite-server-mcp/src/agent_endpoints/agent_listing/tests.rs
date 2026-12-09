@@ -562,7 +562,7 @@ struct SearchErrorDetail {
     message: String,
 }
 
-fn agent_ids(agents: &[AgentJson]) -> Vec<String> {
+fn response_agent_ids(agents: &[AgentJson]) -> Vec<String> {
     agents
         .iter()
         .map(|agent| agent["agent_id"].as_str().unwrap().to_owned())
@@ -790,7 +790,7 @@ async fn flow_runs_the_steps_in_litellm_order() {
         ]
     );
     let agents = reply.agents();
-    assert_eq!(agent_ids(&agents), vec![String::from("agent-2")]);
+    assert_eq!(response_agent_ids(&agents), vec![String::from("agent-2")]);
     assert_eq!(agents[0]["spend"], json("3.5"));
     assert_eq!(agents[0]["litellm_params"]["is_public"], json("true"));
     assert_eq!(agents[0]["keys"], json("null"));
@@ -897,7 +897,7 @@ async fn flow_keeps_agents_without_a_url_after_the_healthy_ones() {
     .await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
-        agent_ids(&reply.agents()),
+        response_agent_ids(&reply.agents()),
         vec![String::from("agent-3"), String::from("agent-1")]
     );
 }
@@ -946,7 +946,7 @@ async fn flow_ranks_the_agents_and_sets_the_score() {
     assert_eq!(reply.status, StatusCode::OK);
     let agents = reply.agents();
     assert_eq!(
-        agent_ids(&agents),
+        response_agent_ids(&agents),
         vec![String::from("agent-2"), String::from("agent-1")]
     );
     assert_eq!(agents[0]["search_score"], json("1"));

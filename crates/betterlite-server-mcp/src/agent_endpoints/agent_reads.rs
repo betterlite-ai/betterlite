@@ -7,6 +7,7 @@ use crate::agent_credentials::response::JwtAgentSettings;
 
 pub mod access;
 pub(crate) mod convert;
+pub mod features;
 pub mod postgres;
 mod tests;
 

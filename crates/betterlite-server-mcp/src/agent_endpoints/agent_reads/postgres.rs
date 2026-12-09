@@ -14,8 +14,9 @@ use betterlite_db::postgres_store::rows::{
     FindMany, Key, KeyAction, KeyColumn, Query, RowCodec, Table,
 };
 use betterlite_db::postgres_store::session::PostgresStore;
+use deadpool_postgres::Client;
 use secrecy::ExposeSecret as _;
-use tokio_postgres::{Client, Row};
+use tokio_postgres::Row;
 
 use super::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
 use crate::agent_rows::AGENT_SELECT_SQL;

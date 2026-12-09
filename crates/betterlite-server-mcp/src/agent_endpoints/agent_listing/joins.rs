@@ -45,17 +45,17 @@ fn alias_ids(agents: &[AgentResponse], registry: &dyn AgentRegistryAccess) -> Ve
 }
 
 // The read rows grouped by the alias id that matched them, in database order.
-fn rows_by_alias<T: AgentJoinRow>(rows: Vec<T>) -> BTreeMap<String, Vec<T>> {
+fn rows_by_alias<T>(rows: Vec<T>, row_agent_id: fn(&T) -> &str) -> BTreeMap<String, Vec<T>> {
     let mut grouped: BTreeMap<String, Vec<T>> = BTreeMap::new();
     for row in rows {
-        let agent_id = row.row_agent_id().to_owned();
+        let agent_id = row_agent_id(&row).to_owned();
         grouped.entry(agent_id).or_default().push(row);
     }
     grouped
 }
 
 // An agent's rows, walking its alias ids in string order.
-fn matched_rows<'row, T: AgentJoinRow>(
+fn matched_rows<'row, T>(
     agent: &AgentResponse,
     registry: &dyn AgentRegistryAccess,
     grouped: &'row BTreeMap<String, Vec<T>>,
@@ -79,7 +79,7 @@ pub(crate) async fn refresh_spend(
     if ids.is_empty() {
         return Ok(());
     }
-    let grouped = rows_by_alias(reads.spend_rows(&ids).await?);
+    let grouped = rows_by_alias(reads.spend_rows(&ids).await?, AgentSpendRow::row_agent_id);
     for agent in agents {
         let matched = matched_rows(agent, registry, &grouped);
         if matched.is_empty() {
@@ -105,7 +105,7 @@ pub(crate) async fn attach_agent_keys(
     if ids.is_empty() {
         return Ok(());
     }
-    let grouped = rows_by_alias(reads.key_rows(&ids).await?);
+    let grouped = rows_by_alias(reads.key_rows(&ids).await?, AgentKeyRow::row_agent_id);
     for agent in agents {
         let matched = matched_rows(agent, registry, &grouped);
         agent.keys = if matched.is_empty() {

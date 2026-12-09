@@ -8,8 +8,7 @@ use betterlite_auth::agent_access::reads::{GrantSources, HumanSources, TargetAge
 use betterlite_auth::agent_access::resolver::{AgentAccessResolver, resolve_agent_access};
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse;
-use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 // B4780's resolver behind one object, so the routes keep no generic parameters of their own.
