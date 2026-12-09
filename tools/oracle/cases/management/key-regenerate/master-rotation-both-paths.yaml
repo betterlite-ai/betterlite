@@ -1,0 +1,35 @@
+name: master_rotation_response
+config: |
+  general_settings:
+    master_key: oracle-master
+    encryption_algorithm: aes-256-gcm
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys:
+      - {token: sk-ordinary-token, user_id: alice}
+    teams: []
+steps:
+  - request:
+      method: POST
+      path: /key/regenerate
+      headers: {authorization: Bearer oracle-master}
+      body: {key: oracle-master, new_master_key: sk-new-master-one}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/oracle-master/regenerate
+      headers: {authorization: Bearer oracle-master}
+      body: {new_master_key: sk-new-master-two}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

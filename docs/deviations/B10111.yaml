@@ -1,0 +1,13 @@
+task: B10111
+deviations:
+  - what: >-
+      A request that sets guardrails for a team whose metadata.guardrails.modify_guardrails is false
+      gets betterlite's proxy error envelope, while LiteLLM raises HTTPException and answers a body
+      holding only the detail object.
+    why: >-
+      The denial is B888's guardrail check, and crates/betterlite-auth is outside this task's scope.
+      The oracle case ignores both envelopes and compares what the seed proves: the 403 status, the
+      content type and the empty upstream list. Aligning the body with LiteLLM means changing the
+      guardrail check in B888.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L840-L843
+kept_bugs: []
