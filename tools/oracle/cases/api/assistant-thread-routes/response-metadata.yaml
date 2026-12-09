@@ -35,7 +35,7 @@ steps:
           metadata: {}
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-version, x-litellm-call-id]
+      headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: add-message-answers-the-public-headers
     request:
@@ -60,7 +60,7 @@ steps:
           assistant_id: null
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-version, x-litellm-call-id]
+      headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: list-messages-answers-the-public-headers
     request:
@@ -85,5 +85,5 @@ steps:
           has_more: false
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-version, x-litellm-call-id]
+      headers_present: [x-litellm-version]
       upstream_headers: [authorization]

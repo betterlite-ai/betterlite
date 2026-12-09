@@ -1,6 +1,12 @@
 kind: http_scenario
 name: assistant-thread-route-failure-envelopes
 config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
   assistant_settings:
     custom_llm_provider: openai
     litellm_params:
@@ -8,23 +14,43 @@ config: |-
       api_key: sk-assistant
   general_settings:
     master_key: sk-test
+  router_settings:
+    num_retries: 0
 env: {}
 steps:
-  - name: create-thread-without-a-router
+  - name: create-thread-mapped-404-with-null-code-answers-the-internal-error
     request:
       method: POST
       path: /v1/threads
       headers:
         authorization: Bearer sk-test
-    upstream: []
-  - name: get-thread-without-a-router
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Thread not found
+            type: invalid_request_error
+            param: null
+            code: null
+  - name: get-thread-mapped-404-with-null-code-answers-the-internal-error
     request:
       method: GET
       path: /v1/threads/thread-x
       headers:
         authorization: Bearer sk-test
-    upstream: []
-  - name: add-message-without-a-router
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Thread not found
+            type: invalid_request_error
+            param: null
+            code: null
+  - name: add-message-mapped-404-with-null-code-answers-the-internal-error
     request:
       method: POST
       path: /v1/threads/thread-x/messages
@@ -33,11 +59,29 @@ steps:
       body:
         role: user
         content: hello
-    upstream: []
-  - name: list-messages-without-a-router
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Thread not found
+            type: invalid_request_error
+            param: null
+            code: null
+  - name: list-messages-mapped-404-with-null-code-answers-the-internal-error
     request:
       method: GET
       path: /v1/threads/thread-x/messages
       headers:
         authorization: Bearer sk-test
-    upstream: []
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: Thread not found
+            type: invalid_request_error
+            param: null
+            code: null
