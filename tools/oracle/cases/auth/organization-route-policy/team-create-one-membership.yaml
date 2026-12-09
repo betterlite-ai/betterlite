@@ -1,6 +1,7 @@
 # One organization membership is enough to make organization_id mandatory on /team/new.
-# LiteLLM prints the membership list as a Python list and betterlite joins its ids, so only
-# that sentence differs.
+# The key is granted the route, so the organization check answers before the route policy can
+# refuse the call. LiteLLM prints the membership list as a Python list and betterlite joins
+# its ids, so only that sentence differs.
 name: organization-route-policy-team-create-one-membership
 config: |
   general_settings:
@@ -15,7 +16,7 @@ database:
     users:
       - {user_id: carol}
     keys:
-      - {token: sk-carol, user_id: carol, role: internal_user}
+      - {token: sk-carol, user_id: carol, role: internal_user, allowed_routes: [/team/new]}
     budgets:
       - {budget_id: budget-a, user_id: carol}
     finops:

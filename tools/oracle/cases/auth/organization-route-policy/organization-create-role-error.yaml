@@ -1,5 +1,6 @@
 # A seeded internal user's key stops at the organization role check on POST /organization/new.
-# LiteLLM answers the non-admin with its auth_error before the creation handler runs, and so does betterlite.
+# The key is granted the route, so the organization check answers before the route policy can
+# refuse the call. LiteLLM answers the non-admin with its auth_error, and so does betterlite.
 name: organization-route-policy-organization-create-role-error
 config: |
   general_settings:
@@ -14,7 +15,7 @@ database:
     users:
       - {user_id: alice}
     keys:
-      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/new]}
 request:
   method: POST
   path: /organization/new

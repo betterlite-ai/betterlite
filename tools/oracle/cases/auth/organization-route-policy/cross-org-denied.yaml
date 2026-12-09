@@ -1,5 +1,6 @@
 # The caller administers org-a and is only a member of org-b. Naming org-b on either
 # org-admin route answers LiteLLM's user_role denial before any handler or team write runs.
+# The key is granted both routes, so the organization check answers on both steps.
 name: organization-route-policy-cross-org-denied
 config: |
   general_settings:
@@ -15,7 +16,7 @@ database:
       - {user_id: alice}
       - {user_id: bob}
     keys:
-      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/member_add, /team/new]}
     budgets:
       - {budget_id: budget-a, user_id: alice}
       - {budget_id: budget-b, user_id: alice}

@@ -1,5 +1,7 @@
-# A non-admin key on an org-admin-only route stops at the organization role check. The two
-# denials that carry LiteLLM's organization_id param answer here, before the handler runs.
+# A non-admin key on an org-admin-only route stops at the organization role check. The key is
+# granted the route, so the organization check answers before the route policy can refuse the
+# call. The two denials that carry LiteLLM's organization_id param answer here, before the
+# handler runs.
 name: organization-route-policy-org-admin-route-error-params
 config: |
   general_settings:
@@ -15,7 +17,7 @@ database:
       - {user_id: alice}
       - {user_id: bob}
     keys:
-      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/member_add]}
     budgets:
       - {budget_id: budget-a, user_id: alice}
     finops:

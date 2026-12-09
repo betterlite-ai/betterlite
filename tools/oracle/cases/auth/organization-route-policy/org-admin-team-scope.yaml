@@ -1,7 +1,8 @@
 # The org admin of org-a passes the org-admin route: org-a is team-1's organization, and
 # alice administers it, so the organization check, the route gate and the handler's own
-# access check all admit her and the membership is removed. The seed stamps each membership
-# row from its own clock, so the row's two timestamps are the only ignored fields.
+# access check all admit her and the membership is removed. The key is granted the route, so
+# the route policy admits the call and the organization check runs. The seed stamps each
+# membership row from its own clock, so the row's two timestamps are the only ignored fields.
 name: organization-route-policy-org-admin-team-scope
 # The organization router's enterprise dependency needs premium eligibility, which the oracle
 # sets on the LiteLLM child through the premium startup hook.
@@ -21,7 +22,7 @@ database:
       - {user_id: bob}
       - {user_id: team-owner}
     keys:
-      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/member_delete]}
       - {token: sk-team-owner, user_id: team-owner, team_id: team-1, role: internal_user}
     teams:
       - {team_id: team-1, team_alias: Team One}
