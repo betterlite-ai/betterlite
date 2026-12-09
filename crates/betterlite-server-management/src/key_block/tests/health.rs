@@ -503,6 +503,28 @@ async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] rea
     assert!(world.probe.seen().is_none());
 }
 
+// `for callback in key_logging` over an empty dict or string runs zero times, so the check passes
+#[rstest]
+#[case::empty_list(value("[]"))]
+#[case::empty_string(value(r#""""#))]
+#[case::empty_object(value("{}"))]
+#[tokio::test]
+async fn health_empty_logging_sequence(#[case] logging_value: JsonValue) {
+    let input = metadata(&logging_value);
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world
+        .run(&input)
+        .await
+        .expect("an empty sequence iterates zero times");
+    assert_eq!(response.key, "healthy");
+    let status = response.logging_callbacks.expect("logging ran");
+    assert!(status.callbacks.is_empty());
+    assert_eq!(
+        status.details,
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [] "
+    );
+}
+
 // duplicates and order survive into both the callbacks list and the details text
 #[tokio::test]
 async fn health_callback_names_keep_order_and_duplicates() {
@@ -555,6 +577,6 @@ async fn health_callback_values_render_python_repr() {
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(
         status.details,
-        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [['gcs_bucket', 3, 1.5, True, [1, 2], {'a': 1}] "
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to ['gcs_bucket', 3, 1.5, True, [1, 2], {'a': 1}] "
     );
 }

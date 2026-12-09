@@ -153,9 +153,13 @@ fn logging_metadata(metadata: &JsonValue) -> Option<()> {
 // for callback in key_logging: callback.get("callback_name") is not None, in source order
 fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, KeyBlockError> {
     let JsonValue::Array(entries) = logging else {
-        return Err(KeyBlockError::HealthFailed {
-            message: not_iterable(logging),
-        });
+        return if iterates_nothing(logging) {
+            Ok(Vec::new())
+        } else {
+            Err(KeyBlockError::HealthFailed {
+                message: not_iterable(logging),
+            })
+        };
     };
     let mut names = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -174,6 +178,15 @@ fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, KeyBlockError> 
         }
     }
     Ok(names)
+}
+
+// `for callback in key_logging` over an empty dict or string runs zero times
+fn iterates_nothing(logging: &JsonValue) -> bool {
+    match logging {
+        JsonValue::Object(fields) => fields.is_empty(),
+        JsonValue::String(text) => text.is_empty(),
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => false,
+    }
 }
 
 fn not_iterable(value: &JsonValue) -> String {
