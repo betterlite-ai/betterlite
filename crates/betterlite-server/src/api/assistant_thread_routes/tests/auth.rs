@@ -6,11 +6,21 @@
 use std::sync::atomic::AtomicBool;
 
 use axum::Router;
+use rstest::rstest;
 
 use super::*;
 
+#[rstest]
+#[case::create_v1("POST", "/v1/threads")]
+#[case::create_root("POST", "/threads")]
+#[case::get_v1("GET", "/v1/threads/thread_a")]
+#[case::get_root("GET", "/threads/thread_a")]
+#[case::add_v1("POST", "/v1/threads/thread_a/messages")]
+#[case::add_root("POST", "/threads/thread_a/messages")]
+#[case::list_v1("GET", "/v1/threads/thread_a/messages")]
+#[case::list_root("GET", "/threads/thread_a/messages")]
 #[tokio::test]
-async fn thread_routes_require_auth() {
+async fn thread_routes_require_auth(#[case] method: &str, #[case] path: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -23,64 +33,52 @@ async fn thread_routes_require_auth() {
         Router::new(),
         Router::new(),
     );
-    let aliases = [
-        ("POST", "/v1/threads"),
-        ("POST", "/threads"),
-        ("GET", "/v1/threads/thread_a"),
-        ("GET", "/threads/thread_a"),
-        ("POST", "/v1/threads/thread_a/messages"),
-        ("POST", "/threads/thread_a/messages"),
-        ("GET", "/v1/threads/thread_a/messages"),
-        ("GET", "/threads/thread_a/messages"),
-    ];
-    for (method, path) in aliases {
-        let body = if method == "POST" {
-            String::from("{}")
-        } else {
-            String::new()
-        };
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .body(Body::empty())
-            .expect("the request builds");
-        let response = application
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("the router answers");
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("the body reads");
-        let answer = String::from_utf8(bytes.to_vec()).expect("the body is UTF-8");
-        assert_eq!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "{method} {path}: {answer}"
-        );
-        let parsed = json_value(&answer);
-        assert_eq!(parsed["error"]["type"], "authentication_error", "{answer}");
-        assert_eq!(parsed["error"]["param"], Value::Null, "{answer}");
-        assert_eq!(parsed["error"]["code"], "401", "{answer}");
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::empty())
+        .expect("the request builds");
+    let response = application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads");
+    let answer = String::from_utf8(bytes.to_vec()).expect("the body is UTF-8");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "{method} {path}: {answer}"
+    );
+    let parsed = json_value(&answer);
+    assert_eq!(parsed["error"]["type"], "authentication_error", "{answer}");
+    assert_eq!(parsed["error"]["param"], Value::Null, "{answer}");
+    assert_eq!(parsed["error"]["code"], "401", "{answer}");
 
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {MASTER_KEY}"))
-            .body(Body::from(body))
-            .expect("the request builds");
-        let response = application
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("the router answers");
-        assert_ne!(
-            response.status(),
-            StatusCode::UNAUTHORIZED,
-            "a valid key authenticates {method} {path}"
-        );
-    }
+    let body = if method == "POST" {
+        String::from("{}")
+    } else {
+        String::new()
+    };
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {MASTER_KEY}"))
+        .body(Body::from(body))
+        .expect("the request builds");
+    let response = application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the router answers");
+    assert_ne!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "a valid key authenticates {method} {path}"
+    );
 }

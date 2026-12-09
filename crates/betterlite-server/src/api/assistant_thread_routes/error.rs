@@ -146,24 +146,18 @@ pub(crate) fn render_http(failure: &HttpFailure) -> Response {
     }))
 }
 
-// B1103's typed preparation failure: the status it names, its error type and its message.
+// B1103's typed preparation failure renders as the HTTPException its status names.
 pub(crate) fn render_prepare(failure: &PrepareFailure) -> Response {
-    let status = u16::try_from(failure.status)
-        .ok()
-        .and_then(|value| StatusCode::from_u16(value).ok())
-        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: failure.message.clone(),
-            error_type: WireField::Text(failure.error_type.clone()),
-            param: failure
-                .param
-                .clone()
-                .map_or(WireField::Null, WireField::Text),
-            code: WireField::Text(failure.status.to_string()),
-        },
-    };
-    (status, Json(body)).into_response()
+    render(&CallFailure {
+        message: failure.message.clone(),
+        kind: WireField::Text(failure.error_type.clone()),
+        param: failure
+            .param
+            .clone()
+            .map_or(WireField::Null, WireField::Text),
+        code: WireField::Text(failure.status.to_string()),
+        status: Some(failure.status),
+    })
 }
 
 // the JSON body limit B2489 adds to the decoder: the fields its own rejection names

@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -42,7 +41,10 @@ impl ThreadRouteState {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn production(state: &Arc<ServerState>) -> Self {
         Self {
-            calls: Arc::new(ProductionCalls::from_state(state)),
+            calls: Arc::new(ProductionCalls {
+                state: Arc::clone(state),
+                transport: Arc::new(state.shared.client.clone()),
+            }),
             hooks: Arc::new(PassThroughHooks),
             prepare: Arc::new(LivePrepare),
             limits: ApiLimits::default(),
@@ -87,25 +89,8 @@ impl ThreadPrepare for LivePrepare {
 
 // The production call path: B2489's dispatcher over the server's shared HTTP client.
 pub(crate) struct ProductionCalls<T> {
-    state: Arc<ServerState>,
-    transport: Arc<T>,
-}
-
-impl ProductionCalls<ProxiedClient> {
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn from_state(state: &Arc<ServerState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            transport: Arc::new(state.shared.client.clone()),
-        }
-    }
-}
-
-#[cfg(test)]
-impl<T> ProductionCalls<T> {
-    pub(crate) fn with_transport(state: Arc<ServerState>, transport: Arc<T>) -> Self {
-        Self { state, transport }
-    }
+    pub(crate) state: Arc<ServerState>,
+    pub(crate) transport: Arc<T>,
 }
 
 #[async_trait]

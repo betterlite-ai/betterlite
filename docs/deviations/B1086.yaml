@@ -7,7 +7,7 @@ deviations:
     why: The body's declared type is an object; docs/compatibility.md makes a wrong-typed value an error that names the field, and B1103's preparation owns the rejection.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13530-L13545
 kept_bugs:
-  - what: A mapped SDK failure whose body carries code null answers the sanitized 500 {"message": "Internal server error", "type": "internal_server_error"} because the handler raises on int(None).
+  - what: 'A mapped SDK failure whose body carries code null answers the sanitized 500 {"message": "Internal server error", "type": "internal_server_error"} because the handler raises on int(None).'
     why: LiteLLM's handler casts the stored code a second time, and a working setup sees that sanitized answer; the route reproduces it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1899-L1901
   - what: create_thread reads the body and forwards nothing from it; a custom_llm_provider or metadata in the body is ignored.

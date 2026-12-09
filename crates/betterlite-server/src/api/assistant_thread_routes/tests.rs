@@ -322,10 +322,10 @@ fn route_state(
 }
 
 fn production(server: &Arc<ServerState>, recorder: &Arc<Recorder>) -> Arc<dyn ThreadCalls> {
-    Arc::new(ProductionCalls::with_transport(
-        Arc::clone(server),
-        Arc::clone(recorder),
-    ))
+    Arc::new(ProductionCalls {
+        state: Arc::clone(server),
+        transport: Arc::clone(recorder),
+    })
 }
 
 async fn send(
