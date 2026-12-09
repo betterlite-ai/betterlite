@@ -642,8 +642,7 @@ async fn route_team_aggregated_passes_the_resolved_metadata() {
     assert_eq!(metadata["team-b"]["team_alias"], Json::Null);
 }
 
-// every entity's own query fields, read from one query string into its own params struct; the window
-// fields every entity carries come from the same query string
+// each entity's own query fields as read from the one query string, with the window fields every entity carries
 macro_rules! assert_entity_params {
     ($values:expr; $($entity:ident => $params:ident { $($field:ident: $value:expr),* $(,)? }),* $(,)?) => {
         $(
