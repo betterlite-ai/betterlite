@@ -38,10 +38,10 @@ pub(super) fn copy_columns(
     declared: &BTreeMap<String, JsonData>,
 ) {
     for name in TEAM_COLUMNS {
-        if let Some(value) = declared.get(name) {
-            if !matches!(value, JsonData::Null) {
-                fields.insert(name.to_owned(), value.clone());
-            }
+        if let Some(value) = declared.get(name)
+            && !matches!(value, JsonData::Null)
+        {
+            fields.insert(name.to_owned(), value.clone());
         }
     }
 }

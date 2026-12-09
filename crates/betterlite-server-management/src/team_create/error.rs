@@ -43,10 +43,10 @@ fn refused(status: u16, message: &dyn Display) -> TeamCreateError {
 }
 
 fn status_or_failure(status: Option<u16>, error: &dyn Display) -> TeamCreateError {
-    match status {
-        Some(code) => refused(code, error),
-        None => TeamCreateError::Failure(error.to_string()),
-    }
+    status.map_or_else(
+        || TeamCreateError::Failure(error.to_string()),
+        |code| refused(code, error),
+    )
 }
 
 impl From<TeamLimitError> for TeamCreateError {
@@ -55,8 +55,7 @@ impl From<TeamLimitError> for TeamCreateError {
             return Self::Failure(error.to_string());
         };
         let message = match rejection.detail() {
-            RejectionDetail::Error { error: detail } => detail,
-            RejectionDetail::Text(detail) => detail,
+            RejectionDetail::Error { error: detail } | RejectionDetail::Text(detail) => detail,
         };
         refused(u16::from(REJECTION_STATUS), &message)
     }

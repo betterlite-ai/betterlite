@@ -4,12 +4,12 @@ use super::support::{Environment, FakeBackend, admin, cipher, principal, request
 #[tokio::test]
 async fn native_team_creation_has_no_license_cap() {
     let environment = Environment::new(FakeBackend::with_database());
-    created(&environment, "team-0").await;
-    created(&environment, "team-1").await;
-    created(&environment, "team-2").await;
-    created(&environment, "team-3").await;
-    created(&environment, "team-4").await;
-    created(&environment, "team-5").await;
+    Box::pin(created(&environment, "team-0")).await;
+    Box::pin(created(&environment, "team-1")).await;
+    Box::pin(created(&environment, "team-2")).await;
+    Box::pin(created(&environment, "team-3")).await;
+    Box::pin(created(&environment, "team-4")).await;
+    Box::pin(created(&environment, "team-5")).await;
 }
 
 async fn created(environment: &Environment, alias: &str) {

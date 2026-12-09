@@ -1,4 +1,5 @@
 #![allow(
+    clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "each named case states one pinned row or failure effect and asserts it end to end"
 )]
@@ -209,7 +210,7 @@ impl Database {
 
     async fn metadata(&self, team_id: &str) -> BTreeMap<String, JsonData> {
         let stored: Option<String> = self.optional(SELECT_METADATA, &[&team_id]).await;
-        let decoded = decoded_json(stored.expect("a metadata column"));
+        let decoded = decoded_json(&stored.expect("a metadata column"));
         let JsonData::Object(fields) = decoded else {
             panic!("the metadata column is an object");
         };
@@ -231,8 +232,8 @@ impl Database {
     }
 }
 
-pub(super) fn decoded_json(stored: String) -> JsonData {
-    let parsed: JsonData = serde_json::from_str(&stored).expect("valid JSON");
+pub(super) fn decoded_json(stored: &str) -> JsonData {
+    let parsed: JsonData = serde_json::from_str(stored).expect("valid JSON");
     if let JsonData::String(inner) = parsed {
         serde_json::from_str(&inner).expect("the JSON string holds JSON")
     } else {
@@ -271,7 +272,7 @@ impl Fakes {
     }
 }
 
-struct Case<'case> {
+pub(super) struct Case<'case> {
     request: &'case NewTeamRequest,
     caller: &'case UserAPIKeyAuth,
     cipher: &'case dyn CallbackVarsCipher,
@@ -455,22 +456,22 @@ impl TeamCreateBackend for FailingCacheBackend<'_> {
 
 // the task's postgres-tests check selects team_create::tests::postgres_pinned_rows, so the wrapper lives in tests.rs
 pub(super) async fn pinned_rows() {
-    alias_actor_and_json().await;
-    object_permission().await;
-    member_budget().await;
-    premium_and_ordinary_metadata().await;
-    budget_reset_and_windows().await;
-    null_router_settings_empty_object().await;
-    encrypted_callback_slots().await;
-    callback_prefix_idempotence().await;
-    callback_encryption_failure_passthrough().await;
-    team_access_groups_same_transaction().await;
-    empty_roster_then_members().await;
-    audit_snapshot_and_actor().await;
-    audit_snapshot_double_encoded().await;
-    audit_disabled_skips_event().await;
-    mit_audit_enabled_still_no_storage().await;
-    super::postgres_more::more_rows().await;
+    Box::pin(alias_actor_and_json()).await;
+    Box::pin(object_permission()).await;
+    Box::pin(member_budget()).await;
+    Box::pin(premium_and_ordinary_metadata()).await;
+    Box::pin(budget_reset_and_windows()).await;
+    Box::pin(null_router_settings_empty_object()).await;
+    Box::pin(encrypted_callback_slots()).await;
+    Box::pin(callback_prefix_idempotence()).await;
+    Box::pin(callback_encryption_failure_passthrough()).await;
+    Box::pin(team_access_groups_same_transaction()).await;
+    Box::pin(empty_roster_then_members()).await;
+    Box::pin(audit_snapshot_and_actor()).await;
+    Box::pin(audit_snapshot_double_encoded()).await;
+    Box::pin(audit_disabled_skips_event()).await;
+    Box::pin(mit_audit_enabled_still_no_storage()).await;
+    Box::pin(super::postgres_more::more_rows()).await;
 }
 
 async fn alias_actor_and_json() {
@@ -514,7 +515,7 @@ async fn object_permission() {
         .database
         .one::<String>(SELECT_TEAM_JSON, &[&"permission-team"])
         .await;
-    let JsonData::Object(fields) = decoded_json(stored) else {
+    let JsonData::Object(fields) = decoded_json(&stored) else {
         panic!("the team row is an object");
     };
     let Some(JsonData::String(permission_id)) = fields.get("object_permission_id") else {
@@ -543,9 +544,11 @@ async fn member_budget() {
         metadata.get("team_member_budget_id"),
         Some(&JsonData::String(String::from("member-budget-id")))
     );
-    let requests = fakes.writes.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10_i32))));
+    {
+        let requests = fakes.writes.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].max_budget, Some(Amount(Decimal::from(10_i32))));
+    }
     fixture.close().await;
 }
 
@@ -574,7 +577,7 @@ async fn premium_and_ordinary_metadata() {
         .database
         .one(SELECT_TEAM_JSON, &[&"metadata-team"])
         .await;
-    let JsonData::Object(fields) = decoded_json(stored) else {
+    let JsonData::Object(fields) = decoded_json(&stored) else {
         panic!("the team row is an object");
     };
     assert!(fields.contains_key("policies"), "the policies column stays");
@@ -625,7 +628,7 @@ async fn null_router_settings_empty_object() {
         .database
         .optional(SELECT_ROUTER, &[&"router-team"])
         .await;
-    let decoded = decoded_json(stored.expect("a router_settings column"));
+    let decoded = decoded_json(&stored.expect("a router_settings column"));
     assert_eq!(decoded, JsonData::Object(BTreeMap::new()));
     fixture.close().await;
 }
@@ -739,9 +742,9 @@ async fn empty_roster_then_members() {
         .database
         .one(SELECT_SNAPSHOT, &[&"roster-team"])
         .await;
-    assert_eq!(decoded_json(snapshot), JsonData::Array(Vec::new()));
+    assert_eq!(decoded_json(&snapshot), JsonData::Array(Vec::new()));
     let roster: String = fixture.database.one(SELECT_ROSTER, &[&"roster-team"]).await;
-    let JsonData::Array(members) = decoded_json(roster) else {
+    let JsonData::Array(members) = decoded_json(&roster) else {
         panic!("the roster is an array");
     };
     assert_eq!(members.len(), 1);
@@ -755,7 +758,7 @@ async fn audit_snapshot_and_actor() {
     );
     let caller = super::support::caller(r#"{"user_id":"creator","user_role":"proxy_admin"}"#);
     let audit = Arc::new(FakeAudit::enabled());
-    let fakes = Fakes::new().with_audit(audit.clone());
+    let fakes = Fakes::new().with_audit(Arc::clone(&audit));
     let crypto = cipher();
     fixture
         .run_case(&case(&team, &caller, &crypto, &fakes))
@@ -764,7 +767,7 @@ async fn audit_snapshot_and_actor() {
     let entry = audit.only_entry();
     assert_eq!(entry.object_id, "audit-team");
     assert_eq!(entry.caller.user_id.as_deref(), Some("creator"));
-    let JsonData::Object(fields) = decoded_json(entry.after_value.clone()) else {
+    let JsonData::Object(fields) = decoded_json(&entry.after_value) else {
         panic!("the snapshot is an object");
     };
     let Some(JsonData::Object(metadata)) = fields.get("metadata") else {
@@ -786,7 +789,7 @@ async fn audit_snapshot_double_encoded() {
     let team = request(r#"{"team_id":"double-team","metadata":{"owner":"ops"}}"#);
     let caller = admin();
     let audit = Arc::new(FakeAudit::enabled());
-    let fakes = Fakes::new().with_audit(audit.clone());
+    let fakes = Fakes::new().with_audit(Arc::clone(&audit));
     let crypto = cipher();
     fixture
         .run_case(&case(&team, &caller, &crypto, &fakes))
@@ -797,7 +800,7 @@ async fn audit_snapshot_double_encoded() {
     let JsonData::String(inner) = outer else {
         panic!("updated_values is json.dumps of a JSON string");
     };
-    let JsonData::Object(fields) = decoded_json(inner) else {
+    let JsonData::Object(fields) = decoded_json(&inner) else {
         panic!("the inner JSON is the snapshot object");
     };
     assert!(fields.contains_key("metadata"));
@@ -809,7 +812,7 @@ async fn audit_disabled_skips_event() {
     let team = request(r#"{"team_id":"quiet-team"}"#);
     let caller = admin();
     let audit = Arc::new(FakeAudit::default());
-    let fakes = Fakes::new().with_audit(audit.clone());
+    let fakes = Fakes::new().with_audit(Arc::clone(&audit));
     let crypto = cipher();
     fixture
         .run_case(&case(&team, &caller, &crypto, &fakes))

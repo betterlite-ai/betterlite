@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -18,7 +18,7 @@ use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
 
 use crate::member_row_write::fixtures::budgets::FakeBudget;
-use crate::team_create::ports::TeamCreateBackend;
+use crate::team_create::ports::TeamCreateBackend as _;
 use crate::team_create::postgres::PostgresTeamCreate;
 use crate::team_member_add_service::MEMBER_ADD_TX_TIMEOUT;
 
@@ -47,10 +47,8 @@ impl AuthInvalidationCache for RecordingAuth {
     }
 
     fn delete_sync(&self, key: &str) -> Result<(), InvalidationError> {
-        self.deletes
-            .lock()
-            .expect("the delete log")
-            .push(key.to_owned());
+        let mut deletes = self.deletes.lock().unwrap_or_else(PoisonError::into_inner);
+        deletes.push(key.to_owned());
         Ok(())
     }
 

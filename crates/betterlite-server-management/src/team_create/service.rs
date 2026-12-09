@@ -96,7 +96,7 @@ async fn prepare(
     defaults::apply_defaults(data, settings.team_limits, settings.legacy_defaults);
     service_checks::check_organization(data, ports.backend).await?;
     let facts = service_checks::caller_facts(call.caller)?;
-    if facts.user_role != Some(UserRole::ProxyAdmin) && data.team.organization_id.is_none() {
+    if facts.role != Some(UserRole::ProxyAdmin) && data.team.organization_id.is_none() {
         check_user_team_limits(&TeamLimitRequest::New(data), call.caller, ports.users)
             .await
             .map_err(TeamCreateError::from)?;
@@ -104,8 +104,8 @@ async fn prepare(
     defaults::add_creator(
         data,
         &Caller {
-            user_id: facts.user_id.clone(),
-            user_role: facts.user_role,
+            user_id: facts.id.clone(),
+            user_role: facts.role,
         },
         settings.team_limits,
     );
@@ -125,7 +125,7 @@ async fn write_rows(
 ) -> Result<(Snapshot, InsertedTeam), TeamCreateError> {
     let model_id = service_checks::create_alias(ports.backend, data, facts, settings).await?;
     let mut fields = fields::project(data, team_id, model_id)?;
-    let is_proxy_admin = facts.user_role == Some(UserRole::ProxyAdmin);
+    let is_proxy_admin = facts.role == Some(UserRole::ProxyAdmin);
     ports
         .backend
         .set_object_permission(&mut fields, is_proxy_admin)

@@ -21,7 +21,6 @@ use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
@@ -32,10 +31,8 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
-use crate::member_request_contracts::callbacks::TeamCallbackMetadata;
 use crate::proxy_request_contracts::budget::BudgetNewRequest;
-use crate::team_callback_policy::error::TeamCallbackError;
-use crate::team_callbacks::cipher::{CallbackVarsCipher, CipherError};
+use crate::team_callbacks::cipher::CallbackVarsCipher;
 use crate::team_fields::validation::TeamMetadataValidatorRegistry;
 use crate::team_member_budgets::error::{BudgetWriteError, TeamMemberBudgetError};
 use crate::team_member_budgets::ports::{BudgetIdGenerator, MemberBudgetWrites};
@@ -46,34 +43,34 @@ use super::super::error::TeamCreateError;
 use super::super::ports::{InsertedTeam, TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
 use super::super::service::{TeamCreateCall, TeamCreatePorts, TeamCreateSettings};
 
-pub const KEY: &str = "team-create-tests-key";
+pub(super) const KEY: &str = "team-create-tests-key";
 
-pub fn json(text: &str) -> JsonData {
+pub(super) fn json(text: &str) -> JsonData {
     serde_json::from_str(text).expect("the case value is JSON")
 }
 
-pub fn request(text: &str) -> NewTeamRequest {
+pub(super) fn request(text: &str) -> NewTeamRequest {
     NewTeamRequest::from_value(&json(text)).expect("a decodable team request")
 }
 
-pub fn caller(text: &str) -> UserAPIKeyAuth {
+pub(super) fn caller(text: &str) -> UserAPIKeyAuth {
     let JsonData::Object(fields) = json(text) else {
         panic!("a caller fixture is an object");
     };
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("a caller")
 }
 
-pub fn admin() -> UserAPIKeyAuth {
+pub(super) fn admin() -> UserAPIKeyAuth {
     caller(r#"{"user_id":"admin","user_role":"proxy_admin"}"#)
 }
 
-pub fn ordinary(user_id: &str) -> UserAPIKeyAuth {
+pub(super) fn ordinary(user_id: &str) -> UserAPIKeyAuth {
     caller(&format!(
         r#"{{"user_id":"{user_id}","user_role":"internal_user"}}"#
     ))
 }
 
-pub fn principal(admin_access: bool) -> Principal {
+pub(super) fn principal(admin_access: bool) -> Principal {
     let text = if admin_access {
         r#"{"principal_type":"human","subject":"admin","roles":["platform_admin"],"auth_method":"api_key"}"#
     } else {
@@ -82,15 +79,15 @@ pub fn principal(admin_access: bool) -> Principal {
     serde_json::from_str(text).expect("a principal")
 }
 
-pub fn organization(text: &str) -> OrganizationTable {
+pub(super) fn organization(text: &str) -> OrganizationTable {
     serde_json::from_str(text).expect("an organization row")
 }
 
-pub fn cipher() -> DbCipher {
+pub(super) fn cipher() -> DbCipher {
     with_signing_key(Some(SecretString::from(KEY.to_owned())))
 }
 
-pub fn failing_cipher() -> DbCipher {
+pub(super) fn failing_cipher() -> DbCipher {
     with_signing_key(None)
 }
 
@@ -106,7 +103,7 @@ fn with_signing_key(signing_key: Option<SecretString>) -> DbCipher {
 }
 
 #[derive(Default)]
-pub struct FakeBackend {
+pub(super) struct FakeBackend {
     pub has_database: bool,
     pub existing_team: Option<String>,
     pub organization: Option<OrganizationTable>,
@@ -119,7 +116,7 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
-    pub fn with_database() -> Self {
+    pub(super) fn with_database() -> Self {
         Self {
             has_database: true,
             existing_team: None,
@@ -133,7 +130,7 @@ impl FakeBackend {
         }
     }
 
-    pub fn inserted_team(&self) -> BTreeMap<String, JsonData> {
+    pub(super) fn inserted_team(&self) -> BTreeMap<String, JsonData> {
         self.inserted
             .lock()
             .unwrap()
@@ -141,7 +138,7 @@ impl FakeBackend {
             .expect("the team insert")
     }
 
-    pub fn added_roster(&self) -> Vec<Member> {
+    pub(super) fn added_roster(&self) -> Vec<Member> {
         let rosters = self.added_rosters.lock().unwrap();
         rosters.first().cloned().expect("the member roster")
     }
@@ -169,14 +166,14 @@ impl TeamCreateBackend for FakeBackend {
         _organization: &OrganizationTable,
         _request: &TeamLimitRequest<'_>,
     ) -> Result<(), TeamCreateError> {
-        *self.org_checks.lock().unwrap() += 1;
-        match &self.org_rejection {
-            Some(message) => Err(TeamCreateError::Http {
+        let mut checks = self.org_checks.lock().unwrap();
+        *checks = checks.saturating_add(1);
+        self.org_rejection.as_ref().map_or(Ok(()), |message| {
+            Err(TeamCreateError::Http {
                 status: 400,
                 message: message.clone(),
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 
     async fn create_model_alias(
@@ -193,7 +190,8 @@ impl TeamCreateBackend for FakeBackend {
         _fields: &mut BTreeMap<String, JsonData>,
         _is_proxy_admin: bool,
     ) -> Result<(), TeamCreateError> {
-        *self.permission_checks.lock().unwrap() += 1;
+        let mut checks = self.permission_checks.lock().unwrap();
+        *checks = checks.saturating_add(1);
         Ok(())
     }
 
@@ -228,28 +226,27 @@ impl TeamCreateBackend for FakeBackend {
 }
 
 #[derive(Clone, Debug)]
-pub struct RecordedAudit {
+pub(super) struct RecordedAudit {
     pub object_id: String,
     pub after_value: String,
-    pub litellm_changed_by: Option<String>,
     pub caller: CallerIdentity,
 }
 
 #[derive(Default)]
-pub struct FakeAudit {
+pub(super) struct FakeAudit {
     pub enabled: bool,
     pub entries: Mutex<Vec<RecordedAudit>>,
 }
 
 impl FakeAudit {
-    pub fn enabled() -> Self {
+    pub(super) fn enabled() -> Self {
         Self {
             enabled: true,
             entries: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn only_entry(&self) -> RecordedAudit {
+    pub(super) fn only_entry(&self) -> RecordedAudit {
         let entries = self.entries.lock().unwrap();
         entries.first().cloned().expect("an audit event")
     }
@@ -264,20 +261,19 @@ impl TeamCreateAudit for FakeAudit {
         self.entries.lock().unwrap().push(RecordedAudit {
             object_id: entry.object_id.to_owned(),
             after_value: entry.after_value.to_owned(),
-            litellm_changed_by: entry.litellm_changed_by.map(str::to_owned),
             caller: entry.caller.clone(),
         });
     }
 }
 
-pub struct FakeBudgetWrites {
+pub(super) struct FakeBudgetWrites {
     pub id: String,
     pub rejection: Option<String>,
     pub requests: Mutex<Vec<BudgetNewRequest>>,
 }
 
 impl FakeBudgetWrites {
-    pub fn created(id: &str) -> Self {
+    pub(super) fn created(id: &str) -> Self {
         Self {
             id: id.to_owned(),
             rejection: None,
@@ -285,7 +281,7 @@ impl FakeBudgetWrites {
         }
     }
 
-    pub fn rejecting(detail: &str) -> Self {
+    pub(super) fn rejecting(detail: &str) -> Self {
         Self {
             id: String::new(),
             rejection: Some(detail.to_owned()),
@@ -298,12 +294,14 @@ impl FakeBudgetWrites {
 impl MemberBudgetWrites for FakeBudgetWrites {
     async fn new_budget(&self, request: BudgetNewRequest) -> Result<String, TeamMemberBudgetError> {
         self.requests.lock().unwrap().push(request);
-        match &self.rejection {
-            Some(detail) => Err(TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
-                detail: detail.clone(),
-            })),
-            None => Ok(self.id.clone()),
-        }
+        self.rejection.as_ref().map_or_else(
+            || Ok(self.id.clone()),
+            |detail| {
+                Err(TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
+                    detail: detail.clone(),
+                }))
+            },
+        )
     }
 
     async fn update_budget(
@@ -314,7 +312,7 @@ impl MemberBudgetWrites for FakeBudgetWrites {
     }
 }
 
-pub struct FixedIds;
+pub(super) struct FixedIds;
 
 impl BudgetIdGenerator for FixedIds {
     fn hex(&self) -> String {
@@ -322,20 +320,20 @@ impl BudgetIdGenerator for FixedIds {
     }
 }
 
-pub struct RecordingCache {
+pub(super) struct RecordingCache {
     pub user: Option<LiteLLMUserTable>,
     pub reads: Mutex<Vec<String>>,
 }
 
 impl RecordingCache {
-    pub fn with_user(user: Option<LiteLLMUserTable>) -> Self {
+    pub(super) fn with_user(user: Option<LiteLLMUserTable>) -> Self {
         Self {
             user,
             reads: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn read_count(&self) -> usize {
+    pub(super) fn read_count(&self) -> usize {
         self.reads.lock().unwrap().len()
     }
 }
@@ -371,7 +369,7 @@ impl BudgetResetCalculator for UnusedReset {
     }
 }
 
-pub fn lookup(cache: &Arc<RecordingCache>) -> UserLookup {
+pub(super) fn lookup(cache: &Arc<RecordingCache>) -> UserLookup {
     let cache_port: Arc<dyn UserCache> = Arc::<RecordingCache>::clone(cache);
     let enrollment: Arc<dyn DefaultTeamEnrollment> = Arc::new(NoDefaultTeams);
     UserLookup {
@@ -387,7 +385,7 @@ pub fn lookup(cache: &Arc<RecordingCache>) -> UserLookup {
     }
 }
 
-pub fn user_row(max_budget: Option<Decimal>) -> LiteLLMUserTable {
+pub(super) fn user_row(max_budget: Option<Decimal>) -> LiteLLMUserTable {
     let budget = max_budget.map_or_else(|| String::from("null"), |value| value.to_string());
     let text = format!(
         r#"{{"user_id":"caller","user_email":null,"teams":[],"models":[],"max_budget":{budget}}}"#
@@ -395,7 +393,7 @@ pub fn user_row(max_budget: Option<Decimal>) -> LiteLLMUserTable {
     serde_json::from_str(&text).expect("a user row")
 }
 
-pub struct Environment {
+pub(super) struct Environment {
     pub backend: FakeBackend,
     pub audit: FakeAudit,
     pub budget_writes: FakeBudgetWrites,
@@ -411,7 +409,7 @@ pub struct Environment {
 }
 
 impl Environment {
-    pub fn new(backend: FakeBackend) -> Self {
+    pub(super) fn new(backend: FakeBackend) -> Self {
         Self {
             backend,
             audit: FakeAudit::default(),
@@ -428,7 +426,7 @@ impl Environment {
         }
     }
 
-    pub async fn run<E>(
+    pub(super) async fn run<E>(
         &self,
         request: &NewTeamRequest,
         caller: &UserAPIKeyAuth,
@@ -475,51 +473,5 @@ impl Environment {
             },
         )
         .await
-    }
-}
-
-pub struct RecordingCipher {
-    pub fail: bool,
-    pub calls: Mutex<Vec<Json>>,
-}
-
-impl RecordingCipher {
-    pub fn encrypting() -> Self {
-        Self {
-            fail: false,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn failing() -> Self {
-        Self {
-            fail: true,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-impl CallbackVarsCipher for RecordingCipher {
-    fn encrypt(&self, metadata: &Json) -> Result<Json, CipherError> {
-        self.calls.lock().unwrap().push(metadata.clone());
-        if self.fail {
-            return Err(CipherError);
-        }
-        let mut encrypted = metadata.clone();
-        if let Json::Object(fields) = &mut encrypted {
-            if let Some(Json::Text(owner)) = fields.get("owner") {
-                let sealed = format!("sealed:{owner}");
-                fields.insert(String::from("owner"), Json::Text(sealed));
-            }
-        }
-        Ok(encrypted)
-    }
-
-    fn decrypt(&self, _metadata: &Json) -> Result<Json, CipherError> {
-        Err(CipherError)
-    }
-
-    fn resolve(&self, _metadata: &Json) -> Result<TeamCallbackMetadata, TeamCallbackError> {
-        Ok(TeamCallbackMetadata::default())
     }
 }

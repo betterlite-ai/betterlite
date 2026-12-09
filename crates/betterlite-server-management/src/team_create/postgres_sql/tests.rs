@@ -57,9 +57,8 @@ fn every_team_column_has_a_sql_mapping(#[case] name: &str) {
 #[test]
 fn unknown_columns_are_refused() {
     let fields = BTreeMap::from([(String::from("spend_history"), JsonData::Null)]);
-    let error = match insert_statement(&fields) {
-        Ok(_) => panic!("an unknown column is refused"),
-        Err(error) => error,
+    let Err(error) = insert_statement(&fields) else {
+        panic!("an unknown column is refused")
     };
     assert!(error.to_string().contains("spend_history"), "{error}");
 }

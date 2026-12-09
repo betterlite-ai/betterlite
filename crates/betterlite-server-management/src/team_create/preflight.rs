@@ -26,7 +26,9 @@ use crate::team_request_contracts::create::NewTeamRequest;
 
 use super::error::TeamCreateError;
 
-const BUDGET_FIELDS: [(&str, fn(&NewTeamRequest) -> Option<GuardAmount>); 3] = [
+type BudgetReader = fn(&NewTeamRequest) -> Option<GuardAmount>;
+
+const BUDGET_FIELDS: [(&str, BudgetReader); 3] = [
     ("max_budget", |request| {
         request.team.max_budget.map(GuardAmount::Finite)
     }),

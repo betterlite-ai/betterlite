@@ -8,13 +8,13 @@ use super::support::{FakeBudgetWrites, admin, cipher, request};
 
 // the task's postgres-tests check selects team_create::tests::postgres_failure_effects; the wrapper lives in tests.rs
 pub(super) async fn failure_effects() {
-    failure_after_alias().await;
-    after_permission().await;
-    after_member_budget().await;
-    access_group_rollback().await;
-    cache_failure_after_commit().await;
-    member_failure_after_commit().await;
-    audit_async_failure().await;
+    Box::pin(failure_after_alias()).await;
+    Box::pin(after_permission()).await;
+    Box::pin(after_member_budget()).await;
+    Box::pin(access_group_rollback()).await;
+    Box::pin(cache_failure_after_commit()).await;
+    Box::pin(member_failure_after_commit()).await;
+    Box::pin(audit_async_failure()).await;
 }
 
 async fn failure_after_alias() {
@@ -72,12 +72,14 @@ async fn after_member_budget() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .expect_err("the team insert fails");
-    let writes = fakes.writes.requests.lock().unwrap();
-    assert_eq!(
-        writes.len(),
-        1,
-        "the budget row write happened before the team insert"
-    );
+    {
+        let writes = fakes.writes.requests.lock().unwrap();
+        assert_eq!(
+            writes.len(),
+            1,
+            "the budget row write happened before the team insert"
+        );
+    }
     assert!(fixture.database.team_text("budget-failure").await.is_none());
     fixture.close().await;
 }

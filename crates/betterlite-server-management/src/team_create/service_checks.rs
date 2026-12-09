@@ -32,12 +32,12 @@ use super::service::{TeamCreateCall, TeamCreatePorts, TeamCreateSettings};
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct CallerFacts {
-    #[serde(default)]
-    pub(super) user_id: Option<String>,
-    #[serde(default)]
-    pub(super) user_email: Option<String>,
-    #[serde(default)]
-    pub(super) user_role: Option<UserRole>,
+    #[serde(default, rename = "user_id")]
+    pub(super) id: Option<String>,
+    #[serde(default, rename = "user_email")]
+    pub(super) email: Option<String>,
+    #[serde(default, rename = "user_role")]
+    pub(super) role: Option<UserRole>,
 }
 
 pub(super) async fn team_id(
@@ -123,6 +123,16 @@ pub(super) async fn check_validators(
     facts: &CallerFacts,
     settings: &TeamCreateSettings<'_>,
 ) -> Result<(), TeamCreateError> {
+    check_metadata_validator(data, team_id, facts, settings).await?;
+    check_router_weights(data, team_id, settings).await
+}
+
+async fn check_metadata_validator(
+    data: &NewTeamRequest,
+    team_id: &str,
+    facts: &CallerFacts,
+    settings: &TeamCreateSettings<'_>,
+) -> Result<(), TeamCreateError> {
     let metadata = data
         .team
         .metadata
@@ -137,16 +147,23 @@ pub(super) async fn check_validators(
             team_id: Some(team_id),
             team_alias: data.team.team_alias.as_deref(),
             requester: TeamMetadataRequester {
-                user_id: facts.user_id.clone(),
-                user_email: facts.user_email.clone(),
-                user_role: facts.user_role.map(|role| role.to_string()),
+                user_id: facts.id.clone(),
+                user_email: facts.email.clone(),
+                user_role: facts.role.map(|role| role.to_string()),
             },
         },
         settings.metadata_validators,
         settings.metadata_settings,
     )
     .await
-    .map_err(TeamCreateError::from)?;
+    .map_err(TeamCreateError::from)
+}
+
+async fn check_router_weights(
+    data: &NewTeamRequest,
+    team_id: &str,
+    settings: &TeamCreateSettings<'_>,
+) -> Result<(), TeamCreateError> {
     let router_settings: Option<Json> = match data.team.router_settings.as_ref() {
         Some(entries) => Some(
             serde_json::to_value(entries)
@@ -175,7 +192,7 @@ pub(super) async fn create_alias(
         return Ok(None);
     };
     let actor = facts
-        .user_id
+        .id
         .as_deref()
         .filter(|user_id| !user_id.is_empty())
         .unwrap_or(settings.proxy_admin_name);

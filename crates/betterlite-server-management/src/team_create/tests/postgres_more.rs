@@ -9,13 +9,13 @@ use super::postgres::{
 use super::support::{admin, cipher, ordinary, request};
 
 pub(super) async fn more_rows() {
-    text_array_columns_keep_their_values().await;
-    supplied_router_settings_are_stored().await;
-    second_alias_gets_its_own_row().await;
-    existing_team_id_is_refused().await;
-    organization_ceiling_is_enforced().await;
-    all_proxy_grant_is_admin_only().await;
-    empty_actor_alias_uses_the_proxy_admin_name().await;
+    Box::pin(text_array_columns_keep_their_values()).await;
+    Box::pin(supplied_router_settings_are_stored()).await;
+    Box::pin(second_alias_gets_its_own_row()).await;
+    Box::pin(existing_team_id_is_refused()).await;
+    Box::pin(organization_ceiling_is_enforced()).await;
+    Box::pin(all_proxy_grant_is_admin_only()).await;
+    Box::pin(empty_actor_alias_uses_the_proxy_admin_name()).await;
 }
 
 async fn text_array_columns_keep_their_values() {
@@ -34,7 +34,7 @@ async fn text_array_columns_keep_their_values() {
         .database
         .one(SELECT_TEAM_JSON, &[&"array-team"])
         .await;
-    let JsonData::Object(fields) = decoded_json(stored) else {
+    let JsonData::Object(fields) = decoded_json(&stored) else {
         panic!("the team row is an object");
     };
     for (name, value) in [
@@ -68,7 +68,8 @@ async fn supplied_router_settings_are_stored() {
         .database
         .optional(SELECT_ROUTER, &[&"router-set-team"])
         .await;
-    let JsonData::Object(settings) = decoded_json(stored.expect("a router_settings column")) else {
+    let JsonData::Object(settings) = decoded_json(&stored.expect("a router_settings column"))
+    else {
         panic!("router_settings is an object");
     };
     assert_eq!(

@@ -30,8 +30,8 @@ use crate::team_parent_limits::request::TeamLimitRequest;
 use super::error::TeamCreateError;
 use super::ports::{InsertedTeam, TeamCreateBackend};
 use super::postgres_sql::{
-    ALIAS_INSERT_SQL, ORGANIZATION_SQL, TEAM_EXISTS_SQL, insert_statement, mcp_servers_of,
-    read_back, string_field,
+    ALIAS_INSERT_SQL, ORGANIZATION_SQL, TEAM_EXISTS_SQL, WriteParameter, insert_statement,
+    mcp_servers_of, read_back, string_field,
 };
 
 pub struct PostgresTeamCreate<'connect> {
@@ -45,7 +45,7 @@ pub struct PostgresTeamCreate<'connect> {
 }
 
 impl PostgresTeamCreate<'_> {
-    fn client(&self) -> PrismaClient<'_> {
+    const fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store,
             reader: self.store,
@@ -139,10 +139,8 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
         let mut client = self.store.session().await?;
         let transaction = client.transaction().await.map_err(backend::<Infallible>)?;
         let (statement, parameters) = insert_statement(&fields)?;
-        let bound: Vec<&(dyn ToSql + Sync)> = parameters
-            .iter()
-            .map(|parameter| parameter.as_sql())
-            .collect();
+        let bound: Vec<&(dyn ToSql + Sync)> =
+            parameters.iter().map(WriteParameter::as_sql).collect();
         transaction
             .execute(&statement, &bound)
             .await

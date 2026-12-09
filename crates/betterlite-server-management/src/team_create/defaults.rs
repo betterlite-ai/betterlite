@@ -20,42 +20,38 @@ pub fn apply_defaults(
 }
 
 fn apply_configured_defaults(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
-    if request.team.organization_id.is_none() {
-        if let Some(TeamParamValue::Text(value)) =
+    if request.team.organization_id.is_none()
+        && let Some(TeamParamValue::Text(value)) =
             default_team_param(settings, TeamParamField::OrganizationId)
-        {
-            request.team.organization_id = Some(value);
-        }
+    {
+        request.team.organization_id = Some(value);
     }
     let duration_sent =
         matches!(&request.raw, JsonData::Object(fields) if fields.contains_key("budget_duration"));
-    if request.team.budget_duration.is_none() && !duration_sent {
-        if let Some(TeamParamValue::Text(value)) =
+    if request.team.budget_duration.is_none()
+        && !duration_sent
+        && let Some(TeamParamValue::Text(value)) =
             default_team_param(settings, TeamParamField::BudgetDuration)
-        {
-            request.team.budget_duration = Some(value);
-        }
+    {
+        request.team.budget_duration = Some(value);
     }
-    if request.team.tpm_limit.is_none() {
-        if let Some(TeamParamValue::Integer(value)) =
+    if request.team.tpm_limit.is_none()
+        && let Some(TeamParamValue::Integer(value)) =
             default_team_param(settings, TeamParamField::TpmLimit)
-        {
-            request.team.tpm_limit = Some(value);
-        }
+    {
+        request.team.tpm_limit = Some(value);
     }
-    if request.team.rpm_limit.is_none() {
-        if let Some(TeamParamValue::Integer(value)) =
+    if request.team.rpm_limit.is_none()
+        && let Some(TeamParamValue::Integer(value)) =
             default_team_param(settings, TeamParamField::RpmLimit)
-        {
-            request.team.rpm_limit = Some(value);
-        }
+    {
+        request.team.rpm_limit = Some(value);
     }
-    if request.team.team_member_permissions.is_none() {
-        if let Some(TeamParamValue::Texts(values)) =
+    if request.team.team_member_permissions.is_none()
+        && let Some(TeamParamValue::Texts(values)) =
             default_team_param(settings, TeamParamField::TeamMemberPermissions)
-        {
-            request.team.team_member_permissions = Some(values);
-        }
+    {
+        request.team.team_member_permissions = Some(values);
     }
 }
 
