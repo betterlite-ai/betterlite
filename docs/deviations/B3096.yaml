@@ -1,0 +1,12 @@
+task: B3096
+deviations:
+  - what: A repository, metadata or other non-HTTP failure answers 500 with detail.error "Failed to fetch analytics: <Rust error display>"; the prefix, status and envelope match LiteLLM, the text after the colon is the Rust error's display rather than Python's exception string.
+    why: Internal error wording cannot match Python's exception strings, so no oracle case can compare it; the prefix, the status and the detail.error shape do match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L338-L342
+  - what: The six resolvers' query and resolve callables become data plus an exhaustive match on B3094's Entity enum, so each route takes the entity and calls B3095's dispatcher with user_aggregated false instead of invoking a stored callable.
+    why: rules.yaml requires a build-time set to be an enum matched exhaustively, not a registry of callables.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L49-L56
+  - what: B3095's agent arm answers EntityScopeError::NotBuilt, so under /agent these routes answer 500 "Failed to fetch analytics: agent analytics is not built yet" where LiteLLM resolves the agent scope and returns its keys.
+    why: B4787 owns the AgentActivityResolver and the real agent arm and is not built yet; B3095 stubs the arm, and this task only surfaces its answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L201-L216
+kept_bugs: []
