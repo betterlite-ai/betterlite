@@ -1,9 +1,15 @@
+use std::collections::BTreeMap;
+
 use secrecy::ExposeSecret as _;
 use tokio_postgres::{Client, types::ToSql};
 
+use crate::dashboard::payload::JsonPayload;
 use crate::{
-    daily_usage, dashboard, dashboard_governance, discovery_skills, error::FixtureError, finops,
-    pinned_schema, scim, search_tools, seed::FixtureSeed, sql::BASELINE,
+    daily_usage, dashboard, dashboard_governance, discovery_skills,
+    error::FixtureError,
+    finops, pinned_schema, scim, search_tools,
+    seed::{CallerRole, FixtureSeed},
+    sql::BASELINE,
 };
 
 macro_rules! insert_rows {
@@ -43,8 +49,16 @@ const KEY_INSERT: &str = "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\",\
 // allowed_routes, access_group_ids and project_id are pinned-schema columns, so a row that sets none writes none
 const KEY_PINNED_UPDATE: &str = "UPDATE \"LiteLLM_VerificationToken\" SET \"allowed_routes\" = COALESCE($2, \"allowed_routes\"), \"access_group_ids\" = COALESCE($3, \"access_group_ids\"), \"project_id\" = COALESCE($4, \"project_id\") WHERE \"token\" = $1";
 
+const TEAM_METADATA_UPDATE: &str =
+    "UPDATE \"LiteLLM_TeamTable\" SET \"metadata\" = $2::text::jsonb WHERE \"team_id\" = $1";
+
+const KEY_METADATA_UPDATE: &str =
+    "UPDATE \"LiteLLM_VerificationToken\" SET \"metadata\" = $2::text::jsonb WHERE \"token\" = $1";
+
 const ROLE_UPDATE: &str =
     "UPDATE \"LiteLLM_UserTable\" SET \"user_role\" = $1 WHERE \"user_id\" = $2";
+
+const ORGANIZATION_MEMBERS_INSERT: &str = "INSERT INTO \"LiteLLM_OrganizationMembership\" (\"user_id\",\"organization_id\",\"user_role\") VALUES ($1,$2,$3)";
 
 // one line per table, in the order the statements insert the rows
 #[rustfmt::skip]
@@ -55,7 +69,9 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
-    seed_extensions(client, seed).await
+    seed_extensions(client, seed).await?;
+    // the organizations the memberships name come from the finops seed, which runs above
+    seed_organization_memberships(client, seed).await
 }
 
 // the rows every other table's foreign keys point at come first
@@ -64,6 +80,9 @@ async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), Fixtu
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
     insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
+    for row in &seed.teams {
+        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
+    }
     Ok(())
 }
 
@@ -152,6 +171,22 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     Ok(())
 }
 
+async fn seed_organization_memberships(
+    client: &Client,
+    seed: &FixtureSeed,
+) -> Result<(), FixtureError> {
+    for row in &seed.organization_memberships {
+        let role = row.user_role.map(CallerRole::as_wire);
+        execute(
+            client,
+            ORGANIZATION_MEMBERS_INSERT,
+            &[&row.user_id, &row.organization_id, &role],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     for row in &seed.keys {
         let hash = FixtureSeed::key_hash(row.token.expose_secret());
@@ -169,6 +204,22 @@ async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureErr
         if let Some(role) = row.role {
             execute(client, ROLE_UPDATE, &[&role.as_wire(), &row.user_id]).await?;
         }
+        set_metadata(client, KEY_METADATA_UPDATE, &hash, &row.metadata).await?;
     }
     Ok(())
+}
+
+// an empty map is the column's default, so a row without metadata skips the update
+async fn set_metadata(
+    client: &Client,
+    statement: &str,
+    target: &str,
+    metadata: &BTreeMap<String, JsonPayload>,
+) -> Result<(), FixtureError> {
+    if metadata.is_empty() {
+        return Ok(());
+    }
+    let text = serde_json::to_string(metadata)
+        .map_err(|source| FixtureError::MetadataNotSerializable { source })?;
+    execute(client, statement, &[&target, &text]).await
 }

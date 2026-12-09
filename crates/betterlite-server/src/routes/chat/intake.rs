@@ -6,7 +6,8 @@ use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_end
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
-use crate::api::request_intake::{self, IntakeCaller, IntakeFailure};
+use crate::api::request_intake::{IntakeCaller, IntakeFailure};
+use crate::api::request_setup;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::render::{FailureShape, plain_failure};
@@ -23,7 +24,7 @@ pub(super) fn intake_for(
     let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
         return Ok((request, None));
     };
-    let outcome = request_intake::run(server, caller, &request, body)?;
+    let outcome = request_setup::prepare(server, caller, &request, body)?;
     Ok((outcome.request, Some(outcome.result)))
 }
 

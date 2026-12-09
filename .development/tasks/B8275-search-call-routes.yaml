@@ -14,6 +14,7 @@ description: >-
   Wiring. The route state takes, by constructor: a `SearchToolSource` trait that returns the router's current search tool list (B3273's entry type), B749's two checks and B737's team lookup as traits, the B1103 preparation and the dispatch handle B085 takes. Tests use fakes.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/collector/tests.rs"
     - crates/betterlite-server-ops/src/search_call_routes.rs
     - crates/betterlite-server-ops/src/search_call_routes/**
     - tools/oracle/helpers/b8275.py
