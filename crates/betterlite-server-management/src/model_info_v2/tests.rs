@@ -501,8 +501,14 @@ async fn v2_info_model_id() {
         .expect("empty model id listing");
     assert!(names(&empty_body).is_empty());
     let empty_calls = empty_effects.calls();
-    assert_eq!(empty_calls.len(), 1);
-    assert_eq!(empty_calls[0], "by_id||None");
+    assert_eq!(
+        empty_calls,
+        vec![
+            "by_id||None".to_owned(),
+            "filters|false|None|false".to_owned(),
+            "paginate|1|50|0|None".to_owned(),
+        ]
+    );
     assert!(!empty_calls.iter().any(|call| call.starts_with("search|")));
 }
 
