@@ -117,10 +117,9 @@ pub(super) struct FakeBackend {
 
 impl FakeBackend {
     pub(super) fn with_database() -> Self {
-        Self {
-            has_database: true,
-            ..Self::default()
-        }
+        let mut backend = Self::default();
+        backend.has_database = true;
+        backend
     }
 
     pub(super) fn inserted_team(&self) -> BTreeMap<String, JsonData> {
