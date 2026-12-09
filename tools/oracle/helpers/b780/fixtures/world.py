@@ -102,7 +102,7 @@ class TeamTable:
         self.log.events.append({"kind": "team_read", "team_id": team_id})
         if self.team is None:
             return None
-        members: list[dict[str, JsonValue]] = [
+        members: list[JsonValue] = [
             {"user_id": admin, "role": "admin"} for admin in self.team["admins"]
         ]
         fields: dict[str, JsonValue] = {
