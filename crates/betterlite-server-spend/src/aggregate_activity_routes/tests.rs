@@ -34,9 +34,8 @@ use support::{
     BROKEN_DATES, Database, FakeReports, KeyRowBody, LONG_RANGE, RANGE, REVERSED_RANGE,
     SEARCH_SEED, SearchBody, TEAM_SEED, a_page, aggregated_replies, aggregated_reply, amount, app,
     app_without_database, caller, capture_logs, daily, database_app, error_message, get,
-    key_metadata, keyless_caller, merged_app, numbered_metrics, page_of, post, resolved_calls,
-    resolved_timezone, resolved_user_flag, search_replies, search_reply, unauthenticated_statuses,
-    validation_issues, zero_metrics,
+    key_metadata, keyless_caller, merged_app, numbered_metrics, page_of, post, resolved_user_scope,
+    search_replies, search_reply, unauthenticated_statuses, validation_issues, zero_metrics,
 };
 
 include!("tests/routes.rs");

@@ -557,8 +557,9 @@ async fn route_timezone_reads_pydantic_integer_text(
     let reports = Arc::new(FakeReports::default());
     let app = app(Entity::User, &reports);
     let identity = caller(None, Some("proxy_admin"));
+    let scope = resolved_user_scope(&app, &reports, &identity, "timezone", text).await;
     assert_eq!(
-        resolved_timezone(&app, &reports, &identity, text).await,
+        scope.and_then(|input| input.timezone_offset_minutes),
         expected,
         "{text}"
     );
@@ -589,8 +590,10 @@ async fn route_include_current_utc_day_reads_every_pydantic_literal(
     let reports = Arc::new(FakeReports::default());
     let app = app(Entity::User, &reports);
     let identity = caller(None, Some("proxy_admin"));
+    let scope =
+        resolved_user_scope(&app, &reports, &identity, "include_current_utc_day", text).await;
     assert_eq!(
-        resolved_user_flag(&app, &reports, &identity, text).await,
+        scope.map(|input| input.include_current_utc_day),
         expected,
         "{text}"
     );

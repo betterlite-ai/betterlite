@@ -20,7 +20,7 @@ use betterlite_auth::auth_identity::records::{
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::daily_activity_contracts::DailyActivityScope;
+use betterlite_db::daily_activity_contracts::{DailyActivityScope, DailyActivityScopeInput};
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -462,43 +462,25 @@ pub(super) fn a_page() -> DailySpendPage {
     )])
 }
 
-// what the route read for one user query parameter, or None when it refused the value with a 422
-pub(super) async fn resolved_calls(
+// the user query parameter the route parsed into the scope it handed the resolver, or None when it answered 422
+pub(super) async fn resolved_user_scope(
     app: &Router,
     reports: &FakeReports,
     identity: &AuthContext,
     parameter: &str,
     text: &str,
-) -> Option<Vec<AggregatedCall>> {
+) -> Option<DailyActivityScopeInput> {
     let query = format!("{RANGE}&{parameter}={text}");
     let reply = aggregated_reply(app, identity, "/user", &query).await;
     if reply.status == StatusCode::UNPROCESSABLE_ENTITY {
         return None;
     }
     assert_eq!(reply.status, StatusCode::OK);
-    Some(reports.aggregated_calls())
-}
-
-// the parsed timezone the route handed the resolver, or None when it answered 422
-pub(super) async fn resolved_timezone(
-    app: &Router,
-    reports: &FakeReports,
-    identity: &AuthContext,
-    text: &str,
-) -> Option<i64> {
-    let calls = resolved_calls(app, reports, identity, "timezone", text).await?;
-    calls[0].scope.as_ref().timezone_offset_minutes
-}
-
-// the parsed include_current_utc_day the route handed the resolver, or None when it answered 422
-pub(super) async fn resolved_user_flag(
-    app: &Router,
-    reports: &FakeReports,
-    identity: &AuthContext,
-    text: &str,
-) -> Option<bool> {
-    let calls = resolved_calls(app, reports, identity, "include_current_utc_day", text).await?;
-    Some(calls[0].scope.as_ref().include_current_utc_day)
+    let calls = reports.aggregated_calls();
+    calls
+        .into_iter()
+        .next()
+        .map(|call| call.scope.as_ref().clone())
 }
 
 #[derive(Clone, Default)]
