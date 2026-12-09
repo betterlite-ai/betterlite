@@ -50,6 +50,7 @@ fn day_start(value: Option<&str>) -> Result<Option<NaiveDate>, ToolReportError> 
 }
 
 // The logs filter appends a clock time to the raw param and ignores a value that does not parse.
+#[must_use]
 pub fn log_bounds(
     start_date: Option<&str>,
     end_date: Option<&str>,
@@ -75,13 +76,13 @@ pub(crate) fn parse_day_text(text: &str) -> Option<NaiveDate> {
     if year.len() != 4 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let year: i32 = year.parse().ok()?;
-    if year == 0 {
+    let year_number: i32 = year.parse().ok()?;
+    if year_number == 0 {
         return None;
     }
-    let month = short_number(month)?;
-    let day = short_number(day)?;
-    NaiveDate::from_ymd_opt(year, month, day)
+    let month_number = short_number(month)?;
+    let day_number = short_number(day)?;
+    NaiveDate::from_ymd_opt(year_number, month_number, day_number)
 }
 
 fn short_number(text: &str) -> Option<u32> {

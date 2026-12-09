@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::Extension;
 use chrono::{DateTime, Utc};
-use tokio_postgres::Client;
 
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_records::records::{
@@ -18,8 +17,8 @@ use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues
 
 use crate::tool_reports::days::{log_bounds, spend_window};
 use crate::tool_reports::error::ToolReportError;
-use crate::tool_reports::logs::{log_pagination, logs_response};
-use crate::tool_reports::rows::{index_page, spend_logs, spend_rows};
+use crate::tool_reports::logs::{LogPagination, log_pagination, logs_response};
+use crate::tool_reports::rows::{IndexPageQuery, index_page, spend_logs, spend_rows};
 use crate::tool_reports::spend::{require_spend_role, spend_response};
 
 const INPUT_POLICY_ISSUE: &str = "Input should be 'trusted', 'untrusted' or 'blocked'";
@@ -28,44 +27,42 @@ const INPUT_POLICY_ISSUE: &str = "Input should be 'trusted', 'untrusted' or 'blo
 pub fn policy_options() -> ToolPolicyOptionsResponse {
     ToolPolicyOptionsResponse {
         input_policies: vec![
-            ToolPolicyOption {
-                value: String::from("untrusted"),
-                label: String::from("Untrusted"),
-                description: String::from(
-                    "Tool accepts any input, including data from untrusted tool outputs. Default for newly discovered tools.",
-                ),
-            },
-            ToolPolicyOption {
-                value: String::from("trusted"),
-                label: String::from("Trusted"),
-                description: String::from(
-                    "Tool requires trusted input. Blocked if the conversation contains output from any tool with output_policy=untrusted.",
-                ),
-            },
-            ToolPolicyOption {
-                value: String::from("blocked"),
-                label: String::from("Blocked"),
-                description: String::from(
-                    "Tool is completely prohibited. Any attempt to call it is rejected.",
-                ),
-            },
+            policy_option(
+                "untrusted",
+                "Untrusted",
+                "Tool accepts any input, including data from untrusted tool outputs. Default for newly discovered tools.",
+            ),
+            policy_option(
+                "trusted",
+                "Trusted",
+                "Tool requires trusted input. Blocked if the conversation contains output from any tool with output_policy=untrusted.",
+            ),
+            policy_option(
+                "blocked",
+                "Blocked",
+                "Tool is completely prohibited. Any attempt to call it is rejected.",
+            ),
         ],
         output_policies: vec![
-            ToolPolicyOption {
-                value: String::from("untrusted"),
-                label: String::from("Untrusted"),
-                description: String::from(
-                    "Tool output may contain unsafe content (prompt injection, risky code). Downstream tools with input_policy=trusted will be blocked.",
-                ),
-            },
-            ToolPolicyOption {
-                value: String::from("trusted"),
-                label: String::from("Trusted"),
-                description: String::from(
-                    "Tool output is verified safe. Will not trigger trust-chain blocks on downstream tools.",
-                ),
-            },
+            policy_option(
+                "untrusted",
+                "Untrusted",
+                "Tool output may contain unsafe content (prompt injection, risky code). Downstream tools with input_policy=trusted will be blocked.",
+            ),
+            policy_option(
+                "trusted",
+                "Trusted",
+                "Tool output is verified safe. Will not trigger trust-chain blocks on downstream tools.",
+            ),
         ],
+    }
+}
+
+fn policy_option(value: &str, label: &str, description: &str) -> ToolPolicyOption {
+    ToolPolicyOption {
+        value: String::from(value),
+        label: String::from(label),
+        description: String::from(description),
     }
 }
 
@@ -76,8 +73,8 @@ pub async fn list_tools_report(
     let filter = input_policy_filter(raw_query)?;
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let tools = queries::list_tools(Some(&*client), filter).await;
-    let total = i64::try_from(tools.len()).map_err(|_| ToolReportError::Failed {
+    let tools = queries::list_tools(Some(&client), filter).await;
+    let total = i64::try_from(tools.len()).map_err(|_error| ToolReportError::Failed {
         detail: String::from("the tool list is longer than the response can count"),
     })?;
     Ok(Json(ToolListResponse { tools, total }))
@@ -103,8 +100,8 @@ pub async fn tool_detail(
 ) -> Result<Json<ToolDetailResponse>, ToolReportError> {
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let tool = find_tool(Some(&*client), tool_name).await?;
-    let tool_overrides = overrides::list_overrides_for_tool(Some(&*client), tool_name).await;
+    let tool = tool_or_not_found(queries::get_tool(Some(&client), tool_name).await, tool_name)?;
+    let tool_overrides = overrides::list_overrides_for_tool(Some(&client), tool_name).await;
     let detail = ToolDetailResponse {
         tool,
         overrides: tool_overrides,
@@ -125,25 +122,26 @@ pub async fn tool_usage_logs(
     );
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let offset = (pagination.page - 1)
-        .checked_mul(pagination.page_size)
-        .ok_or_else(|| ToolReportError::Failed {
-            detail: String::from("the page offset is too large to compute"),
-        })?;
-    let (total, index_rows) =
-        index_page(&client, tool_name, start, end, offset, pagination.page_size).await?;
+    let offset = page_offset(pagination)?;
+    let page_query = IndexPageQuery {
+        start,
+        end,
+        offset,
+        limit: pagination.page_size,
+    };
+    let (total, index_rows) = index_page(&client, tool_name, &page_query).await?;
     let request_ids: Vec<String> = index_rows
         .iter()
         .map(|row| row.request_id.clone())
         .collect();
-    let spend_rows = if request_ids.is_empty() {
+    let log_rows = if request_ids.is_empty() {
         Vec::new()
     } else {
         spend_logs(&client, &request_ids).await?
     };
     Ok(Json(logs_response(
         &index_rows,
-        &spend_rows,
+        &log_rows,
         total,
         pagination,
     )))
@@ -153,19 +151,35 @@ pub async fn tool_by_name(
     store: Option<&Arc<PostgresStore>>,
     tool_name: &str,
 ) -> Result<Json<LiteLLMToolTableRow>, ToolReportError> {
-    let database = store.ok_or(ToolReportError::NoDatabase)?;
-    let client = database.session().await?;
-    Ok(Json(find_tool(Some(&*client), tool_name).await?))
+    let tool = fetch_tool(store, tool_name).await?;
+    Ok(Json(tool))
 }
 
-async fn find_tool(
-    client: Option<&Client>,
+async fn fetch_tool(
+    store: Option<&Arc<PostgresStore>>,
     tool_name: &str,
 ) -> Result<LiteLLMToolTableRow, ToolReportError> {
-    queries::get_tool(client, tool_name)
-        .await
-        .ok_or_else(|| ToolReportError::ToolNotFound {
-            tool_name: tool_name.to_owned(),
+    let database = store.ok_or(ToolReportError::NoDatabase)?;
+    let client = database.session().await?;
+    tool_or_not_found(queries::get_tool(Some(&client), tool_name).await, tool_name)
+}
+
+fn tool_or_not_found(
+    tool: Option<LiteLLMToolTableRow>,
+    tool_name: &str,
+) -> Result<LiteLLMToolTableRow, ToolReportError> {
+    tool.ok_or_else(|| ToolReportError::ToolNotFound {
+        tool_name: tool_name.to_owned(),
+    })
+}
+
+fn page_offset(pagination: LogPagination) -> Result<i64, ToolReportError> {
+    pagination
+        .page
+        .checked_sub(1)
+        .and_then(|pages| pages.checked_mul(pagination.page_size))
+        .ok_or_else(|| ToolReportError::Failed {
+            detail: String::from("the page offset is too large to compute"),
         })
 }
 
@@ -193,8 +207,9 @@ fn caller_role(caller: Option<&Extension<AuthContext>>) -> Result<Option<String>
     let Some(Extension(context)) = caller else {
         return Ok(None);
     };
-    let identity = caller_identity(&context.principal).map_err(|_| ToolReportError::Failed {
-        detail: String::from("the caller role could not be read"),
-    })?;
+    let identity =
+        caller_identity(&context.principal).map_err(|_error| ToolReportError::Failed {
+            detail: String::from("the caller role could not be read"),
+        })?;
     Ok(identity.user_role)
 }

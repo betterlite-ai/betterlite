@@ -3,7 +3,7 @@
 use std::fs::read;
 use std::path::PathBuf;
 
-use chrono::{DateTime, TimeZone as _, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeZone as _, Utc};
 use rstest::rstest;
 
 use crate::tool_reports::days::{log_bounds, parse_day_text, spend_window};
@@ -90,23 +90,26 @@ fn log_pagination_applies_defaults_and_bounds() {
             page_size: 100
         }
     );
-    let issues = pagination_issues(b"page=0&page_size=101");
-    assert_eq!(issues.len(), 2);
-    assert_eq!(issues[0].kind, "greater_than_equal");
-    assert_eq!(issues[0].loc, ["query", "page"]);
-    assert_eq!(issues[1].kind, "less_than_equal");
-    assert_eq!(issues[1].loc, ["query", "page_size"]);
-    let issues = pagination_issues(b"page_size=0");
-    assert_eq!(issues[0].kind, "greater_than_equal");
-    assert_eq!(issues[0].msg, "Input should be greater than or equal to 1");
-    let issues = pagination_issues(b"page=abc");
-    assert_eq!(issues[0].kind, "int_parsing");
+    let both_bounds = pagination_issues(b"page=0&page_size=101");
+    assert_eq!(both_bounds.len(), 2);
+    assert_eq!(both_bounds[0].kind, "greater_than_equal");
+    assert_eq!(both_bounds[0].loc, ["query", "page"]);
+    assert_eq!(both_bounds[1].kind, "less_than_equal");
+    assert_eq!(both_bounds[1].loc, ["query", "page_size"]);
+    let too_small_size = pagination_issues(b"page_size=0");
+    assert_eq!(too_small_size[0].kind, "greater_than_equal");
     assert_eq!(
-        issues[0].msg,
+        too_small_size[0].msg,
+        "Input should be greater than or equal to 1"
+    );
+    let not_a_number = pagination_issues(b"page=abc");
+    assert_eq!(not_a_number[0].kind, "int_parsing");
+    assert_eq!(
+        not_a_number[0].msg,
         "Input should be a valid integer, unable to parse string as an integer"
     );
-    let issues = pagination_issues(b"page=9223372036854775808");
-    assert_eq!(issues[0].kind, "int_parsing");
+    let overflow = pagination_issues(b"page=9223372036854775808");
+    assert_eq!(overflow[0].kind, "int_parsing");
 }
 
 fn pagination_issues(raw: &[u8]) -> Vec<ValidationIssueWire> {
@@ -133,23 +136,23 @@ struct ValidationIssueWire {
 
 #[test]
 fn spend_window_parses_the_end_before_the_start() {
-    let window = spend_window(b"start_date=2026-01-02&end_date=2026-01-31", fixed_now()).unwrap();
-    assert_eq!(window.start_date, "2026-01-02");
-    assert_eq!(window.end_date, "2026-01-31");
-    let window = spend_window(b"start_date=2026-1-2", fixed_now()).unwrap();
-    assert_eq!(window.start_date, "2026-01-02");
-    assert_eq!(window.end_date, "2026-06-15");
-    let window = spend_window(b"start_date=&end_date=", fixed_now()).unwrap();
-    assert_eq!(window.start_date, "2026-05-16");
-    assert_eq!(window.end_date, "2026-06-15");
-    let rejected = spend_window(b"start_date=bad&end_date=worse", fixed_now()).unwrap_err();
+    let explicit = spend_window(b"start_date=2026-01-02&end_date=2026-01-31", fixed_now()).unwrap();
+    assert_eq!(explicit.start_date, "2026-01-02");
+    assert_eq!(explicit.end_date, "2026-01-31");
+    let short_start = spend_window(b"start_date=2026-1-2", fixed_now()).unwrap();
+    assert_eq!(short_start.start_date, "2026-01-02");
+    assert_eq!(short_start.end_date, "2026-06-15");
+    let empty = spend_window(b"start_date=&end_date=", fixed_now()).unwrap();
+    assert_eq!(empty.start_date, "2026-05-16");
+    assert_eq!(empty.end_date, "2026-06-15");
+    let rejected_end = spend_window(b"start_date=bad&end_date=worse", fixed_now()).unwrap_err();
     assert_eq!(
-        rejected.to_string(),
+        rejected_end.to_string(),
         "Invalid date format: worse. Expected: 'YYYY-MM-DD'"
     );
-    let rejected = spend_window(b"start_date=%202026-13-01", fixed_now()).unwrap_err();
+    let rejected_start = spend_window(b"start_date=%202026-13-01", fixed_now()).unwrap_err();
     assert_eq!(
-        rejected.to_string(),
+        rejected_start.to_string(),
         "Invalid date format:  2026-13-01. Expected: 'YYYY-MM-DD'"
     );
     assert!(parse_day_text("2026-01-01").is_some());
@@ -184,6 +187,14 @@ fn log_bounds_ignore_dates_that_do_not_parse() {
     assert_eq!(log_bounds(None, None), (None, None));
 }
 
+fn stored_snippet(stored: &[u8]) -> Option<String> {
+    input_snippet_for_tool_log(decode_stored_snippet(stored).as_ref(), None)
+}
+
+fn request_snippet(stored: &[u8]) -> Option<String> {
+    input_snippet_for_tool_log(None, decode_stored_snippet(stored).as_ref())
+}
+
 #[test]
 fn snippet_prefers_messages_and_falls_back_to_the_request() {
     let messages = decode_stored_snippet(br#"[{"role":"user","content":"hi"},{"content":2}]"#);
@@ -192,64 +203,42 @@ fn snippet_prefers_messages_and_falls_back_to_the_request() {
         Some("hi 2")
     );
     assert_eq!(
-        input_snippet_for_tool_log(
-            None,
-            decode_stored_snippet(br#"{"messages":[{"content":"from request"}]}"#).as_ref()
-        )
-        .as_deref(),
+        request_snippet(br#"{"messages":[{"content":"from request"}]}"#).as_deref(),
         Some("from request")
     );
     assert_eq!(
-        input_snippet_for_tool_log(
-            None,
-            decode_stored_snippet(
-                br#"{"messages":null,"body":{"messages":[{"content":"from body"}]}}"#
-            )
-            .as_ref()
-        )
-        .as_deref(),
+        request_snippet(br#"{"messages":null,"body":{"messages":[{"content":"from body"}]}}"#)
+            .as_deref(),
         Some("from body")
     );
     assert_eq!(
-        input_snippet_for_tool_log(
-            None,
-            decode_stored_snippet(br#""{\"body\": {\"messages\": [{\"content\": \"nested\"}]}}""#)
-                .as_ref()
-        )
-        .as_deref(),
+        request_snippet(br#""{\"body\": {\"messages\": [{\"content\": \"nested\"}]}}""#).as_deref(),
         Some("nested")
     );
+}
+
+#[test]
+fn snippet_renders_scalars_and_rejects_empty_values() {
     assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(br#""not json""#).as_ref())
-            .as_deref(),
+        stored_snippet(br#""not json""#).as_deref(),
         Some("not json")
     );
+    assert_eq!(stored_snippet(b"false").as_deref(), Some("false"));
+    assert_eq!(stored_snippet(b"0").as_deref(), Some("0"));
+    assert_eq!(stored_snippet(br#""""#), None);
+    assert_eq!(stored_snippet(b"null"), None);
+    assert_eq!(request_snippet(b"\"{}\""), None);
+    let null_messages = decode_stored_snippet(b"null");
     assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(b"false").as_ref()).as_deref(),
-        Some("false")
-    );
-    assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(b"0").as_ref()).as_deref(),
-        Some("0")
-    );
-    assert_eq!(
-        input_snippet_for_tool_log(None, decode_stored_snippet(br#""""#).as_ref()),
-        None
-    );
-    assert_eq!(
-        input_snippet_for_tool_log(decode_stored_snippet(b"null").as_ref(), None),
-        None
-    );
-    assert_eq!(
-        input_snippet_for_tool_log(decode_stored_snippet(b"\"{}\"").as_ref(), None),
+        input_snippet_for_tool_log(null_messages.as_ref(), None),
         None
     );
 }
 
 #[test]
 fn snippet_truncates_by_unicode_characters_only_when_longer() {
-    let exactly_200 = "é".repeat(200);
-    let twenty_one = format!("\"{}\"", "é".repeat(201));
+    let exactly_200 = "\u{e9}".repeat(200);
+    let twenty_one = format!("\"{}\"", "\u{e9}".repeat(201));
     let long = decode_stored_snippet(twenty_one.as_bytes());
     let snippet = input_snippet_for_tool_log(long.as_ref(), None).expect("a snippet");
     assert_eq!(snippet.chars().count(), 203);
@@ -262,31 +251,37 @@ fn snippet_truncates_by_unicode_characters_only_when_longer() {
     );
 }
 
-#[test]
-fn logs_response_skips_missing_spend_logs_but_keeps_the_total() {
-    let start = parse_day_text("2026-01-02")
+fn ten_am() -> NaiveDateTime {
+    parse_day_text("2026-01-02")
         .unwrap()
         .and_hms_opt(10, 0, 0)
-        .unwrap();
-    let index_rows = vec![
-        IndexRow {
-            request_id: String::from("r2"),
-            start_time: start,
-        },
-        IndexRow {
-            request_id: String::from("r1"),
-            start_time: start,
-        },
-    ];
-    let spend_logs = vec![SpendLogRow {
-        request_id: String::from("r2"),
-        start_time: start,
+        .unwrap()
+}
+
+fn index_row(request_id: &str, start_time: NaiveDateTime) -> IndexRow {
+    IndexRow {
+        request_id: String::from(request_id),
+        start_time,
+    }
+}
+
+fn spent_row(request_id: &str, start_time: NaiveDateTime) -> SpendLogRow {
+    SpendLogRow {
+        request_id: String::from(request_id),
+        start_time,
         model: String::new(),
         spend: decimal_money("2").unwrap(),
         total_tokens: 3,
         messages: decode_stored_snippet(br#"[{"content":"hi"}]"#),
         proxy_server_request: None,
-    }];
+    }
+}
+
+#[test]
+fn logs_response_skips_missing_spend_logs_but_keeps_the_total() {
+    let start = ten_am();
+    let index_rows = vec![index_row("r2", start), index_row("r1", start)];
+    let spend_logs = vec![spent_row("r2", start)];
     let response = logs_response(
         &index_rows,
         &spend_logs,
@@ -313,7 +308,7 @@ fn decimal_money_keeps_a_json_float_scale() {
     assert_eq!(decimal_money("0.3").unwrap().to_string(), "0.3");
     assert_eq!(
         decimal_money("1e+20").unwrap().to_string(),
-        "100000000000000000000"
+        "100000000000000000000.0"
     );
     assert!(decimal_money("NaN").is_none());
     assert_eq!(decimal_money("-0").unwrap().to_string(), "0.0");

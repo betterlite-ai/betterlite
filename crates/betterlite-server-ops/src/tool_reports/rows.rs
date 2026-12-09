@@ -53,9 +53,9 @@ pub struct SpendLogRow {
 // Postgres renders a float8 as its shortest decimal form; a whole value needs the scale a JSON float carries.
 #[must_use]
 pub fn decimal_money(text: &str) -> Option<Decimal> {
-    let value = text.parse::<Decimal>().ok()?;
+    let mut value = text.parse::<Decimal>().ok()?;
     if value.scale() == 0 {
-        return Some(value.rescale(1));
+        value.rescale(1);
     }
     Some(value)
 }
@@ -66,16 +66,13 @@ pub(crate) async fn spend_rows(
     window: &SpendWindow,
 ) -> Result<(Vec<SpendSumRow>, Vec<DailySpendRow>), ToolReportError> {
     let params: [&(dyn ToSql + Sync); 3] = [&window.start_date, &window.end_date, &TOP_TOOL_LIMIT];
-    let top_rows = client
-        .query(TOP_TOOLS_SQL, &params)
-        .await
-        .map_err(ToolReportError::Query)?;
+    let top_rows = client.query(TOP_TOOLS_SQL, &params).await?;
     let mut by_tool: Vec<SpendSumRow> = Vec::with_capacity(top_rows.len());
     for row in &top_rows {
-        let name: String = row.try_get(0).map_err(ToolReportError::Query)?;
-        let spend: String = row.try_get(1).map_err(ToolReportError::Query)?;
-        let total_tokens: i64 = row.try_get(2).map_err(ToolReportError::Query)?;
-        let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
+        let name: String = row.try_get(0)?;
+        let spend: String = row.try_get(1)?;
+        let total_tokens: i64 = row.try_get(2)?;
+        let request_count: i64 = row.try_get(3)?;
         by_tool.push(SpendSumRow {
             tool_name: name,
             spend: money(&spend)?,
@@ -89,16 +86,13 @@ pub(crate) async fn spend_rows(
     }
     let name_slice: &[String] = &names;
     let day_params: [&(dyn ToSql + Sync); 3] = [&window.start_date, &window.end_date, &name_slice];
-    let day_rows = client
-        .query(DAILY_SPEND_SQL, &day_params)
-        .await
-        .map_err(ToolReportError::Query)?;
+    let day_rows = client.query(DAILY_SPEND_SQL, &day_params).await?;
     let mut daily: Vec<DailySpendRow> = Vec::with_capacity(day_rows.len());
     for row in &day_rows {
-        let date: String = row.try_get(0).map_err(ToolReportError::Query)?;
-        let day_name: String = row.try_get(1).map_err(ToolReportError::Query)?;
-        let spend: String = row.try_get(2).map_err(ToolReportError::Query)?;
-        let request_count: i64 = row.try_get(3).map_err(ToolReportError::Query)?;
+        let date: String = row.try_get(0)?;
+        let day_name: String = row.try_get(1)?;
+        let spend: String = row.try_get(2)?;
+        let request_count: i64 = row.try_get(3)?;
         daily.push(DailySpendRow {
             date,
             tool_name: day_name,
@@ -109,31 +103,37 @@ pub(crate) async fn spend_rows(
     Ok((by_tool, daily))
 }
 
+#[derive(Debug, Clone)]
+pub struct IndexPageQuery {
+    pub start: Option<NaiveDateTime>,
+    pub end: Option<NaiveDateTime>,
+    pub offset: i64,
+    pub limit: i64,
+}
+
 // An unparsable bound is dropped, and the total still counts a row whose spend log is gone.
 pub(crate) async fn index_page(
     client: &Client,
     tool_name: &str,
-    start: Option<NaiveDateTime>,
-    end: Option<NaiveDateTime>,
-    offset: i64,
-    limit: i64,
+    query: &IndexPageQuery,
 ) -> Result<(i64, Vec<IndexRow>), ToolReportError> {
-    let params: [&(dyn ToSql + Sync); 3] = [&tool_name, &start, &end];
+    let params: [&(dyn ToSql + Sync); 3] = [&tool_name, &query.start, &query.end];
     let total: i64 = client
         .query_one(INDEX_TOTAL_SQL, &params)
-        .await
-        .map_err(ToolReportError::Query)?
-        .try_get(0)
-        .map_err(ToolReportError::Query)?;
-    let page_params: [&(dyn ToSql + Sync); 5] = [&tool_name, &start, &end, &offset, &limit];
-    let rows = client
-        .query(INDEX_PAGE_SQL, &page_params)
-        .await
-        .map_err(ToolReportError::Query)?;
+        .await?
+        .try_get(0)?;
+    let page_params: [&(dyn ToSql + Sync); 5] = [
+        &tool_name,
+        &query.start,
+        &query.end,
+        &query.offset,
+        &query.limit,
+    ];
+    let rows = client.query(INDEX_PAGE_SQL, &page_params).await?;
     let mut page: Vec<IndexRow> = Vec::with_capacity(rows.len());
     for row in &rows {
-        let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
-        let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
+        let request_id: String = row.try_get(0)?;
+        let start_time: NaiveDateTime = row.try_get(1)?;
         page.push(IndexRow {
             request_id,
             start_time,
@@ -147,19 +147,16 @@ pub(crate) async fn spend_logs(
     request_ids: &[String],
 ) -> Result<Vec<SpendLogRow>, ToolReportError> {
     let params: [&(dyn ToSql + Sync); 1] = [&request_ids];
-    let rows = client
-        .query(SPEND_LOGS_SQL, &params)
-        .await
-        .map_err(ToolReportError::Query)?;
+    let rows = client.query(SPEND_LOGS_SQL, &params).await?;
     let mut logs: Vec<SpendLogRow> = Vec::with_capacity(rows.len());
     for row in &rows {
-        let request_id: String = row.try_get(0).map_err(ToolReportError::Query)?;
-        let start_time: NaiveDateTime = row.try_get(1).map_err(ToolReportError::Query)?;
-        let model: String = row.try_get(2).map_err(ToolReportError::Query)?;
-        let spend: String = row.try_get(3).map_err(ToolReportError::Query)?;
-        let total_tokens: i32 = row.try_get(4).map_err(ToolReportError::Query)?;
-        let messages: Option<String> = row.try_get(5).map_err(ToolReportError::Query)?;
-        let request: Option<String> = row.try_get(6).map_err(ToolReportError::Query)?;
+        let request_id: String = row.try_get(0)?;
+        let start_time: NaiveDateTime = row.try_get(1)?;
+        let model: String = row.try_get(2)?;
+        let spend: String = row.try_get(3)?;
+        let total_tokens: i32 = row.try_get(4)?;
+        let messages: Option<String> = row.try_get(5)?;
+        let request: Option<String> = row.try_get(6)?;
         logs.push(SpendLogRow {
             request_id,
             start_time,

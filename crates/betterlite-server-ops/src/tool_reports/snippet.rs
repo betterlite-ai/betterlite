@@ -5,13 +5,12 @@ use betterlite_db::budget_permission_rows::JsonData;
 const SNIPPET_MAX_LEN: usize = 200;
 
 // Messages come first; the proxy server request answers next and its fallback closes the chain.
+#[must_use]
 pub fn input_snippet_for_tool_log(
     messages: Option<&JsonData>,
     proxy_server_request: Option<&JsonData>,
 ) -> Option<String> {
-    if let Some(value) = messages.filter(|value| !matches!(value, JsonData::Null))
-        && let Some(snippet) = snippet_str(value)
-    {
+    if let Some(snippet) = messages.and_then(snippet_str) {
         return Some(snippet);
     }
     let source = proxy_server_request?;
@@ -35,7 +34,7 @@ pub fn input_snippet_for_tool_log(
     snippet_str(value)
 }
 
-fn request_messages<'a>(fields: &'a BTreeMap<String, JsonData>) -> Option<&'a JsonData> {
+fn request_messages(fields: &BTreeMap<String, JsonData>) -> Option<&JsonData> {
     if let Some(messages) = fields
         .get("messages")
         .filter(|value| !matches!(value, JsonData::Null))
