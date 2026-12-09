@@ -108,7 +108,8 @@ async fn spend_sums_the_rows_of_every_alias_id() {
     let registry = FakeRegistry::default().with_legacy("agent-1", "legacy-1");
     let reads = FakeReads {
         spend: vec![spend_row("agent-1", 0.1), spend_row("legacy-1", 0.2)],
-        ..FakeReads::default()
+        keys: Vec::new(),
+        calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
     refresh_spend(&mut agents, &registry, &reads).await.unwrap();
@@ -130,7 +131,8 @@ async fn an_agent_without_a_row_keeps_its_spend() {
     let registry = FakeRegistry::default();
     let reads = FakeReads {
         spend: vec![spend_row("agent-1", 2.0)],
-        ..FakeReads::default()
+        keys: Vec::new(),
+        calls: Arc::default(),
     };
     let mut kept = agent("agent-2");
     kept.spend = Some(Decimal::new(7, 1));
@@ -159,7 +161,8 @@ async fn a_non_finite_spend_is_an_error() {
     let registry = FakeRegistry::default();
     let reads = FakeReads {
         spend: vec![spend_row("agent-1", f64::NAN)],
-        ..FakeReads::default()
+        keys: Vec::new(),
+        calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
     let error = refresh_spend(&mut agents, &registry, &reads)
@@ -175,12 +178,13 @@ async fn keys_come_from_alias_ids_in_string_order() {
         .with_legacy("agent-1", "legacy-a")
         .with_legacy("agent-1", "legacy-b");
     let reads = FakeReads {
+        spend: Vec::new(),
         keys: vec![
             key_row("legacy-b", "token-b"),
             key_row("agent-1", "token-stable"),
             key_row("legacy-a", "token-a"),
         ],
-        ..FakeReads::default()
+        calls: Arc::default(),
     };
     let mut agents = vec![agent("agent-1")];
     attach_agent_keys(&mut agents, &registry, &reads)

@@ -18,7 +18,7 @@ use betterlite_server_management::model_management::group_info::{
     GroupInfoRequest, ModelGroupInfoProxy, model_group_info as group_info_rows,
 };
 use betterlite_server_mcp::agent_endpoints::agent_models::{
-    AgentModelRows, agent_model_groups, group_row,
+    AgentModelRows, group_for, group_row, model_rows,
 };
 use serde::Serialize;
 
@@ -94,8 +94,9 @@ async fn handler_group_info(
     // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
     let agent_rows: Vec<ModelGroupInfoProxy> = match agent_sources {
         Some(Extension(agents)) => {
-            let rows =
-                agent_model_groups(agents.access.as_ref(), agents.registry.as_ref(), &auth).await;
+            let access = agents.access.as_ref();
+            let registry = agents.registry.as_ref();
+            let rows = model_rows(access, registry, &auth, "model_group/info", group_for).await;
             rows.into_iter().map(group_row).collect()
         }
         None => Vec::new(),

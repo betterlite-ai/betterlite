@@ -12,7 +12,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::model_info_v2::overlay::ConfigOverlayPort;
 use betterlite_server_mcp::agent_endpoints::agent_models::{
-    AgentModelRows, agent_model_infos, json_row,
+    AgentModelRows, json_row, model_info, model_rows,
 };
 use tokio_util::task::TaskTracker;
 
@@ -98,8 +98,7 @@ impl World {
     }
 }
 
-// One request's view of the shared world: the server tracker its secret reads register with, so shutdown
-// drains them, and the agent services the /v2/model/info handler appends agent rows from.
+// One request's view of the shared world: its task tracker and the agent services /v2/model/info appends rows from.
 pub(super) struct RequestWorld {
     pub(super) world: Arc<World>,
     pub(super) tasks: TaskTracker,
@@ -116,7 +115,9 @@ impl RequestWorld {
         let Some(agents) = self.agents.as_ref() else {
             return rows;
         };
-        let infos = agent_model_infos(agents.access.as_ref(), agents.registry.as_ref(), auth).await;
+        let access = agents.access.as_ref();
+        let registry = agents.registry.as_ref();
+        let infos = model_rows(access, registry, auth, "v2/model/info", model_info).await;
         rows.extend(infos.into_iter().map(json_row));
         rows
     }

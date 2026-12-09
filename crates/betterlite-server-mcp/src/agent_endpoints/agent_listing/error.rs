@@ -34,20 +34,25 @@ impl IntoResponse for ListingRefusal {
         match self {
             Self::Feature(error) => feature_response(error),
             Self::Access(error) => (
-                status_code(error.status()),
+                StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 Json(DetailBody {
                     detail: error.to_string(),
                 }),
             )
                 .into_response(),
             Self::Search(AgentSearchRouteError::Http(error)) => {
-                let code = status_code(error.status_code);
+                let code = StatusCode::from_u16(error.status_code)
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 (code, Json(AgentSearchErrorBody::from(&error))).into_response()
             }
             Self::Search(AgentSearchRouteError::Embedding {
                 status_code: code,
                 detail,
-            }) => (status_code(code), Json(DetailBody { detail })).into_response(),
+            }) => (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                Json(DetailBody { detail }),
+            )
+                .into_response(),
             Self::Redact(source) => internal_failure(&source.to_string()),
             Self::Convert(source) => internal_failure(&source.to_string()),
             Self::Join(source) => internal_failure(&source.to_string()),
@@ -95,8 +100,4 @@ struct DetailBody<Detail> {
 #[derive(Serialize)]
 struct WrappedDetail {
     error: String,
-}
-
-fn status_code(code: u16) -> StatusCode {
-    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }

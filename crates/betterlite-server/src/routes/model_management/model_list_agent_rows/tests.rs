@@ -17,7 +17,7 @@ mod tests {
         GroupInfoRequest, ModelGroupInfoProxy, model_group_info,
     };
     use betterlite_server_management::model_management::ports::{CatalogRequest, GroupInfoPorts};
-    use betterlite_server_mcp::agent_endpoints::agent_models::{agent_model_groups, group_row};
+    use betterlite_server_mcp::agent_endpoints::agent_models::{group_for, group_row, model_rows};
     use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
         AgentAccessPolicy, AgentRegistryAccess,
     };
@@ -175,7 +175,7 @@ mod tests {
             agents: BTreeMap::from([(String::from("agent-1"), planner())]),
         };
         let auth = caller();
-        agent_model_groups(&access, &registry, &auth)
+        model_rows(&access, &registry, &auth, "model_group/info", group_for)
             .await
             .into_iter()
             .map(group_row)
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_appended_after_model_filter() {
+    async fn agents_appended_after_model_filter() {
         let rows = agent_rows(true).await;
         let ports = ScriptedPorts::with_names(&["gpt-4o", "claude"]);
         let auth = caller();

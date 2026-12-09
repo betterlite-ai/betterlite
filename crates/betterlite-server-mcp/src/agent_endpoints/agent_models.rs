@@ -106,26 +106,8 @@ fn timestamp_or_null(value: Option<DateTime<Utc>>) -> Json {
     }
 }
 
-// LiteLLM's append_agents_to_model_group: only a Restricted caller gets rows, ids in string order, a legacy id resolving through the registry; an access failure logs debug and adds nothing.
-pub async fn agent_model_groups(
-    access: &dyn AgentAccessPolicy,
-    registry: &dyn AgentRegistryAccess,
-    caller: &UserAPIKeyAuth,
-) -> Vec<AgentModelGroup> {
-    model_rows(access, registry, caller, "model_group/info", group_for).await
-}
-
-// LiteLLM's append_agents_to_model_info: the same walk, with the model_info row each agent exposes.
-pub async fn agent_model_infos(
-    access: &dyn AgentAccessPolicy,
-    registry: &dyn AgentRegistryAccess,
-    caller: &UserAPIKeyAuth,
-) -> Vec<AgentModelInfo> {
-    model_rows(access, registry, caller, "v2/model/info", model_info).await
-}
-
-// The Restricted caller's agents in string id order, each mapped to its row; Unrestricted or an access failure adds nothing.
-async fn model_rows<T>(
+// LiteLLM's append_agents_to_model_group and append_agents_to_model_info: only a Restricted caller gets rows, ids in string order, a legacy id resolving through the registry; an access failure logs debug and adds nothing.
+pub async fn model_rows<T>(
     access: &dyn AgentAccessPolicy,
     registry: &dyn AgentRegistryAccess,
     caller: &UserAPIKeyAuth,
@@ -151,7 +133,7 @@ async fn model_rows<T>(
 }
 
 // One /model_group/info row for the agent, named a2a/<agent_name>.
-fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
+pub fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
     AgentModelGroup {
         model_group: format!("{AGENT_PROVIDER}/{}", agent.agent_name),
         mode: String::from("chat"),
@@ -159,7 +141,7 @@ fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
     }
 }
 
-fn model_info(agent: &PolicyAgent) -> AgentModelInfo {
+pub fn model_info(agent: &PolicyAgent) -> AgentModelInfo {
     let (created_at, updated_at) = timestamps(agent);
     let model_name = format!("{AGENT_PROVIDER}/{}", agent.agent_name);
     AgentModelInfo {

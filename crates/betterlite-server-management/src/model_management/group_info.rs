@@ -120,9 +120,7 @@ impl From<&ClientsideAuth> for ClientsideAuthParam {
     }
 }
 
-// model_group_info: the caller's listed groups, filtered by discovery, the exact name and the listing callbacks.
-// The agent rows are LiteLLM's append_agents_to_model_group output: added after the exact-name filter and
-// before the callback filtering, so a filter that matched no model still returns them.
+// model_group_info: the listed groups plus LiteLLM's agent rows, added after the exact-name filter and before the callbacks.
 pub async fn model_group_info(
     source: Option<&dyn GroupInfoPorts>,
     auth: &UserAPIKeyAuth,

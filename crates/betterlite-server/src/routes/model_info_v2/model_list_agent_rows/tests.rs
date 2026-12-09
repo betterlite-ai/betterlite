@@ -19,7 +19,7 @@ mod tests {
     use betterlite_server_management::model_info_v2::pipeline::{
         Effects, InfoFilters, Page, PageCall, Query, Request, SearchCall, list,
     };
-    use betterlite_server_mcp::agent_endpoints::agent_models::{agent_model_infos, json_row};
+    use betterlite_server_mcp::agent_endpoints::agent_models::{json_row, model_info, model_rows};
     use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
         AgentAccessPolicy, AgentRegistryAccess,
     };
@@ -248,7 +248,14 @@ mod tests {
             caller: &UserAPIKeyAuth,
         ) -> Vec<JsonObject> {
             self.record(format!("agents|{}", joined(&models)));
-            let infos = agent_model_infos(&self.access, &self.registry, caller).await;
+            let infos = model_rows(
+                &self.access,
+                &self.registry,
+                caller,
+                "v2/model/info",
+                model_info,
+            )
+            .await;
             models
                 .into_iter()
                 .chain(infos.into_iter().map(json_row))

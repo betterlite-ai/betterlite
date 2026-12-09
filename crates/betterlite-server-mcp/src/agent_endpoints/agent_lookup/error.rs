@@ -23,27 +23,31 @@ pub enum LookupRefusal {
 
 impl IntoResponse for LookupRefusal {
     fn into_response(self) -> Response {
-        match self {
-            Self::Access(error) => text_response(error.status(), &error.to_string()),
-            Self::NotAllowed { agent_id } => text_response(
-                StatusCode::FORBIDDEN.as_u16(),
-                &format!(
+        let (status, detail) = match self {
+            Self::Access(error) => (
+                StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                error.to_string(),
+            ),
+            Self::NotAllowed { agent_id } => (
+                StatusCode::FORBIDDEN,
+                format!(
                     "Agent '{agent_id}' is not allowed for your key/team. Contact proxy admin for access."
                 ),
             ),
-            Self::NoDatabase => text_response(
-                StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-                "Prisma client not initialized",
+            Self::NoDatabase => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                String::from("Prisma client not initialized"),
             ),
-            Self::NotFound { agent_id } => text_response(
-                StatusCode::NOT_FOUND.as_u16(),
-                &format!("Agent with ID {agent_id} not found"),
+            Self::NotFound { agent_id } => (
+                StatusCode::NOT_FOUND,
+                format!("Agent with ID {agent_id} not found"),
             ),
             Self::Failed { detail } => {
                 tracing::error!("Error getting agent from db: {detail}");
-                text_response(StatusCode::INTERNAL_SERVER_ERROR.as_u16(), &detail)
+                (StatusCode::INTERNAL_SERVER_ERROR, detail)
             }
-        }
+        };
+        (status, Json(DetailBody { detail: &detail })).into_response()
     }
 }
 
@@ -57,28 +61,24 @@ pub fn feature_failure(error: AgentFeatureError) -> Response {
             }),
         )
             .into_response(),
-        AgentFeatureError::Privileges => text_response(
-            StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-            "the admin privilege check failed",
-        ),
-        AgentFeatureError::Identity(source) => text_response(
-            StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-            &source.to_string(),
-        ),
+        AgentFeatureError::Privileges => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(DetailBody {
+                detail: "the admin privilege check failed",
+            }),
+        )
+            .into_response(),
+        AgentFeatureError::Identity(source) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(DetailBody {
+                detail: source.to_string(),
+            }),
+        )
+            .into_response(),
     }
 }
 
-// A 500 whose detail is the error text, for the failures LiteLLM raises before its try block.
-pub fn text_failure(detail: &str) -> Response {
-    text_response(StatusCode::INTERNAL_SERVER_ERROR.as_u16(), detail)
-}
-
-fn text_response(status: u16, detail: &str) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(DetailBody { detail })).into_response()
-}
-
 #[derive(Serialize)]
-struct DetailBody<'detail> {
-    detail: &'detail str,
+pub(super) struct DetailBody<Detail> {
+    detail: Detail,
 }

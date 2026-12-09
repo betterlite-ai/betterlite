@@ -10,8 +10,8 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use chrono::{DateTime, Utc};
 
 use super::{
-    AgentModelGroup, AgentModelInfo, AgentModelInfoDetails, AgentModelLitellmParams,
-    agent_model_groups, agent_model_infos, group_row, json_row,
+    AgentModelGroup, AgentModelInfo, AgentModelInfoDetails, AgentModelLitellmParams, group_for,
+    group_row, json_row, model_info, model_rows,
 };
 use crate::agent_endpoints::agent_reads::access::{AgentAccessPolicy, AgentRegistryAccess};
 
@@ -105,7 +105,7 @@ async fn restricted_access_lists_groups_in_string_order() {
         .with("agent-2", policy_agent("agent-2", "planner"))
         .with("agent-1", policy_agent("agent-1", "summarizer"));
     let access = FakeAccess::restricted(&["agent-2", "agent-1"]);
-    let groups = agent_model_groups(&access, &registry, &caller()).await;
+    let groups = model_rows(&access, &registry, &caller(), "model_group/info", group_for).await;
     assert_eq!(
         groups,
         vec![
@@ -127,7 +127,7 @@ async fn restricted_access_lists_groups_in_string_order() {
 async fn a_legacy_grant_lists_the_stable_agent_and_a_missing_id_adds_nothing() {
     let registry = FakeRegistry::default().with("legacy-1", policy_agent("agent-1", "planner"));
     let access = FakeAccess::restricted(&["legacy-1", "missing"]);
-    let groups = agent_model_groups(&access, &registry, &caller()).await;
+    let groups = model_rows(&access, &registry, &caller(), "model_group/info", group_for).await;
     assert_eq!(
         groups,
         vec![AgentModelGroup {
@@ -144,7 +144,7 @@ async fn two_grants_that_resolve_to_one_agent_list_it_twice() {
         .with("agent-1", policy_agent("agent-1", "planner"))
         .with("legacy-1", policy_agent("agent-1", "planner"));
     let access = FakeAccess::restricted(&["agent-1", "legacy-1"]);
-    let infos = agent_model_infos(&access, &registry, &caller()).await;
+    let infos = model_rows(&access, &registry, &caller(), "v2/model/info", model_info).await;
     assert_eq!(infos.len(), 2);
     assert_eq!(infos[0].model_info.id, "agent-1");
     assert_eq!(infos[1].model_info.id, "agent-1");
@@ -157,12 +157,12 @@ async fn unrestricted_access_adds_no_rows() {
         resolution: Resolution::Unrestricted,
     };
     assert!(
-        agent_model_groups(&access, &registry, &caller())
+        model_rows(&access, &registry, &caller(), "model_group/info", group_for)
             .await
             .is_empty()
     );
     assert!(
-        agent_model_infos(&access, &registry, &caller())
+        model_rows(&access, &registry, &caller(), "v2/model/info", model_info)
             .await
             .is_empty()
     );
@@ -175,12 +175,12 @@ async fn a_failed_access_resolution_adds_no_rows() {
         resolution: Resolution::Failure,
     };
     assert!(
-        agent_model_groups(&access, &registry, &caller())
+        model_rows(&access, &registry, &caller(), "model_group/info", group_for)
             .await
             .is_empty()
     );
     assert!(
-        agent_model_infos(&access, &registry, &caller())
+        model_rows(&access, &registry, &caller(), "v2/model/info", model_info)
             .await
             .is_empty()
     );
@@ -190,7 +190,7 @@ async fn a_failed_access_resolution_adds_no_rows() {
 async fn infos_carry_the_agent_model_info_shape() {
     let registry = FakeRegistry::default().with("agent-1", dated_agent("agent-1", "planner"));
     let access = FakeAccess::restricted(&["agent-1"]);
-    let infos = agent_model_infos(&access, &registry, &caller()).await;
+    let infos = model_rows(&access, &registry, &caller(), "v2/model/info", model_info).await;
     let info = infos.first().expect("the agent row");
     assert_eq!(info.model_name, "a2a/planner");
     assert_eq!(
@@ -221,7 +221,7 @@ async fn an_unrepresentable_record_still_lists_with_null_timestamps() {
     let source: PolicyAgent = serde_json::from_str(text).unwrap();
     let registry = FakeRegistry::default().with("agent-1", source);
     let access = FakeAccess::restricted(&["agent-1"]);
-    let infos = agent_model_infos(&access, &registry, &caller()).await;
+    let infos = model_rows(&access, &registry, &caller(), "v2/model/info", model_info).await;
     assert_eq!(infos[0].model_name, "a2a/planner");
     assert!(infos[0].model_info.created_at.is_none());
     assert!(infos[0].model_info.updated_at.is_none());

@@ -385,6 +385,7 @@ async fn ordinary_caller_scope_arguments() {
             user_model: None,
             infer_model_from_keys: false,
         },
+        &[],
     )
     .await
     .unwrap();

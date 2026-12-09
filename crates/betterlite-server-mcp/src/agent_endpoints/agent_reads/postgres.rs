@@ -206,10 +206,18 @@ impl RowCodec for AgentKeyTable {
     type Error = KeyRowError;
 
     fn decode(&self, row: &Row) -> Result<Option<AgentKeyRow>, KeyRowError> {
-        let agent_id: Option<String> = row.try_get("agent_id").map_err(column)?;
-        let token: Option<String> = row.try_get("token").map_err(column)?;
-        let key_alias: Option<String> = row.try_get("key_alias").map_err(column)?;
-        let key_name: Option<String> = row.try_get("key_name").map_err(column)?;
+        let agent_id: Option<String> = row
+            .try_get("agent_id")
+            .map_err(|source| KeyRowError::Column(DriverError { driver: source }))?;
+        let token: Option<String> = row
+            .try_get("token")
+            .map_err(|source| KeyRowError::Column(DriverError { driver: source }))?;
+        let key_alias: Option<String> = row
+            .try_get("key_alias")
+            .map_err(|source| KeyRowError::Column(DriverError { driver: source }))?;
+        let key_name: Option<String> = row
+            .try_get("key_name")
+            .map_err(|source| KeyRowError::Column(DriverError { driver: source }))?;
         let fields = BTreeMap::from([
             ("agent_id", agent_id.as_deref()),
             ("token", token.as_deref()),
@@ -229,10 +237,6 @@ impl RowCodec for AgentKeyTable {
             key_name: stored.key_name,
         }))
     }
-}
-
-fn column(source: tokio_postgres::Error) -> KeyRowError {
-    KeyRowError::Column(DriverError { driver: source })
 }
 
 impl Table for AgentKeyTable {
