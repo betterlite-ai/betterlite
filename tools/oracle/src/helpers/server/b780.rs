@@ -10,7 +10,6 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_spend::key_spend_reset::error::KeySpendResetError;
 use betterlite_server_spend::key_spend_reset::eviction::AuthEviction;
-use betterlite_server_spend::key_spend_reset::ports::KeyRows;
 use betterlite_server_spend::key_spend_reset::record::{BudgetRelation, KeyRecord, UpdatedKey};
 use betterlite_server_spend::key_spend_reset::service::{KeySpendReset, ResetCall};
 use betterlite_server_spend::key_spend_reset::value::reset_request;
@@ -48,8 +47,8 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     let rows = FakeRows {
         record,
         updated,
-        fail_find: input.fail_find,
-        fail_windows: input.fail_windows,
+        fail_find: input.fail_find.0,
+        fail_windows: input.fail_windows.0,
         log: Arc::clone(&log),
     };
     let teams = FakeTeams {
@@ -57,7 +56,7 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
         log: Arc::clone(&log),
     };
     let spend = Arc::new(FakeSpend {
-        fail_redis: input.fail_redis,
+        fail_redis: input.fail_redis.0,
         log: Arc::clone(&log),
     });
     let transport = Arc::new(FakeTransport {
@@ -82,7 +81,7 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
     };
     let timezone = TimeZoneDatabase::from_env();
     let reset = KeySpendReset {
-        rows: input.database.then_some(&rows),
+        rows: input.database.0.then_some(&rows),
         teams: &teams,
         spend: invalidation.spend.as_ref(),
         transport: invalidation.transport.as_ref(),
@@ -148,7 +147,7 @@ fn key_record(record: &Record) -> KeyRecord {
 
 // The updated row the source reads max_budget and budget_reset_at from, or None when the update returns nothing.
 fn updated_key(input: &Input) -> Option<UpdatedKey> {
-    if input.fail_spend {
+    if input.fail_spend.0 {
         return None;
     }
     input.record.as_ref().map(|record| UpdatedKey {
