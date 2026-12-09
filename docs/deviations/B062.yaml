@@ -1,10 +1,13 @@
 task: B062
 deviations:
   - what: >-
-      Until B1607 adds the report suffixes, the shared /v1/tool dispatcher answers the generic 404
-      Not Found to every request that is not the /v1/tool/policy write or the overrides delete;
-      LiteLLM's get_tool serves GET /v1/tool/{tool_name:path} with the tool row or its own 404 and
-      500, and Starlette answers 405 for every other method on that path.
+      Until B1607 adds the report suffixes, GET /v1/tool/{tool_name:path} is not served: the
+      shared /v1/tool dispatcher answers the generic 404 Not Found to every admitted suffix other
+      than the overrides delete, and the exact /v1/tool/policy path keeps its POST-only method
+      handler, so a GET there answers 405. LiteLLM's get_tool serves GET /v1/tool/{tool_name:path}
+      with the tool row or its own 404 and 500, so a GET on /v1/tool/policy resolves to get_tool
+      with tool_name "policy", and Starlette answers 405 only where no route matches the path
+      with the request's method.
     why: >-
       B1607 owns get_tool and every remaining function in tool_management_endpoints.py, and this
       task limits the dispatcher it builds to the /overrides arm so B1607 can add the GET suffixes
