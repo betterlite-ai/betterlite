@@ -1,0 +1,55 @@
+# A non-admin key on an org-admin-only route stops at the organization role check. The two
+# denials that carry LiteLLM's organization_id param answer here, before the handler runs.
+name: organization-route-policy-org-admin-route-error-params
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-org-admin-route-error-params}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: bob}
+    keys:
+      - {token: sk-alice, user_id: alice, role: internal_user}
+    budgets:
+      - {budget_id: budget-a, user_id: alice}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: alice, updated_by: alice}
+    organization_memberships:
+      - {user_id: alice, organization_id: org-a, user_role: org_admin}
+steps:
+  # the selected organization is missing from the body
+  - request:
+      method: POST
+      path: /organization/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-alice
+      body:
+        member: {user_id: bob, role: internal_user}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the selected organization is one the caller has no membership in
+  - request:
+      method: POST
+      path: /organization/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-alice
+      body:
+        organization_id: org-unjoined
+        member: {user_id: bob, role: internal_user}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
