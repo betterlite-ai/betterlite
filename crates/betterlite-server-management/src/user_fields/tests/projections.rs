@@ -1,12 +1,13 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
-use super::support::{ScriptedOrgUsers, ScriptedTeams, user};
+use super::support::{RecordingLookupCache, ScriptedOrgUsers, ScriptedTeams, live_lookup, user};
 use crate::user_fields::projections::{
-    TeamIdsError, fetch_user_team_ids, get_team_from_list, holds_org_admin, is_org_admin,
+    LiveOrgUserLookup, TeamIdsError, fetch_user_team_ids, get_team_from_list, holds_org_admin,
+    is_org_admin,
 };
 
 fn team_list(source: &str) -> Vec<LiteLLMTeamTable> {
@@ -78,6 +79,22 @@ fn org_admin_exact_membership() {
 
     let without_memberships = user(r#"{"user_id":"user-1"}"#);
     assert!(!holds_org_admin(Some(&without_memberships), "org-1"));
+}
+
+// the production adapter forwards the user id into get_user_object's cache tier and, with no store, reports NoDatabase
+#[tokio::test]
+async fn live_lookup_without_a_store_errors() {
+    let cache = Arc::new(RecordingLookupCache {
+        reads: Mutex::new(Vec::new()),
+    });
+    let lookup = live_lookup(&cache);
+    let failure = is_org_admin(&LiveOrgUserLookup { lookup: &lookup }, "user-1", "org-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, UserLookupError::NoDatabase));
+    let reads = cache.reads.lock().unwrap();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0], "user-1");
 }
 
 #[tokio::test]

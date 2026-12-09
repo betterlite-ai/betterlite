@@ -1,26 +1,27 @@
-#![allow(
-    dead_code,
-    reason = "each fake serves the tests of its own behavior file"
-)]
-
 use std::collections::BTreeMap;
 use std::io;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
+use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::user_fields::Settings;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::member::MemberRole;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
+use tokio_util::task::TaskTracker;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
@@ -311,6 +312,59 @@ impl OrgUserLookup for ScriptedOrgUsers {
             return Err(UserLookupError::NoDatabase);
         }
         Ok(self.user.clone())
+    }
+}
+
+pub(crate) struct RecordingLookupCache {
+    pub reads: Mutex<Vec<String>>,
+}
+
+// the cache tier answers a miss, so a lookup with no store reports NoDatabase
+#[async_trait]
+impl UserCache for RecordingLookupCache {
+    async fn read(&self, key: &str) -> Result<Option<LiteLLMUserTable>, UserCacheError> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(key.to_owned());
+        Ok(None)
+    }
+
+    async fn write(
+        &self,
+        _key: &str,
+        _user: &LiteLLMUserTable,
+        _ttl: f64,
+    ) -> Result<(), UserCacheError> {
+        Ok(())
+    }
+
+    fn management_ttl(&self) -> f64 {
+        60.0_f64
+    }
+}
+
+struct UnusedReset;
+
+impl BudgetResetCalculator for UnusedReset {
+    fn reset_time(&self, _budget_duration: &str) -> Result<Timestamp, PortError> {
+        Err(PortError::new(
+            "a lookup without upsert never computes a reset time",
+        ))
+    }
+}
+
+pub(crate) fn live_lookup(cache: &Arc<RecordingLookupCache>) -> UserLookup {
+    UserLookup {
+        cache: Arc::<RecordingLookupCache>::clone(cache),
+        store: None,
+        cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
+        db_cache_expiry: 5,
+        budget_reset: Arc::new(UnusedReset),
+        enrollment: Arc::new(NoDefaultTeams),
+        tasks: TaskTracker::new(),
+        defaults: None,
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
     }
 }
 
