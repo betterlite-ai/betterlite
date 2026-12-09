@@ -554,6 +554,13 @@ fn error_field(answer: &Answer, field: &str) -> JsonValue {
     body["error"][field].clone()
 }
 
+fn assert_envelope(answered: &Answer, expected: (u16, &str)) {
+    assert_eq!(answered.status, expected.0);
+    assert_eq!(error_field(answered, "type"), expected.1);
+    assert_eq!(error_field(answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(answered, "code"), expected.0.to_string());
+}
+
 async fn ignored_messages(fixture: &Fixture, listener: &TcpListener, replacement: JsonValue) {
     fixture
         .generation
@@ -586,8 +593,7 @@ async fn image_generation_hooks() {
     )
     .await;
 
-    missing_prompt_generation(&fixture, &listener).await;
-    null_prompt_generation(&fixture, &listener).await;
+    promptless_generation(&fixture, &listener).await;
     failed_post_success(&fixture, &listener).await;
 }
 
@@ -640,23 +646,14 @@ fn mutation_reached_pre_call(fixture: &Fixture) {
     assert_eq!(messages[0]["content"], "old");
 }
 
-async fn missing_prompt_generation(fixture: &Fixture, listener: &TcpListener) {
+async fn promptless_generation(fixture: &Fixture, listener: &TcpListener) {
     fixture.generation.set_mutation(Mutation::Keep);
     let request = generation_request("/v1/images/generations", r#"{"model":"image-model"}"#);
     let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
     assert_eq!(answered.status, 500);
     assert!(served.is_none());
-    let records = fixture.generation.records();
-    assert!(
-        !records
-            .last()
-            .expect("one pre-call")
-            .data
-            .contains_key("messages")
-    );
-}
+    prompt_message_absent(fixture);
 
-async fn null_prompt_generation(fixture: &Fixture, listener: &TcpListener) {
     let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":null,"model":"image-model"}"#,
@@ -665,6 +662,10 @@ async fn null_prompt_generation(fixture: &Fixture, listener: &TcpListener) {
     assert_eq!(answered.status, 200);
     let sent = json_of(&served.expect("one provider call"));
     assert!(sent["prompt"].is_null());
+    prompt_message_absent(fixture);
+}
+
+fn prompt_message_absent(fixture: &Fixture) {
     let records = fixture.generation.records();
     assert!(
         !records
@@ -719,12 +720,11 @@ async fn image_error_envelopes() {
     // a body that is not a JSON object never reaches the pre-call hook
     assert!(fixture.generation.records().is_empty());
 
-    forbidden_pre_call(&fixture, &listener).await;
-    proxy_pre_call(&fixture, &listener).await;
+    refused_pre_calls(&fixture, &listener).await;
     provider_limit(&fixture, &listener).await;
 }
 
-async fn forbidden_pre_call(fixture: &Fixture, listener: &TcpListener) {
+async fn refused_pre_calls(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
         .set_mutation(Mutation::Fail(PreCallFailure::Http {
@@ -736,37 +736,31 @@ async fn forbidden_pre_call(fixture: &Fixture, listener: &TcpListener) {
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
     let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
-    assert_eq!(answered.status, 403);
-    assert_eq!(error_field(&answered, "type"), "permission_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "403");
+    assert_envelope(&answered, (403, "permission_error"));
     assert!(served.is_none());
-}
 
-async fn proxy_pre_call(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
-        .set_mutation(Mutation::Fail(PreCallFailure::Proxy(Box::new(
-            ProxyException::new(ProxyExceptionInit {
-                message: String::from("boom"),
-                error_type: String::new(),
-                param: None,
-                code: ExceptionCode::Absent,
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            }),
-        ))));
+        .set_mutation(Mutation::Fail(proxy_failure()));
     let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
     let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
-    assert_eq!(answered.status, 500);
-    assert_eq!(error_field(&answered, "type"), "internal_server_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "500");
+    assert_envelope(&answered, (500, "internal_server_error"));
     assert!(served.is_none());
+}
+
+fn proxy_failure() -> PreCallFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
+        message: String::from("boom"),
+        error_type: String::new(),
+        param: None,
+        code: ExceptionCode::Absent,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }
 
 async fn provider_limit(fixture: &Fixture, listener: &TcpListener) {
@@ -776,11 +770,8 @@ async fn provider_limit(fixture: &Fixture, listener: &TcpListener) {
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
     let (served, answered) = exchange(fixture, listener, request, (429, PROVIDER_LIMIT)).await;
-    assert_eq!(answered.status, 429);
     // litellm.RateLimitError carries its own throttling type and the "429" code
-    assert_eq!(error_field(&answered, "type"), "throttling_error");
-    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&answered, "code"), "429");
+    assert_envelope(&answered, (429, "throttling_error"));
     assert!(served.is_some());
     assert_eq!(fixture.events().last().map(String::as_str), Some("failure"));
 }

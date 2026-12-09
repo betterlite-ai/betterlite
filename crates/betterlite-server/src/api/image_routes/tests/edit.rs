@@ -8,8 +8,32 @@ async fn image_edit_form() {
     let fixture = Fixture::new(&config, executor(&config));
 
     array_upload_form(&fixture, &listener).await;
-    single_upload_form(&fixture, &listener).await;
-    plain_mask_form(&fixture, &listener).await;
+    let single = [
+        ("model", None, "gpt-image-1"),
+        ("prompt", None, "paint"),
+        ("image", Some("a.png"), "abc"),
+    ];
+    upload_form(&fixture, &listener, &single, &single_image_upload()).await;
+    // a plain mask upload without the array spelling is one mask, not a conflict
+    let masked = [
+        ("model", None, "gpt-image-1"),
+        ("prompt", None, "paint"),
+        ("image", Some("a.png"), "abc"),
+        ("mask", Some("m.png"), "ghi"),
+    ];
+    let masked_uploads = [
+        (
+            String::from("image[]"),
+            String::from("image.png"),
+            b"abc".to_vec(),
+        ),
+        (
+            String::from("mask"),
+            String::from("mask.png"),
+            b"ghi".to_vec(),
+        ),
+    ];
+    upload_form(&fixture, &listener, &masked, &masked_uploads).await;
     missing_image_form(&fixture, &listener).await;
 }
 
@@ -66,23 +90,23 @@ fn array_uploads() -> Vec<(String, String, Vec<u8>)> {
     ]
 }
 
-async fn single_upload_form(fixture: &Fixture, listener: &TcpListener) {
-    let parts = [
-        ("model", None, "gpt-image-1"),
-        ("prompt", None, "paint"),
-        ("image", Some("a.png"), "abc"),
-    ];
+async fn upload_form(
+    fixture: &Fixture,
+    listener: &TcpListener,
+    parts: &[(&str, Option<&str>, &str)],
+    expected: &[(String, String, Vec<u8>)],
+) {
     let (served, answered) = exchange(
         fixture,
         listener,
-        edit_request("/v1/images/edits", &parts),
+        edit_request("/v1/images/edits", parts),
         (200, ANSWER),
     )
     .await;
     assert_eq!(answered.status, 200);
     let form = form_of(&served.expect("one provider call"));
     assert_eq!(field_text(&form, "prompt").as_deref(), Some("paint"));
-    assert_eq!(uploads_of(&form), single_image_upload());
+    assert_eq!(uploads_of(&form), expected);
 }
 
 fn single_image_upload() -> Vec<(String, String, Vec<u8>)> {
@@ -91,40 +115,6 @@ fn single_image_upload() -> Vec<(String, String, Vec<u8>)> {
         String::from("image.png"),
         b"abc".to_vec(),
     )]
-}
-
-async fn plain_mask_form(fixture: &Fixture, listener: &TcpListener) {
-    // a plain mask upload without the array spelling is one mask, not a conflict
-    let parts = [
-        ("model", None, "gpt-image-1"),
-        ("prompt", None, "paint"),
-        ("image", Some("a.png"), "abc"),
-        ("mask", Some("m.png"), "ghi"),
-    ];
-    let (served, answered) = exchange(
-        fixture,
-        listener,
-        edit_request("/v1/images/edits", &parts),
-        (200, ANSWER),
-    )
-    .await;
-    assert_eq!(answered.status, 200);
-    let form = form_of(&served.expect("one provider call"));
-    assert_eq!(
-        uploads_of(&form),
-        [
-            (
-                String::from("image[]"),
-                String::from("image.png"),
-                b"abc".to_vec()
-            ),
-            (
-                String::from("mask"),
-                String::from("mask.png"),
-                b"ghi".to_vec()
-            ),
-        ]
-    );
 }
 
 async fn missing_image_form(fixture: &Fixture, listener: &TcpListener) {

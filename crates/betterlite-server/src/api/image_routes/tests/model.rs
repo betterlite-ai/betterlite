@@ -1,4 +1,6 @@
+use axum::body::Body;
 use axum::extract::Extension;
+use axum::http::Request;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 
@@ -7,80 +9,95 @@ use super::*;
 
 const BODY_MODEL: &str = r#"{"prompt":"cat","model":"body"}"#;
 
+const EDIT_PARTS: [(&str, Option<&str>, &str); 3] = [
+    ("model", None, "body"),
+    ("prompt", None, "change"),
+    ("image", Some("a.png"), "abc"),
+];
+
+#[derive(Clone, Copy)]
+enum Asked {
+    Generation,
+    Edit,
+}
+
 #[tokio::test]
 async fn image_model_precedence() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let base = format!("http://{}", listener.local_addr().expect("the address"));
 
-    configured_precedence(&listener, &base).await;
-    plain_precedence(&listener, &base).await;
-}
-
-async fn configured_precedence(listener: &TcpListener, base: &str) {
-    let configured = load(&precedence_source(base));
-    let fixture = Fixture::new(&configured, executor(&configured));
-
-    generation_model(&fixture, listener, "/v1/images/generations", "image-model").await;
-    generation_model(
-        &fixture,
-        listener,
-        "/openai/deployments/path/images/generations",
-        "path",
-    )
-    .await;
-    edit_model(&fixture, listener, "/v1/images/edits", "complete").await;
-    edit_model(
-        &fixture,
-        listener,
-        "/openai/deployments/path/images/edits",
+    let configured = precedence_source(&base);
+    precedence_case(
+        &listener,
+        &configured,
+        "image-model",
+        "complete",
         "complete",
     )
     .await;
+    let plain = plain_source(&base);
+    precedence_case(&listener, &plain, "body", "body", "path").await;
 }
 
-async fn plain_precedence(listener: &TcpListener, base: &str) {
-    let plain = load(&plain_source(base));
-    let fixture = Fixture::new(&plain, executor(&plain));
-
-    generation_model(&fixture, listener, "/v1/images/generations", "body").await;
-    generation_model(
+async fn precedence_case(
+    listener: &TcpListener,
+    source: &str,
+    generation_expected: &str,
+    edit_expected: &str,
+    deployment_edit_expected: &str,
+) {
+    let config = load(source);
+    let fixture = Fixture::new(&config, executor(&config));
+    generation_case(
+        &fixture,
+        listener,
+        "/v1/images/generations",
+        generation_expected,
+    )
+    .await;
+    generation_case(
         &fixture,
         listener,
         "/openai/deployments/path/images/generations",
         "path",
     )
     .await;
-    edit_model(&fixture, listener, "/v1/images/edits", "body").await;
+    edit_case(&fixture, listener, "/v1/images/edits", edit_expected).await;
+    edit_case(
+        &fixture,
+        listener,
+        "/openai/deployments/path/images/edits",
+        deployment_edit_expected,
+    )
+    .await;
     direct_rejected(&fixture).await;
 }
 
-async fn generation_model(fixture: &Fixture, listener: &TcpListener, path: &str, expected: &str) {
+async fn generation_case(fixture: &Fixture, listener: &TcpListener, path: &str, expected: &str) {
     let request = generation_request(path, BODY_MODEL);
-    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
-    assert_eq!(answered.status, 200);
-    assert!(served.is_some());
-    assert_eq!(
-        last_model(&fixture.generation.records()).as_deref(),
-        Some(expected)
-    );
+    model_reaches_the_provider(fixture, listener, request, expected, Asked::Generation).await;
 }
 
-async fn edit_model(fixture: &Fixture, listener: &TcpListener, path: &str, expected: &str) {
-    let request = edit_request(
-        path,
-        &[
-            ("model", None, "body"),
-            ("prompt", None, "change"),
-            ("image", Some("a.png"), "abc"),
-        ],
-    );
+async fn edit_case(fixture: &Fixture, listener: &TcpListener, path: &str, expected: &str) {
+    let request = edit_request(path, &EDIT_PARTS);
+    model_reaches_the_provider(fixture, listener, request, expected, Asked::Edit).await;
+}
+
+async fn model_reaches_the_provider(
+    fixture: &Fixture,
+    listener: &TcpListener,
+    request: Request<Body>,
+    expected: &str,
+    asked: Asked,
+) {
     let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
     assert_eq!(answered.status, 200);
     assert!(served.is_some());
-    assert_eq!(
-        last_model(&fixture.edit.records()).as_deref(),
-        Some(expected)
-    );
+    let records = match asked {
+        Asked::Generation => fixture.generation.records(),
+        Asked::Edit => fixture.edit.records(),
+    };
+    assert_eq!(last_model(&records).as_deref(), Some(expected));
 }
 
 async fn direct_rejected(fixture: &Fixture) {
