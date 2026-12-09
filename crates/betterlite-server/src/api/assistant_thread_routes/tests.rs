@@ -235,7 +235,10 @@ impl ThreadHooks for RecorderHooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .map(|(status, message)| HttpFailure { status, message })
+            .map(|(status, answer_message)| HttpFailure {
+                status,
+                message: answer_message,
+            })
     }
 
     fn success(&self, call_id: &str) {
