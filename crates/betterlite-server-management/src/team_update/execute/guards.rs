@@ -66,8 +66,17 @@ pub(super) fn check_admin_only_grants(
 ) -> Result<(), TeamUpdateError> {
     let stored = existing.fields.base.metadata.as_ref();
     let sent = request.fields.metadata.as_ref();
-    let sent_document = sent.map(|fields| JsonData::Object(fields.clone()));
-    let stored_document = stored.map(|fields| JsonData::Object(fields.clone()));
+    check_output_estimates(request, sent, stored, caller)?;
+    check_batch_limits(request, sent, stored, caller)?;
+    check_metadata_grants(request, existing, caller)
+}
+
+fn check_output_estimates(
+    request: &UpdateTeamRequest,
+    sent: Option<&BTreeMap<String, JsonData>>,
+    stored: Option<&BTreeMap<String, JsonData>>,
+    caller: &TeamUpdateCaller<'_>,
+) -> Result<(), TeamUpdateError> {
     let per_model: Option<BTreeMap<String, i64>> = request
         .fields
         .per_model_output_tokens
@@ -94,6 +103,15 @@ pub(super) fn check_admin_only_grants(
         caller.auth,
         ManagementEntity::Team,
     )?;
+    Ok(())
+}
+
+fn check_batch_limits(
+    request: &UpdateTeamRequest,
+    sent: Option<&BTreeMap<String, JsonData>>,
+    stored: Option<&BTreeMap<String, JsonData>>,
+    caller: &TeamUpdateCaller<'_>,
+) -> Result<(), TeamUpdateError> {
     let mut batch_fields = BTreeSet::new();
     if submitted(request, "metadata") {
         batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
@@ -107,6 +125,25 @@ pub(super) fn check_admin_only_grants(
         caller.auth,
         ManagementEntity::Team,
     )?;
+    Ok(())
+}
+
+fn check_metadata_grants(
+    request: &UpdateTeamRequest,
+    existing: &LiteLLMTeamTable,
+    caller: &TeamUpdateCaller<'_>,
+) -> Result<(), TeamUpdateError> {
+    let sent_document = request
+        .fields
+        .metadata
+        .as_ref()
+        .map(|fields| JsonData::Object(fields.clone()));
+    let stored_document = existing
+        .fields
+        .base
+        .metadata
+        .as_ref()
+        .map(|fields| JsonData::Object(fields.clone()));
     check_passthrough_routes(
         caller.principal,
         request.fields.allowed_passthrough_routes.as_deref(),

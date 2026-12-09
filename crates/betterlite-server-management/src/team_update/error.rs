@@ -33,22 +33,22 @@ pub enum TeamUpdateError {
 
 impl TeamUpdateError {
     #[must_use]
-    pub fn http(status: u16, message: impl Into<String>) -> Self {
+    pub fn http(status: u16, message: impl AsRef<str>) -> Self {
         Self::Http {
             status,
-            message: message.into(),
+            message: message.as_ref().to_owned(),
         }
     }
 
     #[must_use]
-    pub fn plain(message: impl Into<String>) -> Self {
+    pub fn plain(message: impl AsRef<str>) -> Self {
         Self::Plain {
-            message: message.into(),
+            message: message.as_ref().to_owned(),
         }
     }
 
     #[must_use]
-    pub const fn status_code(&self) -> u16 {
+    pub fn status_code(&self) -> u16 {
         match self {
             Self::Http { status, .. } => *status,
             Self::Proxy(exception) => exception.code.parse::<u16>().unwrap_or(500),

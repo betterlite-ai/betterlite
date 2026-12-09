@@ -94,16 +94,7 @@ fn token_for(
         | TeamColumn::TpdLimit
         | TeamColumn::MaxParallelRequests
         | TeamColumn::ModelId => integer(value, field),
-        TeamColumn::Blocked => match value {
-            JsonData::Bool(flag) => Ok(TokenValue::Bool(*flag)),
-            JsonData::Null => Ok(TokenValue::Null),
-            JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_) => {
-                Err(TeamUpdateError::plain(format!("{field} is not a boolean")))
-            }
-        },
+        TeamColumn::Blocked => blocked(value, field),
         TeamColumn::Models
         | TeamColumn::AccessGroupIds
         | TeamColumn::DefaultTeamMemberModels
@@ -121,6 +112,16 @@ fn token_for(
         TeamColumn::CreatedAt | TeamColumn::UpdatedAt => Err(TeamUpdateError::plain(format!(
             "{field} is not a team write field"
         ))),
+    }
+}
+
+fn blocked(value: &JsonData, field: &str) -> Result<TokenValue, TeamUpdateError> {
+    match value {
+        JsonData::Bool(flag) => Ok(TokenValue::Bool(*flag)),
+        JsonData::Null => Ok(TokenValue::Null),
+        JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_) | JsonData::Object(_) => {
+            Err(TeamUpdateError::plain(format!("{field} is not a boolean")))
+        }
     }
 }
 
