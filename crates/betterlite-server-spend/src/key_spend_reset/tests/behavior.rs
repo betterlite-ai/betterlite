@@ -1,6 +1,7 @@
 use betterlite_auth::auth_invalidation::{SPEND_COUNTER_TTL_SECONDS, SPEND_DB_FLOOR_TTL_SECONDS};
 use betterlite_db::key_user_writes::hash::hash_token;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use rstest::rstest;
 use serde::Deserialize;
 
 use super::support::{call, capture_logs, decimal, internal_user, json, proxy_admin};
@@ -625,28 +626,30 @@ async fn reset_windows_invalid_duration_unchanged() {
     );
 }
 
+#[rstest]
+#[case::no_windows(None)]
+#[case::empty_array(Some("[]"))]
+#[case::empty_string(Some(""))]
 #[tokio::test]
-async fn reset_empty_windows_no_write() {
-    for stored in [None, Some("[]"), Some("")] {
-        let harness = Harness::new(Some(key_record(
-            Some(decimal("10")),
-            None,
-            None,
-            stored,
-            None,
-        )));
-        harness
-            .service()
-            .reset(&proxy_admin(), &call("key-1", decimal("2")))
-            .await
-            .expect("no windows to advance");
-        assert!(
-            !harness
-                .events()
-                .iter()
-                .any(|event| matches!(event, ResetEvent::WindowWrite { .. }))
-        );
-    }
+async fn reset_empty_windows_no_write(#[case] stored: Option<&str>) {
+    let harness = Harness::new(Some(key_record(
+        Some(decimal("10")),
+        None,
+        None,
+        stored,
+        None,
+    )));
+    harness
+        .service()
+        .reset(&proxy_admin(), &call("key-1", decimal("2")))
+        .await
+        .expect("no windows to advance");
+    assert!(
+        !harness
+            .events()
+            .iter()
+            .any(|event| matches!(event, ResetEvent::WindowWrite { .. }))
+    );
 }
 
 #[tokio::test]

@@ -4,7 +4,6 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_base::error_body::denial_response;
-use betterlite_server_base::team_access::error::TeamAccessError;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_spend::key_spend_reset::error::KeySpendResetError;
 use serde::Serialize;
@@ -70,12 +69,6 @@ pub(super) fn render(state: &ServerState, error: KeySpendResetError) -> Response
     }
 }
 
-// B052 built a management auth whose caller fields do not parse as a TeamCaller; the source reads them as fields.
-#[cfg_attr(test, mutants::skip)]
-pub(super) fn caller_failure(error: &TeamAccessError) -> Response {
-    detail(error.status(), true, error.to_string())
-}
-
 // B737 raises its own HTTPException; B757 renders the same status and detail shape.
 #[cfg_attr(test, mutants::skip)]
 fn render_lookup(error: &TeamLookupError) -> Response {
@@ -106,7 +99,7 @@ fn unhandled(state: &ServerState, error: &KeySpendResetError) -> Response {
 
 // FastAPI renders HTTPException(detail=...) as {"detail": <detail unchanged>}; a failure with no HTTP status keeps the gateway's plain 500.
 #[cfg_attr(test, mutants::skip)]
-fn detail(status_code: Option<u16>, object: bool, message: String) -> Response {
+pub(super) fn detail(status_code: Option<u16>, object: bool, message: String) -> Response {
     let Some(carried) = status_code else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };

@@ -11,9 +11,7 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_spend::key_spend_reset::error::KeySpendResetError;
 use betterlite_server_spend::key_spend_reset::eviction::AuthEviction;
 use betterlite_server_spend::key_spend_reset::ports::KeyRows;
-use betterlite_server_spend::key_spend_reset::record::{
-    BudgetRelation, KeyRecord, ResetSpendResponse, UpdatedKey,
-};
+use betterlite_server_spend::key_spend_reset::record::{BudgetRelation, KeyRecord, UpdatedKey};
 use betterlite_server_spend::key_spend_reset::service::{KeySpendReset, ResetCall};
 use betterlite_server_spend::key_spend_reset::value::reset_request;
 use chrono::{DateTime, Utc};
@@ -104,20 +102,16 @@ async fn scenario(input: &Input) -> Result<Value, Box<HelperError>> {
         .await;
     let events = serde_json::to_value(log.events())?;
     match outcome {
-        Ok(response) => Ok(view(200, success_body(response)?, events)),
+        Ok(response) => Ok(json!({
+            "status": 200,
+            "body": serde_json::to_value(response)?,
+            "events": events,
+        })),
         Err(error) => {
             let (status, body) = error_body(&error);
-            Ok(view(status, body, events))
+            Ok(json!({"status": status, "body": body, "events": events}))
         }
     }
-}
-
-fn view(status: u16, body: Value, events: Value) -> Value {
-    json!({"status": status, "body": body, "events": events})
-}
-
-fn success_body(response: ResetSpendResponse) -> Result<Value, Box<HelperError>> {
-    Ok(serde_json::to_value(response)?)
 }
 
 // The caller the auth middleware resolved: its user_id and the role the route's authorization reads.
@@ -176,25 +170,23 @@ fn team_object(team: &Team) -> Result<LiteLLMTeamTableCachedObj, Box<HelperError
 
 // The route's except HTTPException: raise leaves detail.error; its final except is B2400's internal_server_error.
 fn error_body(error: &KeySpendResetError) -> (u16, Value) {
-    match error {
-        KeySpendResetError::Team(lookup) => team_body(lookup, error),
-        other => match other.status() {
-            Some(status) => (status, detail_body(other)),
-            None => (500, proxy_body(other)),
-        },
+    if let KeySpendResetError::Team(lookup) = error {
+        return team_body(lookup, error);
     }
+    let Some(status) = error.status() else {
+        return (500, proxy_body(error));
+    };
+    (status, json!({"detail": {"error": error.to_string()}}))
 }
 
 fn team_body(lookup: &TeamLookupError, error: &KeySpendResetError) -> (u16, Value) {
-    match lookup.http() {
-        Some((status, Detail::Error)) => (status, detail_body(error)),
-        Some((status, Detail::Text)) => (status, json!({"detail": error.to_string()})),
-        None => (500, proxy_body(error)),
+    let Some((status, detail)) = lookup.http() else {
+        return (500, proxy_body(error));
+    };
+    match detail {
+        Detail::Error => (status, json!({"detail": {"error": error.to_string()}})),
+        Detail::Text => (status, json!({"detail": error.to_string()})),
     }
-}
-
-fn detail_body(error: &KeySpendResetError) -> Value {
-    json!({"detail": {"error": error.to_string()}})
 }
 
 fn proxy_body(error: &KeySpendResetError) -> Value {

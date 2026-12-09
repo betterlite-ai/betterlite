@@ -173,11 +173,12 @@ impl SpendCounterCache for FakeSpend {
     }
 
     fn set_memory(&self, key: &str, value: f64, ttl: f64) -> Result<(), BackendError> {
-        self.log.record(Event::Memory {
+        let memory = Event::Memory {
             key: key.to_owned(),
             value,
             ttl,
-        });
+        };
+        self.log.record(memory);
         Ok(())
     }
 
@@ -193,9 +194,10 @@ impl SpendCounterCache for FakeSpend {
             ttl,
         });
         if self.fail_redis {
-            return Err(RedisCacheValuesError::TtlOutOfRange { seconds: ttl });
+            Err(RedisCacheValuesError::TtlOutOfRange { seconds: ttl })
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 
     async fn delete_redis(&self, _key: &str) -> Result<(), RedisAdminError> {

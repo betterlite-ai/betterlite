@@ -82,7 +82,7 @@ impl KeySpendReset<'_> {
             .await?
             .ok_or(KeySpendResetError::UpdateFailed)?;
         let counter_key = format!("spend:key:{hashed}");
-        self.set_counter(&counter_key, call.reset_to).await?;
+        set_spend_counter(self.spend, self.transport, &counter_key, call.reset_to).await?;
         self.reset_windows(rows, &hashed, record.budget_limits.as_ref())
             .await?;
         if let Err(error) = self.eviction.evict(&hashed).await {
@@ -134,14 +134,9 @@ impl KeySpendReset<'_> {
             .await?;
         for duration in advanced.durations {
             let counter_key = format!("spend:key:{hashed}:window:{duration}");
-            self.set_counter(&counter_key, Decimal::ZERO).await?;
+            set_spend_counter(self.spend, self.transport, &counter_key, Decimal::ZERO).await?;
         }
         Ok(())
-    }
-
-    // _set_spend_counter_with_floor_and_broadcast over the cache and transport the route composed.
-    async fn set_counter(&self, key: &str, value: Decimal) -> Result<(), KeySpendResetError> {
-        set_spend_counter(self.spend, self.transport, key, value).await
     }
 }
 

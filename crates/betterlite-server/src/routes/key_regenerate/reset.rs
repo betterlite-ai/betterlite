@@ -62,9 +62,10 @@ pub(super) async fn respond(
         Ok(amount) => amount,
         Err(error) => return reset_errors::render(state.server.as_ref(), error),
     };
+    // B052's management auth can carry caller fields that do not parse as a TeamCaller; the source reads them as fields.
     let caller = match TeamCaller::try_from(&auth) {
         Ok(caller) => caller,
-        Err(error) => return reset_errors::caller_failure(&error),
+        Err(error) => return reset_errors::detail(error.status(), true, error.to_string()),
     };
     let changed_by = call
         .headers

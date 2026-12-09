@@ -2,6 +2,9 @@ use async_trait::async_trait;
 use betterlite_db::postgres_store::session::PostgresStore;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
+use serde::de::DeserializeOwned;
+use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
 
 use crate::key_spend_reset::error::{KeySpendResetError, ResetDatabaseError};
 use crate::key_spend_reset::ports::KeyRows;
@@ -18,16 +21,20 @@ pub struct PostgresKeyRows<'store> {
     pub store: &'store PostgresStore,
 }
 
-#[async_trait]
-impl KeyRows for PostgresKeyRows<'_> {
-    async fn find_key(&self, hashed: &str) -> Result<Option<KeyRecord>, KeySpendResetError> {
+impl PostgresKeyRows<'_> {
+    // Both reads decode row_to_json's text the way Prisma does; only the statement and its parameters differ.
+    async fn json_row<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<T>, KeySpendResetError> {
         let client = self
             .store
             .session()
             .await
             .map_err(ResetDatabaseError::from)?;
         let row = client
-            .query_opt(FIND_SQL, &[&hashed])
+            .query_opt(sql, params)
             .await
             .map_err(ResetDatabaseError::from)?;
         let Some(row) = row else {
@@ -38,31 +45,23 @@ impl KeyRows for PostgresKeyRows<'_> {
             .map(Some)
             .map_err(|source| KeySpendResetError::Database(ResetDatabaseError::Decode(source)))
     }
+}
+
+#[async_trait]
+impl KeyRows for PostgresKeyRows<'_> {
+    async fn find_key(&self, hashed: &str) -> Result<Option<KeyRecord>, KeySpendResetError> {
+        self.json_row(FIND_SQL, &[&hashed]).await
+    }
 
     async fn set_spend(
         &self,
         hashed: &str,
         spend: Decimal,
     ) -> Result<Option<UpdatedKey>, KeySpendResetError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(ResetDatabaseError::from)?;
         let amount = spend
             .to_f64()
             .ok_or(KeySpendResetError::SpendOutOfRange(spend))?;
-        let row = client
-            .query_opt(SPEND_SQL, &[&hashed, &amount])
-            .await
-            .map_err(ResetDatabaseError::from)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let text: String = row.try_get(0).map_err(ResetDatabaseError::from)?;
-        serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|source| KeySpendResetError::Database(ResetDatabaseError::Decode(source)))
+        self.json_row(SPEND_SQL, &[&hashed, &amount]).await
     }
 
     async fn set_budget_limits(
