@@ -169,17 +169,21 @@ pub(crate) async fn pinned_rows() -> usize {
     let router: JsonData = serde_json::from_str(&router).expect("stored router");
     assert_eq!(
         metadata,
-        kv.get("metadata").cloned().unwrap_or(JsonData::Null)
+        stored.get("metadata").cloned().unwrap_or(JsonData::Null)
     );
     assert_eq!(
         members,
-        kv.get("members_with_roles")
+        stored
+            .get("members_with_roles")
             .cloned()
             .unwrap_or(JsonData::Null)
     );
     assert_eq!(
         router,
-        kv.get("router_settings").cloned().unwrap_or(JsonData::Null)
+        stored
+            .get("router_settings")
+            .cloned()
+            .unwrap_or(JsonData::Null)
     );
     close(fixture, pool).await;
     6

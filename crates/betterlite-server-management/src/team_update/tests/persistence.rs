@@ -265,10 +265,6 @@ async fn mcp_wildcard_grant() {
             .iter()
             .any(|call| call == "write_team")
     );
-    let records = scenario.fake.records();
-    assert_eq!(records.guarded_servers, Some(Some(vec!["*".to_owned()])));
-    assert_eq!(records.guarded_is_admin, Some(true));
-
     scenario.fake.flags.remove(&FakeFlag::DenyMcp);
     scenario
         .run(r#"{"team_id":"team-1","object_permission":{"mcp_servers":["*"]}}"#)
@@ -276,6 +272,8 @@ async fn mcp_wildcard_grant() {
         .await
         .expect("a proxy admin grants the wildcard");
     let records = scenario.fake.records();
+    assert_eq!(records.guarded_servers, Some(Some(vec!["*".to_owned()])));
+    assert_eq!(records.guarded_is_admin, Some(true));
     assert_eq!(
         records
             .written
