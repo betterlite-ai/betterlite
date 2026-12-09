@@ -34,7 +34,7 @@ use betterlite_server_management::team_logging_controls::caller::LoggingCaller;
 use betterlite_server_management::team_member_budgets::ports::UuidHex;
 use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
 use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use self::budget::{TeamBudgetSelection, TeamBudgetWrites};
 use self::engine::Engine;
@@ -56,9 +56,9 @@ fn caller_identity(
     context: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
 ) -> Option<(Principal, Option<UserAPIKeyAuth>)> {
-    if let Some(Extension(context)) = context {
-        let presented = context.principal.source_key.0.clone();
-        return Some((context.principal, presented));
+    if let Some(Extension(auth)) = context {
+        let presented = auth.principal.source_key.0.clone();
+        return Some((auth.principal, presented));
     }
     let Extension(resolved) = token?;
     let projection = Projection {
@@ -175,50 +175,73 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
         actor: actor_name(run.caller, engine.proxy_admin_name),
         clock: wiring::reset_clock(engine, now),
     };
+    finish(run, &parts, &writes, &selection, now).await
+}
+
+async fn finish(
+    run: &Run<'_>,
+    parts: &wiring::Parts<'_>,
+    writes: &TeamBudgetWrites<'_>,
+    selection: &TeamBudgetSelection<'_>,
+    now: DateTime<Utc>,
+) -> Result<LiteLLMTeamTable, TeamCreateError> {
     // the service takes the cipher by reference and the model repository by value, so each call builds its own
-    let cipher = engine::fresh_cipher(&engine.cipher_settings);
+    let cipher = engine::fresh_cipher(&run.engine.cipher_settings);
     let models = ModelRepository::new(
-        Some(client),
+        Some(PrismaClient {
+            writer: parts.store.as_ref(),
+            reader: parts.store.as_ref(),
+            availability: &run.engine.availability,
+        }),
         redis_config_change_publisher::<TableError>(None),
         None,
-        engine::fresh_cipher(&engine.cipher_settings),
+        engine::fresh_cipher(&run.engine.cipher_settings),
     );
     let backend = PostgresTeamCreate {
         store: parts.store.as_ref(),
-        cache: engine.invalidation.as_ref(),
-        member_settings: &engine.member_settings,
-        member_params: engine.member_params.as_ref(),
-        member_budget: &selection,
-        availability: &engine.availability,
-        timeout: engine.timeout,
+        cache: run.engine.invalidation.as_ref(),
+        member_settings: &run.engine.member_settings,
+        member_params: run.engine.member_params.as_ref(),
+        member_budget: selection,
+        availability: &run.engine.availability,
+        timeout: run.engine.timeout,
     };
     let ports = TeamCreatePorts {
         backend: &backend,
-        budget_writes: &writes,
+        budget_writes: writes,
         budget_ids: &UuidHex,
         users: parts.users.as_ref(),
         cipher: &cipher,
         audit: parts.audit.as_ref(),
     };
+    run_service(run, &ports, &models, now).await
+}
+
+async fn run_service(
+    run: &Run<'_>,
+    ports: &TeamCreatePorts<'_>,
+    models: &ModelRepository<'_>,
+    now: DateTime<Utc>,
+) -> Result<LiteLLMTeamTable, TeamCreateError> {
     let settings = TeamCreateSettings {
-        team_limits: &engine.team_limits,
-        legacy_defaults: &engine.legacy,
-        budget_reset: &engine.budget_reset,
+        team_limits: &run.engine.team_limits,
+        legacy_defaults: &run.engine.legacy,
+        budget_reset: &run.engine.budget_reset,
         clocks: ResetClocks {
             reset_now: now,
             calendar_now: now,
             calendar_timezone: None,
         },
-        timezone_database: &engine.database,
-        models: Some(&models),
-        configured: engine.catalog.as_ref(),
-        metadata_validators: &engine.validators,
-        metadata_settings: &engine.metadata_settings,
-        proxy_admin_name: engine.proxy_admin_name,
+        timezone_database: &run.engine.database,
+        models: Some(models),
+        configured: run.engine.catalog.as_ref(),
+        metadata_validators: &run.engine.validators,
+        metadata_settings: &run.engine.metadata_settings,
+        proxy_admin_name: run.engine.proxy_admin_name,
         now,
     };
     create_team(
-        &ports,
+        ports,
         &settings,
         TeamCreateCall {
             request: run.request,

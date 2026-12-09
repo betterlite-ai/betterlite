@@ -119,8 +119,8 @@ async fn malformed_json_is_unprocessable() {
 
 fn key_caller(user_id: Option<&str>) -> UserAPIKeyAuth {
     let mut fields = BTreeMap::new();
-    if let Some(user_id) = user_id {
-        fields.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
+    if let Some(present) = user_id {
+        fields.insert("user_id".to_owned(), JsonData::String(present.to_owned()));
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
@@ -343,9 +343,12 @@ async fn selection_without_a_database_reports_the_access_failure() {
         },
         clock: reset_clock(&settings, &database),
     };
-    assert!(selection.find_unique("budget-9").await.is_err());
-    assert!(selection.create(BTreeMap::new()).await.is_err());
-    assert!(selection.update("budget-9", BTreeMap::new()).await.is_err());
+    selection.find_unique("budget-9").await.unwrap_err();
+    selection.create(BTreeMap::new()).await.unwrap_err();
+    selection
+        .update("budget-9", BTreeMap::new())
+        .await
+        .unwrap_err();
     let allowed: Vec<String> = Vec::new();
     let request = MemberBudgetRequest {
         max_budget_in_team: Some(Amount(Decimal::from(5_i32))),
@@ -354,5 +357,5 @@ async fn selection_without_a_database_reports_the_access_failure() {
         default_team_budget_id: None,
         actor: "caller",
     };
-    assert!(selection.resolve(&request, None).await.is_err());
+    selection.resolve(&request, None).await.unwrap_err();
 }

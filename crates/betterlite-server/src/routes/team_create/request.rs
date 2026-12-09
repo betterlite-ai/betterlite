@@ -13,15 +13,15 @@ struct ValidationBody {
 
 pub(super) fn decode(body: &[u8]) -> Result<NewTeamRequest, Box<Response>> {
     let value: JsonData = serde_json::from_slice(body).map_err(|error| {
-        let body = ValidationBody {
+        let rejection = ValidationBody {
             detail: error.to_string(),
         };
-        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response())
+        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(rejection)).into_response())
     })?;
     NewTeamRequest::from_value(&value).map_err(|error| {
-        let body = ValidationBody {
+        let rejection = ValidationBody {
             detail: error.to_string(),
         };
-        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response())
+        Box::new((StatusCode::UNPROCESSABLE_ENTITY, AxumJson(rejection)).into_response())
     })
 }
