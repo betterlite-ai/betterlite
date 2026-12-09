@@ -75,12 +75,13 @@ fn rotation_true_only(#[case] value: &'static str, #[case] expected: bool) {
 #[case::truthy_word("yes please")]
 fn unrecognized_enabled_stops_startup(#[case] value: &'static str) {
     let error = load(&[(ENABLED_VARIABLE, value)]).expect_err("unknown bool text stops startup");
-    assert!(matches!(
-        error,
-        ConfigError::Environment {
-            source: EnvError::Bool { ref name }
-        } if name.as_str() == ENABLED_VARIABLE
-    ));
+    let ConfigError::Environment {
+        source: EnvError::Bool { name },
+    } = error
+    else {
+        panic!("unknown bool text must be an environment bool error");
+    };
+    assert_eq!(name.as_str(), ENABLED_VARIABLE);
 }
 
 #[rstest]

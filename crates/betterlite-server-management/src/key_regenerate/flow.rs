@@ -22,7 +22,7 @@ pub async fn regenerate_key<G>(
     early: &EarlyDeps<'_>,
     database_deps: Option<&DatabaseDeps<'_, G>>,
     path_key: Option<&str>,
-    mut data: Option<&mut RegenerateKeyRequest>,
+    data: Option<&mut RegenerateKeyRequest>,
 ) -> Result<GenerateKeyResponse, CaughtFailure>
 where
     G: ResourceGrants + ?Sized,
@@ -82,7 +82,7 @@ async fn regenerate_row<G>(
     early: &EarlyDeps<'_>,
     target: &str,
     hashed: &str,
-    data: Option<&mut RegenerateKeyRequest>,
+    mut data: Option<&mut RegenerateKeyRequest>,
 ) -> Result<GenerateKeyResponse, CaughtFailure>
 where
     G: ResourceGrants + ?Sized,
