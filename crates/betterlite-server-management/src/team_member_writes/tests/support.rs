@@ -314,17 +314,6 @@ impl Collector for LogGauge {
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct SilentGauge;
-
-impl Collector for SilentGauge {
-    fn labels(&self, _labels: &[(&str, &str)]) -> Self {
-        Self
-    }
-
-    fn update(&self, _update: MetricUpdate) {}
-}
-
 pub(crate) fn gauge_field<Gauge>(collector: Gauge) -> GaugeField<Gauge>
 where
     Gauge: Collector,
