@@ -182,7 +182,7 @@ fn body_value(headers: &HeaderMap, bytes: &[u8]) -> Result<Value, Box<HelperErro
     Ok(Value::String(text))
 }
 
-fn header<'headers>(headers: &'headers HeaderMap, name: HeaderName) -> Option<&'headers str> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use betterlite_db::daily_activity_contracts::{DailyActivityScope, ExportRow, ExportType};
-use futures_util::{Stream, StreamExt as _};
+use futures_util::{Stream, StreamExt as _, stream};
 
 use crate::daily_activity_common::dependencies::DailyActivityDependencies;
 
@@ -72,30 +72,20 @@ pub fn chunks(
     max_rows: usize,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send {
     async_stream::stream! {
-        let mut source = rows;
         if file_format == FileFormat::Csv {
             yield Ok(Bytes::from(csv::header()));
         } else if first.is_none() {
             yield Ok(Bytes::from_static(b"[]"));
             return;
         }
-        let Some(first_row) = first else {
-            return;
-        };
-        let mut pending = Some(first_row);
-        let mut sent = 0_usize;
-        loop {
-            let row = match pending.take() {
-                Some(row) => row,
-                None => match source.next().await {
-                    Some(Ok(row)) => row,
-                    Some(Err(failure)) => {
-                        tracing::error!("Daily activity export stream failed: {}", failure.message);
-                        yield Err(io::Error::other(failure.message));
-                        return;
-                    }
-                    None => break,
-                },
+        let mut source = stream::iter(first.map(Ok)).chain(rows).enumerate();
+        while let Some((sent, item)) = source.next().await {
+            let row = match item {
+                Ok(row) => row,
+                Err(failure) => {
+                    yield Err(export_failure(failure.message));
+                    return;
+                }
             };
             if sent == max_rows {
                 tracing::error!("Daily activity export stopped at {max_rows} rows");
@@ -106,18 +96,21 @@ pub fn chunks(
             let chunk = match encode(file_format, &row, sent) {
                 Ok(chunk) => chunk,
                 Err(message) => {
-                    tracing::error!("Daily activity export stream failed: {message}");
-                    yield Err(io::Error::other(message));
+                    yield Err(export_failure(message));
                     return;
                 }
             };
-            sent += 1;
             yield Ok(Bytes::from(chunk));
         }
         if file_format == FileFormat::Json {
             yield Ok(Bytes::from_static(b"]"));
         }
     }
+}
+
+fn export_failure(message: String) -> io::Error {
+    tracing::error!("Daily activity export stream failed: {message}");
+    io::Error::other(message)
 }
 
 // The JSON array opens with the first row object and later objects carry the comma; CSV rows stand alone.

@@ -22,6 +22,7 @@ use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::daily_activity_entities::query::EntityQueryParams;
@@ -149,19 +150,27 @@ fn rows_stream(rows: Vec<Result<ExportRow, ExportFailure>>) -> ExportRowStream {
 }
 
 // Every prefix of the six resolvers routes the GET to the export handler; the entity query runs first.
+#[rstest]
+#[case::user(USER_RESOLVER, "/user")]
+#[case::team(TEAM_RESOLVER, "/team")]
+#[case::tag(TAG_RESOLVER, "/tag")]
+#[case::organization(ORGANIZATION_RESOLVER, "/organization")]
+#[case::customer(CUSTOMER_RESOLVER, "/customer")]
+#[case::end_user(CUSTOMER_RESOLVER, "/end_user")]
+#[case::agent(AGENT_RESOLVER, "/agent")]
 #[tokio::test]
-async fn route_every_prefix_answers_the_missing_dates_error() {
-    for resolver in resolvers() {
-        for prefix in resolver.route_prefixes {
-            let uri = format!("{prefix}/daily/activity/export");
-            let reply = get(app(connected(Vec::new())), Some(&admin()), &uri).await;
-            assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
-            assert_eq!(
-                reply.body, r#"{"detail":{"error":"Please provide start_date and end_date"}}"#,
-                "{uri}"
-            );
-        }
-    }
+async fn route_every_prefix_answers_the_missing_dates_error(
+    #[case] resolver: EntityScopeResolver,
+    #[case] prefix: &str,
+) {
+    let router = export_routes(resolver).with_state(connected(Vec::new()));
+    let uri = format!("{prefix}/daily/activity/export");
+    let reply = get(router, Some(&admin()), &uri).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
+    assert_eq!(
+        reply.body, r#"{"detail":{"error":"Please provide start_date and end_date"}}"#,
+        "{uri}"
+    );
 }
 
 #[tokio::test]
@@ -557,66 +566,61 @@ async fn route_no_credentials_is_401_before_the_database_check() {
     );
 }
 
-#[test]
-fn filename_the_name_is_the_entity_dates_export_type_and_extension() {
-    let exports = [
-        (ExportType::Daily, "daily"),
-        (ExportType::DailyWithKeys, "daily_with_keys"),
-        (ExportType::DailyWithModels, "daily_with_models"),
-        (ExportType::DailyWithUsers, "daily_with_users"),
-    ];
-    for (export_type, name) in exports {
-        let csv_name = filename::export_filename(
-            Entity::Team,
-            "2024-01-01",
-            "2024-01-02",
-            export_type,
-            FileFormat::Csv,
-        )
-        .expect("the file name");
-        assert_eq!(
-            csv_name,
-            format!("team-usage-2024-01-01-2024-01-02-{name}.csv")
-        );
-        let json_name = filename::export_filename(
-            Entity::Team,
-            "2024-01-01",
-            "2024-01-02",
-            export_type,
-            FileFormat::Json,
-        )
-        .expect("the file name");
-        assert_eq!(
-            json_name,
-            format!("team-usage-2024-01-01-2024-01-02-{name}.json")
-        );
-    }
+#[rstest]
+#[case::daily(ExportType::Daily, "daily")]
+#[case::daily_with_keys(ExportType::DailyWithKeys, "daily_with_keys")]
+#[case::daily_with_models(ExportType::DailyWithModels, "daily_with_models")]
+#[case::daily_with_users(ExportType::DailyWithUsers, "daily_with_users")]
+fn filename_the_name_is_the_entity_dates_export_type_and_extension(
+    #[case] export_type: ExportType,
+    #[case] name: &str,
+) {
+    let csv_name = filename::export_filename(
+        Entity::Team,
+        "2024-01-01",
+        "2024-01-02",
+        export_type,
+        FileFormat::Csv,
+    )
+    .expect("the file name");
+    assert_eq!(
+        csv_name,
+        format!("team-usage-2024-01-01-2024-01-02-{name}.csv")
+    );
+    let json_name = filename::export_filename(
+        Entity::Team,
+        "2024-01-01",
+        "2024-01-02",
+        export_type,
+        FileFormat::Json,
+    )
+    .expect("the file name");
+    assert_eq!(
+        json_name,
+        format!("team-usage-2024-01-01-2024-01-02-{name}.json")
+    );
 }
 
-#[test]
-fn filename_the_entity_names_are_the_resolver_names() {
-    let entities = [
-        Entity::User,
-        Entity::Team,
-        Entity::Tag,
-        Entity::Organization,
-        Entity::Customer,
-        Entity::Agent,
-    ];
-    for entity in entities {
-        let name = filename::export_filename(
-            entity,
-            "2024-01-01",
-            "2024-01-02",
-            ExportType::Daily,
-            FileFormat::Csv,
-        )
-        .expect("the file name");
-        assert_eq!(
-            name,
-            format!("{}-usage-2024-01-01-2024-01-02-daily.csv", entity.name())
-        );
-    }
+#[rstest]
+#[case::user(Entity::User)]
+#[case::team(Entity::Team)]
+#[case::tag(Entity::Tag)]
+#[case::organization(Entity::Organization)]
+#[case::customer(Entity::Customer)]
+#[case::agent(Entity::Agent)]
+fn filename_the_entity_names_are_the_resolver_names(#[case] entity: Entity) {
+    let name = filename::export_filename(
+        entity,
+        "2024-01-01",
+        "2024-01-02",
+        ExportType::Daily,
+        FileFormat::Csv,
+    )
+    .expect("the file name");
+    assert_eq!(
+        name,
+        format!("{}-usage-2024-01-01-2024-01-02-daily.csv", entity.name())
+    );
 }
 
 #[test]

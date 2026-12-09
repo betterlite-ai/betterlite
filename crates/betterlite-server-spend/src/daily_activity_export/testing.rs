@@ -15,7 +15,7 @@ pub struct ScriptedRepository {
 
 impl ScriptedRepository {
     #[must_use]
-    pub fn new(rows: Vec<Result<ExportRow, ExportFailure>>) -> Self {
+    pub const fn new(rows: Vec<Result<ExportRow, ExportFailure>>) -> Self {
         Self {
             rows: Mutex::new(rows),
         }

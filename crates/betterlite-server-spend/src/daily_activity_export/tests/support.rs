@@ -26,7 +26,7 @@ impl ExportRepository for CountingRepository {
             while index < rows {
                 counter.fetch_add(1, Ordering::SeqCst);
                 yield Ok(sample_row(&format!("row-{index}")));
-                index += 1;
+                index = index.saturating_add(1);
             }
         })
     }

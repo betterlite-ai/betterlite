@@ -69,6 +69,31 @@ fn values(raw_query: Option<&str>) -> BTreeMap<String, String> {
         .collect()
 }
 
+// The five window fields every scoped entity query shares, in declaration order around its id lists.
+macro_rules! window_params {
+    ($values:expr, $issues:expr; $variant:ident, $params:ident, $include:ident, $exclude:ident) => {
+        EntityQueryParams::$variant($params {
+            $include: $values.get(stringify!($include)).cloned(),
+            start_date: $values.get("start_date").cloned(),
+            end_date: $values.get("end_date").cloned(),
+            model: $values.get("model").cloned(),
+            api_key_hash: $values.get("api_key").cloned(),
+            $exclude: $values.get(stringify!($exclude)).cloned(),
+            timezone: integer($values, "timezone", $issues),
+        })
+    };
+    ($values:expr, $issues:expr; $variant:ident, $params:ident, $exclude:ident) => {
+        EntityQueryParams::$variant($params {
+            start_date: $values.get("start_date").cloned(),
+            end_date: $values.get("end_date").cloned(),
+            model: $values.get("model").cloned(),
+            api_key_hash: $values.get("api_key").cloned(),
+            $exclude: $values.get(stringify!($exclude)).cloned(),
+            timezone: integer($values, "timezone", $issues),
+        })
+    };
+}
+
 fn entity_params(
     entity: Entity,
     values: &BTreeMap<String, String>,
@@ -84,50 +109,19 @@ fn entity_params(
             timezone: integer(values, "timezone", issues),
             include_current_utc_day: boolean(values, "include_current_utc_day", issues),
         }),
-        Entity::Team => EntityQueryParams::Team(TeamQueryParams {
-            team_ids: values.get("team_ids").cloned(),
-            start_date: values.get("start_date").cloned(),
-            end_date: values.get("end_date").cloned(),
-            model: values.get("model").cloned(),
-            api_key_hash: values.get("api_key").cloned(),
-            exclude_team_ids: values.get("exclude_team_ids").cloned(),
-            timezone: integer(values, "timezone", issues),
-        }),
-        Entity::Tag => EntityQueryParams::Tag(TagQueryParams {
-            start_date: values.get("start_date").cloned(),
-            end_date: values.get("end_date").cloned(),
-            model: values.get("model").cloned(),
-            api_key_hash: values.get("api_key").cloned(),
-            tags: values.get("tags").cloned(),
-            timezone: integer(values, "timezone", issues),
-        }),
-        Entity::Organization => EntityQueryParams::Organization(OrganizationQueryParams {
-            organization_ids: values.get("organization_ids").cloned(),
-            start_date: values.get("start_date").cloned(),
-            end_date: values.get("end_date").cloned(),
-            model: values.get("model").cloned(),
-            api_key_hash: values.get("api_key").cloned(),
-            exclude_organization_ids: values.get("exclude_organization_ids").cloned(),
-            timezone: integer(values, "timezone", issues),
-        }),
-        Entity::Customer => EntityQueryParams::Customer(CustomerQueryParams {
-            end_user_ids: values.get("end_user_ids").cloned(),
-            start_date: values.get("start_date").cloned(),
-            end_date: values.get("end_date").cloned(),
-            model: values.get("model").cloned(),
-            api_key_hash: values.get("api_key").cloned(),
-            exclude_end_user_ids: values.get("exclude_end_user_ids").cloned(),
-            timezone: integer(values, "timezone", issues),
-        }),
-        Entity::Agent => EntityQueryParams::Agent(AgentQueryParams {
-            agent_ids: values.get("agent_ids").cloned(),
-            start_date: values.get("start_date").cloned(),
-            end_date: values.get("end_date").cloned(),
-            model: values.get("model").cloned(),
-            api_key_hash: values.get("api_key").cloned(),
-            exclude_agent_ids: values.get("exclude_agent_ids").cloned(),
-            timezone: integer(values, "timezone", issues),
-        }),
+        Entity::Team => {
+            window_params!(values, issues; Team, TeamQueryParams, team_ids, exclude_team_ids)
+        }
+        Entity::Tag => window_params!(values, issues; Tag, TagQueryParams, tags),
+        Entity::Organization => {
+            window_params!(values, issues; Organization, OrganizationQueryParams, organization_ids, exclude_organization_ids)
+        }
+        Entity::Customer => {
+            window_params!(values, issues; Customer, CustomerQueryParams, end_user_ids, exclude_end_user_ids)
+        }
+        Entity::Agent => {
+            window_params!(values, issues; Agent, AgentQueryParams, agent_ids, exclude_agent_ids)
+        }
     }
 }
 

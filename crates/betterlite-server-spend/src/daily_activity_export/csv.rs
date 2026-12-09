@@ -82,7 +82,7 @@ fn quote(value: &str) -> String {
     {
         return value.to_owned();
     }
-    let mut quoted = String::with_capacity(value.len() + 2);
+    let mut quoted = String::with_capacity(value.len().saturating_add(2));
     quoted.push('"');
     for character in value.chars() {
         if character == '"' {

@@ -128,14 +128,7 @@ async fn wrapped(
                 response = Some(answer);
                 Ok(())
             }
-            Err(error) => Err(ManagementFailure {
-                exception: failure_facts(
-                    "HTTPException",
-                    error.to_string(),
-                    Some(error.status_code()),
-                ),
-                error,
-            }),
+            Err(error) => Err(management_failure(error)),
         }
     };
     let result =
@@ -149,6 +142,18 @@ async fn wrapped(
                 .into_response()
         }),
         Err(error) => error.into_response(),
+    }
+}
+
+// The failure @management_endpoint_wrapper logs: the HTTPException facts the error carries.
+fn management_failure(error: ExportError) -> ManagementFailure<ExportError> {
+    ManagementFailure {
+        exception: failure_facts(
+            "HTTPException",
+            error.to_string(),
+            Some(error.status_code()),
+        ),
+        error,
     }
 }
 
