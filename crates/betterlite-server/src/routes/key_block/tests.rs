@@ -40,13 +40,12 @@ fn unblock_answers_the_prisma_record() {
         Some(&JsonData::String(String::from("sk-target")))
     );
     assert_eq!(fields.get("blocked"), Some(&JsonData::Bool(false)));
-    for relation in [
-        "litellm_organization_table",
-        "litellm_project_table",
-        "jwt_key_mappings",
-    ] {
-        assert_eq!(fields.get(relation), Some(&JsonData::Null));
-    }
+    assert_eq!(
+        fields.get("litellm_organization_table"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(fields.get("litellm_project_table"), Some(&JsonData::Null));
+    assert_eq!(fields.get("jwt_key_mappings"), Some(&JsonData::Null));
     assert_eq!(fields.get("litellm_budget_table"), Some(&JsonData::Null));
     assert_eq!(fields.get("object_permission"), Some(&JsonData::Null));
 }
