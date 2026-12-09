@@ -28,13 +28,9 @@ pub fn project(
     team_id: &str,
     model_id: Option<i64>,
 ) -> Result<BTreeMap<String, JsonData>, TeamCreateError> {
-    let resolved = request
-        .resolved()
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+    let resolved = request.resolved().map_err(TeamCreateError::Contract)?;
     let JsonData::Object(declared) = resolved else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the new team request does not serialize to an object",
-        )));
+        return Err(TeamCreateError::RequestNotAnObject);
     };
     let mut fields = BTreeMap::new();
     copy_columns(&mut fields, &declared);
@@ -49,13 +45,9 @@ pub fn move_metadata_fields(
     fields: &mut BTreeMap<String, JsonData>,
     request: &NewTeamRequest,
 ) -> Result<(), TeamCreateError> {
-    let resolved = request
-        .resolved()
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+    let resolved = request.resolved().map_err(TeamCreateError::Contract)?;
     let JsonData::Object(values) = resolved else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the new team request does not serialize to an object",
-        )));
+        return Err(TeamCreateError::RequestNotAnObject);
     };
     let mut metadata: Option<BTreeMap<String, JsonData>> = match fields.get("metadata") {
         Some(JsonData::Object(entries)) => Some(entries.clone()),
@@ -63,9 +55,7 @@ pub fn move_metadata_fields(
         Some(
             JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_),
         ) => {
-            return Err(TeamCreateError::Failure(String::from(
-                "the team metadata is not a JSON object",
-            )));
+            return Err(TeamCreateError::MetadataNotAnObject);
         }
     };
     for name in PREMIUM_METADATA_FIELDS.into_iter().chain(METADATA_FIELDS) {
@@ -108,10 +98,8 @@ impl Snapshot {
     }
 
     pub fn encode(&self) -> Result<String, TeamCreateError> {
-        let text = serde_json::to_string(&self.fields)
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
-        serde_json::to_string(&JsonData::String(text))
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))
+        let text = serde_json::to_string(&self.fields).map_err(TeamCreateError::Encode)?;
+        serde_json::to_string(&JsonData::String(text)).map_err(TeamCreateError::Encode)
     }
 }
 
@@ -184,7 +172,7 @@ fn apply_router_settings(
 fn reset_time(duration: &str, reset: &FieldReset<'_>) -> Result<DateTime<Utc>, TeamCreateError> {
     compute_budget_reset_at(duration, reset.settings, reset.now, reset.database)
         .map(|computed| computed.instant)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))
+        .map_err(TeamCreateError::Reset)
 }
 
 // budget_limits windows get an isoformat reset_at written into the stored JSON
@@ -197,14 +185,10 @@ fn initialize_windows(
     };
     for window in windows {
         let JsonData::Object(entries) = window else {
-            return Err(TeamCreateError::Failure(String::from(
-                "a budget_limits window is not an object",
-            )));
+            return Err(TeamCreateError::BudgetWindowNotAnObject);
         };
         let Some(JsonData::String(duration)) = entries.get("budget_duration").cloned() else {
-            return Err(TeamCreateError::Failure(String::from(
-                "a budget_limits window has no budget_duration",
-            )));
+            return Err(TeamCreateError::BudgetWindowWithoutDuration);
         };
         let reset_at = reset_time(&duration, reset)?;
         entries.insert("reset_at".to_owned(), JsonData::String(isoformat(reset_at)));
@@ -221,14 +205,14 @@ fn encrypt_metadata(
     };
     let plain: Json = serde_json::to_value(&metadata)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+        .map_err(TeamCreateError::Encode)?;
     // encrypt_callback_vars answers the value it was given when the cipher cannot encrypt it
     let Ok(encrypted) = cipher.encrypt(&plain) else {
         return Ok(());
     };
     let stored: JsonData = serde_json::to_value(&encrypted)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+        .map_err(TeamCreateError::Encode)?;
     fields.insert("metadata".to_owned(), stored);
     Ok(())
 }

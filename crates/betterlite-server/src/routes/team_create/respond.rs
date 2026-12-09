@@ -14,14 +14,10 @@ use crate::sso_login_entry::response::proxy_exception;
 
 // The facts the wrapper logs when a live parent span exists; these calls pass none.
 pub(super) fn facts(error: &TeamCreateError) -> ExceptionFacts {
-    match error {
-        TeamCreateError::Http { status, .. } => {
-            failure_facts("HTTPException", error.to_string(), Some(*status))
-        }
-        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
-            failure_facts("InternalServerError", error.to_string(), Some(500))
-        }
+    if let TeamCreateError::Http { status, .. } = error {
+        return failure_facts("HTTPException", error.to_string(), Some(*status));
     }
+    failure_facts("InternalServerError", error.to_string(), Some(500))
 }
 
 pub(super) fn internal_error() -> Response {
@@ -35,23 +31,26 @@ pub(super) fn internal_error() -> Response {
 
 // handle_exception_on_proxy keeps an HTTPException's status and renders its detail as the message.
 pub(super) fn render(notices: &BugReportNotices, error: &TeamCreateError) -> Response {
-    let exception = match error {
-        TeamCreateError::Http { status, message } => CaughtException::Http(HttpFailure {
+    let internal = error.to_string();
+    let exception = if let TeamCreateError::Http { status, message } = error {
+        CaughtException::Http(HttpFailure {
             status_code: *status,
             detail: message.clone(),
-        }),
-        TeamCreateError::NoDatabase => CaughtException::Http(HttpFailure {
+        })
+    } else if matches!(error, TeamCreateError::NoDatabase) {
+        CaughtException::Http(HttpFailure {
             status_code: 500,
             detail: String::from(NO_DATABASE),
-        }),
-        TeamCreateError::Failure(message) => CaughtException::Failure(FailureFacts {
-            message,
+        })
+    } else {
+        CaughtException::Failure(FailureFacts {
+            message: internal.as_str(),
             exception_type: "InternalServerError",
             status_code: None,
             param: None,
             database_error: None,
             location: Location::caller(),
-        }),
+        })
     };
     let proxy = handle_exception_on_proxy(exception, None, notices, None);
     proxy_exception(&proxy)

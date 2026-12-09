@@ -84,7 +84,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
         let stored: String = row.try_get(0).map_err(backend::<Infallible>)?;
         serde_json::from_str(&stored)
             .map(Some)
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))
+            .map_err(TeamCreateError::Encode)
     }
 
     async fn check_org_limits(
@@ -102,8 +102,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
         aliases: &BTreeMap<String, JsonData>,
         actor: &str,
     ) -> Result<i64, TeamCreateError> {
-        let serialized = serde_json::to_string(aliases)
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+        let serialized = serde_json::to_string(aliases).map_err(TeamCreateError::Encode)?;
         let client = self.store.session().await?;
         let row = client
             .query_one(ALIAS_INSERT_SQL, &[&serialized, &actor, &actor])
@@ -148,7 +147,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
         let team_id = string_field(&fields, "team_id")?;
         let affected_access_groups = reconcile_team_access_groups(&transaction, &team_id)
             .await
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+            .map_err(TeamCreateError::AccessGroups)?;
         let team = read_back(&transaction, &team_id).await?;
         transaction.commit().await.map_err(backend::<Infallible>)?;
         Ok(InsertedTeam {
@@ -163,7 +162,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
         };
         invalidate_access_group_caches(cache, groups)
             .await
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))
+            .map_err(TeamCreateError::Invalidation)
     }
 
     async fn add_members(

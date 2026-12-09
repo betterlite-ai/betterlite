@@ -21,14 +21,10 @@ pub(super) fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError> {
         return Err(TeamCreateError::NoDatabase);
     };
     let Some(users) = engine.users.as_ref() else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the team create route has no user lookup",
-        )));
+        return Err(TeamCreateError::NoUserLookup);
     };
     let Some(audit) = engine.audit.as_ref() else {
-        return Err(TeamCreateError::Failure(String::from(
-            "the team create route has no audit stack",
-        )));
+        return Err(TeamCreateError::NoAudit);
     };
     Ok(Parts {
         store,

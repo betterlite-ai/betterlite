@@ -123,13 +123,10 @@ async fn existing_team_id_is_refused() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .unwrap_err();
-    let (status, message) = match &error {
-        TeamCreateError::Http { status, message } => (*status, message.clone()),
-        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
-            panic!("expected an HTTPException, got {error:?}")
-        }
+    let TeamCreateError::Http { status, message } = &error else {
+        panic!("expected an HTTPException, got {error:?}");
     };
-    assert_eq!(status, 400);
+    assert_eq!(*status, 400);
     assert!(
         message.contains("Team id = taken-team already exists"),
         "{message}"
@@ -161,13 +158,10 @@ async fn organization_ceiling_is_enforced() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .unwrap_err();
-    let (status, message) = match &error {
-        TeamCreateError::Http { status, message } => (*status, message.clone()),
-        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
-            panic!("expected an HTTPException, got {error:?}")
-        }
+    let TeamCreateError::Http { status, message } = &error else {
+        panic!("expected an HTTPException, got {error:?}");
     };
-    assert_eq!(status, 400);
+    assert_eq!(*status, 400);
     assert!(message.contains("max_budget"), "{message}");
     fixture.close().await;
 }
@@ -183,13 +177,10 @@ async fn all_proxy_grant_is_admin_only() {
         .run_case(&case(&team, &ordinary("creator"), &crypto, &fakes))
         .await
         .unwrap_err();
-    let (status, message) = match &error {
-        TeamCreateError::Http { status, message } => (*status, message.clone()),
-        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
-            panic!("expected an HTTPException, got {error:?}")
-        }
+    let TeamCreateError::Http { status, message } = &error else {
+        panic!("expected an HTTPException, got {error:?}");
     };
-    assert_eq!(status, 403);
+    assert_eq!(*status, 403);
     assert!(message.contains("Only a proxy admin"), "{message}");
     let allowed = request(
         r#"{"team_id":"grant-team-admin","object_permission":{"mcp_servers":["all-proxy-mcpservers"]}}"#,

@@ -32,12 +32,10 @@ fn detail_text(error: &TeamCreateError) -> String {
 }
 
 fn http_failure(error: &TeamCreateError) -> (u16, String) {
-    match error {
-        TeamCreateError::Http { status, message } => (*status, message.clone()),
-        TeamCreateError::NoDatabase | TeamCreateError::Failure(_) => {
-            panic!("expected an HTTPException, got {error:?}")
-        }
-    }
+    let TeamCreateError::Http { status, message } = error else {
+        panic!("expected an HTTPException, got {error:?}");
+    };
+    (*status, message.clone())
 }
 
 fn standard() -> Environment {

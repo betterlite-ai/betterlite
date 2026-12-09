@@ -149,7 +149,7 @@ pub(super) async fn check_validators(
     .map_err(TeamCreateError::from)?;
     let router_settings: Option<Json> = serde_json::to_value(&data.team.router_settings)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+        .map_err(TeamCreateError::Encode)?;
     validate_settings_weights(
         router_settings.as_ref(),
         Some(team_id),
@@ -222,7 +222,7 @@ fn supplied_fields(data: &NewTeamRequest) -> BTreeSet<String> {
 pub(super) fn caller_facts(caller: &UserAPIKeyAuth) -> Result<CallerFacts, TeamCreateError> {
     serde_json::to_value(caller)
         .and_then(serde_json::from_value)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))
+        .map_err(TeamCreateError::Encode)
 }
 
 pub(super) fn schedule_audit(
@@ -238,8 +238,7 @@ pub(super) fn schedule_audit(
     let after_value = snapshot
         .with_roster(&team.fields.base.members_with_roles)
         .encode()?;
-    let logging = LoggingCaller::from_auth(call.caller)
-        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+    let logging = LoggingCaller::from_auth(call.caller).map_err(TeamCreateError::Encode)?;
     let identity = logging.identity();
     audit.schedule(&TeamCreateAuditEntry {
         object_id: team.fields.base.team_id.as_str(),

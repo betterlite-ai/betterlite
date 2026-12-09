@@ -193,8 +193,8 @@ impl TeamCreateBackend for FakeBackend {
         fields: BTreeMap<String, JsonData>,
     ) -> Result<InsertedTeam, TeamCreateError> {
         *self.inserted.lock().unwrap() = Some(fields.clone());
-        let team = LiteLLMTeamTable::try_from(JsonData::Object(fields))
-            .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
+        let team =
+            LiteLLMTeamTable::try_from(JsonData::Object(fields)).map_err(TeamCreateError::from)?;
         Ok(InsertedTeam {
             team,
             affected_access_groups: Vec::new(),

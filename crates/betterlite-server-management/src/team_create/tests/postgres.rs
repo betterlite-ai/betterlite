@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::audit_events::Settings as AuditConfig;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
@@ -440,9 +441,9 @@ impl TeamCreateBackend for FailingCacheBackend<'_> {
     }
 
     async fn invalidate_access_groups(&self, _groups: &[String]) -> Result<(), TeamCreateError> {
-        Err(TeamCreateError::Failure(String::from(
-            "injected cache eviction failure",
-        )))
+        Err(TeamCreateError::Invalidation(
+            InvalidationError::SpendOutOfRange(Decimal::ZERO),
+        ))
     }
 
     async fn add_members(

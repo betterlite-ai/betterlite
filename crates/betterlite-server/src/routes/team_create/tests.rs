@@ -17,6 +17,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::team_rows::decoder::TeamRowError;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_management::member_row_write::ports::{
@@ -151,10 +152,13 @@ fn facts_name_each_failure_class() {
     assert_eq!(refusal.class_name, "HTTPException");
     assert_eq!(refusal.status_code, Some(400));
     assert_eq!(refusal.message.as_deref(), Some("a refused team"));
-    let failure = respond::facts(&TeamCreateError::Failure(String::from("the row failed")));
+    let failure = respond::facts(&TeamCreateError::Row(TeamRowError::NotAnObject));
     assert_eq!(failure.class_name, "InternalServerError");
     assert_eq!(failure.status_code, Some(500));
-    assert_eq!(failure.message.as_deref(), Some("the row failed"));
+    assert_eq!(
+        failure.message.as_deref(),
+        Some("input needs to be a dictionary")
+    );
 }
 
 fn notices() -> BugReportNotices {
@@ -200,12 +204,12 @@ async fn render_keeps_each_error_status_and_message() {
 
     let failed = respond::render(
         &notices(),
-        &TeamCreateError::Failure(String::from("the insert failed")),
+        &TeamCreateError::Row(TeamRowError::MissingTeamId),
     );
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let failed_text = text_of(failed).await;
     assert!(
-        failed_text.contains("the insert failed"),
+        failed_text.contains("team_id is required"),
         "got {failed_text}"
     );
 }
