@@ -43,7 +43,7 @@ pub(super) async fn search(
     let path_name = search_tool_name
         .map(|Path(name)| name)
         .or_else(|| tools_path_name(request.uri().path()));
-    search_with(state, caller, request, path_name).await
+    Box::pin(search_with(state, caller, request, path_name)).await
 }
 
 // a POST to /v1/search/tools or /search/tools reaches the list route, whose last segment names the tool as Starlette's match would
@@ -99,7 +99,7 @@ async fn search_request(
         return unhandled_internal();
     };
     if let Err(response) = edit_body(state, &key, &fields, path_name, &mut data).await {
-        return response;
+        return *response;
     }
     apply_team_metadata(&mut data, fields);
     run_pipeline(state, &key, parts, data).await
@@ -112,7 +112,7 @@ async fn edit_body(
     fields: &CallerFields,
     path_name: Option<String>,
     data: &mut JsonObject,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     if let Some(name) = path_name {
         data.insert(SEARCH_TOOL_NAME.to_owned(), Json::Text(name));
     }
@@ -122,9 +122,9 @@ async fn edit_body(
     data.insert(MODEL.to_owned(), Json::Text(tool_name.clone()));
     if let Err(error) = authorize(state, key, fields.team_id.as_deref(), &tool_name).await {
         tracing::error!("Search tool authorization failed for {tool_name}: {error}");
-        return Err(error.answer());
+        return Err(Box::new(error.answer()));
     }
-    apply_matching_tool(state, data, &tool_name).map_err(|()| unhandled_internal())
+    apply_matching_tool(state, data, &tool_name).map_err(|()| Box::new(unhandled_internal()))
 }
 
 // (2) a JSON tool name that is not a non-empty string counts as no name, as LiteLLM's truthiness check does

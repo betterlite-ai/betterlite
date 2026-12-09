@@ -172,10 +172,9 @@ impl FakeCheck {
             .unwrap_or_else(PoisonError::into_inner)
             .push(name.to_owned());
         let denial = self.denial.lock().unwrap_or_else(PoisonError::into_inner);
-        match denial.as_ref() {
-            Some(exception) => Err(Box::new(exception.clone())),
-            None => Ok(()),
-        }
+        denial
+            .as_ref()
+            .map_or(Ok(()), |exception| Err(Box::new(exception.clone())))
     }
 }
 
