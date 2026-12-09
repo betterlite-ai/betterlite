@@ -2,7 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use secrecy::SecretString;
-use tracing::subscriber::{DefaultGuard, set_default};
+use tracing::subscriber::set_default;
 use tracing_subscriber::fmt;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -40,18 +40,6 @@ impl MakeWriter<'_> for Captured {
     }
 }
 
-fn capture(level: tracing::Level) -> (Captured, DefaultGuard) {
-    let buffer = Captured::default();
-    let subscriber = fmt()
-        .with_ansi(false)
-        .without_time()
-        .with_target(false)
-        .with_max_level(level)
-        .with_writer(buffer.clone())
-        .finish();
-    (buffer, set_default(subscriber))
-}
-
 // the lookup logs the alias and whether a token is stored, never the stored row or its token
 #[tokio::test]
 async fn lookup_logs_alias_and_has_token() {
@@ -59,12 +47,20 @@ async fn lookup_logs_alias_and_has_token() {
     stored.key_alias = Some(String::from("alias-1"));
     stored.token = Some(SecretString::from("sk-stored-secret"));
     let world = World::new(Some(stored));
-    let (logs, _guard) = capture(tracing::Level::DEBUG);
+    let buffer = Captured::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(buffer.clone())
+        .finish();
+    let _guard = set_default(subscriber);
     world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
         .expect("the owner regenerates the key");
-    let logged = logs.contents();
+    let logged = buffer.contents();
     assert!(logged.contains("Key regeneration requested"));
     assert!(logged.contains("key_in_db"));
     assert!(logged.contains("alias-1"));
