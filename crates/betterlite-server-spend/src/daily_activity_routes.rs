@@ -45,7 +45,7 @@ impl DailyActivityRouteState {
         }
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn with_repository(mut self, repository: Arc<dyn KeyActivityRepository>) -> Self {
         self.repository = Some(repository);
