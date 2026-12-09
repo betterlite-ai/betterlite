@@ -6,7 +6,7 @@ use betterlite_server::alerting::spend_report_jobs::{
 use chrono::TimeDelta;
 
 use crate::background_jobs::error::BackgroundJobError;
-use crate::scheduled_job_stagger::{FALLBACK_STATS_JOB_ID, NextRunTime, Trigger as _};
+use crate::scheduled_job_stagger::{FALLBACK_STATS_JOB_ID, NextRunTime};
 
 use super::support::{assert_before, harness, harness_with, origin, period, register, registered};
 

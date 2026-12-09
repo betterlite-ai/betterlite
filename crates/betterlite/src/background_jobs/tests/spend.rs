@@ -21,7 +21,7 @@ use crate::background_jobs::{
     KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_JOB_ID, SPEND_CAPTURE_CHECK_JOB_ID,
 };
 use crate::job_scheduler::SchedulerError;
-use crate::scheduled_job_stagger::{NextRunTime, Trigger as _};
+use crate::scheduled_job_stagger::NextRunTime;
 
 use super::support::{
     FixedRng, assert_before, capture_logs, harness, harness_with, origin, period, register,
