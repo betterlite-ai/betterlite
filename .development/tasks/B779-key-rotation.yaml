@@ -143,6 +143,7 @@ description: >-
   and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/key_delete/service.rs"
     - crates/betterlite-server-management/src/key_regenerate.rs
     - crates/betterlite-server-management/src/key_regenerate/**
     - crates/betterlite-server-management/src/key_rotation.rs
