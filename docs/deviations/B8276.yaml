@@ -1,0 +1,9 @@
+task: B8276
+deviations:
+  - what: "The text after `Invalid Decisions request: ` comes from B3510's serde validators, for example `missing field state`, not from Pydantic's multi-line error text."
+    why: "Pydantic's exact wording and line layout have no Rust equivalent; the 400 status, the error type, the prefix and the model carried from the body match."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L78-L92
+  - what: "A request body over 16 MiB is rejected as an invalid Decisions request before parsing; LiteLLM reads the body whole without a bound."
+    why: "betterlite caps every inbound body read at `TransportLimits::DEFAULT.body_bytes`, the same 16 MiB its outbound client buffers, so a caller cannot make the proxy buffer an unbounded request."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L99-L104
+kept_bugs: []
