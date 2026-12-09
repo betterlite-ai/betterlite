@@ -1,0 +1,69 @@
+# A requested key outside an internal user's set answers the empty page before the query runs, while an admin reads it.
+name: tag-reads-unrelated-requested-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tag-reads-unrelated-requested-key}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: bob}
+    keys:
+      - {token: sk-tag-alice, user_id: alice, role: internal_user}
+      - {token: sk-tag-bob, user_id: bob, role: internal_user}
+    daily_usage:
+      - {table: tag, id: spend-alice, entity_id: alice-tag, model: gpt-4o, date: "2024-05-01", key_index: 0, spend: 2.0, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-bob, entity_id: bob-tag, model: gpt-4o, date: "2024-05-01", key_index: 1, spend: 7.0, api_requests: 1, successful_requests: 1}
+steps:
+  # bob's key is not in alice's scope, so the empty paginated response is written before any query
+  - request:
+      method: GET
+      path: "/tag/daily/activity?start_date=2024-05-01&end_date=2024-05-01&api_key=b9114d60837520d3d08aa9ecc704eb527f14f3d8c83e5c104d901c4047963091"
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # alice's own key is in the set, so it stays a scalar filter
+  - request:
+      method: GET
+      path: "/tag/daily/activity?start_date=2024-05-01&end_date=2024-05-01&api_key=c49c958efbc1ae5874d5423b9999c0328f8f3cb8dbfdef7b05856d68b8043979"
+      headers:
+        authorization: Bearer sk-tag-alice
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            LiteLLM's get_tag_daily_activity passes entity_id_field tag
+            (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
+  # an admin passes the requested key through unscoped
+  - request:
+      method: GET
+      path: "/tag/daily/activity?start_date=2024-05-01&end_date=2024-05-01&api_key=b9114d60837520d3d08aa9ecc704eb527f14f3d8c83e5c104d901c4047963091"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            LiteLLM's get_tag_daily_activity passes entity_id_field tag
+            (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
