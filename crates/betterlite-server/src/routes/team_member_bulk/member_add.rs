@@ -22,7 +22,7 @@ const CONTENT_TYPE_JSON: &str = "application/json";
 const USERS_SQL: &str =
     "SELECT \"user_id\", \"user_email\" FROM \"LiteLLM_UserTable\" ORDER BY \"created_at\" DESC";
 // to_bytes needs a bound; 64 MiB is far past any team_member_add response
-const RESPONSE_LIMIT: usize = 67_108_864;
+const RESPONSE_LIMIT: usize = 0x0400_0000;
 
 // bulk_team_member_add delegates to the mounted team_member_add route, the way LiteLLM calls that function.
 pub(super) struct MemberAddCall {
@@ -110,10 +110,7 @@ pub(super) fn inner_message(body: &[u8]) -> String {
         )
         | Err(_) => None,
     };
-    match decoded {
-        Some(message) => message,
-        None => String::from_utf8(body.to_vec()).unwrap_or_default(),
-    }
+    decoded.unwrap_or_else(|| String::from_utf8(body.to_vec()).unwrap_or_default())
 }
 
 pub(super) fn message_of(fields: &BTreeMap<String, JsonData>) -> Option<String> {

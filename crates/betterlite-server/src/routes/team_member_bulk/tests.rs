@@ -67,7 +67,10 @@ const fn empty_state() -> BulkState {
 fn caller() -> Caller {
     match route_caller(None, Some(Extension(actor_auth().unwrap()))) {
         Ok(caller) => caller,
-        Err(_response) => panic!("the actor token authenticates the caller"),
+        Err(response) => panic!(
+            "the actor token authenticates the caller: {}",
+            response.status()
+        ),
     }
 }
 
@@ -105,7 +108,7 @@ async fn member_add_failure() -> (StatusCode, String) {
 #[tokio::test]
 async fn unauthenticated_requests_answer_401() {
     let state = Arc::new(empty_state());
-    let (mut parts, _) = Request::new(()).into_parts();
+    let (mut parts, ()) = Request::new(()).into_parts();
     let rejected =
         <Caller as FromRequestParts<Arc<BulkState>>>::from_request_parts(&mut parts, &state)
             .await
@@ -117,40 +120,40 @@ async fn unauthenticated_requests_answer_401() {
 #[tokio::test]
 async fn authenticated_requests_report_the_missing_database() {
     let state = Arc::new(empty_state());
-    let bulk = bulk_post(
+    let bulk = Box::pin(bulk_post(
         State(Arc::clone(&state)),
         caller(),
         Uri::from_static("/team/bulk_member_add"),
         Bytes::from_static(MEMBER_ADD_BODY),
-    )
+    ))
     .await;
     assert_eq!(bulk.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bulk_body = to_bytes(bulk.into_body(), usize::MAX).await.unwrap();
     assert!(from_utf8(&bulk_body).unwrap().contains("DB not connected"));
-    let read = permissions_list(
+    let read = Box::pin(permissions_list(
         State(Arc::clone(&state)),
         caller(),
         Uri::from_static("/team/permissions_list?team_id=t1"),
-    )
+    ))
     .await;
     assert_eq!(read.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let read_body = to_bytes(read.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*read_body, br#"{"detail":{"error":"No db connected"}}"#);
-    let update = permissions_update(
+    let update = Box::pin(permissions_update(
         State(Arc::clone(&state)),
         caller(),
         Bytes::from_static(PERMISSION_UPDATE_BODY),
-    )
+    ))
     .await;
     assert_eq!(update.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let update_body = to_bytes(update.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*update_body, br#"{"detail":{"error":"No db connected"}}"#);
-    let bulk_update = bulk_post(
+    let bulk_update = Box::pin(bulk_post(
         State(Arc::clone(&state)),
         caller(),
         Uri::from_static("/team/permissions_bulk_update"),
         Bytes::from_static(BULK_PERMISSION_BODY),
-    )
+    ))
     .await;
     assert_eq!(bulk_update.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bulk_update_body = to_bytes(bulk_update.into_body(), usize::MAX).await.unwrap();
@@ -163,11 +166,11 @@ async fn authenticated_requests_report_the_missing_database() {
 #[tokio::test]
 async fn permissions_list_requires_a_team_id() {
     let state = Arc::new(empty_state());
-    let response = permissions_list(
+    let response = Box::pin(permissions_list(
         State(state),
         caller(),
         Uri::from_static("/team/permissions_list"),
-    )
+    ))
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -382,10 +385,10 @@ fn json_text_reads_only_strings() {
         r#"{"name":"value","nested":{"name":"inner"},"number":3,"nothing":null}"#,
     )
     .unwrap();
-    assert_eq!(json_text(fields.get("name").unwrap()), Some("value"));
-    assert_eq!(json_text(fields.get("nested").unwrap()), None);
-    assert_eq!(json_text(fields.get("number").unwrap()), None);
-    assert_eq!(json_text(fields.get("nothing").unwrap()), None);
+    assert_eq!(json_text(&fields["name"]), Some("value"));
+    assert_eq!(json_text(&fields["nested"]), None);
+    assert_eq!(json_text(&fields["number"]), None);
+    assert_eq!(json_text(&fields["nothing"]), None);
     assert_eq!(fields.get("absent").map(json_text), None);
 }
 
@@ -472,8 +475,8 @@ async fn all_users_lists_the_newest_first() {
                        ('newer', 'newer@example.com', '2024-06-01 00:00:00')"#,
             )
             .await
-            .unwrap();
-    }
+            .unwrap()
+    };
     let call = MemberAddCall {
         store: Arc::new(PostgresStore {
             pool: Some(pool.clone()),
