@@ -37,7 +37,7 @@ pub(super) fn parts(engine: &Engine) -> Result<Parts<'_>, TeamCreateError> {
     })
 }
 
-pub(super) fn reset_clock(engine: &Engine, now: DateTime<Utc>) -> BudgetResetClock<'_> {
+pub(super) const fn reset_clock(engine: &Engine, now: DateTime<Utc>) -> BudgetResetClock<'_> {
     BudgetResetClock {
         now,
         settings: &engine.budget_reset,

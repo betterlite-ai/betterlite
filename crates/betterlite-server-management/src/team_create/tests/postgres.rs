@@ -261,7 +261,10 @@ impl Fakes {
         self
     }
 
-    fn with_audit(mut self, audit: Arc<dyn TeamCreateAudit>) -> Self {
+    fn with_audit<Audit>(mut self, audit: Arc<Audit>) -> Self
+    where
+        Audit: TeamCreateAudit + 'static,
+    {
         self.audit = audit;
         self
     }
