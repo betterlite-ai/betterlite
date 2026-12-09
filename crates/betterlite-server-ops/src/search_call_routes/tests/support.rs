@@ -25,7 +25,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::{
-    HttpException, ProxyHookError,
+    HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
 };
 use tower::ServiceExt as _;
 
@@ -282,6 +282,9 @@ pub(crate) enum FakeFailure {
     Proxy,
     Http,
     Guardrail,
+    Rejected,
+    Sensitive,
+    Modified,
     Other,
 }
 
@@ -299,6 +302,24 @@ impl FakeFailure {
                 status: 400,
                 blocked_content: true,
             },
+            Self::Rejected => ProxyHookError::RejectedRequest {
+                message: "the guardrail rejected the request".to_owned(),
+                model: "search-model".to_owned(),
+            },
+            Self::Sensitive => ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+                session_id: "session-1".to_owned(),
+                route_to_model: "safe-model".to_owned(),
+                guardrail_name: Some("pii".to_owned()),
+                sticky_session_routing: true,
+                detection_info: BTreeMap::new(),
+            })),
+            Self::Modified => ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+                message: "the response was replaced".to_owned(),
+                model: "search-model".to_owned(),
+                guardrail_name: Some("pii".to_owned()),
+                detection_info: BTreeMap::new(),
+                original_response: None,
+            })),
             Self::Other => ProxyHookError::Other("the search failed".to_owned()),
         }
     }

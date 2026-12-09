@@ -443,6 +443,49 @@ async fn call_guardrail_failure_keeps_its_status() {
 }
 
 #[tokio::test]
+async fn call_rejected_request_failure_keeps_its_400() {
+    let harness = Harness::default();
+    harness
+        .pipeline
+        .fail_at(Stage::Dispatch, FakeFailure::Rejected);
+    let (status, body) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"the guardrail rejected the request","type":"invalid_request_error","param":null,"code":"400"}}"#
+    );
+    assert_eq!(harness.pipeline.stages().last(), Some(&StageCall::Failure));
+}
+
+#[tokio::test]
+async fn call_sensitive_data_failure_answers_500_with_the_route() {
+    let harness = Harness::default();
+    harness
+        .pipeline
+        .fail_at(Stage::Dispatch, FakeFailure::Sensitive);
+    let (status, body) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"sensitive data detected in the request, routing to safe-model","type":"internal_server_error","param":null,"code":"500"}}"#
+    );
+}
+
+#[tokio::test]
+async fn call_modify_response_failure_answers_500_with_its_message() {
+    let harness = Harness::default();
+    harness
+        .pipeline
+        .fail_at(Stage::Dispatch, FakeFailure::Modified);
+    let (status, body) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"the response was replaced","type":"internal_server_error","param":null,"code":"500"}}"#
+    );
+}
+
+#[tokio::test]
 async fn call_dispatch_failure_answers_with_the_hook_error() {
     let harness = Harness::default();
     harness
