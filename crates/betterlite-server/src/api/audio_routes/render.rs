@@ -1,4 +1,6 @@
-use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, with_call_id};
+use super::calls::{
+    AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, generic_failure, with_call_id,
+};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -54,15 +56,8 @@ pub(super) fn failure(
     }
 }
 fn http_exception(http: &HttpFailure, call_id: &str) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message: http.detail.clone(),
-        error_type: String::from("None"),
-        param: Some(String::from("None")),
-        code: ExceptionCode::Status(i64::from(http.status)),
-        headers: BTreeMap::from([(String::from(CALL_ID_HEADER), call_id.to_owned())]),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
+    let failure = generic_failure(http.detail.clone(), None, None, Some(http.status), None);
+    with_call_id(*failure, call_id)
 }
 fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
