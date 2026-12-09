@@ -9,7 +9,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
 
-use crate::api::rerank_routes::{PassThroughHooks, RerankHooks, failure::RerankFailure};
+use crate::api::rerank_routes::{PassThroughHooks, RerankHooks as _, failure::RerankFailure};
 
 use super::{
     BODY, PATH, Reject, error_body, error_text, exchange, exchange_as, harness, request, response,
