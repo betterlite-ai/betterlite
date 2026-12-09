@@ -143,22 +143,16 @@ async fn wrapped(call: ExportCall) -> Response {
     };
     let mut response: Option<Response> = None;
     let handler = async {
-        match export_response(state, resolver, &auth, dependencies, request).await {
-            Ok(answer) => {
-                response = Some(answer);
-                Ok(())
-            }
-            Err(error) => Err(management_failure(error)),
-        }
+        let answer = export_response(state, resolver, &auth, dependencies, request).await;
+        response = Some(answer.map_err(management_failure)?);
+        Ok(())
     };
-    let result =
-        management_endpoint_wrapper::<(), ExportError, _, NoEffects, NoEffects, NoEffects>(
-            management_call,
-            deps,
-            handler,
-        )
-        .await;
-    match result {
+    let result = management_endpoint_wrapper::<(), ExportError, _, NoEffects, NoEffects, NoEffects>(
+        management_call,
+        deps,
+        handler,
+    );
+    match Box::pin(result).await {
         Ok(()) => response.unwrap_or_else(|| {
             ExportError::Failed("the export handler produced no response".to_owned())
                 .into_response()
@@ -190,7 +184,7 @@ async fn export_response(
     let ExportState {
         database,
         users,
-        repository,
+        repository: source,
     } = state;
     let scope = export_scope(
         resolver.entity,
@@ -200,7 +194,7 @@ async fn export_response(
         &request.params,
     )
     .await?;
-    let repository: Arc<dyn ExportRepository> = match repository {
+    let repository: Arc<dyn ExportRepository> = match source {
         ExportRepositorySource::Database => Arc::new(PostgresExportRepository { dependencies }),
         #[cfg(any(test, feature = "testing"))]
         ExportRepositorySource::Scripted(scripted) => scripted,

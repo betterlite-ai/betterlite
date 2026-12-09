@@ -57,12 +57,12 @@ fn from_resolver(error: EntityScopeError) -> ExportError {
         EntityScopeError::Denied(denied) => ExportError::from(denied),
         EntityScopeError::Scopes(scopes) => match scopes {
             ScopesError::Denied(denied) => ExportError::from(denied),
-            ScopesError::Caller(caller) => from_caller(caller),
-            ScopesError::Team(team) => from_team(team),
+            ScopesError::Caller(caller) => from_caller(&caller),
+            ScopesError::Team(team) => from_team(&team),
             ScopesError::Scope(scope) => ExportError::Failed(scope.to_string()),
         },
         EntityScopeError::Tag(tag) => ExportError::Failed(tag.to_string()),
-        EntityScopeError::Organization(organization) => from_organization(organization),
+        EntityScopeError::Organization(organization) => from_organization(&organization),
         EntityScopeError::Customer(customer) => ExportError::Failed(customer.to_string()),
         EntityScopeError::NotBuilt { entity } => {
             ExportError::Failed(format!("{entity} analytics is not built yet"))
@@ -70,15 +70,15 @@ fn from_resolver(error: EntityScopeError) -> ExportError {
     }
 }
 
-fn from_caller(error: ManagementGuardError) -> ExportError {
-    match error.status_code() {
-        Some(status) => ExportError::Http(status.as_u16(), error.to_string()),
-        None => ExportError::Failed(error.to_string()),
-    }
+fn from_caller(error: &ManagementGuardError) -> ExportError {
+    error.status_code().map_or_else(
+        || ExportError::Failed(error.to_string()),
+        |status| ExportError::Http(status.as_u16(), error.to_string()),
+    )
 }
 
 // _daily_activity_error answers the team scope's 404s and 400s; a failed read surfaces through the route's except block.
-fn from_team(error: TeamActivityError) -> ExportError {
+fn from_team(error: &TeamActivityError) -> ExportError {
     let status = error.status_code().as_u16();
     match error {
         TeamActivityError::UserNotFound { .. }
@@ -89,8 +89,8 @@ fn from_team(error: TeamActivityError) -> ExportError {
 }
 
 // resolve_organization_daily_activity_scope raises the membership denial; its database failures are plain exceptions.
-fn from_organization(error: OrganizationActivityError) -> ExportError {
-    match &error {
+fn from_organization(error: &OrganizationActivityError) -> ExportError {
+    match error {
         OrganizationActivityError::Forbidden { .. } => ExportError::Http(403, error.to_string()),
         OrganizationActivityError::DatabaseNotConnected
         | OrganizationActivityError::Database(_)
@@ -119,9 +119,9 @@ impl IntoResponse for ExportError {
                 (500, format!("Failed to fetch analytics: {message}"))
             }
         };
-        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         (
-            status,
+            code,
             Json(DetailBody {
                 detail: DetailText { error: reason },
             }),

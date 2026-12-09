@@ -24,6 +24,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio::task::yield_now;
 
 use crate::daily_activity_common::error::DailyActivityScopeError;
 use crate::daily_activity_entities::query::EntityQueryParams;
@@ -104,8 +105,8 @@ fn app(state: ExportState) -> Router {
 fn caller(role: &str, user_id: Option<&str>) -> AuthContext {
     let mut fields = BTreeMap::new();
     fields.insert("user_role".to_owned(), JsonData::String(role.to_owned()));
-    if let Some(user_id) = user_id {
-        fields.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
+    if let Some(id) = user_id {
+        fields.insert("user_id".to_owned(), JsonData::String(id.to_owned()));
     }
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the test key");
     let mut principal: Principal = serde_json::from_str(
@@ -971,7 +972,7 @@ async fn limit_rows_stream_one_at_a_time_and_stop_when_the_body_is_dropped() {
         .await
         .expect("the header chunk")
         .expect("the header chunk");
-    assert_eq!(&header_chunk[..], HEADER_LINE.as_bytes());
+    assert_eq!(&*header_chunk, HEADER_LINE.as_bytes());
     assert_eq!(counter.load(Ordering::SeqCst), 1);
     let first = body
         .next()
@@ -988,6 +989,6 @@ async fn limit_rows_stream_one_at_a_time_and_stop_when_the_body_is_dropped() {
     assert!(second.starts_with(b"row-1,"));
     assert_eq!(counter.load(Ordering::SeqCst), 2);
     drop(body);
-    tokio::task::yield_now().await;
+    yield_now().await;
     assert_eq!(counter.load(Ordering::SeqCst), 2);
 }

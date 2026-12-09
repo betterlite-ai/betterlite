@@ -12,9 +12,9 @@ pub(super) async fn collect_chunks<S>(stream: S) -> Vec<Result<String, String>>
 where
     S: Stream<Item = Result<Bytes, io::Error>>,
 {
-    let mut stream = Box::pin(stream);
+    let mut pinned = Box::pin(stream);
     let mut collected = Vec::new();
-    while let Some(item) = stream.next().await {
+    while let Some(item) = pinned.next().await {
         let text = match item {
             Ok(bytes) => Ok(String::from_utf8(bytes.to_vec()).expect("the chunk text")),
             Err(error) => Err(error.to_string()),
