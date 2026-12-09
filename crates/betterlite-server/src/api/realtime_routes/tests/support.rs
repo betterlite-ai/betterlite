@@ -19,7 +19,7 @@ use tower::ServiceExt as _;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
-use super::super::data::RealtimeCallsData;
+use super::super::RealtimeCallsData;
 use super::super::error::RealtimeFailure;
 use super::super::ports::{
     RealtimeCallsDispatch, RealtimeCallsEnrich, RealtimeCallsExchange, RealtimeCallsHooks,
@@ -30,6 +30,7 @@ use super::super::router;
 pub const NOW: f64 = 1000.0;
 pub const SALT: &str = "b084-test-salt";
 pub const ROUTED_MODEL: &str = "openai/gpt-4o-realtime-preview";
+pub const SDP: &[u8] = b"v=0\r\n";
 
 // The fake ports one request reaches, in the order the handler calls them.
 pub struct Fake {
@@ -198,13 +199,13 @@ impl RealtimeCallsEnrich for Fake {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(principal.clone());
-        let failure = self
+        let recorded = self
             .enrich_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match failure {
-            Some(failure) => Err(failure),
+        match recorded {
+            Some(error) => Err(error),
             None => {
                 let mut enriched = fields;
                 enriched.insert(String::from("enriched"), Json::Text(String::from("yes")));
@@ -222,12 +223,12 @@ impl RealtimeCallsHooks for Fake {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(data.clone());
-        let failure = self
+        let recorded = self
             .hook_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match failure {
+        match recorded {
             Some(error) => Err(error),
             None => {
                 let mut hooked = data;
@@ -260,13 +261,13 @@ impl RealtimeCallsRouting for Fake {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(model.to_owned());
-        let failure = self
+        let recorded = self
             .route_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match failure {
-            Some(failure) => Err(failure),
+        match recorded {
+            Some(error) => Err(error),
             None => Ok(self
                 .routed
                 .lock()
@@ -315,14 +316,18 @@ fn services_with_limit(
     fake: &Arc<Fake>,
     body_limit: fn(&Request<Body>) -> usize,
 ) -> Arc<RealtimeCallsServices> {
+    let enrich: Arc<dyn RealtimeCallsEnrich> = Arc::<Fake>::clone(fake);
+    let hooks: Arc<dyn RealtimeCallsHooks> = Arc::<Fake>::clone(fake);
+    let routing: Arc<dyn RealtimeCallsRouting> = Arc::<Fake>::clone(fake);
+    let dispatch: Arc<dyn RealtimeCallsDispatch> = Arc::<Fake>::clone(fake);
     Arc::new(RealtimeCallsServices {
         signing_key: Some(salt()),
         now: || NOW,
         body_limit,
-        enrich: Arc::clone(fake),
-        hooks: Arc::clone(fake),
-        routing: Arc::clone(fake),
-        dispatch: Arc::clone(fake),
+        enrich,
+        hooks,
+        routing,
+        dispatch,
     })
 }
 
@@ -330,11 +335,27 @@ pub fn app(services: &Arc<RealtimeCallsServices>) -> Router {
     router(Arc::clone(services))
 }
 
+// The proxy mints a standard token with the salt key both sides decrypt with.
+pub fn standard_token() -> String {
+    mint(r#"{"v":"realtime_v1","ephemeral_key":"ep-test","model_id":"allowed"}"#)
+}
+
+pub fn standard_authorization() -> String {
+    let token = standard_token();
+    format!("Bearer {token}")
+}
+
+pub fn setup() -> (Arc<Fake>, Router, String) {
+    let fake = fake();
+    let application = app(&services(&fake));
+    let authorization = standard_authorization();
+    (fake, application, authorization)
+}
+
 pub fn salt() -> SecretString {
     SecretString::from(SALT.to_owned())
 }
 
-// The proxy mints a token with the same salt key both sides decrypt with.
 pub fn mint(plaintext: &str) -> String {
     let cipher = StoredCipher {
         settings: CipherSettings {
@@ -347,31 +368,52 @@ pub fn mint(plaintext: &str) -> String {
     let stored: StoredValue<()> = StoredValue::Text(SecretString::from(plaintext.to_owned()));
     let sealed = cipher.encrypt_value(stored, None).unwrap();
     let StoredValue::Text(text) = sealed else {
-        unreachable!("a text value stays text");
+        panic!("a text value stays text");
     };
     text.expose_secret().to_owned()
 }
 
 // The one request every test builds: a POST with an optional Authorization and content type.
-pub async fn call(
-    app: &Router,
-    path: &str,
-    query: &str,
-    authorization: Option<&str>,
-    content_type: Option<&str>,
-    body: &[u8],
-) -> Response {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(format!("{path}{query}"));
-    if let Some(value) = authorization {
+pub struct RequestSpec<'request> {
+    pub uri: &'request str,
+    pub authorization: Option<&'request str>,
+    pub content_type: Option<&'request str>,
+    pub body: &'request [u8],
+}
+
+pub async fn call(app: &Router, request: RequestSpec<'_>) -> Response {
+    let mut builder = Request::builder().method("POST").uri(request.uri);
+    if let Some(value) = request.authorization {
         builder = builder.header(header::AUTHORIZATION, value);
     }
-    if let Some(value) = content_type {
+    if let Some(value) = request.content_type {
         builder = builder.header(header::CONTENT_TYPE, value);
     }
-    let request = builder.body(Body::from(body.to_vec())).unwrap();
-    app.clone().oneshot(request).await.unwrap()
+    let built = builder.body(Body::from(request.body.to_vec())).unwrap();
+    app.clone().oneshot(built).await.unwrap()
+}
+
+pub async fn sdp_call(
+    app: &Router,
+    uri: &str,
+    authorization: Option<&str>,
+    content_type: Option<&str>,
+) -> Response {
+    call(
+        app,
+        RequestSpec {
+            uri,
+            authorization,
+            content_type,
+            body: SDP,
+        },
+    )
+    .await
+}
+
+pub async fn standard_sdp_call(app: &Router, uri: &str) -> Response {
+    let authorization = standard_authorization();
+    sdp_call(app, uri, Some(&authorization), None).await
 }
 
 pub async fn read(response: Response) -> (StatusCode, HeaderMap, Bytes) {
