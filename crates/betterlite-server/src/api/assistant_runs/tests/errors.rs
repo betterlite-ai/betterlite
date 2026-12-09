@@ -95,7 +95,11 @@ async fn duplicate_thread_id() {
 
 async fn no_router() {
     let hooks = Arc::new(FakeHooks::new());
-    let run = run_state(None, Arc::clone(&hooks), Arc::new(PlainSteps));
+    let run = run_state(
+        None::<Arc<FakeDispatch>>,
+        Arc::clone(&hooks),
+        Arc::new(PlainSteps),
+    );
     let response = send(
         server_with(""),
         run,

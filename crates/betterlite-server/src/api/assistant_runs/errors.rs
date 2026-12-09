@@ -140,7 +140,7 @@ impl ExceptionView {
             detail: Some(Box::new(JsonValue::String(
                 self.detail
                     .as_deref()
-                    .map_or_else(|| self.message.clone(), |text| text.to_owned()),
+                    .map_or_else(|| self.message.clone(), ToOwned::to_owned),
             ))),
             provider_specific_fields: None,
         }

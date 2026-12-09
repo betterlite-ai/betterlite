@@ -98,13 +98,19 @@ fn server(config: &Config) -> Arc<ServerState> {
     ))
 }
 
-pub(crate) fn run_state(
-    dispatch: Option<Arc<dyn RunDispatch>>,
-    hooks: Arc<dyn RunHooks>,
-    steps: Arc<dyn GeneratorSteps>,
-) -> Arc<RunRouteState> {
+// Concrete fixtures coerce here; Arc::clone at the call sites cannot infer a trait object
+pub(crate) fn run_state<D, H, S>(
+    dispatch: Option<Arc<D>>,
+    hooks: Arc<H>,
+    steps: Arc<S>,
+) -> Arc<RunRouteState>
+where
+    D: RunDispatch + 'static,
+    H: RunHooks + 'static,
+    S: GeneratorSteps + 'static,
+{
     Arc::new(RunRouteState {
-        dispatch,
+        dispatch: dispatch.map(|entry| -> Arc<dyn RunDispatch> { entry }),
         hooks,
         steps,
     })
