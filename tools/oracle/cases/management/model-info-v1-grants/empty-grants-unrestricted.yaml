@@ -1,6 +1,6 @@
-# An empty key grant next to the caller's empty user grant leaves the listing unrestricted,
-# so every configured deployment answers, each annotated as directly accessible.
-name: model-info-v1-grants-empty-grants-unrestricted
+# An empty key grant defers to the caller's team model grant: team-a grants only the first
+# model, so only the first deployment answers; ignoring the team grant would list second.
+name: model-info-v1-grants-empty-key-defers-to-team-grant
 config: |
   general_settings:
     master_key: oracle-master
@@ -17,11 +17,11 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
       model_info: {id: id-second}
-env: {ORACLE_CASE_GROUP: model-info-v1-grants-empty-grants-unrestricted}
+env: {ORACLE_CASE_GROUP: model-info-v1-grants-empty-key-defers-to-team-grant}
 database:
   seed:
     users: [{user_id: member-owner}]
-    teams: [{team_id: team-a}]
+    teams: [{team_id: team-a, models: [first]}]
     memberships: [{user_id: member-owner, team_id: team-a}]
     keys:
       - {token: sk-member-token, user_id: member-owner, team_id: team-a, role: internal_user, models: []}
