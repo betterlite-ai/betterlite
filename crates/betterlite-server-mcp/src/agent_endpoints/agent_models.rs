@@ -112,26 +112,7 @@ pub async fn agent_model_groups(
     registry: &dyn AgentRegistryAccess,
     caller: &UserAPIKeyAuth,
 ) -> Vec<AgentModelGroup> {
-    let allowed = match access.resolved(caller).await {
-        Ok(AgentAccess::Restricted(ids)) => ids,
-        Ok(AgentAccess::Unrestricted) => return Vec::new(),
-        Err(source) => {
-            tracing::debug!("Error appending agents to model_group/info: {source}");
-            return Vec::new();
-        }
-    };
-    let mut groups = Vec::new();
-    for agent_id in allowed {
-        let Some(agent) = registry.get_agent_by_id(&agent_id) else {
-            continue;
-        };
-        groups.push(AgentModelGroup {
-            model_group: format!("{AGENT_PROVIDER}/{}", agent.agent_name),
-            mode: String::from("chat"),
-            providers: vec![String::from(AGENT_PROVIDER)],
-        });
-    }
-    groups
+    model_rows(access, registry, caller, "model_group/info", group_for).await
 }
 
 // LiteLLM's append_agents_to_model_info: the same walk, with the model_info row each agent exposes.
@@ -140,22 +121,42 @@ pub async fn agent_model_infos(
     registry: &dyn AgentRegistryAccess,
     caller: &UserAPIKeyAuth,
 ) -> Vec<AgentModelInfo> {
+    model_rows(access, registry, caller, "v2/model/info", model_info).await
+}
+
+// The Restricted caller's agents in string id order, each mapped to its row; Unrestricted or an access failure adds nothing.
+async fn model_rows<T>(
+    access: &dyn AgentAccessPolicy,
+    registry: &dyn AgentRegistryAccess,
+    caller: &UserAPIKeyAuth,
+    list: &'static str,
+    row: fn(&PolicyAgent) -> T,
+) -> Vec<T> {
     let allowed = match access.resolved(caller).await {
         Ok(AgentAccess::Restricted(ids)) => ids,
         Ok(AgentAccess::Unrestricted) => return Vec::new(),
         Err(source) => {
-            tracing::debug!("Error appending agents to v2/model/info: {source}");
+            tracing::debug!("Error appending agents to {list}: {source}");
             return Vec::new();
         }
     };
-    let mut infos = Vec::new();
+    let mut rows = Vec::new();
     for agent_id in allowed {
         let Some(agent) = registry.get_agent_by_id(&agent_id) else {
             continue;
         };
-        infos.push(model_info(&agent));
+        rows.push(row(&agent));
     }
-    infos
+    rows
+}
+
+// One /model_group/info row for the agent, named a2a/<agent_name>.
+fn group_for(agent: &PolicyAgent) -> AgentModelGroup {
+    AgentModelGroup {
+        model_group: format!("{AGENT_PROVIDER}/{}", agent.agent_name),
+        mode: String::from("chat"),
+        providers: vec![String::from(AGENT_PROVIDER)],
+    }
 }
 
 fn model_info(agent: &PolicyAgent) -> AgentModelInfo {

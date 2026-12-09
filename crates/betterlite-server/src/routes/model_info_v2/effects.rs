@@ -19,7 +19,6 @@ use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use betterlite_server_management::model_info_v2::pipeline::{
     Effects, InfoFilters, Page, PageCall, SearchCall,
 };
-use betterlite_server_mcp::agent_endpoints::agent_models::{agent_model_infos, json_row};
 use futures_util::FutureExt as _;
 
 use super::world::RequestWorld;
@@ -85,9 +84,6 @@ enum ScopePass {
     CallerRows,
 }
 
-// The rows a scope pass keeps, converted back to the handler's JSON.
-type ScopeRows = Result<Vec<JsonObject>, ModelInfoV2Error>;
-
 // The caller's scope inputs over the proxy's store, answered as a missing database before any read.
 fn scope_inputs<'view>(
     view: &'view RequestWorld,
@@ -113,7 +109,7 @@ async fn scope(
     pass: ScopePass,
     models: Vec<JsonObject>,
     caller: &UserAPIKeyAuth,
-) -> ScopeRows {
+) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
     let router = loaded_router(view)?;
     let (reads, scope_caller) = scope_inputs(view, caller)?;
     let specs = models
@@ -266,20 +262,8 @@ impl Effects for RequestWorld {
         sort_models(&models, Some(sort_by), sort_order)
     }
 
-    async fn agent_rows(
-        &self,
-        models: Vec<JsonObject>,
-        caller: &UserAPIKeyAuth,
-    ) -> Vec<JsonObject> {
-        let Some(agents) = self.agents.as_ref() else {
-            return models;
-        };
-        let infos =
-            agent_model_infos(agents.access.as_ref(), agents.registry.as_ref(), caller).await;
-        models
-            .into_iter()
-            .chain(infos.into_iter().map(json_row))
-            .collect()
+    async fn agent_rows(&self, rows: Vec<JsonObject>, auth: &UserAPIKeyAuth) -> Vec<JsonObject> {
+        self.append_agents(rows, auth).await
     }
 
     fn info_filters(&self, models: Vec<JsonObject>, filters: &InfoFilters<'_>) -> Vec<JsonObject> {

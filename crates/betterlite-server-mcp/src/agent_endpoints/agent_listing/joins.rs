@@ -6,7 +6,7 @@ use betterlite_core::agents::{AgentKeySummary, AgentResponse};
 use rust_decimal::Decimal;
 
 use crate::agent_endpoints::agent_reads::access::AgentRegistryAccess;
-use crate::agent_endpoints::agent_reads::{AgentReadError, AgentReads};
+use crate::agent_endpoints::agent_reads::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
 
 mod tests;
 
@@ -18,6 +18,23 @@ pub enum JoinError {
     Spend { value: String },
 }
 
+// The one column the join needs from each row type.
+trait AgentJoinRow {
+    fn row_agent_id(&self) -> &str;
+}
+
+impl AgentJoinRow for AgentSpendRow {
+    fn row_agent_id(&self) -> &str {
+        &self.agent_id
+    }
+}
+
+impl AgentJoinRow for AgentKeyRow {
+    fn row_agent_id(&self) -> &str {
+        &self.agent_id
+    }
+}
+
 // ids_for_agent per agent in list order, each set in string order; LiteLLM's tuple over the same sets.
 fn alias_ids(agents: &[AgentResponse], registry: &dyn AgentRegistryAccess) -> Vec<String> {
     let mut ids = Vec::new();
@@ -25,6 +42,31 @@ fn alias_ids(agents: &[AgentResponse], registry: &dyn AgentRegistryAccess) -> Ve
         ids.extend(registry.ids_for_agent(&agent.agent_id));
     }
     ids
+}
+
+// The read rows grouped by the alias id that matched them, in database order.
+fn rows_by_alias<T: AgentJoinRow>(rows: Vec<T>) -> BTreeMap<String, Vec<T>> {
+    let mut grouped: BTreeMap<String, Vec<T>> = BTreeMap::new();
+    for row in rows {
+        let agent_id = row.row_agent_id().to_owned();
+        grouped.entry(agent_id).or_default().push(row);
+    }
+    grouped
+}
+
+// An agent's rows, walking its alias ids in string order.
+fn matched_rows<'row, T: AgentJoinRow>(
+    agent: &AgentResponse,
+    registry: &dyn AgentRegistryAccess,
+    grouped: &'row BTreeMap<String, Vec<T>>,
+) -> Vec<&'row T> {
+    let mut matched = Vec::new();
+    for alias_id in registry.ids_for_agent(&agent.agent_id) {
+        if let Some(rows) = grouped.get(&alias_id) {
+            matched.extend(rows.iter());
+        }
+    }
+    matched
 }
 
 // The current spend of every agent's alias ids, summed as Decimals; an agent with no row keeps its spend.
@@ -37,23 +79,18 @@ pub(crate) async fn refresh_spend(
     if ids.is_empty() {
         return Ok(());
     }
-    let rows = reads.spend_rows(&ids).await?;
-    let mut spend_map: BTreeMap<String, f64> = BTreeMap::new();
-    for row in rows {
-        spend_map.insert(row.agent_id, row.spend);
-    }
+    let grouped = rows_by_alias(reads.spend_rows(&ids).await?);
     for agent in agents {
-        let mut matched = Vec::new();
-        for alias_id in registry.ids_for_agent(&agent.agent_id) {
-            if let Some(spend) = spend_map.get(&alias_id) {
-                let value = spend.to_string();
-                matched
-                    .push(Decimal::from_str(&value).map_err(|_error| JoinError::Spend { value })?);
-            }
+        let matched = matched_rows(agent, registry, &grouped);
+        if matched.is_empty() {
+            continue;
         }
-        if !matched.is_empty() {
-            agent.spend = Some(matched.into_iter().sum());
+        let mut sum = Decimal::ZERO;
+        for row in matched {
+            let value = row.spend.to_string();
+            sum += Decimal::from_str(&value).map_err(|_error| JoinError::Spend { value })?;
         }
+        agent.spend = Some(sum);
     }
     Ok(())
 }
@@ -68,32 +105,24 @@ pub(crate) async fn attach_agent_keys(
     if ids.is_empty() {
         return Ok(());
     }
-    let rows = reads.key_rows(&ids).await?;
-    let mut keys_by_agent: BTreeMap<String, Vec<AgentKeySummary>> = BTreeMap::new();
-    for row in rows {
-        keys_by_agent
-            .entry(row.agent_id)
-            .or_default()
-            .push(AgentKeySummary {
-                token: row.token,
-                key_alias: row.key_alias,
-                key_name: row.key_name,
-            });
-    }
+    let grouped = rows_by_alias(reads.key_rows(&ids).await?);
     for agent in agents {
-        let mut matched = Vec::new();
-        for alias_id in registry.ids_for_agent(&agent.agent_id) {
-            if let Some(keys) = keys_by_agent.get(&alias_id) {
-                matched.extend(keys.iter().cloned());
-            }
-        }
+        let matched = matched_rows(agent, registry, &grouped);
         agent.keys = if matched.is_empty() {
             None
         } else {
-            Some(matched)
+            Some(matched.into_iter().map(summary).collect())
         };
     }
     Ok(())
+}
+
+fn summary(row: &AgentKeyRow) -> AgentKeySummary {
+    AgentKeySummary {
+        token: row.token.clone(),
+        key_alias: row.key_alias.clone(),
+        key_name: row.key_name.clone(),
+    }
 }
 
 // litellm_params.is_public: public_agent_groups present and sharing one alias id, false otherwise.

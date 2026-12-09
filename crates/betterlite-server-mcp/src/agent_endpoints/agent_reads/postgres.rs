@@ -15,7 +15,7 @@ use betterlite_db::postgres_store::rows::{
 };
 use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::ExposeSecret as _;
-use tokio_postgres::Row;
+use tokio_postgres::{Client, Row};
 
 use super::{AgentKeyRow, AgentReadError, AgentReads, AgentSpendRow};
 use crate::agent_rows::AGENT_SELECT_SQL;
@@ -35,60 +35,18 @@ impl AgentReads for PgAgentReads {
     }
 
     async fn spend_rows(&self, agent_ids: &[String]) -> Result<Vec<AgentSpendRow>, AgentReadError> {
-        if agent_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let store = self.store.as_deref().ok_or_else(no_database)?;
-        let client = store
-            .session()
-            .await
-            .map_err(|source| AgentReadError::Database {
-                detail: source.to_string(),
-            })?;
         let table = AgentSpendTable {
             sql: spend_select_sql(),
         };
-        Repository {
-            client: Some(&client),
-            table,
-        }
-        .find_many_in(KeyColumn::Id, agent_ids.to_vec())
-        .await
-        .map_err(|source| AgentReadError::Database {
-            detail: source.to_string(),
-        })
+        self.find_many(agent_ids, table).await
     }
 
     async fn key_rows(&self, agent_ids: &[String]) -> Result<Vec<AgentKeyRow>, AgentReadError> {
-        if agent_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let store = self.store.as_deref().ok_or_else(no_database)?;
-        let client = store
-            .session()
-            .await
-            .map_err(|source| AgentReadError::Database {
-                detail: source.to_string(),
-            })?;
-        Repository {
-            client: Some(&client),
-            table: AgentKeyTable,
-        }
-        .find_many_in(KeyColumn::Id, agent_ids.to_vec())
-        .await
-        .map_err(|source| AgentReadError::Database {
-            detail: source.to_string(),
-        })
+        self.find_many(agent_ids, AgentKeyTable).await
     }
 
     async fn agent_row(&self, agent_id: &str) -> Result<Option<AgentResponse>, AgentReadError> {
-        let store = self.store.as_deref().ok_or_else(no_database)?;
-        let client = store
-            .session()
-            .await
-            .map_err(|source| AgentReadError::Database {
-                detail: source.to_string(),
-            })?;
+        let client = self.session().await?;
         let statement = format!("{AGENT_SELECT_SQL} WHERE a.agent_id = $1");
         let found = client
             .query_opt(&statement, &[&agent_id])
@@ -101,6 +59,46 @@ impl AgentReads for PgAgentReads {
         };
         let decoded = AgentRowCodec.decode(&row).map_err(row_error)?;
         Ok(decoded.map(|stored| stored.agent))
+    }
+}
+
+impl PgAgentReads {
+    async fn session(&self) -> Result<Client, AgentReadError> {
+        let store = self.store.as_deref().ok_or_else(no_database)?;
+        store
+            .session()
+            .await
+            .map_err(|source| AgentReadError::Database {
+                detail: source.to_string(),
+            })
+    }
+
+    // One `= ANY($1)` read over the table, answered empty before any SQL for an empty id list.
+    async fn find_many<T>(
+        &self,
+        agent_ids: &[String],
+        table: T,
+    ) -> Result<Vec<T::Model>, AgentReadError>
+    where
+        T: Table + Send + Sync,
+        T::Column: Send + Sync,
+        T::Data: Sync,
+        T::Filter: Sync,
+        T::Order: Sync,
+    {
+        if agent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.session().await?;
+        Repository {
+            client: Some(&client),
+            table,
+        }
+        .find_many_in(KeyColumn::Id, agent_ids.to_vec())
+        .await
+        .map_err(|source| AgentReadError::Database {
+            detail: source.to_string(),
+        })
     }
 }
 
@@ -121,6 +119,13 @@ fn spend_select_sql() -> String {
         "SELECT \"agent_id\", \"spend\" FROM \"{}\" WHERE \"agent_id\" = ANY($1::text[])",
         AgentsTable::TABLE
     )
+}
+
+fn query_for(sql: &str) -> Query<'_> {
+    Query {
+        sql,
+        parameters: Vec::new(),
+    }
 }
 
 struct AgentSpendTable {
@@ -161,34 +166,22 @@ impl Table for AgentSpendTable {
         _action: KeyAction<'query, ()>,
         _key: Key<'query, Infallible>,
     ) -> Query<'query> {
-        Query {
-            sql: &self.sql,
-            parameters: Vec::new(),
-        }
+        query_for(&self.sql)
     }
 
     fn list<'query>(
         &'query self,
         _options: FindMany<'query, Infallible, Infallible>,
     ) -> Query<'query> {
-        Query {
-            sql: &self.sql,
-            parameters: Vec::new(),
-        }
+        query_for(&self.sql)
     }
 
     fn insert<'query>(&'query self, _data: &'query ()) -> Query<'query> {
-        Query {
-            sql: &self.sql,
-            parameters: Vec::new(),
-        }
+        query_for(&self.sql)
     }
 
     fn count<'query>(&'query self, _filter: Option<&'query [Infallible]>) -> Query<'query> {
-        Query {
-            sql: &self.sql,
-            parameters: Vec::new(),
-        }
+        query_for(&self.sql)
     }
 
     fn membership(&self, _column: KeyColumn<Infallible>) -> &str {
@@ -253,34 +246,22 @@ impl Table for AgentKeyTable {
         _action: KeyAction<'query, ()>,
         _key: Key<'query, Infallible>,
     ) -> Query<'query> {
-        Query {
-            sql: KEY_SELECT_SQL,
-            parameters: Vec::new(),
-        }
+        query_for(KEY_SELECT_SQL)
     }
 
     fn list<'query>(
         &'query self,
         _options: FindMany<'query, Infallible, Infallible>,
     ) -> Query<'query> {
-        Query {
-            sql: KEY_SELECT_SQL,
-            parameters: Vec::new(),
-        }
+        query_for(KEY_SELECT_SQL)
     }
 
     fn insert<'query>(&'query self, _data: &'query ()) -> Query<'query> {
-        Query {
-            sql: KEY_SELECT_SQL,
-            parameters: Vec::new(),
-        }
+        query_for(KEY_SELECT_SQL)
     }
 
     fn count<'query>(&'query self, _filter: Option<&'query [Infallible]>) -> Query<'query> {
-        Query {
-            sql: KEY_SELECT_SQL,
-            parameters: Vec::new(),
-        }
+        query_for(KEY_SELECT_SQL)
     }
 
     fn membership(&self, _column: KeyColumn<Infallible>) -> &str {

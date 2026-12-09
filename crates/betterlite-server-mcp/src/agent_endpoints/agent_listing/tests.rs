@@ -158,6 +158,24 @@ impl FakeReads {
             trace: Arc::clone(trace),
         }
     }
+
+    fn record(&self, kind: &str, agent_ids: &[String]) -> Result<(), AgentReadError> {
+        lock(&self.trace).push(format!("{kind}:{agent_ids:?}"));
+        failure(self.failure.as_deref())
+    }
+}
+
+fn matching_spend_rows(rows: &[AgentSpendRow], agent_ids: &[String]) -> Vec<AgentSpendRow> {
+    rows.iter()
+        .filter(|row| agent_ids.contains(&row.agent_id))
+        .cloned()
+        .collect()
+}
+fn matching_key_rows(rows: &[AgentKeyRow], agent_ids: &[String]) -> Vec<AgentKeyRow> {
+    rows.iter()
+        .filter(|row| agent_ids.contains(&row.agent_id))
+        .cloned()
+        .collect()
 }
 
 #[async_trait]
@@ -167,25 +185,13 @@ impl AgentReads for FakeReads {
     }
 
     async fn spend_rows(&self, agent_ids: &[String]) -> Result<Vec<AgentSpendRow>, AgentReadError> {
-        lock(&self.trace).push(format!("spend:{agent_ids:?}"));
-        failure(self.failure.as_deref())?;
-        Ok(self
-            .spend
-            .iter()
-            .filter(|row| agent_ids.contains(&row.agent_id))
-            .cloned()
-            .collect())
+        self.record("spend", agent_ids)?;
+        Ok(matching_spend_rows(&self.spend, agent_ids))
     }
 
     async fn key_rows(&self, agent_ids: &[String]) -> Result<Vec<AgentKeyRow>, AgentReadError> {
-        lock(&self.trace).push(format!("keys:{agent_ids:?}"));
-        failure(self.failure.as_deref())?;
-        Ok(self
-            .keys
-            .iter()
-            .filter(|row| agent_ids.contains(&row.agent_id))
-            .cloned()
-            .collect())
+        self.record("keys", agent_ids)?;
+        Ok(matching_key_rows(&self.keys, agent_ids))
     }
 
     async fn agent_row(&self, _agent_id: &str) -> Result<Option<AgentResponse>, AgentReadError> {
@@ -286,16 +292,15 @@ impl AgentAccessPolicy for FakeAccess {
     }
 
     async fn resolved(&self, _auth: &UserAPIKeyAuth) -> Result<AgentAccess, AgentAccessError> {
-        if self.refusal().is_some() {
-            return Err(self.refusal().unwrap());
-        }
         match &self.mode {
-            AccessMode::Granted(agents) => Ok(AgentAccess::Restricted(
-                agents.iter().map(|agent| agent.agent_id.clone()).collect(),
-            )),
+            AccessMode::Granted(agents) => Ok(AgentAccess::Restricted(agent_ids(agents))),
             AccessMode::Failure { .. } => Err(self.refusal().unwrap()),
         }
     }
+}
+
+fn agent_ids(agents: &[PolicyAgent]) -> BTreeSet<String> {
+    agents.iter().map(|agent| agent.agent_id.clone()).collect()
 }
 
 enum FeatureMode {
@@ -352,17 +357,6 @@ struct FakeEmbedder {
     fallback: Option<Vector>,
     failure: Option<EmbeddingFailure>,
     trace: Arc<Mutex<Vec<String>>>,
-}
-
-impl FakeEmbedder {
-    fn over(trace: &Arc<Mutex<Vec<String>>>) -> Self {
-        Self {
-            vectors: BTreeMap::new(),
-            fallback: None,
-            failure: None,
-            trace: Arc::clone(trace),
-        }
-    }
 }
 
 #[async_trait]
@@ -471,9 +465,19 @@ impl World {
         self.health = Arc::new(health);
     }
 
-    fn with_embedder(&mut self, embedder: FakeEmbedder) {
+    fn with_embedder(
+        &mut self,
+        vectors: BTreeMap<String, Vector>,
+        fallback: Option<Vector>,
+        failure: Option<EmbeddingFailure>,
+    ) {
         self.embedders = Arc::new(FakeEmbedders {
-            embedder: Some(embedder),
+            embedder: Some(FakeEmbedder {
+                vectors,
+                fallback,
+                failure,
+                trace: Arc::clone(&self.trace),
+            }),
         });
     }
 
@@ -924,14 +928,15 @@ async fn flow_ranks_the_agents_and_sets_the_score() {
         policy_agent("agent-2", "{}"),
     ]);
     world.with_search_model("embed-1");
-    world.with_embedder(FakeEmbedder {
-        vectors: BTreeMap::from([
+    world.with_embedder(
+        BTreeMap::from([
             (String::from("agent-2"), vec![1.0_f64, 0.0_f64]),
             (String::from("agent-1"), vec![0.0_f64, 1.0_f64]),
             (String::from("planner query"), vec![1.0_f64, 0.0_f64]),
         ]),
-        ..FakeEmbedder::over(&world.trace)
-    });
+        None,
+        None,
+    );
     let reply = get(
         world.state(),
         "/v1/agents?query=planner+query",
@@ -953,13 +958,14 @@ async fn flow_passes_an_embedding_http_error_through() {
     let mut world = World::empty();
     world.grant(vec![policy_agent("agent-1", "{}")]);
     world.with_search_model("embed-1");
-    world.with_embedder(FakeEmbedder {
-        failure: Some(EmbeddingFailure::Http {
+    world.with_embedder(
+        BTreeMap::new(),
+        None,
+        Some(EmbeddingFailure::Http {
             status_code: 401,
             detail: String::from("no key"),
         }),
-        ..FakeEmbedder::over(&world.trace)
-    });
+    );
     let reply = get(
         world.state(),
         "/v1/agents?query=planner",
@@ -982,10 +988,7 @@ async fn flow_keeps_the_default_top_k_of_five() {
         .collect();
     world.grant(agents);
     world.with_search_model("embed-1");
-    world.with_embedder(FakeEmbedder {
-        fallback: Some(vec![1.0_f64, 0.0_f64]),
-        ..FakeEmbedder::over(&world.trace)
-    });
+    world.with_embedder(BTreeMap::new(), Some(vec![1.0_f64, 0.0_f64]), None);
     let reply = get(
         world.state(),
         "/v1/agents?query=planner",

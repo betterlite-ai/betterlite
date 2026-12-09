@@ -1,39 +1,18 @@
 task: B4784
 deviations:
-  - what: >-
-      LiteLLM mutates the registry's own agent objects while it lists: spend, keys and
-      litellm_params.is_public stay on them, so a later GET /v1/agents/{agent_id} for a registry
-      agent can show a stale is_public in litellm_params. betterlite lists and looks up copies, so
-      by-id never shows is_public.
-    why: >-
-      The registry hands out clones and a request must not write into shared state. The oracle cases
-      read by-id before any list call.
+  - what: "LiteLLM mutates the registry's own agent objects while it lists: spend, keys and litellm_params.is_public stay on them, so a later GET /v1/agents/{agent_id} for a registry agent can show a stale is_public in litellm_params. betterlite lists and looks up copies, so by-id never shows is_public."
+    why: "The registry hands out clones and a request must not write into shared state. The oracle cases read by-id before any list call."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L516
-  - what: >-
-      Spend is summed as Decimal from each row's f64 shortest round-trip text, so 0.1 and 0.2 give
-      0.3, where Python's float sum gives 0.30000000000000004.
-    why: >-
-      The typed agent record stores spend as Decimal.
+  - what: "Spend is summed as Decimal from each row's f64 shortest round-trip text, so 0.1 and 0.2 give 0.3, where Python's float sum gives 0.30000000000000004."
+    why: "The typed agent record stores spend as Decimal."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L516
-  - what: >-
-      The model list agent rows are walked in string order of the granted ids, and an agent's keys in
-      the string order of its alias ids. LiteLLM walks a frozenset, whose order changes from process
-      to process.
-    why: >-
-      A stable order. The oracle cases use one id and one alias.
+  - what: "The model list agent rows are walked in string order of the granted ids, and an agent's keys in the string order of its alias ids. LiteLLM walks a frozenset, whose order changes from process to process."
+    why: "A stable order. The oracle cases use one id and one alias."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L16-L95
-  - what: >-
-      The text after the list route's Internal server error prefix and the whole detail of the by-id
-      500 for a failed read are betterlite's own error text, not Python's exception text.
-    why: >-
-      The wording of a Python exception cannot be matched; the statuses and the prefix are the same.
+  - what: "The text after the list route's Internal server error prefix and the whole detail of the by-id 500 for a failed read are betterlite's own error text, not Python's exception text."
+    why: "The wording of a Python exception cannot be matched; the statuses and the prefix are the same."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L706-L783
-  - what: >-
-      A registry record whose agent_card_params carries a key the typed card does not declare fails
-      the list route with a 500, and in the model lists its created_at and updated_at come out null.
-      LiteLLM's permissive dict accepts the record and keeps the stored timestamps.
-    why: >-
-      The typed agent model rejects unknown card keys. Config and stored records are written through
-      it, so a working setup cannot see the difference.
+  - what: "A registry record whose agent_card_params carries a key the typed card does not declare fails the list route with a 500, and in the model lists its created_at and updated_at come out null. LiteLLM's permissive dict accepts the record and keeps the stored timestamps."
+    why: "The typed agent model rejects unknown card keys. Config and stored records are written through it, so a working setup cannot see the difference."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/model_list_helpers.py#L16-L95
 kept_bugs: []

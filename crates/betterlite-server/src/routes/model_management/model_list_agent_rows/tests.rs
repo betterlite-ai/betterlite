@@ -38,6 +38,14 @@ mod tests {
         fn hidden_calls(&self) -> Vec<Vec<String>> {
             self.hidden_calls.lock().unwrap().clone()
         }
+
+        fn record_hidden(&self, public_names: &[String]) -> BTreeSet<String> {
+            self.hidden_calls
+                .lock()
+                .unwrap()
+                .push(public_names.to_vec());
+            BTreeSet::new()
+        }
     }
 
     #[async_trait]
@@ -90,11 +98,7 @@ mod tests {
             _auth: &UserAPIKeyAuth,
             public_names: &[String],
         ) -> Result<BTreeSet<String>, DependencyError> {
-            self.hidden_calls
-                .lock()
-                .unwrap()
-                .push(public_names.to_vec());
-            Ok(BTreeSet::new())
+            Ok(self.record_hidden(public_names))
         }
     }
 

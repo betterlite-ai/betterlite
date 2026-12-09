@@ -42,8 +42,10 @@ fn health_check_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryI
         return false;
     };
     match text.to_ascii_lowercase().as_str() {
-        "1" | "on" | "t" | "true" | "y" | "yes" => true,
+        // ast-grep-ignore: no-python-habits - pydantic's bool_parsing spells out these literals; betterlite_env::flag drops t, f, y and n and reads an empty value as unset
         "0" | "off" | "f" | "false" | "n" | "no" => false,
+        // ast-grep-ignore: no-python-habits - the same bool_parsing list for true values
+        "1" | "on" | "t" | "true" | "y" | "yes" => true,
         _ => {
             issues.push(issue("bool_parsing", "health_check", BOOL_PARSING));
             false
