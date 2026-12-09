@@ -159,6 +159,7 @@ impl TeamCreateBackend for FakeBackend {
     ) -> Result<(), TeamCreateError> {
         let mut checks = self.org_checks.lock().unwrap();
         *checks = checks.saturating_add(1);
+        drop(checks);
         self.org_rejection.as_ref().map_or(Ok(()), |message| {
             Err(TeamCreateError::Http {
                 status: 400,
@@ -183,6 +184,7 @@ impl TeamCreateBackend for FakeBackend {
     ) -> Result<(), TeamCreateError> {
         let mut checks = self.permission_checks.lock().unwrap();
         *checks = checks.saturating_add(1);
+        drop(checks);
         Ok(())
     }
 

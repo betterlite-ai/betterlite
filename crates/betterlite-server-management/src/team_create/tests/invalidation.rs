@@ -49,6 +49,7 @@ impl AuthInvalidationCache for RecordingAuth {
     fn delete_sync(&self, key: &str) -> Result<(), InvalidationError> {
         let mut deletes = self.deletes.lock().unwrap_or_else(PoisonError::into_inner);
         deletes.push(key.to_owned());
+        drop(deletes);
         Ok(())
     }
 

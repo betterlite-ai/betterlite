@@ -72,14 +72,13 @@ async fn after_member_budget() {
         .run_case(&case(&team, &caller, &crypto, &fakes))
         .await
         .expect_err("the team insert fails");
-    {
-        let writes = fakes.writes.requests.lock().unwrap();
-        assert_eq!(
-            writes.len(),
-            1,
-            "the budget row write happened before the team insert"
-        );
-    }
+    let writes = fakes.writes.requests.lock().unwrap();
+    assert_eq!(
+        writes.len(),
+        1,
+        "the budget row write happened before the team insert"
+    );
+    drop(writes);
     assert!(fixture.database.team_text("budget-failure").await.is_none());
     fixture.close().await;
 }
