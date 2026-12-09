@@ -1,5 +1,6 @@
 use axum::body::Body;
 use axum::http::Request;
+use betterlite_config::sections::settings::JsonValue;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -152,4 +153,37 @@ async fn image_route_aliases() {
         .await
         .expect("the route answers");
     assert_eq!(variations_response.status().as_u16(), 404);
+}
+
+#[tokio::test]
+async fn edit_provider_failure_keeps_only_its_status() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let base = format!("http://{}", listener.local_addr().expect("the address"));
+    let config = load(&config_source(&base));
+    let fixture = Fixture::new(&config, executor(&config));
+
+    let request = edit_request(
+        "/v1/images/edits",
+        &[
+            ("model", None, "gpt-image-1"),
+            ("prompt", None, "paint"),
+            ("image", Some("a.png"), "abc"),
+        ],
+    );
+    let (served, response) = tokio::join!(
+        provider(
+            &listener,
+            (
+                400,
+                r#"{"error":{"message":"refused","type":"provider_type","code":"provider_code"}}"#
+            )
+        ),
+        fixture.router.clone().oneshot(request)
+    );
+    let answered = answer(response.expect("the route answers")).await;
+    assert_eq!(answered.status, 400);
+    assert_eq!(error_field(&answered, "type"), "invalid_request_error");
+    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&answered, "code"), "400");
+    assert!(served.is_some());
 }
