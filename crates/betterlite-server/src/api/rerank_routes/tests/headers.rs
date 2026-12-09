@@ -4,6 +4,9 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use serde_json::Number;
 
+use crate::api::rerank_routes::direct::json_text;
+use crate::api::rerank_routes::success::hidden_text;
+
 use super::{BODY, PATH, exchange, harness, header, request, response};
 
 fn hidden(entries: &[(&str, Json)]) -> BTreeMap<String, Json> {
@@ -110,6 +113,45 @@ async fn an_additional_header_reaches_the_client() {
     assert_eq!(
         header(&headers, "x-provider-test").as_deref(),
         Some("present")
+    );
+}
+
+#[test]
+fn the_call_id_reads_only_a_text_value() {
+    assert_eq!(
+        json_text(&Json::Text(String::from("call-1"))),
+        Some(String::from("call-1"))
+    );
+    assert_eq!(json_text(&Json::Null), None);
+}
+
+#[test]
+fn the_hidden_text_reads_only_non_empty_text() {
+    let values = hidden(&[
+        ("one", text("x")),
+        ("empty", text("")),
+        ("null", Json::Null),
+    ]);
+    assert_eq!(hidden_text(&values, "one"), Some(String::from("x")));
+    assert_eq!(hidden_text(&values, "empty"), None);
+    assert_eq!(hidden_text(&values, "null"), None);
+    assert_eq!(hidden_text(&values, "absent"), None);
+}
+
+#[tokio::test]
+async fn a_hidden_callback_duration_reaches_the_client() {
+    let fixture = harness(
+        Ok(response(hidden(&[(
+            "callback_duration_ms",
+            Json::Number(Number::from(5)),
+        )]))),
+        None,
+    );
+    let (status, headers, _bytes) = exchange(fixture.state, request(PATH, BODY, None)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        header(&headers, "x-litellm-callback-duration-ms").as_deref(),
+        Some("5")
     );
 }
 

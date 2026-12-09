@@ -20,7 +20,7 @@ use betterlite_redact::secret::Redactor;
 
 use self::hosted::{HostedVllmConfig, map_hosted};
 
-mod hosted;
+pub(super) mod hosted;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct ProxyOperations<'call> {

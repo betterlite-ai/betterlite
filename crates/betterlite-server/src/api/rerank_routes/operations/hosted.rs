@@ -76,6 +76,8 @@ impl BaseRerankConfig for HostedVllmConfig<'_> {
         rerank::get_complete_url(api_base).unwrap_or_default()
     }
 
+    // no caller in the rerank plan reads this list; the wire params come from map_cohere_rerank_params
+    #[cfg_attr(test, mutants::skip)]
     fn supported_rerank_params(&self, _model: &str) -> Vec<String> {
         rerank::COHERE_RERANK_PARAMS
             .iter()
@@ -165,7 +167,7 @@ pub(super) fn mapping_failure(
     }
 }
 
-fn text_headers(headers: &HeaderMap) -> Headers {
+pub(in crate::api::rerank_routes) fn text_headers(headers: &HeaderMap) -> Headers {
     headers
         .iter()
         .filter_map(|(name, value)| match value {

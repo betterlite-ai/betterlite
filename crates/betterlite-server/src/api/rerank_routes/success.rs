@@ -50,7 +50,7 @@ pub(crate) fn answered(
 }
 
 // `hidden_params.get(key, None) or ""`: only a truthy string names a header value
-fn hidden_text(hidden: &BTreeMap<String, Json>, name: &str) -> Option<String> {
+pub(super) fn hidden_text(hidden: &BTreeMap<String, Json>, name: &str) -> Option<String> {
     match hidden.get(name) {
         Some(Json::Text(text)) if !text.is_empty() => Some(text.clone()),
         Some(

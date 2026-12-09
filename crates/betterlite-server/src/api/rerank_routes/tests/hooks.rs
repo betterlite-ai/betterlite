@@ -5,8 +5,11 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
+
+use crate::api::rerank_routes::{PassThroughHooks, RerankHooks, failure::RerankFailure};
 
 use super::{
     BODY, PATH, Reject, error_body, error_text, exchange, exchange_as, harness, request, response,
@@ -85,4 +88,14 @@ async fn a_rejecting_hook_prevents_dispatch_and_invokes_failure_logging() {
         1
     );
     assert!(!events.iter().any(|event| event.starts_with("status:")));
+}
+
+#[tokio::test]
+async fn the_default_hooks_pass_the_failure_through() {
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("a key record");
+    let failure = RerankFailure::internal(&String::from("sentinel"));
+    let answer = PassThroughHooks
+        .post_call_failure_hook(&key, &RequestData::new(), &failure)
+        .await;
+    assert!(answer.is_none());
 }

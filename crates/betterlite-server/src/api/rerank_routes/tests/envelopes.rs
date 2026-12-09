@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
+use betterlite_error::envelope::WireField;
 use rstest::rstest;
+
+use crate::api::rerank_routes::failure::{decimal_status, wire_text};
 
 use super::{
     BODY, PATH, Reject, error_body, error_param_is_null, error_text, exchange, harness, header,
@@ -99,6 +102,24 @@ async fn a_proxy_exception_code_of_409_keeps_its_status() {
     let (status, bytes, _events) = reject_with(reject, Some("request-id")).await;
     assert_eq!(status, 409);
     assert_eq!(error_text(&error_body(&bytes), "code"), "409");
+}
+
+#[test]
+fn the_wire_text_reads_only_text_fields() {
+    assert_eq!(
+        wire_text(WireField::Text(String::from("invalid_request_error"))),
+        Some(String::from("invalid_request_error"))
+    );
+    assert_eq!(wire_text(WireField::Null), None);
+    assert_eq!(wire_text(WireField::MISSING), None);
+}
+
+#[test]
+fn the_decimal_status_reads_only_digit_strings() {
+    assert_eq!(decimal_status("409"), Some(409));
+    assert_eq!(decimal_status("+409"), None);
+    assert_eq!(decimal_status(""), None);
+    assert_eq!(decimal_status("4a"), None);
 }
 
 #[tokio::test]

@@ -171,14 +171,14 @@ impl RerankFailure {
     }
 }
 
-fn wire_text(field: WireField) -> Option<String> {
+pub(super) fn wire_text(field: WireField) -> Option<String> {
     match field {
         WireField::Text(text) => Some(text),
         WireField::Null | WireField::Missing(_) => None,
     }
 }
 
-fn decimal_status(text: &str) -> Option<u16> {
+pub(super) fn decimal_status(text: &str) -> Option<u16> {
     if text.is_empty() || !text.as_bytes().iter().all(u8::is_ascii_digit) {
         return None;
     }

@@ -10,11 +10,13 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_provider::api::rerank_contracts::HeaderMap;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tower::ServiceExt as _;
 
+use crate::api::rerank_routes::operations::hosted::text_headers;
 use crate::api::rerank_routes::routes;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -22,9 +24,9 @@ use crate::state::ServerState;
 
 use super::{error_body, error_param_is_null, error_text, indices, request};
 
-const UPSTREAM: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
+pub(super) const UPSTREAM: &str = r#"{"id":"provider-id","results":[{"index":1,"relevance_score":0.2,"document":{"text":"b"}},{"index":0,"relevance_score":0.9}],"usage":{"total_tokens":5}}"#;
 
-fn server(source: &str) -> Arc<ServerState> {
+pub(super) fn server(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -45,7 +47,7 @@ fn server(source: &str) -> Arc<ServerState> {
     ))
 }
 
-async fn send(source: &str, body: &str) -> (u16, Vec<u8>) {
+pub(super) async fn send(source: &str, body: &str) -> (u16, Vec<u8>) {
     let response = routes(&server(source), None)
         .layer(Extension(master_caller()))
         .oneshot(request("/v1/rerank", body, Some("request-id")))
@@ -72,6 +74,12 @@ async fn hosted_vllm_reaches_the_upstream_and_decodes_the_reply() {
 
     let sent = serving.finish().expect("the upstream request");
     assert!(sent.line.starts_with("POST /rerank "), "{}", sent.line);
+    let head = sent.head.to_lowercase();
+    assert!(
+        head.contains("content-type: application/json"),
+        "{}",
+        sent.head
+    );
     let upstream: RequestData = serde_json::from_str(&sent.body).expect("the provider body");
     assert_eq!(
         upstream.get("model"),
@@ -114,4 +122,16 @@ async fn hosted_vllm_reads_the_base_from_the_config_environment() {
     assert_eq!(indices(&bytes), vec![1, 0]);
     let sent = serving.finish().expect("the upstream request");
     assert!(sent.line.starts_with("POST /rerank "), "{}", sent.line);
+}
+
+#[test]
+fn the_error_headers_keep_only_text_values() {
+    let headers = HeaderMap::from([
+        (String::from("x-text"), Json::Text(String::from("one"))),
+        (String::from("x-null"), Json::Null),
+    ]);
+    assert_eq!(
+        text_headers(&headers),
+        BTreeMap::from([(String::from("x-text"), String::from("one"))])
+    );
 }
