@@ -14,6 +14,7 @@ use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tracing::subscriber::set_default;
 
