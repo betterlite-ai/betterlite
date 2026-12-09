@@ -1,0 +1,6 @@
+task: B8372
+deviations:
+  - what: "When proxy_batch_write_at plus its random offset is 0, the batch interval is 0 and the ratio in the 'Tag spend update job scheduled' log line divides by zero in LiteLLM, aborting startup; betterlite divides by max(batch_interval, 1)."
+    why: "A batch interval of 0 is usable, because APScheduler turns the 0 second interval into a 1 second job and only the log line crashes; copying the crash would stop a proxy that cannot avoid it besides guessing the random offset."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10661-L10676
+kept_bugs: []
