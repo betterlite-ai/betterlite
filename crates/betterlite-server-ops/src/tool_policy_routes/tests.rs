@@ -117,6 +117,12 @@ impl Harness {
         hashed
     }
 
+    async fn insert_permission(&self, permission_id: &str) {
+        let blocked: Vec<String> = Vec::new();
+        self.execute(PERMISSION_INSERT_SQL, &[&permission_id, &blocked])
+            .await;
+    }
+
     async fn permissions(&self) -> Vec<(String, Vec<String>)> {
         let client = self.pool.get().await.expect("a fixture connection");
         let rows = client
@@ -198,7 +204,7 @@ impl Reply {
     }
 
     fn body_text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+        String::from_utf8(self.body.clone()).expect("the response body is UTF-8 text")
     }
 }
 
@@ -251,10 +257,7 @@ const RACE_TRIGGER_SQL: &str = r#"CREATE TRIGGER b062_attach_race BEFORE INSERT 
 #[tokio::test]
 async fn attach_race_cleans_orphan() {
     let harness = Harness::start().await;
-    let blocked: Vec<String> = Vec::new();
-    harness
-        .execute(PERMISSION_INSERT_SQL, &[&"winner", &blocked])
-        .await;
+    harness.insert_permission("winner").await;
     harness.execute(TEAM_INSERT_SQL, &[&"team-race"]).await;
     harness.execute(RACE_FUNCTION_SQL, &[]).await;
     harness.execute(RACE_TRIGGER_SQL, &[]).await;
@@ -359,11 +362,8 @@ const REJECT_INSERT_TRIGGER_SQL: &str = r#"CREATE TRIGGER b062_reject_permission
 #[tokio::test]
 async fn key_reuses_existing_permission() {
     let harness = Harness::start().await;
-    let hashed = harness.insert_token("sk-attached-key").await;
-    let blocked: Vec<String> = Vec::new();
-    harness
-        .execute(PERMISSION_INSERT_SQL, &[&"key-permission", &blocked])
-        .await;
+    let hashed = harness.insert_token("sk-key").await;
+    harness.insert_permission("key-permission").await;
     harness
         .execute(TOKEN_ATTACH_FIXTURE_SQL, &[&hashed, &"key-permission"])
         .await;
@@ -373,9 +373,7 @@ async fn key_reuses_existing_permission() {
         harness.router(),
         Method::POST,
         "/v1/tool/policy",
-        Some(
-            r#"{"tool_name":"get_weather","input_policy":"blocked","key_hash":"sk-attached-key"}"#,
-        ),
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","key_hash":"sk-key"}"#),
         None,
     )
     .await;
@@ -385,36 +383,25 @@ async fn key_reuses_existing_permission() {
         "betterlite answered {}",
         reply.body_text()
     );
-    assert_eq!(
-        harness.permissions().await,
-        vec![(
-            String::from("key-permission"),
-            vec![String::from("get_weather")],
-        )]
-    );
-    assert_eq!(
-        harness
-            .scope_permission(TOKEN_PERMISSION_SQL, &hashed)
-            .await
-            .as_deref(),
-        Some("key-permission")
-    );
+    let permissions = harness.permissions().await;
+    assert_eq!(permissions.len(), 1);
+    let (stored, blocked) = permissions.first().expect("one permission row");
+    assert_eq!(stored, "key-permission");
+    assert_eq!(blocked, &[String::from("get_weather")]);
+    let attached = harness
+        .scope_permission(TOKEN_PERMISSION_SQL, &hashed)
+        .await;
+    assert_eq!(attached.as_deref(), Some("key-permission"));
     harness.close().await;
 }
 
 #[tokio::test]
 async fn team_reuses_existing_permission() {
     let harness = Harness::start().await;
-    harness.execute(TEAM_INSERT_SQL, &[&"team-attached"]).await;
-    let blocked: Vec<String> = Vec::new();
+    harness.execute(TEAM_INSERT_SQL, &[&"team-taken"]).await;
+    harness.insert_permission("perm-taken").await;
     harness
-        .execute(PERMISSION_INSERT_SQL, &[&"team-permission", &blocked])
-        .await;
-    harness
-        .execute(
-            TEAM_ATTACH_FIXTURE_SQL,
-            &[&"team-attached", &"team-permission"],
-        )
+        .execute(TEAM_ATTACH_FIXTURE_SQL, &[&"team-taken", &"perm-taken"])
         .await;
     harness.execute(REJECT_INSERT_FUNCTION_SQL, &[]).await;
     harness.execute(REJECT_INSERT_TRIGGER_SQL, &[]).await;
@@ -422,7 +409,7 @@ async fn team_reuses_existing_permission() {
         harness.router(),
         Method::POST,
         "/v1/tool/policy",
-        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-attached"}"#),
+        Some(r#"{"tool_name":"get_weather","input_policy":"blocked","team_id":"team-taken"}"#),
         None,
     )
     .await;
@@ -432,20 +419,15 @@ async fn team_reuses_existing_permission() {
         "betterlite answered {}",
         reply.body_text()
     );
-    assert_eq!(
-        harness.permissions().await,
-        vec![(
-            String::from("team-permission"),
-            vec![String::from("get_weather")],
-        )]
-    );
-    assert_eq!(
-        harness
-            .scope_permission(TEAM_PERMISSION_SQL, "team-attached")
-            .await
-            .as_deref(),
-        Some("team-permission")
-    );
+    let permissions = harness.permissions().await;
+    assert_eq!(permissions.len(), 1);
+    let (stored, blocked) = permissions.first().expect("one permission row");
+    assert_eq!(stored, "perm-taken");
+    assert_eq!(blocked, &[String::from("get_weather")]);
+    let attached = harness
+        .scope_permission(TEAM_PERMISSION_SQL, "team-taken")
+        .await;
+    assert_eq!(attached.as_deref(), Some("perm-taken"));
     harness.close().await;
 }
 
