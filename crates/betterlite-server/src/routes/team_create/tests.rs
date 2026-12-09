@@ -13,6 +13,7 @@ use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_core::duration::error::DurationError;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
@@ -25,7 +26,11 @@ use betterlite_server_management::member_row_write::ports::{
 };
 use betterlite_server_management::proxy_request_contracts::budget::BudgetNewRequest;
 use betterlite_server_management::team_create::error::TeamCreateError;
+use betterlite_server_management::team_member_budgets::error::{
+    BudgetWriteError, TeamMemberBudgetError,
+};
 use betterlite_server_management::team_member_budgets::ports::MemberBudgetWrites as _;
+use betterlite_server_spend::budget_api::error::BudgetApiError;
 use betterlite_server_spend::budget_api::row::BudgetRow;
 use betterlite_server_spend::budget_api::store::{BudgetStore, BudgetStoreError};
 use betterlite_server_spend::budget_api::values::BudgetResetClock;
@@ -38,7 +43,7 @@ use tower::ServiceExt as _;
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::routes::tests::{empty_config, state_for};
 
-use super::budget::{TeamBudgetSelection, TeamBudgetWrites};
+use super::budget::{TeamBudgetSelection, TeamBudgetWrites, budget_write_error};
 use super::{actor_name, new_team, respond, routes};
 
 async fn call(body: Bytes, token: Option<UserAPIKeyAuth>) -> Response {
@@ -330,6 +335,77 @@ async fn budget_write_without_a_budget_id_is_rejected() {
             .to_string()
             .contains("the budget row has no budget id"),
         "got {error}"
+    );
+}
+
+#[test]
+fn budget_write_errors_classify_like_litellm() {
+    let refusal = budget_write_error(BudgetApiError::BadRequest {
+        detail: String::from("max_budget must be a non-negative finite number"),
+    });
+    let refusal_error = TeamCreateError::from(refusal);
+    assert_eq!(refusal_error.status(), 400);
+    assert_eq!(
+        refusal_error.to_string(),
+        "max_budget must be a non-negative finite number"
+    );
+
+    let duplicate = budget_write_error(BudgetApiError::Duplicate {
+        budget_id: String::from("team-budget-1"),
+    });
+    let duplicate_error = TeamCreateError::from(duplicate);
+    assert_eq!(duplicate_error.status(), 400);
+    assert_eq!(
+        duplicate_error.to_string(),
+        "Budget with id 'team-budget-1' already exists."
+    );
+
+    let failures = vec![
+        BudgetApiError::DbNotConnected {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        BudgetApiError::NoDbConnected,
+        BudgetApiError::MissingRow,
+        BudgetApiError::Caller(serde_json::from_str::<i32>("not-json").unwrap_err()),
+        BudgetApiError::Store(BudgetStoreError::MissingRow),
+        BudgetApiError::Reset(DurationError::CalendarOverflow),
+    ];
+    for failure in failures {
+        let message = failure.to_string();
+        let write_error = budget_write_error(failure);
+        assert!(matches!(
+            &write_error,
+            TeamMemberBudgetError::Budget(BudgetWriteError::Failed(_))
+        ));
+        let team_error = TeamCreateError::from(write_error);
+        assert_eq!(team_error.status(), 500);
+        assert_eq!(team_error.to_string(), message);
+    }
+}
+
+#[tokio::test]
+async fn failed_budget_write_renders_the_internal_server_error_500() {
+    let error = TeamCreateError::from(budget_write_error(BudgetApiError::Store(
+        BudgetStoreError::MissingRow,
+    )));
+    let response = respond::render(&notices(), &error);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let text = text_of(response).await;
+    assert!(text.contains("internal_server_error"), "got {text}");
+    assert!(text.contains("create returned no budget row"), "got {text}");
+}
+
+#[tokio::test]
+async fn duplicate_budget_write_answers_the_bad_request_detail() {
+    let error = TeamCreateError::from(budget_write_error(BudgetApiError::Duplicate {
+        budget_id: String::from("team-budget-1"),
+    }));
+    let response = respond::render(&notices(), &error);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = text_of(response).await;
+    assert!(
+        text.contains("Budget with id 'team-budget-1' already exists."),
+        "got {text}"
     );
 }
 

@@ -53,7 +53,7 @@ impl TeamBudgetWrites<'_> {
         let row = context
             .write(mode, request, &self.clock)
             .await
-            .map_err(|error| rejected(&error))?;
+            .map_err(budget_write_error)?;
         row.budget_id.ok_or_else(missing_budget_id)
     }
 }
@@ -64,10 +64,24 @@ fn missing_budget_id() -> TeamMemberBudgetError {
     })
 }
 
-fn rejected(error: &BudgetApiError) -> TeamMemberBudgetError {
-    TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
-        detail: error.to_string(),
-    })
+// new_budget answers its two refusals as HTTPExceptions; every other failure is re-raised into new_team's 500
+pub(super) fn budget_write_error(error: BudgetApiError) -> TeamMemberBudgetError {
+    let detail = match &error {
+        BudgetApiError::BadRequest { detail } => Some(detail.clone()),
+        BudgetApiError::Duplicate { budget_id } => {
+            Some(format!("Budget with id '{budget_id}' already exists."))
+        }
+        BudgetApiError::DbNotConnected { .. }
+        | BudgetApiError::NoDbConnected
+        | BudgetApiError::MissingRow
+        | BudgetApiError::Caller(_)
+        | BudgetApiError::Store(_)
+        | BudgetApiError::Reset(_) => None,
+    };
+    match detail {
+        Some(detail) => TeamMemberBudgetError::Budget(BudgetWriteError::Rejected { detail }),
+        None => TeamMemberBudgetError::Budget(BudgetWriteError::Failed(Box::new(error))),
+    }
 }
 
 #[async_trait]
