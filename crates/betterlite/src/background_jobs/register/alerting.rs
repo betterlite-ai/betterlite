@@ -13,7 +13,7 @@ use crate::background_jobs::triggers::LocalTimeCron;
 use crate::job_scheduler::{JobFn, JobSpec};
 use crate::scheduled_job_stagger::{FALLBACK_STATS_JOB_ID, NextRunTime};
 
-use super::env_integer;
+use super::env_parsed;
 
 const DEFAULT_FALLBACK_STATS_HOUR: i64 = 9;
 
@@ -78,11 +78,12 @@ async fn register_fallback_stats(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
 ) -> Result<(), BackgroundJobError> {
-    let hour = env_integer(
+    let hour = env_parsed::<i64>(
         &inputs.environment,
         "PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS",
-        DEFAULT_FALLBACK_STATS_HOUR,
-    )?;
+        betterlite_env::number,
+    )?
+    .unwrap_or(DEFAULT_FALLBACK_STATS_HOUR);
     let local_hour = i8::try_from(hour).map_err(|_source| BackgroundJobError::InvalidValue {
         name: "PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS".to_owned(),
         value: hour.to_string(),

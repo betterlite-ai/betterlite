@@ -60,10 +60,14 @@ pub(super) fn setting_integer(
     default: i64,
 ) -> Result<i64, BackgroundJobError> {
     let Some(value) = settings.get(key) else {
-        return env_integer(environment, env_name, default);
+        return Ok(
+            env_parsed::<i64>(environment, env_name, betterlite_env::number)?.unwrap_or(default),
+        );
     };
     if value.is_null() {
-        return env_integer(environment, env_name, default);
+        return Ok(
+            env_parsed::<i64>(environment, env_name, betterlite_env::number)?.unwrap_or(default),
+        );
     }
     let JsonValue::Number(number) = value else {
         return Err(BackgroundJobError::InvalidSetting {
@@ -77,30 +81,16 @@ pub(super) fn setting_integer(
         })
 }
 
-pub(super) fn env_integer(
-    environment: &BTreeMap<String, String>,
-    name: &str,
-    default: i64,
-) -> Result<i64, BackgroundJobError> {
-    let Some(text) = environment.get(name) else {
-        return Ok(default);
-    };
-    betterlite_env::number::<i64>(name, text)
-        .map_err(|_source| BackgroundJobError::InvalidEnv {
-            name: name.to_owned(),
-        })
-        .map(|value| value.unwrap_or(default))
-}
-
 // The shared env parser: empty counts as unset and an unreadable value is an error naming the variable.
-pub(super) fn env_flag(
+pub(super) fn env_parsed<T>(
     environment: &BTreeMap<String, String>,
     name: &str,
-) -> Result<Option<bool>, BackgroundJobError> {
+    parse: fn(&str, &str) -> Result<Option<T>, betterlite_env::EnvError>,
+) -> Result<Option<T>, BackgroundJobError> {
     let Some(text) = environment.get(name) else {
         return Ok(None);
     };
-    betterlite_env::flag(name, text).map_err(|_source| BackgroundJobError::InvalidEnv {
+    parse(name, text).map_err(|_source| BackgroundJobError::InvalidEnv {
         name: name.to_owned(),
     })
 }

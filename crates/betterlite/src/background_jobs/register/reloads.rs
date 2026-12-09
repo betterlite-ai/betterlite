@@ -11,7 +11,7 @@ use crate::background_jobs::{
 };
 use crate::job_scheduler::{BoxFuture, JobFn};
 
-use super::{env_flag, env_integer, interval_spec, json_text, setting_flag};
+use super::{env_parsed, interval_spec, json_text, setting_flag};
 
 const RELOAD_KEY: &str = "proxy_config_reload_interval_seconds";
 const RELOAD_ENV: &str = "PROXY_CONFIG_RELOAD_INTERVAL_SECONDS";
@@ -76,7 +76,11 @@ async fn resolve_store_model_in_db(
     inputs: &BackgroundJobInputs,
 ) -> Result<bool, BackgroundJobError> {
     let configured = setting_flag(&inputs.general_settings, "store_model_in_db")?;
-    let from_environment = env_flag(&inputs.environment, "STORE_MODEL_IN_DB")?;
+    let from_environment = env_parsed(
+        &inputs.environment,
+        "STORE_MODEL_IN_DB",
+        betterlite_env::flag,
+    )?;
     let enabled = from_environment.unwrap_or(false) || configured;
     if enabled {
         return Ok(true);
@@ -118,11 +122,10 @@ fn db_flag(value: Option<&JsonValue>) -> bool {
 fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobError> {
     let value = match inputs.general_settings.get(RELOAD_KEY) {
         None | Some(JsonValue::Null) => {
-            return positive_reload_interval(env_integer(
-                &inputs.environment,
-                RELOAD_ENV,
-                DEFAULT_RELOAD_SECONDS,
-            )?);
+            return positive_reload_interval(
+                env_parsed::<i64>(&inputs.environment, RELOAD_ENV, betterlite_env::number)?
+                    .unwrap_or(DEFAULT_RELOAD_SECONDS),
+            );
         }
         Some(JsonValue::Number(number)) => {
             let Some(seconds) = number.as_i64() else {

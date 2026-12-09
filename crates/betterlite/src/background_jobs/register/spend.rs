@@ -10,7 +10,7 @@ use crate::job_scheduler::JobSpec;
 use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::scheduled_job_stagger::NextRunTime;
 
-use super::{env_flag, env_integer, interval_seconds};
+use super::{env_parsed, interval_seconds};
 
 mod capture;
 mod exports;
@@ -93,14 +93,20 @@ fn locked_env_job(
     names: &LockedJobNames,
     factory: &LockedJobFactory,
 ) -> Result<(), BackgroundJobError> {
-    let Some(enabled) = env_flag(&inputs.environment, names.enabled_env)? else {
+    let Some(enabled) = env_parsed(&inputs.environment, names.enabled_env, betterlite_env::flag)?
+    else {
         return Ok(());
     };
     if !enabled {
         return Ok(());
     }
     let seconds = interval_seconds(
-        env_integer(&inputs.environment, names.interval_env, 86_400)?,
+        env_parsed::<i64>(
+            &inputs.environment,
+            names.interval_env,
+            betterlite_env::number,
+        )?
+        .unwrap_or(86_400),
         names.interval_env,
     )?;
     scheduler.insert_job(JobSpec {
