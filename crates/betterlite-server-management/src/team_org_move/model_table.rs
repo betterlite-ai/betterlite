@@ -42,12 +42,12 @@ pub async fn update_model_table(
     litellm_proxy_admin_name: &str,
     rows: &dyn ModelAliasRows,
 ) -> Result<Option<i64>, ModelTableError> {
-    let Some(aliases) = aliases else {
+    let Some(alias_map) = aliases else {
         return Ok(model_id);
     };
     let actor = user_id.unwrap_or(litellm_proxy_admin_name);
     let write = ModelAliasWrite {
-        aliases: serde_json::to_string(aliases)?,
+        aliases: serde_json::to_string(alias_map)?,
         created_by: actor.to_owned(),
         updated_by: actor.to_owned(),
     };
@@ -68,7 +68,7 @@ pub struct PostgresModelAliasRows<'store> {
     pub store: &'store PostgresStore,
 }
 
-impl<'store> PostgresModelAliasRows<'store> {
+impl PostgresModelAliasRows<'_> {
     async fn query_stored_id(
         &self,
         statement: &str,

@@ -23,7 +23,7 @@ pub async fn fetch_and_validate_organization(
     fetch: &OrganizationFetch<'_>,
 ) -> Result<OrganizationTableWithMembers, TeamOrgMoveError> {
     // the router check runs before the organization read, so a proxy without models never queries the database
-    let Some(router) = router else {
+    let Some(active_router) = router else {
         return Err(TeamOrgMoveError::NoLlmRouter);
     };
     let found = fetch
@@ -36,7 +36,12 @@ pub async fn fetch_and_validate_organization(
         ));
     };
     let is_proxy_admin = user_role == Some(UserRole::ProxyAdmin);
-    validate_team_org_change(existing_team_row, &organization, router, is_proxy_admin)?;
+    validate_team_org_change(
+        existing_team_row,
+        &organization,
+        active_router,
+        is_proxy_admin,
+    )?;
     if is_proxy_admin {
         // ast-grep-ignore: no-long-names - LiteLLM's function name
         auto_add_team_members_to_organization(existing_team_row, &organization, fetch.members)

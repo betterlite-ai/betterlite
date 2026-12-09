@@ -413,30 +413,46 @@ fn limit_check_order() {
     over_budget.tpm_limit = Some(100);
     over_budget.rpm_limit = Some(100);
     over_budget.members = vec![member(Some("stranger"), None)];
-    let error = validate_team_org_change(&over_budget.build(), &org.build(), &router.port(), false)
-        .expect_err("the budget is checked before membership and rates");
-    assert!(matches!(error, TeamOrgMoveError::MaxBudgetExceeded { .. }));
+    let budget_denial =
+        validate_team_org_change(&over_budget.build(), &org.build(), &router.port(), false)
+            .expect_err("the budget is checked before membership and rates");
+    assert!(matches!(
+        budget_denial,
+        TeamOrgMoveError::MaxBudgetExceeded { .. }
+    ));
     let mut missing_member = team("team-a");
     missing_member.tpm_limit = Some(100);
     missing_member.rpm_limit = Some(100);
     missing_member.members = vec![member(Some("stranger"), None)];
-    let error =
+    let roster_denial =
         validate_team_org_change(&missing_member.build(), &org.build(), &router.port(), false)
             .expect_err("membership is checked before the rate ceilings");
     assert!(matches!(
-        error,
+        roster_denial,
         TeamOrgMoveError::MembersNotInOrganization(_)
     ));
     let mut over_tpm = missing_member;
     over_tpm.members = vec![member(Some("u1"), None)];
-    let error = validate_team_org_change(&over_tpm.build(), &org.build(), &router.port(), false)
-        .expect_err("tpm is checked before rpm");
-    assert!(matches!(error, TeamOrgMoveError::TpmLimitExceeded { .. }));
-    let mut over_rpm = over_tpm;
-    over_rpm.tpm_limit = Some(5);
-    let error = validate_team_org_change(&over_rpm.build(), &org.build(), &router.port(), false)
-        .expect_err("the over-limit rpm is reported last");
-    assert!(matches!(error, TeamOrgMoveError::RpmLimitExceeded { .. }));
+    let token_denial =
+        validate_team_org_change(&over_tpm.build(), &org.build(), &router.port(), false)
+            .expect_err("tpm is checked before rpm");
+    assert!(matches!(
+        token_denial,
+        TeamOrgMoveError::TpmLimitExceeded { .. }
+    ));
+    let mut excess_requests = over_tpm;
+    excess_requests.tpm_limit = Some(5);
+    let request_denial = validate_team_org_change(
+        &excess_requests.build(),
+        &org.build(),
+        &router.port(),
+        false,
+    )
+    .expect_err("the over-limit rpm is reported last");
+    assert!(matches!(
+        request_denial,
+        TeamOrgMoveError::RpmLimitExceeded { .. }
+    ));
     let mut equal_rates = team("team-a");
     equal_rates.tpm_limit = Some(10);
     equal_rates.rpm_limit = Some(10);

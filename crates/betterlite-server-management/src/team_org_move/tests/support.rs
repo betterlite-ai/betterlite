@@ -114,10 +114,8 @@ impl TeamFixture<'_> {
             rpm_limit: self.rpm_limit,
         };
         let value = serde_json::to_value(&wire).expect("the team fixture serializes");
-        LiteLLMTeamTable::try_from(
-            serde_json::from_value(value).expect("the team fixture is JSON data"),
-        )
-        .expect("the team fixture decodes")
+        let data: JsonData = serde_json::from_value(value).expect("the team fixture is JSON data");
+        LiteLLMTeamTable::try_from(data).expect("the team fixture decodes")
     }
 }
 
@@ -505,7 +503,8 @@ pub(super) fn cache_harness() -> CacheHarness {
     let cloned_counters = Arc::clone(&counters);
     let usage: Arc<dyn UsageInvalidationCache> = cloned_counters;
     let spend: Arc<dyn SpendCounterCache> = counters;
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::clone(&cache);
+    let auth: Arc<dyn AuthInvalidationCache> =
+        Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(&cache);
     CacheHarness {
         invalidation: AuthInvalidation {
             auth,
