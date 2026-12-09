@@ -119,3 +119,10 @@ path = "fuzz_targets/spend_ingress.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tool_policy_request"
+path = "fuzz_targets/tool_policy_request.rs"
+test = false
+doc = false
+bench = false
