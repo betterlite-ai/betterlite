@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{Method, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
 use axum::{Json, Router};
@@ -75,13 +75,12 @@ fn caller_identity(
 
 async fn new_team(
     State(engine): State<Arc<Engine>>,
-    method: Method,
+    parts: Parts,
     caller: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if method != Method::POST {
+    if parts.method != Method::POST {
         return ([(header::ALLOW, "POST")], StatusCode::METHOD_NOT_ALLOWED).into_response();
     }
     let Some((principal, presented)) = caller_identity(caller, token) else {
@@ -98,7 +97,8 @@ async fn new_team(
             return respond::internal_error();
         }
     };
-    let changed_by = headers
+    let changed_by = parts
+        .headers
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok());
     match call_service(&engine, &request, &auth, &principal, changed_by).await {

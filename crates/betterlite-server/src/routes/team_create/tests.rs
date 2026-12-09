@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::auth_key_validation::constructed_identity;
@@ -52,12 +52,16 @@ use super::{actor_name, new_team, respond, routes};
 async fn call(body: Bytes, token: Option<UserAPIKeyAuth>) -> Response {
     let state = state_for(&empty_config());
     let engine = Arc::new(super::engine::build(&state));
+    let (parts, _body) = Request::builder()
+        .method(Method::POST)
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
     Box::pin(new_team(
         State(engine),
-        Method::POST,
+        parts,
         None,
         token.map(Extension),
-        HeaderMap::new(),
         body,
     ))
     .await
