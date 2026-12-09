@@ -119,14 +119,7 @@ impl FakeBackend {
     pub(super) fn with_database() -> Self {
         Self {
             has_database: true,
-            existing_team: None,
-            organization: None,
-            org_rejection: None,
-            org_checks: Mutex::new(0),
-            alias_actors: Mutex::new(Vec::new()),
-            permission_checks: Mutex::new(0),
-            inserted: Mutex::new(None),
-            added_rosters: Mutex::new(Vec::new()),
+            ..Self::default()
         }
     }
 

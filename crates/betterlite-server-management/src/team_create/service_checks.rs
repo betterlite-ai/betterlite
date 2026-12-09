@@ -123,21 +123,11 @@ pub(super) async fn check_validators(
     facts: &CallerFacts,
     settings: &TeamCreateSettings<'_>,
 ) -> Result<(), TeamCreateError> {
-    check_metadata_validator(data, team_id, facts, settings).await?;
-    check_router_weights(data, team_id, settings).await
-}
-
-async fn check_metadata_validator(
-    data: &NewTeamRequest,
-    team_id: &str,
-    facts: &CallerFacts,
-    settings: &TeamCreateSettings<'_>,
-) -> Result<(), TeamCreateError> {
     let metadata = data
         .team
         .metadata
-        .as_ref()
-        .map_or(JsonData::Null, |entries| JsonData::Object(entries.clone()));
+        .clone()
+        .map_or(JsonData::Null, JsonData::Object);
     // ast-grep-ignore: no-long-names - LiteLLM names this validator
     validate_team_metadata_if_configured(
         MetadataRequest {
@@ -156,22 +146,10 @@ async fn check_metadata_validator(
         settings.metadata_settings,
     )
     .await
-    .map_err(TeamCreateError::from)
-}
-
-async fn check_router_weights(
-    data: &NewTeamRequest,
-    team_id: &str,
-    settings: &TeamCreateSettings<'_>,
-) -> Result<(), TeamCreateError> {
-    let router_settings: Option<Json> = match data.team.router_settings.as_ref() {
-        Some(entries) => Some(
-            serde_json::to_value(entries)
-                .and_then(serde_json::from_value)
-                .map_err(|error| TeamCreateError::Failure(error.to_string()))?,
-        ),
-        None => None,
-    };
+    .map_err(TeamCreateError::from)?;
+    let router_settings: Option<Json> = serde_json::to_value(&data.team.router_settings)
+        .and_then(serde_json::from_value)
+        .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     validate_settings_weights(
         router_settings.as_ref(),
         Some(team_id),
