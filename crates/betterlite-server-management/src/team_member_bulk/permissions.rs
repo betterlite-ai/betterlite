@@ -27,20 +27,13 @@ impl TeamMemberPermissions<'_> {
         team_id: &str,
         auth: &UserAPIKeyAuth,
     ) -> Result<PermissionGetResponse, MemberWriteError> {
-        let row = self.team(team_id).await?;
+        let (row, caller) = self.resolved(team_id, auth).await?;
         let team = &row.team;
-        let caller = TeamCaller::try_from(auth)?;
         if !user_api_key_has_admin_view(auth)
             && !allows(self.access, &caller, team).await?
             && !self.available(&team.fields.base.team_id, &caller)?
         {
-            return Err(MemberWriteError::Detail {
-                status: 403_u16,
-                message: format!(
-                    "Call not allowed. User not proxy admin OR team admin. route=/team/member_add, team_id={}",
-                    team.fields.base.team_id
-                ),
-            });
+            return Err(denied("/team/member_add", &team.fields.base.team_id));
         }
         let permissions = team
             .fields
@@ -70,22 +63,15 @@ impl TeamMemberPermissions<'_> {
         auth: &UserAPIKeyAuth,
     ) -> Result<LiteLLMTeamTable, MemberWriteError> {
         let Some(tables) = self.tables else {
-            return Err(MemberWriteError::Detail {
-                status: 500_u16,
-                message: String::from("No db connected"),
-            });
+            return Err(no_db());
         };
-        let row = self.team(&request.team_id).await?;
+        let (row, caller) = self.resolved(&request.team_id, auth).await?;
         let team = &row.team;
-        let caller = TeamCaller::try_from(auth)?;
         if !allows(self.access, &caller, team).await? {
-            return Err(MemberWriteError::Detail {
-                status: 403_u16,
-                message: format!(
-                    "Call not allowed. User not proxy admin OR team admin. route=/team/permissions_update, team_id={}",
-                    team.fields.base.team_id
-                ),
-            });
+            return Err(denied(
+                "/team/permissions_update",
+                &team.fields.base.team_id,
+            ));
         }
         let updated = tables
             .update_permissions(&request.team_id, &request.team_member_permissions)
@@ -96,12 +82,19 @@ impl TeamMemberPermissions<'_> {
         })
     }
 
+    async fn resolved(
+        &self,
+        team_id: &str,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(LiteLLMTeamTableCachedObj, TeamCaller), MemberWriteError> {
+        let row = self.team(team_id).await?;
+        let caller = TeamCaller::try_from(auth)?;
+        Ok((row, caller))
+    }
+
     async fn team(&self, team_id: &str) -> Result<LiteLLMTeamTableCachedObj, MemberWriteError> {
         let Some(lookup) = self.lookup else {
-            return Err(MemberWriteError::Detail {
-                status: 500_u16,
-                message: String::from("No db connected"),
-            });
+            return Err(no_db());
         };
         Ok(lookup.team(team_id).await?)
     }
@@ -121,6 +114,23 @@ impl TeamMemberPermissions<'_> {
                 InternalFailure::AvailableTeams(defect.clone()),
             )),
         }
+    }
+}
+
+fn no_db() -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 500_u16,
+        message: String::from("No db connected"),
+    }
+}
+
+// Both routes keep the diagnostic LiteLLM raised, including the route name it hardcodes.
+fn denied(route: &str, team_id: &str) -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 403_u16,
+        message: format!(
+            "Call not allowed. User not proxy admin OR team admin. route={route}, team_id={team_id}"
+        ),
     }
 }
 

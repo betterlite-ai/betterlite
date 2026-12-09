@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::body::to_bytes;
-use axum::extract::{Extension, Request, State};
+use axum::extract::{Extension, FromRequestParts, Request, State};
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::routing::post;
 use betterlite_config::sections::team_state::AvailableTeams;
@@ -30,10 +30,10 @@ use tokio_postgres::{Config, NoTls};
 
 use super::BulkState;
 use super::body_request;
-use super::handlers::{bulk_add, permissions_bulk_update, permissions_list, permissions_update};
+use super::handlers::{Caller, bulk_post, permissions_list, permissions_update, route_caller};
 use super::managed;
 use super::management_call;
-use super::member_add::{MemberAddCall, inner_message, message_of, rows, text_of};
+use super::member_add::{MemberAddCall, inner_message, json_text, message_of, rows};
 use super::respond::{internal_error, missing_query, respond_error, unprocessable};
 use super::source_key_of;
 use super::team_id_query;
@@ -59,6 +59,14 @@ const fn empty_state() -> BulkState {
         member_add: None,
         access: None,
         available_teams: AvailableTeams::Absent,
+    }
+}
+
+// B052 hands a handler a resolved caller; a bare token is the dev-mode key the handlers accept.
+fn caller() -> Caller {
+    match route_caller(None, Some(Extension(actor_auth().unwrap()))) {
+        Ok(caller) => caller,
+        Err(_response) => panic!("the actor token authenticates the caller"),
     }
 }
 
@@ -96,48 +104,22 @@ async fn member_add_failure() -> (StatusCode, String) {
 #[tokio::test]
 async fn unauthenticated_requests_answer_401() {
     let state = Arc::new(empty_state());
-    let bulk = bulk_add(
-        State(Arc::clone(&state)),
-        None,
-        None,
-        Bytes::from_static(MEMBER_ADD_BODY),
-    )
-    .await;
-    assert_eq!(bulk.status(), StatusCode::UNAUTHORIZED);
-    let read = permissions_list(
-        State(Arc::clone(&state)),
-        Uri::from_static("/team/permissions_list?team_id=t1"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(read.status(), StatusCode::UNAUTHORIZED);
-    let update = permissions_update(
-        State(Arc::clone(&state)),
-        None,
-        None,
-        Bytes::from_static(PERMISSION_UPDATE_BODY),
-    )
-    .await;
-    assert_eq!(update.status(), StatusCode::UNAUTHORIZED);
-    let bulk_update = permissions_bulk_update(
-        State(Arc::clone(&state)),
-        None,
-        None,
-        Bytes::from_static(BULK_PERMISSION_BODY),
-    )
-    .await;
-    assert_eq!(bulk_update.status(), StatusCode::UNAUTHORIZED);
+    let (mut parts, _) = axum::http::Request::new(()).into_parts();
+    let rejected =
+        <Caller as FromRequestParts<Arc<BulkState>>>::from_request_parts(&mut parts, &state)
+            .await
+            .err()
+            .expect("an unauthenticated request is rejected");
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn authenticated_requests_report_the_missing_database() {
     let state = Arc::new(empty_state());
-    let auth = actor_auth().unwrap();
-    let bulk = bulk_add(
+    let bulk = bulk_post(
         State(Arc::clone(&state)),
-        None,
-        Some(Extension(auth.clone())),
+        caller(),
+        Uri::from_static("/team/bulk_member_add"),
         Bytes::from_static(MEMBER_ADD_BODY),
     )
     .await;
@@ -150,9 +132,8 @@ async fn authenticated_requests_report_the_missing_database() {
     );
     let read = permissions_list(
         State(Arc::clone(&state)),
+        caller(),
         Uri::from_static("/team/permissions_list?team_id=t1"),
-        None,
-        Some(Extension(auth.clone())),
     )
     .await;
     assert_eq!(read.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -160,18 +141,17 @@ async fn authenticated_requests_report_the_missing_database() {
     assert_eq!(&*read_body, br#"{"detail":{"error":"No db connected"}}"#);
     let update = permissions_update(
         State(Arc::clone(&state)),
-        None,
-        Some(Extension(auth.clone())),
+        caller(),
         Bytes::from_static(PERMISSION_UPDATE_BODY),
     )
     .await;
     assert_eq!(update.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let update_body = to_bytes(update.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*update_body, br#"{"detail":{"error":"No db connected"}}"#);
-    let bulk_update = permissions_bulk_update(
+    let bulk_update = bulk_post(
         State(Arc::clone(&state)),
-        None,
-        Some(Extension(auth)),
+        caller(),
+        Uri::from_static("/team/permissions_bulk_update"),
         Bytes::from_static(BULK_PERMISSION_BODY),
     )
     .await;
@@ -186,12 +166,10 @@ async fn authenticated_requests_report_the_missing_database() {
 #[tokio::test]
 async fn permissions_list_requires_a_team_id() {
     let state = Arc::new(empty_state());
-    let auth = actor_auth().unwrap();
     let response = permissions_list(
         State(state),
+        caller(),
         Uri::from_static("/team/permissions_list"),
-        None,
-        Some(Extension(auth)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -406,16 +384,16 @@ fn message_of_reads_detail_and_error_objects() {
 }
 
 #[test]
-fn text_of_reads_only_strings() {
+fn json_text_reads_only_strings() {
     let fields: BTreeMap<String, JsonData> = serde_json::from_str(
         r#"{"name":"value","nested":{"name":"inner"},"number":3,"nothing":null}"#,
     )
     .unwrap();
-    assert_eq!(text_of(&fields, "name"), Some(String::from("value")));
-    assert_eq!(text_of(&fields, "nested"), None);
-    assert_eq!(text_of(&fields, "number"), None);
-    assert_eq!(text_of(&fields, "nothing"), None);
-    assert_eq!(text_of(&fields, "absent"), None);
+    assert_eq!(json_text(fields.get("name").unwrap()), Some("value"));
+    assert_eq!(json_text(fields.get("nested").unwrap()), None);
+    assert_eq!(json_text(fields.get("number").unwrap()), None);
+    assert_eq!(json_text(fields.get("nothing").unwrap()), None);
+    assert_eq!(fields.get("absent").map(json_text), None);
 }
 
 #[test]
@@ -426,8 +404,8 @@ fn rows_keeps_the_objects_of_the_array() {
     .unwrap();
     let users = rows(&document, "updated_users");
     assert_eq!(users.len(), 2);
-    assert_eq!(text_of(&users[0], "user_id"), Some(String::from("u1")));
-    assert_eq!(text_of(&users[1], "user_id"), Some(String::from("u2")));
+    assert_eq!(users[0].get("user_id").and_then(json_text), Some("u1"));
+    assert_eq!(users[1].get("user_id").and_then(json_text), Some("u2"));
     assert!(rows(&document, "flat").is_empty());
     assert!(rows(&document, "scalar").is_empty());
     assert!(rows(&document, "absent").is_empty());
@@ -457,8 +435,8 @@ async fn add_reads_the_delegated_route() {
     let added = call.add(&request, &actor_auth().unwrap()).await.unwrap();
     assert_eq!(added.updated_users.len(), 1);
     assert_eq!(
-        text_of(&added.updated_users[0], "user_id"),
-        Some(String::from("u1"))
+        added.updated_users[0].get("user_id").and_then(json_text),
+        Some("u1")
     );
     assert_eq!(added.updated_team_memberships.len(), 1);
     assert!(added.updated_team.contains_key("team_id"));

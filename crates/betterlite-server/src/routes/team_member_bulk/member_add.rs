@@ -117,39 +117,38 @@ pub(super) fn inner_message(body: &[u8]) -> String {
 }
 
 pub(super) fn message_of(fields: &BTreeMap<String, JsonData>) -> Option<String> {
-    if let Some(detail) = fields.get("detail") {
-        return match detail {
-            JsonData::String(text) => Some(text.clone()),
-            JsonData::Object(inner) => {
-                text_of(inner, "error").or_else(|| text_of(inner, "message"))
+    match fields.get("detail") {
+        Some(JsonData::String(text)) => Some(text.clone()),
+        Some(JsonData::Object(inner)) => {
+            let error = inner.get("error").and_then(json_text);
+            let message = inner.get("message").and_then(json_text);
+            error.or(message).map(str::to_owned)
+        }
+        Some(JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_)) => None,
+        None => match fields.get("error") {
+            Some(JsonData::Object(error)) => {
+                error.get("message").and_then(json_text).map(str::to_owned)
             }
-            JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) => None,
-        };
-    }
-    match fields.get("error") {
-        Some(JsonData::Object(error)) => text_of(error, "message"),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Array(_),
-        )
-        | None => None,
+            Some(
+                JsonData::Null
+                | JsonData::Bool(_)
+                | JsonData::Number(_)
+                | JsonData::String(_)
+                | JsonData::Array(_),
+            )
+            | None => None,
+        },
     }
 }
 
-pub(super) fn text_of(fields: &BTreeMap<String, JsonData>, name: &str) -> Option<String> {
-    match fields.get(name) {
-        Some(JsonData::String(text)) => Some(text.clone()),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
+pub(super) fn json_text(value: &JsonData) -> Option<&str> {
+    match value {
+        JsonData::String(text) => Some(text),
+        JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_) => None,
     }
 }
 
@@ -158,25 +157,14 @@ pub(super) fn rows(
     fields: &BTreeMap<String, JsonData>,
     name: &str,
 ) -> Vec<BTreeMap<String, JsonData>> {
-    match fields.get(name) {
-        Some(JsonData::Array(entries)) => entries
-            .iter()
-            .filter_map(|entry| match entry {
-                JsonData::Object(object) => Some(object.clone()),
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::String(_)
-                | JsonData::Array(_) => None,
-            })
-            .collect(),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Object(_),
-        )
-        | None => Vec::new(),
+    let mut kept = Vec::new();
+    let Some(JsonData::Array(entries)) = fields.get(name) else {
+        return kept;
+    };
+    for entry in entries {
+        if let JsonData::Object(object) = entry {
+            kept.push(object.clone());
+        }
     }
+    kept
 }

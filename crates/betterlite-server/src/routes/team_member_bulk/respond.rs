@@ -47,14 +47,16 @@ struct QueryBody {
 
 // FastAPI validates a query parameter before the handler runs, so a missing team_id never reaches it.
 pub(super) fn missing_query() -> Response {
-    let body = Json(QueryBody {
-        detail: [QueryIssue {
-            kind: "missing",
-            loc: ["query", "team_id"],
-            msg: "Field required",
-        }],
-    });
-    (StatusCode::UNPROCESSABLE_ENTITY, body).into_response()
+    let issue = QueryIssue {
+        kind: "missing",
+        loc: ["query", "team_id"],
+        msg: "Field required",
+    };
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(QueryBody { detail: [issue] }),
+    )
+        .into_response()
 }
 
 // FastAPI validates a request body before its handler, so a decode failure answers 422 outside every wrapper.
@@ -84,27 +86,21 @@ pub(super) fn respond_error(error: &MemberWriteError) -> Response {
             StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             message.clone(),
         ),
-        MemberWriteError::Text { status, message } => {
-            let body = Json(DetailBody {
+        MemberWriteError::Text { status, message } => (
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(DetailBody {
                 detail: message.clone(),
-            });
-            (
-                StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                body,
-            )
-                .into_response()
-        }
-        MemberWriteError::Proxy(exception) => {
-            let body = Json(ProxyEnvelope {
+            }),
+        )
+            .into_response(),
+        MemberWriteError::Proxy(exception) => (
+            StatusCode::from_u16(exception.code.parse::<u16>().unwrap_or(500_u16))
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(ProxyEnvelope {
                 error: exception.to_body(),
-            });
-            (
-                StatusCode::from_u16(exception.code.parse::<u16>().unwrap_or(500_u16))
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                body,
-            )
-                .into_response()
-        }
+            }),
+        )
+            .into_response(),
         MemberWriteError::Database(_)
         | MemberWriteError::Team(_)
         | MemberWriteError::Invalidation(_)
@@ -118,8 +114,11 @@ pub(super) fn respond_error(error: &MemberWriteError) -> Response {
 }
 
 fn detail_error(status: StatusCode, message: String) -> Response {
-    let body = Json(DetailBody {
-        detail: ErrorDetail { error: message },
-    });
-    (status, body).into_response()
+    (
+        status,
+        Json(DetailBody {
+            detail: ErrorDetail { error: message },
+        }),
+    )
+        .into_response()
 }

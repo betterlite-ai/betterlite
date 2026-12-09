@@ -63,13 +63,10 @@ struct BulkState {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let wires = Arc::new(bulk_state(state));
     Router::new()
-        .route(BULK_ADD_PATH, post(handlers::bulk_add))
+        .route(BULK_ADD_PATH, post(handlers::bulk_post))
         .route(PERMISSIONS_LIST_PATH, get(handlers::permissions_list))
         .route(PERMISSIONS_UPDATE_PATH, post(handlers::permissions_update))
-        .route(
-            PERMISSIONS_BULK_UPDATE_PATH,
-            post(handlers::permissions_bulk_update),
-        )
+        .route(PERMISSIONS_BULK_UPDATE_PATH, post(handlers::bulk_post))
         .with_state(wires)
 }
 

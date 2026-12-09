@@ -139,57 +139,47 @@ fn all_failed(
     }
 }
 
-// _create_results_from_response: input order, the first matching row, and a match is not required to succeed.
+// _create_results_from_response: input order, the first match, empty IDs matching nothing, success without a match.
 fn matched_results(members: &[Member], added: &AddedMembers) -> Vec<TeamMemberAddResult> {
     members
         .iter()
-        .map(|member| TeamMemberAddResult {
-            user_id: member.base.user_id.clone(),
-            user_email: member.base.user_email.clone(),
-            success: true,
-            error: None,
-            updated_user: first_user(member, &added.updated_users),
-            updated_team_membership: first_membership(member, &added.updated_team_memberships),
+        .map(|member| {
+            let user_id = member
+                .base
+                .user_id
+                .as_deref()
+                .filter(|text| !text.is_empty());
+            let user_email = member
+                .base
+                .user_email
+                .as_deref()
+                .filter(|text| !text.is_empty());
+            let updated_user = added
+                .updated_users
+                .iter()
+                .find(|user| {
+                    user_id.is_some_and(|id| text_of(user.get("user_id")) == Some(id))
+                        || user_email
+                            .is_some_and(|email| text_of(user.get("user_email")) == Some(email))
+                })
+                .cloned();
+            let updated_team_membership = user_id.and_then(|id| {
+                added
+                    .updated_team_memberships
+                    .iter()
+                    .find(|membership| text_of(membership.get("user_id")) == Some(id))
+                    .cloned()
+            });
+            TeamMemberAddResult {
+                user_id: member.base.user_id.clone(),
+                user_email: member.base.user_email.clone(),
+                success: true,
+                error: None,
+                updated_user,
+                updated_team_membership,
+            }
         })
         .collect()
-}
-
-fn first_user(
-    member: &Member,
-    users: &[BTreeMap<String, JsonData>],
-) -> Option<BTreeMap<String, JsonData>> {
-    let user_id = member
-        .base
-        .user_id
-        .as_deref()
-        .filter(|text| !text.is_empty());
-    let user_email = member
-        .base
-        .user_email
-        .as_deref()
-        .filter(|text| !text.is_empty());
-    users
-        .iter()
-        .find(|user| {
-            user_id.is_some_and(|id| text_of(user.get("user_id")) == Some(id))
-                || user_email.is_some_and(|email| text_of(user.get("user_email")) == Some(email))
-        })
-        .cloned()
-}
-
-fn first_membership(
-    member: &Member,
-    memberships: &[BTreeMap<String, JsonData>],
-) -> Option<BTreeMap<String, JsonData>> {
-    let user_id = member
-        .base
-        .user_id
-        .as_deref()
-        .filter(|text| !text.is_empty())?;
-    memberships
-        .iter()
-        .find(|membership| text_of(membership.get("user_id")) == Some(user_id))
-        .cloned()
 }
 
 fn text_of(value: Option<&JsonData>) -> Option<&str> {
