@@ -82,18 +82,18 @@ pub(super) fn sorted(
     let Some(sort_by) = query.sort_by.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(models);
     };
-    let order = validated_order(query.sort_order.as_deref())?;
+    let order = validated_order(&query.sort_order)?;
     Ok(effects.sort(models, sort_by, order))
 }
 
-fn validated_order(sort_order: Option<&str>) -> Result<Option<&str>, ModelInfoV2Error> {
-    let Some(value) = sort_order.filter(|text| !text.is_empty()) else {
+fn validated_order(sort_order: &str) -> Result<Option<&str>, ModelInfoV2Error> {
+    if sort_order.is_empty() {
         return Ok(None);
-    };
-    if value.eq_ignore_ascii_case("asc") || value.eq_ignore_ascii_case("desc") {
-        return Ok(Some(value));
     }
-    Err(ModelInfoV2Error::sort_order_invalid(value))
+    if sort_order.eq_ignore_ascii_case("asc") || sort_order.eq_ignore_ascii_case("desc") {
+        return Ok(Some(sort_order));
+    }
+    Err(ModelInfoV2Error::sort_order_invalid(sort_order))
 }
 
 pub(super) fn trimmed_team_id(query: &Query) -> Option<String> {

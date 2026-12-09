@@ -66,7 +66,7 @@ pub(super) fn decode(raw_query: Option<&str>) -> Result<Query, QueryIssues> {
         sort_order: values
             .get("sortOrder")
             .cloned()
-            .or_else(|| Some("asc".to_owned())),
+            .unwrap_or_else(|| "asc".to_owned()),
         exclude_auto_routers,
         access_group: values.get("access_group").cloned(),
         wildcard_only,

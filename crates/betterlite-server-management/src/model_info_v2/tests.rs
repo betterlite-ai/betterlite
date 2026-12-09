@@ -539,7 +539,7 @@ async fn v2_filter_sort() {
     let effects = FakeEffects::new();
     let mut query = base_query();
     query.sort_by = Some("model_name".to_owned());
-    query.sort_order = Some("DESC".to_owned());
+    query.sort_order = "DESC".to_owned();
     query.exclude_auto_routers = true;
     query.access_group = Some("group-a".to_owned());
     query.wildcard_only = true;
@@ -559,7 +559,7 @@ async fn v2_sort_order_validation() {
     // an invalid sortOrder is a 400 with LiteLLM's message
     let mut invalid = base_query();
     invalid.sort_by = Some("model_name".to_owned());
-    invalid.sort_order = Some("Bogus".to_owned());
+    invalid.sort_order = "Bogus".to_owned();
     let error = listing(two_rows(), invalid, &FakeEffects::new())
         .await
         .expect_err("an invalid sortOrder is rejected");
@@ -572,7 +572,7 @@ async fn v2_sort_order_validation() {
     // an empty sortOrder sorts ascending without validation
     let mut empty_order = base_query();
     empty_order.sort_by = Some("model_name".to_owned());
-    empty_order.sort_order = Some(String::new());
+    empty_order.sort_order = String::new();
     let empty_order_effects = FakeEffects::new();
     listing(two_rows(), empty_order, &empty_order_effects)
         .await
@@ -585,7 +585,7 @@ async fn v2_sort_order_validation() {
     // a falsy sortBy skips both the validation and the sort
     let mut empty_sort = base_query();
     empty_sort.sort_by = Some(String::new());
-    empty_sort.sort_order = Some("Bogus".to_owned());
+    empty_sort.sort_order = "Bogus".to_owned();
     let empty_sort_effects = FakeEffects::new();
     listing(two_rows(), empty_sort, &empty_sort_effects)
         .await
@@ -664,7 +664,7 @@ async fn empty_router_answers_before_checks() {
     query.page = 3;
     query.size = 7;
     query.sort_by = Some("model_name".to_owned());
-    query.sort_order = Some("Bogus".to_owned());
+    query.sort_order = "Bogus".to_owned();
     let overlay = FixedOverlay(Err(ConfigOverlayPortError::DatabaseUnavailable));
     let body = listing_with_overlay(Vec::new(), query, &effects, &overlay)
         .await
