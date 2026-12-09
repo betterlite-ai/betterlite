@@ -16,4 +16,13 @@ deviations:
       SearchToolInfoTypedDict declares description as a string and the task narrows the field to a
       non-empty string, so a value of another type is dropped instead of echoed back.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L298-L300
-kept_bugs: []
+kept_bugs:
+  - what: >-
+      A request whose metadata is a truthy non-object and whose search_tool_name matches a router
+      tool answers the generic 500, because metadata.model_group is written before metadata is
+      normalized.
+    why: >-
+      The task keeps LiteLLM's step order on purpose, so the body edit fails where LiteLLM's does
+      instead of replacing the caller's value. The write happens before the pipeline, so no
+      failure hook runs; a working setup sends metadata as an object.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L197-L199
