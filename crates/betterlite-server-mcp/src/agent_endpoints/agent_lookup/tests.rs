@@ -534,7 +534,13 @@ async fn lookup_finds_a_legacy_id_and_refreshes_by_the_exact_id() {
     let body: AgentJson = reply.json();
     assert_eq!(body["agent_id"], json(r#""agent-1""#));
     assert_eq!(body["spend"], json("null"));
-    assert_eq!(world.steps(), vec![String::from("row:legacy-1")]);
+    assert_eq!(
+        world.steps(),
+        vec![
+            String::from("row:legacy-1"),
+            String::from("keys:[\"agent-1\"]"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -552,7 +558,13 @@ async fn lookup_refreshes_the_spend_over_the_exact_id() {
     assert_eq!(reply.status, StatusCode::OK);
     let body: AgentJson = reply.json();
     assert_eq!(body["spend"], json("2.5"));
-    assert_eq!(world.steps(), vec![String::from("row:agent-1")]);
+    assert_eq!(
+        world.steps(),
+        vec![
+            String::from("row:agent-1"),
+            String::from("keys:[\"agent-1\"]"),
+        ]
+    );
 }
 
 #[tokio::test]
