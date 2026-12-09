@@ -382,10 +382,10 @@ impl TeamMembershipAdd for RecordingAdd {
         auth: &UserAPIKeyAuth,
     ) -> Result<(), MemberWriteError> {
         let caller = RemovalCaller::from_auth(auth).expect("the principal serializes");
-        let role = caller
-            .user_role
-            .map(|role| role.to_string())
-            .unwrap_or_default();
+        let role = match caller.user_role {
+            Some(role) => role.to_string(),
+            None => String::new(),
+        };
         self.log.push(format!("add:{user_id}:{team_id}:{role}"));
         match lock(&self.errors).pop_front() {
             Some(error) => Err(error),
@@ -418,10 +418,10 @@ impl TeamMembershipRemove for RecordingRemove {
         auth: &UserAPIKeyAuth,
     ) -> Result<(), MemberDeleteError> {
         let caller = RemovalCaller::from_auth(auth).expect("the principal serializes");
-        let role = caller
-            .user_role
-            .map(|role| role.to_string())
-            .unwrap_or_default();
+        let role = match caller.user_role {
+            Some(role) => role.to_string(),
+            None => String::new(),
+        };
         self.log.push(format!("remove:{user_id}:{team_id}:{role}"));
         match lock(&self.errors).pop_front() {
             Some(error) => Err(error),

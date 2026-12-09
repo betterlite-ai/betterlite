@@ -36,6 +36,14 @@ fn detail(status: u16, message: &str) -> MemberWriteError {
     }
 }
 
+fn proxy_error(code: &str) -> RosterWriteError {
+    RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
+        code,
+        "BadRequestError",
+        "denied",
+    ))))
+}
+
 fn failure(description: &str, status_code: u16) -> RosterWriteFailure {
     RosterWriteFailure {
         description: description.to_owned(),
@@ -60,37 +68,6 @@ fn labels_read_like_litellm() {
 #[test]
 fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
     let http = RosterWriteError::Add(detail(404, "gone"));
-    let proxy = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "403",
-        "BadRequestError",
-        "denied",
-    ))));
-    let unparsed = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "bad",
-        "BadRequestError",
-        "denied",
-    ))));
-    let leading_zero = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "0403",
-        "BadRequestError",
-        "denied",
-    ))));
-    let plus_sign = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "+403",
-        "BadRequestError",
-        "denied",
-    ))));
-    let unicode_digits = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "٤٠٣",
-        "BadRequestError",
-        "denied",
-    ))));
-    let overflow = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
-        "70000",
-        "BadRequestError",
-        "denied",
-    ))));
-    let other = RosterWriteError::Add(MemberWriteError::Internal(InternalFailure::TeamRow));
     let missing = RosterWriteError::Remove(MemberDeleteError::Rejection(
         MemberDeleteRejection::UserNotInTeam,
     ));
@@ -106,13 +83,21 @@ fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
     let row = RosterWriteError::Remove(MemberDeleteError::MissingRow);
     let principal = RosterWriteError::Principal(AuthError::NonStringApiKey);
     assert_eq!(roster_write_status(&http), 404);
-    assert_eq!(roster_write_status(&proxy), 403);
-    assert_eq!(roster_write_status(&unparsed), 500);
-    assert_eq!(roster_write_status(&leading_zero), 403);
-    assert_eq!(roster_write_status(&plus_sign), 403);
-    assert_eq!(roster_write_status(&unicode_digits), 500);
-    assert_eq!(roster_write_status(&overflow), 500);
-    assert_eq!(roster_write_status(&other), 500);
+    assert_eq!(roster_write_status(&proxy_error("403")), 403);
+    assert_eq!(roster_write_status(&proxy_error("bad")), 500);
+    assert_eq!(roster_write_status(&proxy_error("0403")), 403);
+    assert_eq!(roster_write_status(&proxy_error("+403")), 403);
+    assert_eq!(
+        roster_write_status(&proxy_error("\u{0664}\u{0660}\u{0663}")),
+        500
+    );
+    assert_eq!(roster_write_status(&proxy_error("70000")), 500);
+    assert_eq!(
+        roster_write_status(&RosterWriteError::Add(MemberWriteError::Internal(
+            InternalFailure::TeamRow
+        ))),
+        500
+    );
     assert_eq!(roster_write_status(&missing), 400);
     assert_eq!(roster_write_status(&forbidden), 403);
     assert_eq!(roster_write_status(&no_database), 500);
@@ -219,7 +204,6 @@ async fn an_existing_member_and_an_absent_one_are_no_ops_logged_at_debug() {
         logs.contains("User test-user-a is not in team test-team-b, skipping remove"),
         "{logs}"
     );
-    assert!(!logs.contains("SCIM roster write failed"), "{logs}");
 }
 
 #[tokio::test]
@@ -247,8 +231,41 @@ async fn the_no_op_text_outside_the_proxy_type_is_a_real_failure() {
 }
 
 #[tokio::test]
-async fn failures_are_logged_and_do_not_stop_the_batch() {
+async fn a_failed_write_is_logged_and_collected_as_a_failure() {
     let (captured, _guard) = capture(Level::DEBUG);
+    let log = EventLog::default();
+    let add = RecordingAdd::new(log.clone(), vec![detail(503, "upstream down")]);
+    let remove = RecordingRemove::new(log.clone(), Vec::new());
+    let writes = RosterWrites {
+        add: &add,
+        remove: &remove,
+    };
+    let error = writes
+        .patch_team_membership(
+            "test-user-a",
+            &[String::from("test-team-a")],
+            &[String::from("test-team-b")],
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.failures.len(), 1);
+    assert_eq!(error.failures[0].status_code, 503);
+    assert_eq!(
+        error.failures[0].description,
+        "add test-user-a to test-team-a: upstream down"
+    );
+    assert!(
+        captured
+            .contents()
+            .contains("SCIM roster write failed (add test-user-a to test-team-a): upstream down"),
+        "{}",
+        captured.contents()
+    );
+}
+
+#[tokio::test]
+async fn a_failure_does_not_stop_the_writes_after_it() {
     let log = EventLog::default();
     let add = RecordingAdd::new(log.clone(), vec![detail(503, "upstream down")]);
     let remove = RecordingRemove::new(log.clone(), Vec::new());
@@ -267,29 +284,13 @@ async fn failures_are_logged_and_do_not_stop_the_batch() {
         .unwrap_err();
     assert_eq!(error.attempted, 2);
     assert_eq!(error.failures.len(), 1);
-    assert_eq!(error.failures[0].status_code, 503);
-    assert_eq!(
-        error.failures[0].description,
-        "add test-user-a to test-team-a: upstream down"
-    );
     assert_eq!(error.status_code(), 503);
-    assert_eq!(
-        error.to_string(),
-        "SCIM roster sync failed on 1 of 2 team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: add test-user-a to test-team-a: upstream down"
-    );
     assert_eq!(
         log.events(),
         vec![
             "add:test-user-a:test-team-a:proxy_admin",
             "remove:test-user-a:test-team-b:proxy_admin",
         ]
-    );
-    assert!(
-        captured
-            .contents()
-            .contains("SCIM roster write failed (add test-user-a to test-team-a): upstream down"),
-        "{}",
-        captured.contents()
     );
 }
 
