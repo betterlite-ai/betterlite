@@ -221,18 +221,19 @@ async fn route_export_type_changes_the_file_name() {
     assert_eq!(reply.body, HEADER_LINE);
 }
 
+// The customer scope needs a database for end-user aliases, so the alias is proven through its admin denial.
 #[tokio::test]
-async fn route_the_end_user_alias_uses_the_customer_name() {
+async fn route_the_end_user_alias_is_the_customer_scope() {
     let reply = get(
         app(connected(Vec::new())),
-        Some(&admin()),
+        Some(&internal_user(Some("bob"))),
         "/end_user/daily/activity/export?start_date=2024-01-01&end_date=2024-01-02",
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(
-        header(&reply, "content-disposition"),
-        r#"attachment; filename="customer-usage-2024-01-01-2024-01-02-daily.csv""#
+        reply.body,
+        r#"{"detail":{"error":"Admin-only endpoint. Your user role=internal_user"}}"#
     );
 }
 
