@@ -142,6 +142,10 @@ fn spend_window_parses_the_end_before_the_start() {
     let short_start = spend_window(b"start_date=2026-1-2", fixed_now()).unwrap();
     assert_eq!(short_start.start_date, "2026-01-02");
     assert_eq!(short_start.end_date, "2026-06-15");
+    let spaced_day =
+        spend_window(b"start_date=2026-01-%205&end_date=2026-01-09", fixed_now()).unwrap();
+    assert_eq!(spaced_day.start_date, "2026-01-05");
+    assert_eq!(spaced_day.end_date, "2026-01-09");
     let empty = spend_window(b"start_date=&end_date=", fixed_now()).unwrap();
     assert_eq!(empty.start_date, "2026-05-16");
     assert_eq!(empty.end_date, "2026-06-15");
@@ -156,10 +160,45 @@ fn spend_window_parses_the_end_before_the_start() {
         "Invalid date format:  2026-13-01. Expected: 'YYYY-MM-DD'"
     );
     assert!(parse_day_text("2026-01-01").is_some());
+    assert!(parse_day_text("2026-01- 5").is_some());
+    assert!(parse_day_text("2026-01- 05").is_none());
+    assert!(parse_day_text("2026-01- 0").is_none());
     assert!(parse_day_text("0000-01-01").is_none());
     assert!(parse_day_text("2026-13-01").is_none());
     assert!(parse_day_text("2026-01-01T00:00:00").is_none());
     assert!(parse_day_text("2026-001-01").is_none());
+}
+
+// strptime's \d is Unicode-aware in %Y and in the second digit of %d, and int() reads those digits.
+#[test]
+fn parse_day_text_rejects_non_ascii_digits() {
+    assert!(parse_day_text("\u{662}\u{660}\u{662}\u{666}-01-05").is_none());
+    assert!(parse_day_text("2026-01-1\u{665}").is_none());
+    assert_eq!(
+        log_bounds(Some("\u{662}\u{660}\u{662}\u{666}-01-05"), None),
+        (None, None)
+    );
+}
+
+#[test]
+fn log_bounds_accept_the_space_before_a_one_digit_day() {
+    assert_eq!(
+        log_bounds(Some("2026-01- 5"), Some("2026-01-09")),
+        (
+            Some(
+                parse_day_text("2026-01-05")
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+            ),
+            Some(
+                parse_day_text("2026-01-09")
+                    .unwrap()
+                    .and_hms_opt(23, 59, 59)
+                    .unwrap()
+            ),
+        )
+    );
 }
 
 // strptime("%Y") reads exactly four year digits, so a short or long numeric year is not a date.

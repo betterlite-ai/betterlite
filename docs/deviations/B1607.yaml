@@ -40,4 +40,33 @@ deviations:
       The wire value has to stay a JSON float on both sides so the oracle compares it as one; a
       bare integer would mean the same number but a different JSON type.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L298-L315
+  - what: >-
+      A 422 from GET /v1/tool/list carries only type, loc and msg for an input_policy value
+      outside the three literals. FastAPI's validation detail for the same query parameter also
+      carries the rejected input, the issue's url, and a ctx with the expected literals.
+    why: >-
+      type and loc are the parts a client branches on, and the rejected value is already in the
+      request it sent. The oracle case compares those fields by ignoring only the three pointers
+      instead of the whole detail array.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L184-L184
+  - what: >-
+      A 422 from GET /v1/tool/{tool_name}/logs carries only type, loc and msg for a page or
+      page_size outside its bounds. FastAPI's validation detail for the same query parameters
+      also carries the rejected input and the issue's url, and a ctx with the bound it compared.
+    why: >-
+      type and loc are the parts a client branches on, and the rejected value is already in the
+      request it sent. The oracle cases compare those fields by ignoring only the three pointers
+      instead of the whole detail array.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L412-L413
+  - what: >-
+      A day value whose year is written in non-ASCII decimal digits, or whose two-digit day
+      starts with an ASCII 1 or 2 and ends with a non-ASCII digit, answers the 400 Invalid date
+      format message on /v1/tool/spend and drops the bound on the logs route. Python's strptime
+      matches its %Y group and the second digit of %d against \d, which reads Unicode decimal
+      digits, and int() parses them.
+    why: >-
+      The parser reads every field as ASCII digits. docs/compatibility.md leaves Python's string
+      classification habits out of parity, and a non-ASCII digit is not a working YYYY-MM-DD
+      value. The spend and tag date routes record the same refusal (B1730, B1367).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L207-L216
 kept_bugs: []

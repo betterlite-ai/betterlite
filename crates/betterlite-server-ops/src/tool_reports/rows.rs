@@ -174,7 +174,7 @@ pub(crate) async fn spend_logs(
     Ok(logs)
 }
 
-// A stored JSONB value is always a JSON document, but nothing here may panic on one that is not.
+// A stored spend text that is not a decimal number answers 500 Failed rather than panicking.
 fn money(text: &str) -> Result<Decimal, ToolReportError> {
     decimal_money(text).ok_or_else(|| ToolReportError::Failed {
         detail: format!("the stored spend value {text} is not a decimal number"),

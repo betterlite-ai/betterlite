@@ -80,9 +80,9 @@ pub(crate) fn parse_day_text(text: &str) -> Option<NaiveDate> {
     if year_number == 0 {
         return None;
     }
-    let month_number = short_number(month)?;
-    let day_number = short_number(day)?;
-    NaiveDate::from_ymd_opt(year_number, month_number, day_number)
+    let month_value = short_number(month)?;
+    let day_value = day_number(day)?;
+    NaiveDate::from_ymd_opt(year_number, month_value, day_value)
 }
 
 fn short_number(text: &str) -> Option<u32> {
@@ -90,4 +90,16 @@ fn short_number(text: &str) -> Option<u32> {
         return None;
     }
     text.parse().ok()
+}
+
+// strptime's %d also takes one space before a single-digit day 1-9, and only that form.
+fn day_number(text: &str) -> Option<u32> {
+    let Some(rest) = text.strip_prefix(' ') else {
+        return short_number(text);
+    };
+    if rest.len() != 1 {
+        return None;
+    }
+    let digit: u32 = rest.parse().ok()?;
+    (1..=9).contains(&digit).then_some(digit)
 }

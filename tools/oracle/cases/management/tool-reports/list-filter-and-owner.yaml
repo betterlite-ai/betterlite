@@ -70,5 +70,9 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - pointer: /detail
+        - pointer: /detail/0/input
           why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (the expected literals), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.
