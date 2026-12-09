@@ -17,7 +17,9 @@ use betterlite_config::types::Config;
 use betterlite_core::api::realtime_contracts::records::{
     RealtimeClientSecretRequest, TranscriptionSessionRequest,
 };
-use betterlite_core::api::realtime_ephemeral_ids::prepare::PreparedSession;
+use betterlite_core::api::realtime_ephemeral_ids::prepare::{
+    PreparedSession, SessionGrantRequest, SessionModelGrant,
+};
 use betterlite_core::api::realtime_ephemeral_ids::session::{
     DEFAULT_REALTIME_MODEL, DEFAULT_TRANSCRIPTION_MODEL, RealtimeSessionType,
 };
@@ -308,6 +310,7 @@ async fn secret_route_aliases() {
 #[tokio::test]
 async fn secret_authorized_models() {
     let server = state_for(&models());
+    let auth = caller(r#"{"models":["gpt-realtime"]}"#);
     let rule = rule_with_key(r#"{"models":["gpt-realtime"]}"#);
     let grants = RouteGrants {
         rule: Some(&rule),
@@ -319,6 +322,16 @@ async fn secret_authorized_models() {
     assert_eq!(denied.error_type, "permission_error");
     assert_eq!(denied.param.as_deref(), Some("model"));
     assert_eq!(denied.message, "model is not allowed");
+    let grant_request = SessionGrantRequest {
+        model: "speech-realtime",
+        llm_model_list: None,
+        principal: &auth.principal,
+        router: None::<&()>,
+    };
+    let denied = <RouteGrants<'_> as SessionModelGrant<()>>::authorize(&grants, &grant_request)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.param.as_deref(), Some("model"));
     let unrouted = RouteGrants {
         rule: None,
         token: None,
