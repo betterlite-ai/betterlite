@@ -135,8 +135,11 @@ fn window_entity_query(
 
 #[must_use]
 pub fn tag_entity_query(params: TagQueryParams) -> EntityQuery {
-    let window = WindowFields::from(&params);
-    window_entity_query(params.tags.as_deref(), Vec::new(), window)
+    window_entity_query(
+        params.tags.as_deref(),
+        Vec::new(),
+        WindowFields::from(&params),
+    )
 }
 
 #[must_use]
