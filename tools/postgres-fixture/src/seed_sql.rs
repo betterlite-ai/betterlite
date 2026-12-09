@@ -81,9 +81,7 @@ async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), Fixtu
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
     insert_rows!(client, &seed.teams, TEAMS_INSERT, team_id, team_alias, models);
     for row in &seed.teams {
-        if let Some(metadata) = &row.metadata {
-            set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, metadata).await?;
-        }
+        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
     }
     Ok(())
 }
@@ -206,20 +204,21 @@ async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureErr
         if let Some(role) = row.role {
             execute(client, ROLE_UPDATE, &[&role.as_wire(), &row.user_id]).await?;
         }
-        if let Some(metadata) = &row.metadata {
-            set_metadata(client, KEY_METADATA_UPDATE, &hash, metadata).await?;
-        }
+        set_metadata(client, KEY_METADATA_UPDATE, &hash, &row.metadata).await?;
     }
     Ok(())
 }
 
-// only a row that sets metadata writes it, so every other row keeps the column's empty default
+// an empty map is the column's default, so a row without metadata skips the update
 async fn set_metadata(
     client: &Client,
     statement: &str,
     target: &str,
     metadata: &BTreeMap<String, JsonPayload>,
 ) -> Result<(), FixtureError> {
+    if metadata.is_empty() {
+        return Ok(());
+    }
     let text = serde_json::to_string(metadata)
         .map_err(|source| FixtureError::MetadataNotSerializable { source })?;
     execute(client, statement, &[&target, &text]).await

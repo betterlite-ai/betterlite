@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_postgres_fixture::connection::{ConnectionOptions, PostgresFixture};
 use betterlite_postgres_fixture::fixtures::http_scenarios::{
     ManagedFileRow, ManagedObjectRow, ScenarioSetup, SetupJournalEntry, SetupList, VectorStoreRow,
@@ -88,7 +90,7 @@ fn seeded_setup() -> ScenarioSetup {
             allowed_routes: Vec::new(),
             access_group_ids: Vec::new(),
             project_id: None,
-            metadata: None,
+            metadata: BTreeMap::new(),
         }],
         managed_files,
         managed_objects,
@@ -109,7 +111,7 @@ fn seeded_principals() -> (Vec<UserRow>, Vec<TeamRow>, Vec<Membership>) {
             team_alias: None,
             models: Vec::new(),
             access_group_ids: Vec::new(),
-            metadata: None,
+            metadata: BTreeMap::new(),
         }],
         vec![Membership {
             user_id: "user-a".to_owned(),

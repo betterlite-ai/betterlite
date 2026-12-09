@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -51,14 +52,14 @@ fn fill_fixture(seed: &mut FixtureSeed, finops: FinOpsSeed) {
             team_alias: Some("Red Team".to_owned()),
             models: Vec::new(),
             access_group_ids: Vec::new(),
-            metadata: None,
+            metadata: BTreeMap::new(),
         },
         TeamRow {
             team_id: "team-blue".to_owned(),
             team_alias: Some("Blue Team".to_owned()),
             models: Vec::new(),
             access_group_ids: Vec::new(),
-            metadata: None,
+            metadata: BTreeMap::new(),
         },
     ];
     seed.budgets = vec![BudgetRow {

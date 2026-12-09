@@ -82,7 +82,7 @@ pub struct KeyRow {
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
-    pub metadata: Option<BTreeMap<String, JsonPayload>>,
+    pub metadata: BTreeMap<String, JsonPayload>,
 }
 
 impl PartialEq for KeyRow {
@@ -124,7 +124,7 @@ pub struct TeamRow {
     #[serde(default)]
     pub access_group_ids: Vec<String>,
     #[serde(default)]
-    pub metadata: Option<BTreeMap<String, JsonPayload>>,
+    pub metadata: BTreeMap<String, JsonPayload>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

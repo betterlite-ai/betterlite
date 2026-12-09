@@ -68,19 +68,7 @@ fn fixture_seed(user_id: &str, token: &str) -> FixtureSeed {
         user_email: None,
         models: Vec::new(),
     });
-    seed.keys.push(KeyRow {
-        token: url(token),
-        user_id: user_id.to_owned(),
-        team_id: None,
-        role: None,
-        blocked: None,
-        expires: None,
-        models: Vec::new(),
-        allowed_routes: Vec::new(),
-        access_group_ids: Vec::new(),
-        project_id: None,
-        metadata: None,
-    });
+    seed.keys.push(KeyRow::new(token, user_id));
     seed
 }
 #[test]
@@ -199,7 +187,7 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
-        metadata: None,
+        metadata: BTreeMap::new(),
     });
     let result = seed.validate();
     if second_role == CallerRole::InternalUser {
@@ -224,7 +212,7 @@ impl KeyRow {
             allowed_routes: Vec::new(),
             access_group_ids: Vec::new(),
             project_id: None,
-            metadata: None,
+            metadata: BTreeMap::new(),
         }
     }
 }
@@ -264,10 +252,10 @@ fn key_rows_compare_by_every_field() {
     project.project_id = Some("project-second".to_owned());
     assert_ne!(base, project);
     let mut metadata = base.clone();
-    metadata.metadata = Some(BTreeMap::from([(
+    metadata.metadata = BTreeMap::from([(
         "allowed_tools".to_owned(),
         JsonPayload::Text("get_weather".to_owned()),
-    )]));
+    )]);
     assert_ne!(base, metadata);
 }
 
@@ -285,7 +273,7 @@ async fn key_rows_write_blocked_and_expires() {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
-        metadata: None,
+        metadata: BTreeMap::new(),
     });
     let admin_url = postgres_url();
     let fixture = configured_fixture(&admin_url, &seed).await;
@@ -322,8 +310,8 @@ fn metadata_payload() -> BTreeMap<String, JsonPayload> {
 fn metadata_seed() -> FixtureSeed {
     let mut seed = fixture_seed("metadata-user", "metadata-token");
     let teams = [
-        ("team-with", Some(metadata_payload())),
-        ("team-plain", None),
+        ("team-with", metadata_payload()),
+        ("team-plain", BTreeMap::new()),
     ];
     for (team_id, metadata) in teams {
         seed.teams.push(TeamRow {
@@ -334,7 +322,7 @@ fn metadata_seed() -> FixtureSeed {
             metadata,
         });
     }
-    seed.keys[0].metadata = Some(metadata_payload());
+    seed.keys[0].metadata = metadata_payload();
     seed.keys.push(KeyRow::new("plain-token", "metadata-user"));
     seed
 }
@@ -520,7 +508,7 @@ fn membership_seed() -> FixtureSeed {
         team_alias: None,
         models: Vec::new(),
         access_group_ids: Vec::new(),
-        metadata: None,
+        metadata: BTreeMap::new(),
     });
     seed.memberships.push(Membership {
         user_id: "user".to_owned(),
