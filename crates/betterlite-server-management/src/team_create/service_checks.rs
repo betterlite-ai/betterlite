@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_models::decisions::Json;
 use uuid::Uuid;
 
@@ -24,7 +25,7 @@ use betterlite_server_base::management_guards::caller::{
     check_guardrail_opt_out, check_passthrough_routes,
 };
 
-use super::error::{TeamCreateError, UI_TEAM_ID};
+use super::error::TeamCreateError;
 use super::fields::Snapshot;
 use super::ports::{TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
 use super::service::{TeamCreateCall, TeamCreatePorts, TeamCreateSettings};

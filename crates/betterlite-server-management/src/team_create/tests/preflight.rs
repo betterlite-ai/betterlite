@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "the absent-column defaults read as one list of assertions"
+)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

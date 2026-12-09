@@ -32,9 +32,9 @@ pub fn project(
         .resolved()
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let JsonData::Object(declared) = resolved else {
-        return Err(TeamCreateError::Failure(
+        return Err(TeamCreateError::Failure(String::from(
             "the new team request does not serialize to an object",
-        ));
+        )));
     };
     let mut fields = BTreeMap::new();
     copy_columns(&mut fields, &declared);
@@ -53,9 +53,9 @@ pub fn move_metadata_fields(
         .resolved()
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     let JsonData::Object(values) = resolved else {
-        return Err(TeamCreateError::Failure(
+        return Err(TeamCreateError::Failure(String::from(
             "the new team request does not serialize to an object",
-        ));
+        )));
     };
     let mut metadata: Option<BTreeMap<String, JsonData>> = match fields.get("metadata") {
         Some(JsonData::Object(entries)) => Some(entries.clone()),
@@ -63,9 +63,9 @@ pub fn move_metadata_fields(
         Some(
             JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Array(_),
         ) => {
-            return Err(TeamCreateError::Failure(
+            return Err(TeamCreateError::Failure(String::from(
                 "the team metadata is not a JSON object",
-            ));
+            )));
         }
     };
     for name in PREMIUM_METADATA_FIELDS.into_iter().chain(METADATA_FIELDS) {
@@ -83,10 +83,10 @@ pub fn move_metadata_fields(
     Ok(())
 }
 
-pub struct FieldReset<'a> {
-    pub settings: &'a BudgetResetSettings,
+pub struct FieldReset<'reset> {
+    pub settings: &'reset BudgetResetSettings,
     pub now: DateTime<Utc>,
-    pub database: &'a TimeZoneDatabase,
+    pub database: &'reset TimeZoneDatabase,
 }
 
 // The row image the audit event carries, before the metadata is encrypted and the roster is emptied.
@@ -197,14 +197,14 @@ fn initialize_windows(
     };
     for window in windows {
         let JsonData::Object(entries) = window else {
-            return Err(TeamCreateError::Failure(
+            return Err(TeamCreateError::Failure(String::from(
                 "a budget_limits window is not an object",
-            ));
+            )));
         };
         let Some(JsonData::String(duration)) = entries.get("budget_duration").cloned() else {
-            return Err(TeamCreateError::Failure(
+            return Err(TeamCreateError::Failure(String::from(
                 "a budget_limits window has no budget_duration",
-            ));
+            )));
         };
         let reset_at = reset_time(&duration, reset)?;
         entries.insert("reset_at".to_owned(), JsonData::String(isoformat(reset_at)));

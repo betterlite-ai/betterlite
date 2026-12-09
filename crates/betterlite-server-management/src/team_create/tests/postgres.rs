@@ -243,7 +243,7 @@ pub(super) fn decoded_json(stored: String) -> JsonData {
 pub(super) struct Fakes {
     budget: FakeBudget,
     audit: Arc<dyn TeamCreateAudit>,
-    writes: FakeBudgetWrites,
+    pub(super) writes: FakeBudgetWrites,
 }
 
 impl Fakes {
@@ -271,19 +271,19 @@ impl Fakes {
     }
 }
 
-struct Case<'a> {
-    request: &'a NewTeamRequest,
-    caller: &'a UserAPIKeyAuth,
-    cipher: &'a dyn CallbackVarsCipher,
-    fakes: &'a Fakes,
+struct Case<'case> {
+    request: &'case NewTeamRequest,
+    caller: &'case UserAPIKeyAuth,
+    cipher: &'case dyn CallbackVarsCipher,
+    fakes: &'case Fakes,
 }
 
-pub(super) fn case<'a>(
-    request: &'a NewTeamRequest,
-    caller: &'a UserAPIKeyAuth,
-    cipher: &'a dyn CallbackVarsCipher,
-    fakes: &'a Fakes,
-) -> Case<'a> {
+pub(super) fn case<'case>(
+    request: &'case NewTeamRequest,
+    caller: &'case UserAPIKeyAuth,
+    cipher: &'case dyn CallbackVarsCipher,
+    fakes: &'case Fakes,
+) -> Case<'case> {
     Case {
         request,
         caller,
@@ -315,7 +315,7 @@ impl Fixture {
         }
     }
 
-    pub(super) fn backend(&self, fakes: &Fakes) -> PostgresTeamCreate<'_> {
+    pub(super) fn backend<'call>(&'call self, fakes: &'call Fakes) -> PostgresTeamCreate<'call> {
         PostgresTeamCreate {
             store: &self.database.store,
             cache: None,
@@ -384,7 +384,7 @@ impl Fixture {
     }
 }
 
-pub(super) struct FailingCacheBackend<'a>(pub(super) PostgresTeamCreate<'a>);
+pub(super) struct FailingCacheBackend<'connect>(pub(super) PostgresTeamCreate<'connect>);
 
 #[async_trait]
 impl TeamCreateBackend for FailingCacheBackend<'_> {

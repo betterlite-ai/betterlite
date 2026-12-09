@@ -223,12 +223,14 @@ pub(super) async fn read_back(
         .await
         .map_err(backend::<Infallible>)?;
     let Some(row) = rows.first() else {
-        return Err(TeamCreateError::Failure("create returned no team row"));
+        return Err(TeamCreateError::Failure(String::from(
+            "create returned no team row",
+        )));
     };
     let stored: String = row.try_get(0).map_err(backend::<Infallible>)?;
     let record = TeamRecord::parse(stored.as_bytes())
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?;
     decode_team_record(record.as_ref())
         .map_err(|error| TeamCreateError::Failure(error.to_string()))?
-        .ok_or_else(|| TeamCreateError::Failure("create returned no team row"))
+        .ok_or_else(|| TeamCreateError::Failure(String::from("create returned no team row")))
 }

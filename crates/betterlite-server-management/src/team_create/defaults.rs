@@ -1,25 +1,22 @@
 use betterlite_config::sections::team_create::{Settings as LegacyDefaults, effective_max_budget};
-use betterlite_config::sections::team_limits::{Settings as TeamLimitSettings, TeamParamField};
+use betterlite_config::sections::team_limits::Settings as TeamLimitSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 
 use crate::team_limits::defaults::{
-    Caller, TeamParamValue, default_team_param, should_auto_add_team_creator,
+    Caller, TeamParamField, TeamParamValue, default_team_param, should_auto_add_team_creator,
 };
 use crate::team_request_contracts::create::NewTeamRequest;
-
-use super::error::TeamCreateError;
 
 // default_team_params fills each unset field; budget_duration's explicit null suppresses its default.
 pub fn apply_defaults(
     request: &mut NewTeamRequest,
     team_limits: &TeamLimitSettings,
     legacy: &LegacyDefaults,
-) -> Result<(), TeamCreateError> {
+) {
     apply_configured_defaults(request, team_limits);
-    apply_budget(request, team_limits)?;
+    apply_budget(request, team_limits);
     apply_legacy_budget(request, team_limits, legacy);
-    Ok(())
 }
 
 fn apply_configured_defaults(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
@@ -78,21 +75,17 @@ fn apply_legacy_budget(
         stored.or_else(|| effective_max_budget(settings.default_team_params.as_ref(), legacy));
 }
 
-fn apply_budget(
-    request: &mut NewTeamRequest,
-    settings: &TeamLimitSettings,
-) -> Result<(), TeamCreateError> {
+fn apply_budget(request: &mut NewTeamRequest, settings: &TeamLimitSettings) {
     if request.team.max_budget.is_some() {
-        return Ok(());
+        return;
     }
     let Some(default_value) = default_team_param(settings, TeamParamField::MaxBudget) else {
-        return Ok(());
+        return;
     };
     let TeamParamValue::Money(amount) = default_value else {
-        return Ok(());
+        return;
     };
     request.team.max_budget = Some(amount.0);
-    Ok(())
 }
 
 // _should_auto_add_team_creator, then the roster check that skips a creator already listed

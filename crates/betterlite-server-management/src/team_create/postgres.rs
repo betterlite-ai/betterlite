@@ -30,8 +30,8 @@ use crate::team_parent_limits::request::TeamLimitRequest;
 use super::error::TeamCreateError;
 use super::ports::{InsertedTeam, TeamCreateBackend};
 use super::postgres_sql::{
-    ALIAS_INSERT_SQL, ORGANIZATION_SQL, REREAD_SQL, TEAM_EXISTS_SQL, insert_statement,
-    mcp_servers_of, read_back, string_field,
+    ALIAS_INSERT_SQL, ORGANIZATION_SQL, TEAM_EXISTS_SQL, insert_statement, mcp_servers_of,
+    read_back, string_field,
 };
 
 pub struct PostgresTeamCreate<'connect> {
@@ -62,11 +62,11 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
 
     async fn team_exists(&self, team_id: &str) -> Result<bool, TeamCreateError> {
         let client = self.store.session().await?;
-        client
+        let row = client
             .query_opt(TEAM_EXISTS_SQL, &[&team_id])
             .await
-            .map(|row| row.is_some())
-            .map_err(TeamCreateError::from)
+            .map_err(backend::<Infallible>)?;
+        Ok(row.is_some())
     }
 
     async fn organization(

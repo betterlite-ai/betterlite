@@ -13,8 +13,6 @@ use crate::team_member_add_service::error::MemberAddError;
 use crate::team_member_budgets::error::{BudgetWriteError, TeamMemberBudgetError};
 use crate::team_parent_limits::error::{REJECTION_STATUS, RejectionDetail, TeamLimitError};
 
-pub use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
-
 pub const NO_DATABASE: &str = "No db connected";
 
 #[derive(Debug, thiserror::Error)]

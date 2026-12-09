@@ -93,7 +93,7 @@ async fn prepare(
     // the source's license team-count cap is a paid-tier gate betterlite does not carry (docs/deviations/B804.yaml)
     let team_id = service_checks::team_id(data, ports.backend).await?;
     data.team.team_id = Some(team_id.clone());
-    defaults::apply_defaults(data, settings.team_limits, settings.legacy_defaults)?;
+    defaults::apply_defaults(data, settings.team_limits, settings.legacy_defaults);
     service_checks::check_organization(data, ports.backend).await?;
     let facts = service_checks::caller_facts(call.caller)?;
     if facts.user_role != Some(UserRole::ProxyAdmin) && data.team.organization_id.is_none() {
