@@ -549,6 +549,21 @@ async fn team_member_missing_permission() {
     database.close().await;
 }
 
+// get_team_object without a database is the plain exception LiteLLM's handler maps, not a 404 for a missing team
+#[tokio::test]
+async fn team_lookup_without_database_is_an_exception() {
+    let world = World::new(Some(row(Some("owner"), Some("team-1"))));
+    let error = world
+        .run(&caller("owner", None), None, Some("hash"))
+        .await
+        .err()
+        .expect("the team lookup fails before ownership is decided");
+    let CaughtFailure::Failure { message, .. } = error else {
+        panic!("a lookup without a database is a plain exception");
+    };
+    assert!(message.contains("No DB Connected"));
+}
+
 #[tokio::test]
 async fn preset_does_not_write_routes() {
     let world = World::new(Some(row(Some("user-1"), None)));
