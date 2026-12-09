@@ -17,6 +17,8 @@ config: |-
   router_settings:
     num_retries: 0
 env: {}
+# LiteLLM answers the null error code by raising inside its exception handler, so uvicorn closes the
+# connection after the 500; every step asks for its own connection instead of reusing the dead one
 steps:
   - name: create-thread-mapped-404-with-null-code-answers-the-internal-error
     request:
@@ -24,6 +26,7 @@ steps:
       path: /v1/threads
       headers:
         authorization: Bearer sk-test
+        connection: close
     upstream:
       - status: 404
         headers:
@@ -40,6 +43,7 @@ steps:
       path: /v1/threads/thread-x
       headers:
         authorization: Bearer sk-test
+        connection: close
     upstream:
       - status: 404
         headers:
@@ -56,6 +60,7 @@ steps:
       path: /v1/threads/thread-x/messages
       headers:
         authorization: Bearer sk-test
+        connection: close
       body:
         role: user
         content: hello
@@ -75,6 +80,7 @@ steps:
       path: /v1/threads/thread-x/messages
       headers:
         authorization: Bearer sk-test
+        connection: close
     upstream:
       - status: 404
         headers:
