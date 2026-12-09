@@ -18,10 +18,12 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: []
-  numeric:
+  expected_difference:
     - pointer: /spend
-      absolute_tolerance: 0
+      reference: 0.0
+      rust: 0
       why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
   ignore:
     - pointer: /team_id
       why: both sides mint a fresh uuid for the created team
