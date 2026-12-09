@@ -8,7 +8,7 @@ config: |
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-block-health-invalid-key
 env: {}
 upstream: []
 database:

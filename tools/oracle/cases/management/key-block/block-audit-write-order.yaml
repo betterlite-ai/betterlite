@@ -10,7 +10,7 @@ config: |
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-master-key-block-block-audit-write-order
   litellm_settings:
     store_audit_logs: true
 env: {}
