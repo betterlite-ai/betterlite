@@ -169,7 +169,11 @@ async fn invalid_duration() {
     );
     let error = fixture.add(&request, &proxy_admin()).await.unwrap_err();
     assert_eq!(error.status(), 400);
-    assert!(error.to_string().contains("two weeks"));
+    // B2317 owns this wording; LiteLLM quotes the rejected value instead, as the update oracle case records
+    assert_eq!(
+        error.to_string(),
+        "invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'"
+    );
     assert_no_event(&fixture.log, "lookup:");
 }
 
@@ -357,8 +361,9 @@ async fn update_missing_db() {
 #[tokio::test]
 async fn update_missing_team_id() {
     let fixture = seeded_update(&[plain_user("u1")]);
-    let request = update_request(r#"{"user_id":"u1"}"#);
-    let provided = body_fields(r#"{"user_id":"u1"}"#);
+    // a body without team_id is a 422 at both servers; this pins the handler's own null-team-id guard
+    let request = update_request(r#"{"team_id":"t1","user_id":"u1"}"#);
+    let provided = body_fields(r#"{"team_id":"t1","user_id":"u1"}"#);
     let input = MemberUpdateInput {
         request: &request,
         team_id: None,

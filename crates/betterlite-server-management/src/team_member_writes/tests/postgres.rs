@@ -31,7 +31,7 @@ use crate::team_member_writes::postgres::{PostgresMemberAdd, PostgresMemberUpdat
 
 const ROSTER_U1: &str = r#"[{"role":"user","user_id":"u1"}]"#;
 
-const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles") VALUES ($1, to_jsonb($2::TEXT))"#;
+const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles") VALUES ($1, $2::text::jsonb)"#;
 const INSERT_USER: &str =
     r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams") VALUES ($1, $2, $3)"#;
 const SELECT_ROSTER: &str =
