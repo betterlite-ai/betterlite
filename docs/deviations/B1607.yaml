@@ -1,0 +1,35 @@
+task: B1607
+deviations:
+  - what: >-
+      A request for /v1/tool with no trailing slash answers 404 Not Found. Starlette redirects
+      the same request with 307 to /v1/tool/, where LiteLLM's bare route resolves tool_name to
+      the empty string.
+    why: >-
+      The suffix dispatcher is an axum wildcard, which matches /v1/tool/ and everything under it
+      but not /v1/tool itself, and routes owned by other tasks never register the slashless
+      spelling, so no handler can answer the redirect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
+  - what: >-
+      A 405 from a tool report route carries Allow: GET, while the route's method set in
+      LiteLLM includes HEAD (FastAPI adds it to every GET route) and, on /v1/tool/policy, POST.
+    why: >-
+      The suffix dispatcher answers its own method misses with the one method it serves, and the
+      static /v1/tool/policy path answers through axum's method router, whose Allow header
+      spells the registered methods its own way; Starlette joins the matched route's method set.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
+  - what: >-
+      Tools whose summed spend ties are ordered by tool_name after the spend order, and daily
+      rows whose date and spend tie are ordered by tool_name, so both lists are deterministic.
+    why: >-
+      LiteLLM passes only the spend order to the database and leaves ties unspecified; a stable
+      tiebreak cannot change the spend order and keeps responses reproducible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L298-L310
+  - what: >-
+      A spend or total_tokens sum that Postgres renders as a whole number is serialized with one
+      decimal place (101.0), because betterlite carries money as Decimal while LiteLLM carries
+      Python floats.
+    why: >-
+      The wire value has to stay a JSON float on both sides so the oracle compares it as one; a
+      bare integer would mean the same number but a different JSON type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L298-L315
+kept_bugs: []
