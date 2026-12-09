@@ -31,8 +31,10 @@ Input = ActiveInput | UserActiveInput | KeyWasBlockedInput
 
 
 def run(input_value: Input) -> bool | None:
-    if input_value["operation"] == "active":
-        return _scim_active_value(input_value.get("metadata"))
-    if input_value["operation"] == "user_active":
-        return _user_scim_active(USER.validate_python(input_value["user"]))
-    return _key_was_scim_blocked(input_value.get("metadata"))
+    match input_value["operation"]:
+        case "active":
+            return _scim_active_value(input_value.get("metadata"))
+        case "user_active":
+            return _user_scim_active(USER.validate_python(input_value["user"]))
+        case "key_was_scim_blocked":
+            return _key_was_scim_blocked(input_value.get("metadata"))
