@@ -8,8 +8,12 @@ mod media;
 mod models;
 mod support;
 
+use std::fs;
+use std::path::PathBuf;
+
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::decode_speech_request;
+use rstest::rstest;
 
 #[tokio::test]
 async fn audio_route_aliases() {
@@ -41,15 +45,9 @@ async fn compatibility_deviations() {
     deviations::run().await;
 }
 
-#[test]
-fn replays_corpus() {
-    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/audio_routes");
-    let mut count = 0_usize;
-    for entry in std::fs::read_dir(&corpus).expect("the audio corpus directory") {
-        let path = entry.expect("a corpus entry").path();
-        let bytes = std::fs::read(&path).expect("a corpus seed reads");
-        let _outcome = decode_speech_request(&bytes, &ApiLimits::default());
-        count = count.saturating_add(1);
-    }
-    assert!(count > 0, "the audio corpus has seeds");
+// this corpus replay runs under the gate's replays_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_corpus(#[files("fuzz/corpus/audio_routes/*")] path: PathBuf) {
+    let bytes = fs::read(&path).expect("a corpus seed reads");
+    let _outcome = decode_speech_request(&bytes, &ApiLimits::default());
 }

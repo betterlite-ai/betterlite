@@ -6,7 +6,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
-use crate::api::audio_routes::calls::AudioFailure;
+use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{render, transcription};
 
 use super::support::{
@@ -18,12 +18,8 @@ use super::support::{
 pub(super) async fn run() {
     missing_speech_argument().await;
     unreadable_form().await;
-    speech_http_exception().await;
-    speech_proxy_exception().await;
-    speech_generic().await;
-    transcription_http_exception().await;
-    transcription_proxy_exception().await;
-    transcription_generic().await;
+    http_exceptions().await;
+    error_bodies().await;
     filename_none().await;
     empty_filename().await;
 }
@@ -72,46 +68,50 @@ async fn unreadable_form() {
     );
 }
 
-async fn speech_failure_response(failure: AudioFailure) -> Response {
+// the pre-call hook fails on the route the call type names, with the trusted call id on the answer
+async fn failure_response(call_type: AudioCallType, failure: AudioFailure) -> Response {
     let calls = FakeCalls::new();
     let hooks = FakeHooks::new();
     hooks.fail_pre_call(failure);
-    let config = config_with(SPEECH_CONFIG, &[]);
+    let form = transcription_form("whisper");
+    let (config, uri, content_type, body) = match call_type {
+        AudioCallType::Speech => (
+            config_with(SPEECH_CONFIG, &[]),
+            "/v1/audio/speech",
+            String::from("application/json"),
+            Body::from(SPEECH_BODY),
+        ),
+        AudioCallType::Transcription => (
+            config_with(WHISPER_CONFIG, &[]),
+            "/v1/audio/transcriptions",
+            form.0.clone(),
+            Body::from(form.1),
+        ),
+    };
     post(
         audio_state(&config, None, &calls, Some(&hooks)),
-        "/v1/audio/speech",
+        uri,
         &[
-            ("content-type", "application/json"),
+            ("content-type", content_type.as_str()),
             ("x-litellm-call-id", "call-audio"),
         ],
         None,
-        Body::from(SPEECH_BODY),
+        body,
     )
     .await
 }
 
-async fn transcription_failure_response(failure: AudioFailure) -> Response {
-    let calls = FakeCalls::new();
-    let hooks = FakeHooks::new();
-    hooks.fail_pre_call(failure);
-    let config = config_with(WHISPER_CONFIG, &[]);
-    let form = transcription_form("whisper");
-    post(
-        audio_state(&config, None, &calls, Some(&hooks)),
-        "/v1/audio/transcriptions",
-        &[
-            ("content-type", form.0.as_str()),
-            ("x-litellm-call-id", "call-audio"),
-        ],
-        None,
-        Body::from(form.1),
-    )
-    .await
+async fn http_exceptions() {
+    speech_http_exception().await;
+    transcription_http_exception().await;
 }
 
 async fn speech_http_exception() {
-    let response =
-        speech_failure_response(http_failure(418, "blocked", &[("x-kept", "kept")])).await;
+    let response = failure_response(
+        AudioCallType::Speech,
+        http_failure(418, "blocked", &[("x-kept", "kept")]),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::from_u16(418).expect("418"));
     assert_eq!(header_text(&response, "x-kept"), Some(String::from("kept")));
     assert_eq!(
@@ -123,58 +123,12 @@ async fn speech_http_exception() {
     assert_eq!(body, expected);
 }
 
-fn permission_exception() -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message: String::from("blocked"),
-        error_type: String::from("permission_error"),
-        param: None,
-        code: ExceptionCode::Status(403),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
-}
-
-async fn speech_proxy_exception() {
-    let response = speech_failure_response(proxy_failure(permission_exception())).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/message").and_then(JsonValue::as_str),
-        Some("blocked")
-    );
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("permission_error")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("403")
-    );
-    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
-}
-
-async fn speech_generic() {
-    let response = speech_failure_response(generic_failure("boom")).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = body_json(response).await;
-    assert_eq!(
-        body.pointer("/error/type").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/param").and_then(JsonValue::as_str),
-        Some("None")
-    );
-    assert_eq!(
-        body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("500")
-    );
-}
-
 async fn transcription_http_exception() {
-    let response =
-        transcription_failure_response(http_failure(418, "blocked", &[("x-kept", "kept")])).await;
+    let response = failure_response(
+        AudioCallType::Transcription,
+        http_failure(418, "blocked", &[("x-kept", "kept")]),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::from_u16(418).expect("418"));
     assert_eq!(header_text(&response, "x-kept"), None);
     assert_eq!(
@@ -200,23 +154,54 @@ async fn transcription_http_exception() {
     );
 }
 
-async fn transcription_proxy_exception() {
-    let response = transcription_failure_response(proxy_failure(permission_exception())).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+fn permission_exception() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: String::from("blocked"),
+        error_type: String::from("permission_error"),
+        param: None,
+        code: ExceptionCode::Status(403),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+// speech keeps the exception's code; transcription re-wraps it through the generic branch at 500
+async fn error_bodies() {
+    for (call_type, status, code) in [
+        (AudioCallType::Speech, StatusCode::FORBIDDEN, "403"),
+        (
+            AudioCallType::Transcription,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "500",
+        ),
+    ] {
+        assert_proxy_error(call_type, status, code).await;
+        assert_generic_error(call_type).await;
+    }
+}
+
+async fn assert_proxy_error(call_type: AudioCallType, status: StatusCode, code: &str) {
+    let response = failure_response(call_type, proxy_failure(permission_exception())).await;
+    assert_eq!(response.status(), status);
     let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/message").and_then(JsonValue::as_str),
+        Some("blocked")
+    );
     assert_eq!(
         body.pointer("/error/type").and_then(JsonValue::as_str),
         Some("permission_error")
     );
-    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
     assert_eq!(
         body.pointer("/error/code").and_then(JsonValue::as_str),
-        Some("500")
+        Some(code)
     );
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
 }
 
-async fn transcription_generic() {
-    let response = transcription_failure_response(generic_failure("boom")).await;
+async fn assert_generic_error(call_type: AudioCallType) {
+    let response = failure_response(call_type, generic_failure("boom")).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_json(response).await;
     assert_eq!(
@@ -235,7 +220,7 @@ async fn transcription_generic() {
 
 async fn filename_none() {
     let failure = transcription::filename_check(None).expect_err("a missing filename is refused");
-    let response = render::transcription_failure(failure, "call-none", false);
+    let response = render::failure(AudioCallType::Transcription, failure, "call-none", false);
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_json(response).await;
     assert_eq!(

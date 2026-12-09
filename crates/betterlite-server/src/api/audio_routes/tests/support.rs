@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -14,6 +15,7 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
@@ -27,12 +29,14 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use tower::ServiceExt as _;
 
-use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::calls::{
     AudioCallType, AudioCalls, AudioFailure, AudioHooks, ServedSpeech, ServedTranscription,
     SpeechCallInput, TranscriptionCallInput, generic_failure as generic_exception,
 };
+use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::router as server_router;
+use crate::routes::tests::state_for;
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
 
@@ -135,7 +139,7 @@ pub(super) fn audio_state(
         config: Arc::new(config.clone()),
         user_model: user_model.map(str::to_owned),
         calls: Arc::clone(calls) as Arc<dyn AudioCalls>,
-        hooks: hooks.map(|hooks| Arc::clone(hooks) as Arc<dyn AudioHooks>),
+        hooks: hooks.map(|shared| Arc::clone(shared) as Arc<dyn AudioHooks>),
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
 }
@@ -364,6 +368,14 @@ impl FakeHooks {
     pub(super) fn seen(&self) -> Vec<SeenCall> {
         self.seen.lock().unwrap().clone()
     }
+
+    fn record(&self, call_type: AudioCallType, call_id: String, data: &JsonObject) {
+        self.seen.lock().unwrap().push(SeenCall {
+            call_type,
+            call_id,
+            data: data.clone(),
+        });
+    }
 }
 
 #[async_trait]
@@ -374,11 +386,7 @@ impl AudioHooks for FakeHooks {
         data: &mut JsonObject,
         call_id: &str,
     ) -> Result<(), AudioFailure> {
-        self.seen.lock().unwrap().push(SeenCall {
-            call_type,
-            call_id: call_id.to_owned(),
-            data: data.clone(),
-        });
+        self.record(call_type, call_id.to_owned(), data);
         match self.pre_call_failure.lock().unwrap().clone() {
             Some(failure) => Err(failure),
             None => Ok(()),
@@ -390,11 +398,7 @@ impl AudioHooks for FakeHooks {
         call_type: AudioCallType,
         data: &JsonObject,
     ) -> Result<HeaderMap, AudioFailure> {
-        self.seen.lock().unwrap().push(SeenCall {
-            call_type,
-            call_id: String::new(),
-            data: data.clone(),
-        });
+        self.record(call_type, String::new(), data);
         match self.answer.lock().unwrap().clone() {
             Some(answer) => answer,
             None => Ok(HeaderMap::new()),
@@ -478,7 +482,7 @@ pub(super) async fn post(
     if let Some(context) = caller {
         request.extensions_mut().insert(context);
     }
-    crate::api::audio_routes::router(state)
+    audio_router(state)
         .oneshot(request)
         .await
         .expect("the audio router answers")
@@ -495,9 +499,7 @@ pub(super) async fn post_json(state: AudioState, uri: &str, body: &str) -> Respo
     .await
 }
 
-pub(super) async fn body_json(
-    response: Response,
-) -> betterlite_config::sections::settings::JsonValue {
+pub(super) async fn body_json(response: Response) -> JsonValue {
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body reads");
@@ -533,7 +535,9 @@ pub(super) fn multipart(parts: &[Part<'_>]) -> (String, Vec<u8>) {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         let mut disposition = format!("Content-Disposition: form-data; name=\"{}\"", part.name);
         if let Some(filename) = part.filename {
-            disposition.push_str(&format!("; filename=\"{filename}\""));
+            disposition.push_str("; filename=\"");
+            disposition.push_str(filename);
+            disposition.push('"');
         }
         body.extend_from_slice(disposition.as_bytes());
         body.extend_from_slice(b"\r\n");
@@ -566,8 +570,8 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 }
 
 pub(super) fn full_router(config: &Config) -> Router {
-    let server_state = crate::routes::tests::state_for(config);
-    crate::routes::router(
+    let server_state = state_for(config);
+    server_router(
         server_state,
         Arc::new(AtomicBool::new(false)),
         Router::new(),
@@ -597,7 +601,7 @@ pub(super) fn authenticated_request(uri: &str, bearer: Option<&str>) -> Request<
 
 // a provider stream that records its own release, so a dropped client body proves the upstream one was dropped
 pub(super) struct ReleasingStream {
-    items: std::vec::IntoIter<Vec<u8>>,
+    items: IntoIter<Vec<u8>>,
     released: Arc<AtomicBool>,
     second_seen: Arc<AtomicBool>,
     polls: usize,

@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::Response;
 use betterlite_config::types::Config;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -195,24 +196,15 @@ async fn callback_headers() {
         ("content-type", "audio/custom"),
     ]));
     let config = config_with(SPEECH_CONFIG, &[]);
-    let speech_response = post_json(
+    let response = post_json(
         audio_state(&config, None, &calls, Some(&hooks)),
         "/v1/audio/speech",
         SPEECH_BODY,
     )
     .await;
-    assert_eq!(
-        header_text(&speech_response, "x-test"),
-        Some(String::from("callback"))
-    );
-    assert_eq!(
-        header_text(&speech_response, "content-type"),
-        Some(String::from("audio/custom"))
-    );
-    assert_eq!(
-        body_bytes(speech_response).await.as_slice(),
-        b"abc".as_slice()
-    );
+    assert_header(&response, "x-test", "callback");
+    assert_header(&response, "content-type", "audio/custom");
+    assert_eq!(body_bytes(response).await.as_slice(), b"abc".as_slice());
 
     let form_calls = FakeCalls::new();
     form_calls.transcription_headers(AdditionalHeaders::from([(
@@ -231,10 +223,12 @@ async fn callback_headers() {
         Body::from(form.1),
     )
     .await;
-    assert_eq!(
-        header_text(&form_response, "x-test"),
-        Some(String::from("callback"))
-    );
+    assert_header(&form_response, "x-test", "callback");
+}
+
+fn assert_header(response: &Response, name: &str, value: &str) {
+    let found = header_text(response, name);
+    assert_eq!(found.as_deref(), Some(value));
 }
 
 async fn hooks_seen_are_pre_call_and_response_headers() {

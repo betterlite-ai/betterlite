@@ -4,35 +4,55 @@ use std::sync::atomic::Ordering;
 
 use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::Response;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::{AudioStream, AuthorizedAudioFiles};
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::upload::{NamedUpload, NoFiles};
+use crate::auth::auth_identity::AuthContext;
 
 use super::support::{
     FakeCalls, FakeHooks, MODERATION_CONFIG, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG,
-    audio_state, config_with, generic_failure, http_failure, json_list, multipart, post, post_json,
-    transcription_form, user_caller,
+    audio_state, config_with, generic_failure, header_text, http_failure, json_list, multipart,
+    post, post_json, transcription_form, user_caller,
 };
 
 pub(super) async fn run() {
-    speech_user_fill().await;
-    transcription_user_fill().await;
+    user_fill().await;
     speech_user_model().await;
     transcription_models().await;
     repeated_model().await;
     granularities().await;
     call_id_wins().await;
-    upload_closed_on_hook_failure().await;
-    upload_closed_on_provider_failure().await;
-    upload_closed_on_success().await;
+    upload_closes().await;
     named_upload_stream();
     no_file_reads_fail();
 }
 
-async fn speech_user_fill() {
-    let bodies = [
+async fn posted(
+    config_source: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    caller: Option<AuthContext>,
+    body: Body,
+) -> (Response, Arc<FakeHooks>) {
+    let calls = FakeCalls::new();
+    let hooks = FakeHooks::new();
+    let config = config_with(config_source, &[]);
+    let response = post(
+        audio_state(&config, None, &calls, Some(&hooks)),
+        uri,
+        headers,
+        caller,
+        body,
+    )
+    .await;
+    (response, hooks)
+}
+
+async fn user_fill() {
+    for (body, expected) in [
         (SPEECH_BODY, Json::Text(String::from("u"))),
         (
             r#"{"model":"tts","input":"hello","voice":"alloy","user":null}"#,
@@ -42,13 +62,9 @@ async fn speech_user_fill() {
             r#"{"model":"tts","input":"hello","voice":"alloy","user":""}"#,
             Json::Text(String::new()),
         ),
-    ];
-    for (body, expected) in bodies {
-        let calls = FakeCalls::new();
-        let hooks = FakeHooks::new();
-        let config = config_with(SPEECH_CONFIG, &[]);
-        let response = post(
-            audio_state(&config, None, &calls, Some(&hooks)),
+    ] {
+        let (response, hooks) = posted(
+            SPEECH_CONFIG,
             "/v1/audio/speech",
             &[("content-type", "application/json")],
             Some(user_caller("u")),
@@ -58,16 +74,10 @@ async fn speech_user_fill() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(hooks.seen()[0].data.get("user"), Some(&expected));
     }
-}
-
-async fn transcription_user_fill() {
     for (user, expected) in [(None, "u"), (Some(""), "")] {
-        let calls = FakeCalls::new();
-        let hooks = FakeHooks::new();
-        let config = config_with(WHISPER_CONFIG, &[]);
         let form = transcription_form_user(user);
-        let response = post(
-            audio_state(&config, None, &calls, Some(&hooks)),
+        let (response, hooks) = posted(
+            WHISPER_CONFIG,
             "/v1/audio/transcriptions",
             &[("content-type", form.0.as_str())],
             Some(user_caller("u")),
@@ -83,26 +93,26 @@ async fn transcription_user_fill() {
 }
 
 fn transcription_form_user(user: Option<&str>) -> (String, Vec<u8>) {
-    let mut parts = vec![
-        Part {
-            name: "file",
-            filename: Some("a.wav"),
-            content_type: Some("audio/wav"),
-            value: b"RIFF-wav",
-        },
-        Part {
-            name: "model",
-            filename: None,
-            content_type: None,
-            value: b"whisper",
-        },
-    ];
-    if let Some(user) = user {
+    let mut fields = vec![("model", "whisper")];
+    if let Some(chosen) = user {
+        fields.push(("user", chosen));
+    }
+    transcription_fields(&fields)
+}
+
+fn transcription_fields(fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+    let mut parts = vec![Part {
+        name: "file",
+        filename: Some("a.wav"),
+        content_type: Some("audio/wav"),
+        value: b"RIFF-wav",
+    }];
+    for &(name, value) in fields {
         parts.push(Part {
-            name: "user",
+            name,
             filename: None,
             content_type: None,
-            value: user.as_bytes(),
+            value: value.as_bytes(),
         });
     }
     multipart(&parts)
@@ -179,7 +189,7 @@ async fn repeated_model() {
 
     let form_calls = FakeCalls::new();
     let form_config = config_with(WHISPER_CONFIG, &[]);
-    let form = repeated_model_form();
+    let form = transcription_fields(&[("model", "first"), ("model", "last")]);
     let form_response = post(
         audio_state(&form_config, None, &form_calls, None),
         "/v1/audio/transcriptions",
@@ -192,57 +202,13 @@ async fn repeated_model() {
     assert_eq!(form_calls.last_transcription().model, "last");
 }
 
-fn repeated_model_form() -> (String, Vec<u8>) {
-    multipart(&[
-        Part {
-            name: "file",
-            filename: Some("a.wav"),
-            content_type: Some("audio/wav"),
-            value: b"RIFF-wav",
-        },
-        Part {
-            name: "model",
-            filename: None,
-            content_type: None,
-            value: b"first",
-        },
-        Part {
-            name: "model",
-            filename: None,
-            content_type: None,
-            value: b"last",
-        },
-    ])
-}
-
 async fn granularities() {
     let calls = FakeCalls::new();
     let config = config_with(WHISPER_CONFIG, &[]);
-    let form = multipart(&[
-        Part {
-            name: "file",
-            filename: Some("a.wav"),
-            content_type: Some("audio/wav"),
-            value: b"RIFF-wav",
-        },
-        Part {
-            name: "model",
-            filename: None,
-            content_type: None,
-            value: b"whisper",
-        },
-        Part {
-            name: "timestamp_granularities[]",
-            filename: None,
-            content_type: None,
-            value: b"word",
-        },
-        Part {
-            name: "timestamp_granularities[]",
-            filename: None,
-            content_type: None,
-            value: b"segment",
-        },
+    let form = transcription_fields(&[
+        ("model", "whisper"),
+        ("timestamp_granularities[]", "word"),
+        ("timestamp_granularities[]", "segment"),
     ]);
     let response = post(
         audio_state(&config, None, &calls, None),
@@ -261,12 +227,9 @@ async fn granularities() {
 }
 
 async fn call_id_wins() {
-    let calls = FakeCalls::new();
-    let hooks = FakeHooks::new();
-    let config = config_with(SPEECH_CONFIG, &[]);
     let body = r#"{"model":"tts","input":"hello","voice":"alloy","litellm_call_id":"forged"}"#;
-    let response = post(
-        audio_state(&config, None, &calls, Some(&hooks)),
+    let (response, hooks) = posted(
+        SPEECH_CONFIG,
         "/v1/audio/speech",
         &[
             ("content-type", "application/json"),
@@ -278,22 +241,14 @@ async fn call_id_wins() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        super::support::header_text(&response, "x-litellm-call-id"),
+        header_text(&response, "x-litellm-call-id"),
         Some(String::from("call-audio"))
     );
-    let seen = hooks.seen();
-    assert_eq!(seen[0].call_id, "call-audio");
-    assert_eq!(
-        seen[0].data.get("litellm_call_id"),
-        Some(&Json::Text(String::from("call-audio")))
-    );
+    assert_call_id(&hooks, "call-audio");
 
-    let form_calls = FakeCalls::new();
-    let form_hooks = FakeHooks::new();
-    let form_config = config_with(WHISPER_CONFIG, &[]);
-    let form = call_id_form();
-    let form_response = post(
-        audio_state(&form_config, None, &form_calls, Some(&form_hooks)),
+    let form = transcription_fields(&[("model", "whisper"), ("litellm_call_id", "forged")]);
+    let (form_response, form_hooks) = posted(
+        WHISPER_CONFIG,
         "/v1/audio/transcriptions",
         &[
             ("content-type", form.0.as_str()),
@@ -304,93 +259,62 @@ async fn call_id_wins() {
     )
     .await;
     assert_eq!(form_response.status(), StatusCode::OK);
+    assert_call_id(&form_hooks, "call-audio");
+}
+
+fn assert_call_id(hooks: &FakeHooks, call_id: &str) {
+    let seen = hooks.seen();
+    assert_eq!(seen[0].call_id, call_id);
     assert_eq!(
-        form_hooks.seen()[0].data.get("litellm_call_id"),
-        Some(&Json::Text(String::from("call-audio")))
+        seen[0].data.get("litellm_call_id"),
+        Some(&Json::Text(String::from(call_id)))
     );
 }
 
-fn call_id_form() -> (String, Vec<u8>) {
-    multipart(&[
-        Part {
-            name: "file",
-            filename: Some("a.wav"),
-            content_type: Some("audio/wav"),
-            value: b"RIFF-wav",
-        },
-        Part {
-            name: "model",
-            filename: None,
-            content_type: None,
-            value: b"whisper",
-        },
-        Part {
-            name: "litellm_call_id",
-            filename: None,
-            content_type: None,
-            value: b"forged",
-        },
-    ])
+async fn post_transcription(
+    calls: &Arc<FakeCalls>,
+    hooks: Option<&Arc<FakeHooks>>,
+) -> (Response, usize) {
+    let config = config_with(WHISPER_CONFIG, &[]);
+    let state = audio_state(&config, None, calls, hooks);
+    let closes = Arc::clone(&state.upload_closes);
+    let form = transcription_form("whisper");
+    let response = post(
+        state,
+        "/v1/audio/transcriptions",
+        &[("content-type", form.0.as_str())],
+        None,
+        Body::from(form.1),
+    )
+    .await;
+    (response, closes.load(Ordering::SeqCst))
 }
 
-async fn upload_closed_on_hook_failure() {
-    let calls = FakeCalls::new();
+async fn upload_closes() {
+    let hook_calls = FakeCalls::new();
     let hooks = FakeHooks::new();
     hooks.fail_pre_call(http_failure(418, "blocked", &[("x-kept", "kept")]));
-    let config = config_with(WHISPER_CONFIG, &[]);
-    let state = audio_state(&config, None, &calls, Some(&hooks));
-    let closes = Arc::clone(&state.upload_closes);
-    let form = transcription_form("whisper");
-    let response = post(
-        state,
-        "/v1/audio/transcriptions",
-        &[("content-type", form.0.as_str())],
-        None,
-        Body::from(form.1),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::from_u16(418).expect("418"));
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
-    assert_eq!(calls.transcription_count(), 0);
-}
+    let (hook_response, hook_closes) = post_transcription(&hook_calls, Some(&hooks)).await;
+    assert_eq!(
+        hook_response.status(),
+        StatusCode::from_u16(418).expect("418")
+    );
+    assert_eq!(hook_closes, 1);
+    assert_eq!(hook_calls.transcription_count(), 0);
 
-async fn upload_closed_on_provider_failure() {
-    let calls = FakeCalls::new();
-    calls.transcription_failure(generic_failure("boom"));
-    let hooks = FakeHooks::new();
-    let config = config_with(WHISPER_CONFIG, &[]);
-    let state = audio_state(&config, None, &calls, Some(&hooks));
-    let closes = Arc::clone(&state.upload_closes);
-    let form = transcription_form("whisper");
-    let response = post(
-        state,
-        "/v1/audio/transcriptions",
-        &[("content-type", form.0.as_str())],
-        None,
-        Body::from(form.1),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
-}
+    let provider_calls = FakeCalls::new();
+    provider_calls.transcription_failure(generic_failure("boom"));
+    let (provider_response, provider_closes) = post_transcription(&provider_calls, None).await;
+    assert_eq!(
+        provider_response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(provider_closes, 1);
 
-async fn upload_closed_on_success() {
-    let calls = FakeCalls::new();
-    let hooks = FakeHooks::new();
-    let config = config_with(WHISPER_CONFIG, &[]);
-    let state = audio_state(&config, None, &calls, Some(&hooks));
-    let closes = Arc::clone(&state.upload_closes);
-    let form = transcription_form("whisper");
-    let response = post(
-        state,
-        "/v1/audio/transcriptions",
-        &[("content-type", form.0.as_str())],
-        None,
-        Body::from(form.1),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    let success_calls = FakeCalls::new();
+    let (success_response, success_closes) = post_transcription(&success_calls, None).await;
+    assert_eq!(success_response.status(), StatusCode::OK);
+    assert_eq!(success_closes, 1);
 }
 
 // the named stream hands process_audio_file its filename and bytes once, and close counts once
