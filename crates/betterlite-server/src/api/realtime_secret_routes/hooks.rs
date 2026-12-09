@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 
 use betterlite_models::decisions::Json;
 
-pub(crate) type JsonObject = IndexMap<String, Json>;
+pub type JsonObject = IndexMap<String, Json>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HookError {
@@ -23,20 +23,20 @@ pub struct FailureInfo<'failure> {
     pub status: Option<u16>,
 }
 
-pub(crate) struct PreCallCall<'call> {
-    pub(crate) key: Option<&'call UserAPIKeyAuth>,
-    pub(crate) data: &'call JsonObject,
-    pub(crate) call_type: &'call str,
+pub struct PreCallCall<'call> {
+    pub key: Option<&'call UserAPIKeyAuth>,
+    pub data: &'call JsonObject,
+    pub call_type: &'call str,
 }
 
-pub(crate) struct FailureCall<'call> {
-    pub(crate) key: Option<&'call UserAPIKeyAuth>,
-    pub(crate) data: &'call JsonObject,
-    pub(crate) exception: &'call FailureInfo<'call>,
+pub struct FailureCall<'call> {
+    pub key: Option<&'call UserAPIKeyAuth>,
+    pub data: &'call JsonObject,
+    pub exception: &'call FailureInfo<'call>,
 }
 
 #[async_trait]
-pub(crate) trait RealtimeSecretHooks: Send + Sync {
+pub trait RealtimeSecretHooks: Send + Sync {
     async fn pre_call_hook(&self, call: PreCallCall<'_>) -> Result<JsonObject, HookError>;
 
     async fn post_call_failure_hook(&self, call: FailureCall<'_>) -> Result<(), HookError>;

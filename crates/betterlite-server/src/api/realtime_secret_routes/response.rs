@@ -64,9 +64,9 @@ pub(crate) fn answer(
 }
 
 pub(crate) fn json_answer(status: u16, body: Vec<u8>) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
+    *response.status_mut() = code;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
@@ -154,8 +154,8 @@ fn validate(fields: &JsonObject, kind: RealtimeContractKind) -> Result<Vec<u8>, 
 
 fn payload_expiry(value: Option<&Json>) -> Json {
     match value {
-        Some(value @ Json::Bool(_)) => value.clone(),
-        Some(value @ Json::Number(number)) if number.is_i64() || number.is_u64() => value.clone(),
+        Some(expiry @ Json::Bool(_)) => expiry.clone(),
+        Some(expiry @ Json::Number(number)) if number.is_i64() || number.is_u64() => expiry.clone(),
         Some(Json::Number(_) | Json::Null | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => Json::Null,
     }
@@ -176,8 +176,8 @@ fn normalize_public_expiry(fields: &mut JsonObject) {
         Json::Number(number) => integral(number),
         Json::Null | Json::List(_) | Json::Object(_) => None,
     };
-    if let Some(normalized) = normalized {
-        fields.insert(String::from("expires_at"), normalized);
+    if let Some(integer) = normalized {
+        fields.insert(String::from("expires_at"), integer);
     }
 }
 

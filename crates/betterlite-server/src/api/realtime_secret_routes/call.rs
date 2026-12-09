@@ -147,16 +147,16 @@ pub(crate) fn choose(state: &RouteState, model: &str, route_type: &str) -> Resul
             status: Some(400_u16),
         }
     })?;
-    let entry = state.server.config.model_list.iter().find(|entry| {
-        entry.model_name == deployment.model_group
-            && entry.litellm_params.model.as_deref().unwrap_or_default() == deployment.litellm_model
+    let entry = state.server.config.model_list.iter().find(|found| {
+        found.model_name == deployment.model_group
+            && found.litellm_params.model.as_deref().unwrap_or_default() == deployment.litellm_model
     });
     Ok(Chosen {
         litellm_model: deployment.litellm_model.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
         api_key: deployment.api_key.clone(),
-        api_version: entry.and_then(|entry| entry.litellm_params.api_version.clone()),
-        timeout_seconds: entry.and_then(|entry| entry.litellm_params.timeout),
+        api_version: entry.and_then(|found| found.litellm_params.api_version.clone()),
+        timeout_seconds: entry.and_then(|found| found.litellm_params.timeout),
     })
 }
 
@@ -260,10 +260,10 @@ fn http_raised(error: RealtimeHttpError) -> Raised {
         RealtimeHttpError::Status(status) => Raised::from((status.message, status.status_code)),
         RealtimeHttpError::Timeout(timeout) => Raised::from((timeout.message, 408_u16)),
         RealtimeHttpError::Transport(transport) => Raised::from(transport.to_string()),
-        RealtimeHttpError::Client(error) => Raised::internal(&error),
-        RealtimeHttpError::Logging(error) => Raised::internal(&error),
-        RealtimeHttpError::Sdp(error) => Raised::internal(&error),
-        RealtimeHttpError::Config(error) => Raised::internal(&error),
+        RealtimeHttpError::Client(source) => Raised::internal(&source),
+        RealtimeHttpError::Logging(source) => Raised::internal(&source),
+        RealtimeHttpError::Sdp(source) => Raised::internal(&source),
+        RealtimeHttpError::Config(source) => Raised::internal(&source),
         RealtimeHttpError::RequestUrl { url, source } => {
             Raised::from(format!("the request URL {url} is not a URL: {source}"))
         }
@@ -276,6 +276,6 @@ fn http_raised(error: RealtimeHttpError) -> Raised {
         RealtimeHttpError::HeaderNotText { name } => {
             Raised::from(format!("the {name} header value is not text"))
         }
-        RealtimeHttpError::Encode(error) => Raised::internal(&error),
+        RealtimeHttpError::Encode(source) => Raised::internal(&source),
     }
 }

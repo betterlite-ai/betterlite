@@ -118,12 +118,12 @@ impl Raised {
                 provider_specific_fields: BTreeMap::new(),
             }),
             Self::Other { message, status } => {
-                let status = status.unwrap_or(500_u16);
+                let answer_status = status.unwrap_or(500_u16);
                 ProxyException::new(ProxyExceptionInit {
                     message,
-                    error_type: openai_error_type_for(status).to_owned(),
+                    error_type: openai_error_type_for(answer_status).to_owned(),
                     param: None,
-                    code: ExceptionCode::Status(i64::from(status)),
+                    code: ExceptionCode::Status(i64::from(answer_status)),
                     headers: BTreeMap::new(),
                     openai_code: None,
                     provider_specific_fields: BTreeMap::new(),

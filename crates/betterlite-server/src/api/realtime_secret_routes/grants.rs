@@ -26,7 +26,7 @@ pub(crate) struct RouteGrants<'request> {
 }
 
 impl RouteGrants<'_> {
-    pub(crate) async fn authorize_model(&self, model: &str) -> Result<(), ProxyException> {
+    pub(crate) async fn authorize_model(&self, model: &str) -> Result<(), Box<ProxyException>> {
         let context = ModelAccessContext {
             view: self.rule.and_then(|rule| rule.view.as_deref()),
             global_model_aliases: self
@@ -47,28 +47,28 @@ impl RouteGrants<'_> {
             now: self.rule.map_or(0.0_f64, |rule| (rule.now)()),
         };
         let token = self.rule.map_or(self.token, |rule| rule.key.as_ref());
-        let Some(token) = token else {
+        let Some(caller_key) = token else {
             return Ok(());
         };
         can_key_call_resolved_model(
             &RequestedModels::One(model.to_owned()),
-            token,
+            caller_key,
             &context,
             &deps,
         )
         .await
-        .map_err(|error| model_exception(&ModelAccessError::Authorize(error)))
+        .map_err(|error| Box::new(model_exception(&ModelAccessError::Authorize(error))))
     }
 }
 
 #[async_trait]
 impl<Router: Sync> SessionModelGrant<Router> for RouteGrants<'_> {
-    type Error = ProxyException;
+    type Error = Box<ProxyException>;
 
     async fn authorize(
         &self,
         request: &SessionGrantRequest<'_, Router>,
-    ) -> Result<(), ProxyException> {
+    ) -> Result<(), Box<ProxyException>> {
         self.authorize_model(request.model).await
     }
 }

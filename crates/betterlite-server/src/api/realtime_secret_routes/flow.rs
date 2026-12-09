@@ -133,7 +133,7 @@ async fn attempt(
             grants
                 .authorize_model(&model)
                 .await
-                .map_err(|exception| Raised::Proxy(Box::new(exception)))?;
+                .map_err(Raised::Proxy)?;
             *data = transcription::data(&body, &model);
             exchange(call, data, model, RealtimeSessionType::Transcription).await
         }
@@ -196,7 +196,7 @@ async fn prepare(
     prepare_client_secret_session(record, &call.auth.principal, None, None::<&()>, &grants)
         .await
         .map_err(|error| match error {
-            PrepareError::Grant(exception) => Raised::Proxy(Box::new(exception)),
+            PrepareError::Grant(exception) => Raised::Proxy(exception),
             PrepareError::Encode(source) => Raised::internal(&source),
         })
 }
