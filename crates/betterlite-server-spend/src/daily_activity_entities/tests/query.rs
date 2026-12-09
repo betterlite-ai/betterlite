@@ -28,8 +28,12 @@ fn query_tag_entity_query_absent_and_empty_tags_are_none() {
     assert_eq!(absent.entity_ids, None);
     assert!(absent.exclude_entity_ids.is_empty());
     let empty = tag_entity_query(TagQueryParams {
+        start_date: None,
+        end_date: None,
+        model: None,
+        api_key_hash: None,
         tags: Some(String::new()),
-        ..TagQueryParams::default()
+        timezone: None,
     });
     assert_eq!(empty.entity_ids, None);
     assert!(!empty.include_current_utc_day);
@@ -70,8 +74,12 @@ fn query_organization_entity_query_absent_and_empty_lists() {
     assert!(absent.exclude_entity_ids.is_empty());
     let empty = organization_entity_query(OrganizationQueryParams {
         organization_ids: Some(String::new()),
+        start_date: None,
+        end_date: None,
+        model: None,
+        api_key_hash: None,
         exclude_organization_ids: Some(String::new()),
-        ..OrganizationQueryParams::default()
+        timezone: None,
     });
     assert_eq!(empty.entity_ids, None);
     assert!(empty.exclude_entity_ids.is_empty());
@@ -110,8 +118,12 @@ fn query_customer_entity_query_absent_and_empty_lists() {
     assert!(absent.exclude_entity_ids.is_empty());
     let empty = customer_entity_query(CustomerQueryParams {
         end_user_ids: Some(String::new()),
+        start_date: None,
+        end_date: None,
+        model: None,
+        api_key_hash: None,
         exclude_end_user_ids: Some(String::new()),
-        ..CustomerQueryParams::default()
+        timezone: None,
     });
     assert_eq!(empty.entity_ids, None);
     assert!(empty.exclude_entity_ids.is_empty());
@@ -153,8 +165,12 @@ fn query_agent_entity_query_absent_and_empty_lists() {
     assert!(absent.exclude_entity_ids.is_empty());
     let empty = agent_entity_query(AgentQueryParams {
         agent_ids: Some(String::new()),
+        start_date: None,
+        end_date: None,
+        model: None,
+        api_key_hash: None,
         exclude_agent_ids: Some(String::new()),
-        ..AgentQueryParams::default()
+        timezone: None,
     });
     assert_eq!(empty.entity_ids, None);
     assert!(empty.exclude_entity_ids.is_empty());
