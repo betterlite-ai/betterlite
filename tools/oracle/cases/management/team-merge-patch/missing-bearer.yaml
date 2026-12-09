@@ -1,0 +1,19 @@
+# The route depends on the API-key authenticator, so a request without a bearer token
+# is the authentication 401 before any database or body work.
+name: team-merge-patch-missing-bearer
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-bearer
+env: {}
+upstream: []
+request:
+  method: PATCH
+  path: /team/team-1
+  headers: {}
+  body: {team_alias: Renamed}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the authentication diagnostic text is not part of the error contract"}

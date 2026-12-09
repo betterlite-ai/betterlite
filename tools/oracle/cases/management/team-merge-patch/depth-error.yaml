@@ -1,0 +1,23 @@
+# The merge walks a dictionary patch with a 64-level cap and raises a ValueError past it,
+# which the endpoint's except answers as the 500 internal_server_error envelope.
+name: team-merge-patch-depth-error
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-depth
+env: {}
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+request:
+  method: PATCH
+  path: /team/team-1
+  headers: {authorization: Bearer oracle-team-merge-patch-depth, content-type: application/json}
+  body: {metadata: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM passes the ValueError text to ProxyException.message; status, type, null param and code are the contract"}
