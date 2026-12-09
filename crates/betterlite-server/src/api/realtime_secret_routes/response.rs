@@ -18,7 +18,7 @@ use serde_json::Number;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 
-use super::errors::internal_answer;
+use super::errors::{Route, internal_answer};
 use super::hooks::JsonObject;
 use super::state::RouteState;
 use super::wire::DECODE_LIMITS;
@@ -32,12 +32,8 @@ pub(crate) struct UpstreamAnswer {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WrapError {
-    #[error("the provider answer is not a JSON object")]
-    NotAnObject,
     #[error("the provider answer is not the expected realtime record")]
     Shape,
-    #[error("the sealed token is not text")]
-    NotText,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -46,30 +42,23 @@ pub(crate) enum WrapError {
     Secret(#[from] SecretError),
 }
 
-pub(crate) fn client_secret(
+// A returned status other than 200 passes the provider bytes through unread and unsealed
+pub(crate) fn answer(
     state: &RouteState,
     auth: &AuthContext,
     upstream: UpstreamAnswer,
+    route: Route,
 ) -> Response {
     if upstream.status != 200 {
         return json_answer(upstream.status, upstream.body);
     }
-    match wrap_client_secret(state, auth, &upstream) {
+    let wrapped = match route {
+        Route::ClientSecret => wrap_client_secret(state, auth, &upstream),
+        Route::Transcription => wrap_transcription(state, auth, &upstream),
+    };
+    match wrapped {
         Ok(body) => json_answer(200, body),
-        Err(_error) => internal_answer(),
-    }
-}
-
-pub(crate) fn transcription(
-    state: &RouteState,
-    auth: &AuthContext,
-    upstream: UpstreamAnswer,
-) -> Response {
-    if upstream.status != 200 {
-        return json_answer(upstream.status, upstream.body);
-    }
-    match wrap_transcription(state, auth, &upstream) {
-        Ok(body) => json_answer(200, body),
+        // parsing, encryption and validation sit outside the route's catch
         Err(_error) => internal_answer(),
     }
 }
@@ -91,7 +80,7 @@ fn wrap_client_secret(
     upstream: &UpstreamAnswer,
 ) -> Result<Vec<u8>, WrapError> {
     let Json::Object(mut fields) = serde_json::from_slice::<Json>(&upstream.body)? else {
-        return Err(WrapError::NotAnObject);
+        return Err(WrapError::Shape);
     };
     let raw_value = fields
         .get("value")
@@ -116,7 +105,7 @@ fn wrap_client_secret(
         secret.insert(String::from("value"), Json::Text(encrypted_token));
     }
     normalize_public_expiry(&mut fields);
-    validate_client_secret(&fields)
+    validate(&fields, RealtimeContractKind::ClientSecretResponse)
 }
 
 fn wrap_transcription(
@@ -125,7 +114,7 @@ fn wrap_transcription(
     upstream: &UpstreamAnswer,
 ) -> Result<Vec<u8>, WrapError> {
     let Json::Object(mut fields) = serde_json::from_slice::<Json>(&upstream.body)? else {
-        return Err(WrapError::NotAnObject);
+        return Err(WrapError::Shape);
     };
     if let Some(Json::Object(secret)) = fields.get_mut("client_secret")
         && secret.contains_key("value")
@@ -147,39 +136,18 @@ fn wrap_transcription(
         let encrypted_token = encrypt(state, &token_payload)?;
         secret.insert(String::from("value"), Json::Text(encrypted_token));
     }
-    validate_transcription(&fields)
+    validate(&fields, RealtimeContractKind::TranscriptionResponse)
 }
 
-fn validate_client_secret(fields: &JsonObject) -> Result<Vec<u8>, WrapError> {
+fn validate(fields: &JsonObject, kind: RealtimeContractKind) -> Result<Vec<u8>, WrapError> {
     let encoded = serde_json::to_vec(&Json::Object(fields.clone()))?;
-    match decode_realtime_contract(
-        &encoded,
-        RealtimeContractKind::ClientSecretResponse,
-        DECODE_LIMITS,
-    )? {
-        // the pydantic model ignores unknown top-level fields, so the answer keeps only its own
+    match decode_realtime_contract(&encoded, kind, DECODE_LIMITS)? {
+        // the client-secret model ignores unknown top-level fields; the transcription model keeps them
         RealtimeContract::ClientSecretResponse(record) => Ok(serde_json::to_vec(&record)?),
-        RealtimeContract::Expiry(_)
-        | RealtimeContract::Session(_)
-        | RealtimeContract::ClientSecretRequest(_)
-        | RealtimeContract::TranscriptionRequest(_)
-        | RealtimeContract::TranscriptionResponse(_) => Err(WrapError::Shape),
-    }
-}
-
-fn validate_transcription(fields: &JsonObject) -> Result<Vec<u8>, WrapError> {
-    let encoded = serde_json::to_vec(&Json::Object(fields.clone()))?;
-    match decode_realtime_contract(
-        &encoded,
-        RealtimeContractKind::TranscriptionResponse,
-        DECODE_LIMITS,
-    )? {
-        // this pydantic model allows extra fields, and the record flattens them back unchanged
         RealtimeContract::TranscriptionResponse(record) => Ok(serde_json::to_vec(&record)?),
         RealtimeContract::Expiry(_)
         | RealtimeContract::Session(_)
         | RealtimeContract::ClientSecretRequest(_)
-        | RealtimeContract::ClientSecretResponse(_)
         | RealtimeContract::TranscriptionRequest(_) => Err(WrapError::Shape),
     }
 }
@@ -257,6 +225,6 @@ fn encrypt(state: &RouteState, payload: &str) -> Result<String, WrapError> {
     )?;
     match sealed {
         StoredValue::Text(secret) => Ok(secret.expose_secret().to_owned()),
-        StoredValue::Other(()) => Err(WrapError::NotText),
+        StoredValue::Other(()) => Err(WrapError::Shape),
     }
 }

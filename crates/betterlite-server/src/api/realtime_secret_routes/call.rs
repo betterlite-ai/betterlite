@@ -93,6 +93,15 @@ pub(crate) async fn send(
         client: None,
         kwargs: data,
     };
+    send_operation(&calls, common, operation, &mut logging).await
+}
+
+async fn send_operation(
+    calls: &RealtimeHttpCalls<'_, ServerDispatch<'_>>,
+    common: CallCommon<'_>,
+    operation: Operation<'_>,
+    logging: &mut LoggingState,
+) -> Result<UpstreamResponse, Raised> {
     match operation {
         Operation::ClientSecret {
             session,
@@ -105,7 +114,7 @@ pub(crate) async fn send(
                         session,
                         expires_after,
                     },
-                    &mut logging,
+                    logging,
                 )
                 .await
         }
@@ -118,7 +127,7 @@ pub(crate) async fn send(
                         common,
                         transcription_session,
                     },
-                    &mut logging,
+                    logging,
                 )
                 .await
         }
@@ -245,42 +254,28 @@ fn dispatch_raised(failure: DispatchFailure) -> Raised {
 // str(e) and error_status_code's status for every way the provider exchange can fail
 fn http_raised(error: RealtimeHttpError) -> Raised {
     match error {
-        RealtimeHttpError::Provider(provider) => Raised::Other {
-            message: provider.message,
-            status: Some(provider.status_code),
-        },
-        RealtimeHttpError::Status(status) => Raised::Other {
-            message: status.message,
-            status: Some(status.status_code),
-        },
-        RealtimeHttpError::Timeout(timeout) => Raised::Other {
-            message: timeout.message,
-            status: Some(408_u16),
-        },
-        RealtimeHttpError::Transport(transport) => Raised::Other {
-            message: transport.to_string(),
-            status: None,
-        },
+        RealtimeHttpError::Provider(provider) => {
+            Raised::from((provider.message, provider.status_code))
+        }
+        RealtimeHttpError::Status(status) => Raised::from((status.message, status.status_code)),
+        RealtimeHttpError::Timeout(timeout) => Raised::from((timeout.message, 408_u16)),
+        RealtimeHttpError::Transport(transport) => Raised::from(transport.to_string()),
         RealtimeHttpError::Client(error) => Raised::internal(&error),
         RealtimeHttpError::Logging(error) => Raised::internal(&error),
         RealtimeHttpError::Sdp(error) => Raised::internal(&error),
         RealtimeHttpError::Config(error) => Raised::internal(&error),
-        RealtimeHttpError::RequestUrl { url, source } => Raised::Other {
-            message: format!("the request URL {url} is not a URL: {source}"),
-            status: None,
-        },
-        RealtimeHttpError::HeaderName { name, source } => Raised::Other {
-            message: format!("the {name} header name is not a header name: {source}"),
-            status: None,
-        },
-        RealtimeHttpError::HeaderValue { name, source } => Raised::Other {
-            message: format!("the {name} header value is not a header value: {source}"),
-            status: None,
-        },
-        RealtimeHttpError::HeaderNotText { name } => Raised::Other {
-            message: format!("the {name} header value is not text"),
-            status: None,
-        },
+        RealtimeHttpError::RequestUrl { url, source } => {
+            Raised::from(format!("the request URL {url} is not a URL: {source}"))
+        }
+        RealtimeHttpError::HeaderName { name, source } => Raised::from(format!(
+            "the {name} header name is not a header name: {source}"
+        )),
+        RealtimeHttpError::HeaderValue { name, source } => Raised::from(format!(
+            "the {name} header value is not a header value: {source}"
+        )),
+        RealtimeHttpError::HeaderNotText { name } => {
+            Raised::from(format!("the {name} header value is not text"))
+        }
         RealtimeHttpError::Encode(error) => Raised::internal(&error),
     }
 }

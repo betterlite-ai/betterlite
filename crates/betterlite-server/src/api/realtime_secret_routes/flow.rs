@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::response::Response;
-use betterlite_core::api::realtime_contracts::decode::{RealtimeContract, RealtimeContractKind};
+use betterlite_core::api::realtime_contracts::decode::{
+    RealtimeContract, RealtimeContractKind, decode_realtime_contract,
+};
 use betterlite_core::api::realtime_contracts::records::RealtimeClientSecretRequest;
 use betterlite_core::api::realtime_ephemeral_ids::prepare::{
     PrepareError, PreparedSession, prepare_client_secret_session,
@@ -10,15 +12,18 @@ use betterlite_core::api::realtime_ephemeral_ids::prepare::{
 use betterlite_core::api::realtime_ephemeral_ids::session::{
     DEFAULT_TRANSCRIPTION_MODEL, RealtimeSessionType,
 };
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use indexmap::IndexMap;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup;
+use crate::app::pass_through::configured::answers::exception_response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
 
+use super::call::Chosen;
 use super::client_secret;
 use super::errors::{Raised, Route};
 use super::grants::RouteGrants;
@@ -28,24 +33,17 @@ use super::state::RouteState;
 use super::transcription;
 use super::wire;
 
-const CLIENT_SECRET_CALL_TYPE: &str = "acreate_realtime_client_secret";
-const TRANSCRIPTION_CALL_TYPE: &str = "acreate_realtime_transcription_session";
 const EMPTY_CHAT: &[u8] = br#"{"messages":[]}"#;
 
-pub(crate) async fn client_secret_route(
-    State(state): State<Arc<RouteState>>,
-    caller: IntakeCaller,
-    mut request: Request,
-) -> Response {
-    let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
-        return missing_key_response();
-    };
-    let mut data = IndexMap::new();
-    let result = client_secret_attempt(&state, &caller, &auth, &mut request, &mut data).await;
-    finish(result, &state, &auth, &data, Route::ClientSecret).await
+#[derive(Clone, Copy)]
+struct Attempt<'call> {
+    route: Route,
+    state: &'call RouteState,
+    caller: &'call IntakeCaller,
+    auth: &'call AuthContext,
 }
 
-pub(crate) async fn transcription_route(
+pub(crate) async fn secret_route(
     State(state): State<Arc<RouteState>>,
     caller: IntakeCaller,
     mut request: Request,
@@ -53,28 +51,35 @@ pub(crate) async fn transcription_route(
     let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
         return missing_key_response();
     };
+    let route = if request.uri().path().ends_with("/transcription_sessions") {
+        Route::Transcription
+    } else {
+        Route::ClientSecret
+    };
     let mut data = IndexMap::new();
-    let result = transcription_attempt(&state, &caller, &auth, &mut request, &mut data).await;
-    finish(result, &state, &auth, &data, Route::Transcription).await
+    let call = Attempt {
+        route,
+        state: &state,
+        caller: &caller,
+        auth: &auth,
+    };
+    let result = attempt(call, &mut request, &mut data).await;
+    finish(result, call, &data).await
 }
 
 // The handler's try/except: a failure runs the failure hook and answers, a success wraps the provider answer
 async fn finish(
     result: Result<UpstreamAnswer, Raised>,
-    state: &RouteState,
-    auth: &AuthContext,
+    call: Attempt<'_>,
     data: &JsonObject,
-    route: Route,
 ) -> Response {
     match result {
-        Ok(upstream) => match route {
-            Route::ClientSecret => response::client_secret(state, auth, upstream),
-            Route::Transcription => response::transcription(state, auth, upstream),
-        },
+        Ok(upstream) => response::answer(call.state, call.auth, upstream, call.route),
         Err(raised) => {
             let failure = raised.failure_info();
-            let key = auth.principal.source_key.0.as_ref();
-            if state
+            let key = call.auth.principal.source_key.0.as_ref();
+            if call
+                .state
                 .hooks
                 .post_call_failure_hook(FailureCall {
                     key,
@@ -86,117 +91,109 @@ async fn finish(
             {
                 return super::errors::internal_answer();
             }
-            raised.answer(route)
+            exception_response(&raised.into_proxy(call.route))
         }
     }
 }
 
-async fn client_secret_attempt(
-    state: &RouteState,
-    caller: &IntakeCaller,
-    auth: &AuthContext,
+async fn attempt(
+    call: Attempt<'_>,
     request: &mut Request,
     data: &mut JsonObject,
 ) -> Result<UpstreamAnswer, Raised> {
     let rule = request.extensions().get::<Arc<EntityModelRule>>().cloned();
-    let body = super::body::read_json(&state.request_body, request).await?;
-    let contract = wire::decoded_request(
-        &wire::encode(&body)?,
-        RealtimeContractKind::ClientSecretRequest,
-    )?;
-    let RealtimeContract::ClientSecretRequest(record) = contract else {
-        return Err(super::errors::shape_error());
-    };
-    let prepared = prepare(&record, auth, rule.as_deref(), state.max_recurse_depth).await?;
-    *data = client_secret::data(&record, &prepared);
-    *data = enrich(state, caller, data)?;
-    *data = pre_call(state, auth, data, CLIENT_SECRET_CALL_TYPE).await?;
-    let chosen = super::call::choose(state, &wire::routing_model(data)?, CLIENT_SECRET_CALL_TYPE)?;
+    let body = super::body::read_json(&call.state.request_body, request).await?;
+    match call.route {
+        Route::ClientSecret => {
+            let RealtimeContract::ClientSecretRequest(record) =
+                decoded(&body, RealtimeContractKind::ClientSecretRequest)?
+            else {
+                return Err(super::errors::shape_error());
+            };
+            let prepared = prepare(call, rule.as_deref(), &record).await?;
+            *data = client_secret::data(&record, &prepared);
+            exchange(call, data, prepared.model, prepared.session_type).await
+        }
+        Route::Transcription => {
+            let RealtimeContract::TranscriptionRequest(record) =
+                decoded(&body, RealtimeContractKind::TranscriptionRequest)?
+            else {
+                return Err(super::errors::shape_error());
+            };
+            let model = record
+                .resolved_model()
+                .filter(|model| !model.is_empty())
+                .unwrap_or(DEFAULT_TRANSCRIPTION_MODEL)
+                .to_owned();
+            let grants = RouteGrants {
+                rule: rule.as_deref(),
+                token: call.auth.principal.source_key.0.as_ref(),
+                max_recurse_depth: call.state.max_recurse_depth,
+            };
+            grants.authorize_model(&model).await?;
+            *data = transcription::data(&body, &model);
+            exchange(call, data, model, RealtimeSessionType::Transcription).await
+        }
+    }
+}
+
+// B1103's enrichment, the pre-call hook, B014's pick and B1010's provider call, then the answer's identity
+async fn exchange(
+    call: Attempt<'_>,
+    data: &mut JsonObject,
+    model: String,
+    session_type: RealtimeSessionType,
+) -> Result<UpstreamAnswer, Raised> {
+    let chosen = routed(call, data).await?;
     let session = super::call::forwarded_session(data, &chosen);
     let expires_after = data.get("expires_after").cloned();
-    let upstream = super::call::send(
-        state,
-        data,
-        &chosen,
-        CLIENT_SECRET_CALL_TYPE,
-        super::call::Operation::ClientSecret {
+    let operation = match call.route {
+        Route::ClientSecret => super::call::Operation::ClientSecret {
             session: session.as_ref(),
             expires_after: expires_after.as_ref(),
         },
-    )
-    .await?;
-    Ok(UpstreamAnswer {
-        status: upstream.status,
-        body: upstream.body,
-        model: prepared.model,
-        session_type: prepared.session_type,
-    })
-}
-
-async fn transcription_attempt(
-    state: &RouteState,
-    caller: &IntakeCaller,
-    auth: &AuthContext,
-    request: &mut Request,
-    data: &mut JsonObject,
-) -> Result<UpstreamAnswer, Raised> {
-    let rule = request.extensions().get::<Arc<EntityModelRule>>().cloned();
-    let body = super::body::read_json(&state.request_body, request).await?;
-    let contract = wire::decoded_request(
-        &wire::encode(&body)?,
-        RealtimeContractKind::TranscriptionRequest,
-    )?;
-    let RealtimeContract::TranscriptionRequest(record) = contract else {
-        return Err(super::errors::shape_error());
-    };
-    let model = record
-        .resolved_model()
-        .filter(|model| !model.is_empty())
-        .unwrap_or(DEFAULT_TRANSCRIPTION_MODEL)
-        .to_owned();
-    let grants = RouteGrants {
-        rule: rule.as_deref(),
-        token: auth.principal.source_key.0.as_ref(),
-        max_recurse_depth: state.max_recurse_depth,
-    };
-    grants.authorize_model(&model).await?;
-    *data = transcription::data(&body, &model);
-    *data = enrich(state, caller, data)?;
-    *data = pre_call(state, auth, data, TRANSCRIPTION_CALL_TYPE).await?;
-    let chosen = super::call::choose(state, &wire::routing_model(data)?, TRANSCRIPTION_CALL_TYPE)?;
-    let upstream = super::call::send(
-        state,
-        data,
-        &chosen,
-        TRANSCRIPTION_CALL_TYPE,
-        super::call::Operation::Transcription {
+        Route::Transcription => super::call::Operation::Transcription {
             transcription_session: data.get("transcription_session"),
         },
-    )
-    .await?;
+    };
+    let upstream =
+        super::call::send(call.state, data, &chosen, call.route.call_type(), operation).await?;
     Ok(UpstreamAnswer {
         status: upstream.status,
         body: upstream.body,
         model,
-        session_type: RealtimeSessionType::Transcription,
+        session_type,
     })
 }
 
+async fn routed(call: Attempt<'_>, data: &mut JsonObject) -> Result<Chosen, Raised> {
+    let call_type = call.route.call_type();
+    *data = enrich(call.state, call.caller, data)?;
+    *data = pre_call(call.state, call.auth, data, call_type).await?;
+    super::call::choose(call.state, &wire::routing_model(data)?, call_type)
+}
+
+fn decoded(body: &JsonObject, kind: RealtimeContractKind) -> Result<RealtimeContract, Raised> {
+    let encoded = serde_json::to_vec(&Json::Object(body.clone()))
+        .map_err(|error| Raised::internal(&error))?;
+    decode_realtime_contract(&encoded, kind, wire::DECODE_LIMITS)
+        .map_err(|error| Raised::internal(&error))
+}
+
 async fn prepare(
-    record: &RealtimeClientSecretRequest,
-    auth: &AuthContext,
+    call: Attempt<'_>,
     rule: Option<&EntityModelRule>,
-    max_recurse_depth: i64,
+    record: &RealtimeClientSecretRequest,
 ) -> Result<PreparedSession, Raised> {
     let grants = RouteGrants {
         rule,
-        token: auth.principal.source_key.0.as_ref(),
-        max_recurse_depth,
+        token: call.auth.principal.source_key.0.as_ref(),
+        max_recurse_depth: call.state.max_recurse_depth,
     };
-    prepare_client_secret_session(record, &auth.principal, None, None::<&()>, &grants)
+    prepare_client_secret_session(record, &call.auth.principal, None, None::<&()>, &grants)
         .await
         .map_err(|error| match error {
-            PrepareError::Grant(exception) => Raised::proxy(exception),
+            PrepareError::Grant(exception) => Raised::Proxy(Box::new(exception)),
             PrepareError::Encode(source) => Raised::internal(&source),
         })
 }
@@ -207,7 +204,8 @@ fn enrich(
     caller: &IntakeCaller,
     data: &JsonObject,
 ) -> Result<JsonObject, Raised> {
-    let bytes = wire::encode(data)?;
+    let bytes = serde_json::to_vec(&Json::Object(data.clone()))
+        .map_err(|error| Raised::internal(&error))?;
     let original = ChatRequest::parse(EMPTY_CHAT).map_err(|error| Raised::internal(&error))?;
     let outcome = request_setup::prepare(&state.server, caller, &original, &bytes)
         .map_err(wire::intake_raised)?;

@@ -39,7 +39,6 @@ pub(crate) struct FailureCall<'call> {
 pub(crate) trait RealtimeSecretHooks: Send + Sync {
     async fn pre_call_hook(&self, call: PreCallCall<'_>) -> Result<JsonObject, HookError>;
 
-    // ast-grep-ignore: no-long-names - LiteLLM's hook name
     async fn post_call_failure_hook(&self, call: FailureCall<'_>) -> Result<(), HookError>;
 }
 

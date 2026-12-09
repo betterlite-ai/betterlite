@@ -6,8 +6,6 @@ use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
 
-use crate::app::pass_through::configured::answers::exception_response;
-
 use super::hooks::{FailureInfo, HookError};
 
 // Which handler raised, so an HTTPException's message is extracted the way its source branch does
@@ -18,6 +16,14 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    // LiteLLM's call_type, one per handler
+    pub(crate) const fn call_type(self) -> &'static str {
+        match self {
+            Self::ClientSecret => "acreate_realtime_client_secret",
+            Self::Transcription => "acreate_realtime_transcription_session",
+        }
+    }
+
     fn http_message(self, status: u16, detail: &str) -> String {
         match self {
             Self::ClientSecret => format!("{status}: {detail}"),
@@ -39,11 +45,25 @@ pub(crate) enum Raised {
     },
 }
 
-impl Raised {
-    pub(crate) fn proxy(exception: ProxyException) -> Self {
-        Self::Proxy(Box::new(exception))
+impl From<String> for Raised {
+    fn from(message: String) -> Self {
+        Self::Other {
+            message,
+            status: None,
+        }
     }
+}
 
+impl From<(String, u16)> for Raised {
+    fn from((message, status): (String, u16)) -> Self {
+        Self::Other {
+            message,
+            status: Some(status),
+        }
+    }
+}
+
+impl Raised {
     pub(crate) fn internal<E>(error: &E) -> Self
     where
         E: Display + ?Sized,
@@ -85,11 +105,7 @@ impl Raised {
         }
     }
 
-    pub(crate) fn answer(self, route: Route) -> Response {
-        exception_response(&self.into_proxy(route))
-    }
-
-    fn into_proxy(self, route: Route) -> ProxyException {
+    pub(crate) fn into_proxy(self, route: Route) -> ProxyException {
         match self {
             Self::Proxy(exception) => *exception,
             Self::Http { status, detail } => ProxyException::new(ProxyExceptionInit {

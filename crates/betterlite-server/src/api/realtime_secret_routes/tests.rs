@@ -28,6 +28,8 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_secrets::secret_codec::{DecryptPolicy, FailureLog, FailureValue, StoredValue};
+use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -35,6 +37,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 use crate::api::request_intake::IntakeCaller;
+use crate::app::pass_through::configured::answers::exception_response;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::cache_settings_read::route::stored_cipher;
@@ -50,21 +53,12 @@ use super::hooks::{
 use super::response::{self, UpstreamAnswer};
 use super::state::RouteState;
 use super::transcription;
-use super::{CLIENT_SECRETS_PATH, TRANSCRIPTION_SESSIONS_PATH, mount};
+use super::{CLIENT_SECRETS_PATH, TRANSCRIPTION_SESSIONS_PATH, mount_with_hooks};
 
 const OPEN: DecryptPolicy = DecryptPolicy {
     log: FailureLog::Debug,
     value: FailureValue::Original,
 };
-
-const ALL_PATHS: [&str; 6] = [
-    "/v1/realtime/client_secrets",
-    "/realtime/client_secrets",
-    "/openai/v1/realtime/client_secrets",
-    "/v1/realtime/transcription_sessions",
-    "/realtime/transcription_sessions",
-    "/openai/v1/realtime/transcription_sessions",
-];
 
 const MODELS: &str = "model_list:
   - model_name: gpt-realtime
@@ -152,9 +146,34 @@ async fn read(response: Response) -> (StatusCode, Vec<u8>) {
     (status, bytes.to_vec())
 }
 
-async fn read_json(response: Response) -> (StatusCode, serde_json::Value) {
+async fn read_json(response: Response) -> (StatusCode, Json) {
     let (status, bytes) = read(response).await;
-    (status, serde_json::from_slice(&bytes).unwrap())
+    (status, serde_json::from_slice::<Json>(&bytes).unwrap())
+}
+
+fn at<'value>(root: &'value Json, path: &[&str]) -> &'value Json {
+    let mut current = root;
+    for key in path {
+        let Json::Object(fields) = current else {
+            panic!("{key} sits under a non-object");
+        };
+        current = fields.get(*key).unwrap_or(&Json::Null);
+    }
+    current
+}
+
+fn text(value: &Json) -> Option<&str> {
+    match value {
+        Json::Text(text) => Some(text),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
+fn number(value: &Json) -> Option<i64> {
+    match value {
+        Json::Number(number) => number.as_i64(),
+        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+    }
 }
 
 async fn serve_once(listener: TcpListener, answer: &'static str) -> (String, String) {
@@ -210,7 +229,7 @@ fn intake_call(
     }
 }
 
-fn open_token(cipher: &DbCipher, token: &str) -> serde_json::Value {
+fn open_token(cipher: &DbCipher, token: &str) -> Json {
     let stored = StoredValue::<()>::Text(SecretString::from(token.to_owned()));
     let opened = cipher
         .decrypt_value(stored, "value", OPEN)
@@ -270,21 +289,34 @@ fn forbidden() -> ProxyException {
     })
 }
 
+fn answer(raised: Raised, route: Route) -> Response {
+    exception_response(&raised.into_proxy(route))
+}
+
 // Every alias of both endpoints is mounted once and asks for a key before it reads a body
+#[rstest]
+#[case::v1_client_secrets("/v1/realtime/client_secrets")]
+#[case::alias_client_secrets("/realtime/client_secrets")]
+#[case::openai_client_secrets("/openai/v1/realtime/client_secrets")]
+#[case::v1_transcription_sessions("/v1/realtime/transcription_sessions")]
+#[case::alias_transcription_sessions("/realtime/transcription_sessions")]
+#[case::openai_transcription_sessions("/openai/v1/realtime/transcription_sessions")]
 #[tokio::test]
-async fn secret_route_aliases() {
+async fn secret_route_aliases(#[case] path: &str) {
     let server = state_for(&empty_config());
-    let application = mount(&server);
-    for path in ALL_PATHS {
-        let response = application
-            .clone()
-            .oneshot(Request::post(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let (status, body) = read_json(response).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body["error"]["type"], "auth_error", "{path}");
-    }
+    let application = mount_with_hooks(&server, Arc::new(PassThroughHooks));
+    let response = application
+        .clone()
+        .oneshot(Request::post(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (status, body) = read_json(response).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    assert_eq!(
+        text(at(&body, &["error", "type"])),
+        Some("auth_error"),
+        "{path}"
+    );
     let missing = application
         .clone()
         .oneshot(
@@ -409,20 +441,29 @@ async fn client_secret_token_wrapping() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let (status, body) = read_json(response::client_secret(&route_state, &auth, answer)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        answer,
+        Route::ClientSecret,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["expires_at"], 1234);
-    let token = body["value"].as_str().unwrap();
+    assert_eq!(number(at(&body, &["expires_at"])), Some(1234));
+    let token = text(at(&body, &["value"])).unwrap();
     assert_ne!(token, "eph_abc");
-    assert_eq!(body["session"]["client_secret"]["value"], token);
+    assert_eq!(
+        text(at(&body, &["session", "client_secret", "value"])),
+        Some(token)
+    );
     let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, token);
-    assert_eq!(payload["ephemeral_key"], "eph_abc");
-    assert_eq!(payload["model_id"], "gpt-realtime");
-    assert_eq!(payload["user_id"], "u1");
-    assert_eq!(payload["team_id"], "t1");
-    assert_eq!(payload["expires_at"], 1234);
-    assert_eq!(payload["session_type"], "realtime");
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some("eph_abc"));
+    assert_eq!(text(at(&payload, &["model_id"])), Some("gpt-realtime"));
+    assert_eq!(text(at(&payload, &["user_id"])), Some("u1"));
+    assert_eq!(text(at(&payload, &["team_id"])), Some("t1"));
+    assert_eq!(number(at(&payload, &["expires_at"])), Some(1234));
+    assert_eq!(text(at(&payload, &["session_type"])), Some("realtime"));
 
     let bool_expiry = UpstreamAnswer {
         status: 200,
@@ -430,11 +471,17 @@ async fn client_secret_token_wrapping() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let (status, body) = read_json(response::client_secret(&route_state, &auth, bool_expiry)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        bool_expiry,
+        Route::ClientSecret,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["expires_at"], 1);
-    let payload = open_token(&cipher, body["value"].as_str().unwrap());
-    assert_eq!(payload["expires_at"], true);
+    assert_eq!(number(at(&body, &["expires_at"])), Some(1));
+    let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
+    assert_eq!(at(&payload, &["expires_at"]), &Json::Bool(true));
 
     let absent_value = UpstreamAnswer {
         status: 200,
@@ -442,12 +489,17 @@ async fn client_secret_token_wrapping() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let (status, body) =
-        read_json(response::client_secret(&route_state, &auth, absent_value)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        absent_value,
+        Route::ClientSecret,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["expires_at"], 77);
-    let payload = open_token(&cipher, body["value"].as_str().unwrap());
-    assert_eq!(payload["ephemeral_key"], "");
+    assert_eq!(number(at(&body, &["expires_at"])), Some(77));
+    let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some(""));
 
     let invalid = UpstreamAnswer {
         status: 200,
@@ -455,9 +507,18 @@ async fn client_secret_token_wrapping() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let (status, body) = read_json(response::client_secret(&route_state, &auth, invalid)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        invalid,
+        Route::ClientSecret,
+    ))
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["message"], "Internal server error");
+    assert_eq!(
+        text(at(&body, &["error", "message"])),
+        Some("Internal server error")
+    );
 }
 
 // The transcription data forwarding and the sealed token the provider answer is answered with
@@ -500,18 +561,27 @@ async fn transcription_token_wrapping() {
         model: String::from(DEFAULT_TRANSCRIPTION_MODEL),
         session_type: RealtimeSessionType::Transcription,
     };
-    let (status, body) = read_json(response::transcription(&route_state, &auth, answer)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        answer,
+        Route::Transcription,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["unknown"], "kept");
-    let token = body["client_secret"]["value"].as_str().unwrap();
+    assert_eq!(text(at(&body, &["unknown"])), Some("kept"));
+    let token = text(at(&body, &["client_secret", "value"])).unwrap();
     let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
     let payload = open_token(&cipher, token);
-    assert_eq!(payload["ephemeral_key"], "eph_tr");
-    assert_eq!(payload["model_id"], DEFAULT_TRANSCRIPTION_MODEL);
-    assert_eq!(payload["expires_at"], 99);
-    assert_eq!(payload["session_type"], "transcription");
-    assert_eq!(payload["user_id"], "u1");
-    assert_eq!(payload["team_id"], "");
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some("eph_tr"));
+    assert_eq!(
+        text(at(&payload, &["model_id"])),
+        Some(DEFAULT_TRANSCRIPTION_MODEL)
+    );
+    assert_eq!(number(at(&payload, &["expires_at"])), Some(99));
+    assert_eq!(text(at(&payload, &["session_type"])), Some("transcription"));
+    assert_eq!(text(at(&payload, &["user_id"])), Some("u1"));
+    assert_eq!(text(at(&payload, &["team_id"])), Some(""));
 
     let secretless = UpstreamAnswer {
         status: 200,
@@ -519,9 +589,15 @@ async fn transcription_token_wrapping() {
         model: String::from(DEFAULT_TRANSCRIPTION_MODEL),
         session_type: RealtimeSessionType::Transcription,
     };
-    let (status, body) = read_json(response::transcription(&route_state, &auth, secretless)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        secretless,
+        Route::Transcription,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body["client_secret"].is_null());
+    assert_eq!(at(&body, &["client_secret"]), &Json::Null);
 }
 
 // The whole client-secrets handler against a provider on a socket: route, forward and seal
@@ -538,7 +614,7 @@ async fn client_secret_route_reaches_the_provider() {
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
     let (response, served) = tokio::join!(
-        super::flow::client_secret_route(State(dispatched), intake, request),
+        super::flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
             serve_once(listener, r#"{"value":"eph_abc","expires_at":1234}"#)
@@ -546,16 +622,19 @@ async fn client_secret_route_reaches_the_provider() {
     );
     let (head, sent) = served.unwrap();
     assert!(head.contains("/v1/realtime/client_secrets"), "{head}");
-    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
-    assert_eq!(sent["session"]["type"], "realtime");
-    assert_eq!(sent["session"]["model"], "openai/gpt-realtime");
+    let sent: Json = serde_json::from_str(&sent).unwrap();
+    assert_eq!(text(at(&sent, &["session", "type"])), Some("realtime"));
+    assert_eq!(
+        text(at(&sent, &["session", "model"])),
+        Some("openai/gpt-realtime")
+    );
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
-    let payload = open_token(&cipher, body["value"].as_str().unwrap());
-    assert_eq!(payload["ephemeral_key"], "eph_abc");
-    assert_eq!(payload["model_id"], "gpt-realtime");
-    assert_eq!(payload["user_id"], "u1");
+    let payload = open_token(&cipher, text(at(&body, &["value"])).unwrap());
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some("eph_abc"));
+    assert_eq!(text(at(&payload, &["model_id"])), Some("gpt-realtime"));
+    assert_eq!(text(at(&payload, &["user_id"])), Some("u1"));
 }
 
 // The whole transcription handler against a provider on a socket: forward, route and seal
@@ -575,7 +654,7 @@ async fn transcription_route_reaches_the_provider() {
     let intake = intake_call(&server, &auth, &request);
     let dispatched = Arc::clone(&route_state);
     let (response, served) = tokio::join!(
-        super::flow::transcription_route(State(dispatched), intake, request),
+        super::flow::secret_route(State(dispatched), intake, request),
         tokio::time::timeout(
             Duration::from_secs(5),
             serve_once(
@@ -589,16 +668,22 @@ async fn transcription_route_reaches_the_provider() {
         head.contains("/v1/realtime/transcription_sessions"),
         "{head}"
     );
-    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
-    assert_eq!(sent["model"], "speech-realtime");
-    assert_eq!(sent["transcription_session"], json!({}));
+    let sent: Json = serde_json::from_str(&sent).unwrap();
+    assert_eq!(text(at(&sent, &["model"])), Some("speech-realtime"));
+    assert_eq!(
+        at(&sent, &["transcription_session"]),
+        &Json::Object(IndexMap::new())
+    );
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
     let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
-    let payload = open_token(&cipher, body["client_secret"]["value"].as_str().unwrap());
-    assert_eq!(payload["ephemeral_key"], "eph_tr");
-    assert_eq!(payload["model_id"], "speech-realtime");
-    assert_eq!(payload["session_type"], "transcription");
+    let payload = open_token(
+        &cipher,
+        text(at(&body, &["client_secret", "value"])).unwrap(),
+    );
+    assert_eq!(text(at(&payload, &["ephemeral_key"])), Some("eph_tr"));
+    assert_eq!(text(at(&payload, &["model_id"])), Some("speech-realtime"));
+    assert_eq!(text(at(&payload, &["session_type"])), Some("transcription"));
 }
 
 // Every failure branch between the provider answer and the handler's answer
@@ -614,7 +699,7 @@ async fn secret_route_failure_boundaries() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let response = response::client_secret(&route_state, &auth, created);
+    let response = response::answer(&route_state, &auth, created, Route::ClientSecret);
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         response.headers().get("content-type").unwrap(),
@@ -627,7 +712,7 @@ async fn secret_route_failure_boundaries() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let response = response::transcription(&route_state, &auth, failed);
+    let response = response::answer(&route_state, &auth, failed, Route::Transcription);
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(read(response).await.1, b"{\"error\":\"upstream\"}");
 
@@ -637,50 +722,76 @@ async fn secret_route_failure_boundaries() {
         model: String::from("gpt-realtime"),
         session_type: RealtimeSessionType::Realtime,
     };
-    let (status, body) =
-        read_json(response::client_secret(&route_state, &auth, not_an_object)).await;
+    let (status, body) = read_json(response::answer(
+        &route_state,
+        &auth,
+        not_an_object,
+        Route::ClientSecret,
+    ))
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(
+        text(at(&body, &["error", "type"])),
+        Some("internal_server_error")
+    );
 
     let limited = Raised::Other {
         message: String::from("blocked"),
         status: Some(429_u16),
     };
-    let (status, body) = read_json(limited.answer(Route::ClientSecret)).await;
+    let (status, body) = read_json(answer(limited, Route::ClientSecret)).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(body["error"]["message"], "blocked");
-    assert_eq!(body["error"]["type"], "rate_limit_error");
-    assert_eq!(body["error"]["code"], "429");
-    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(text(at(&body, &["error", "message"])), Some("blocked"));
+    assert_eq!(
+        text(at(&body, &["error", "type"])),
+        Some("rate_limit_error")
+    );
+    assert_eq!(text(at(&body, &["error", "code"])), Some("429"));
+    assert_eq!(at(&body, &["error", "param"]), &Json::Null);
 
     let http = Raised::Http {
         status: 400,
         detail: String::from("bad body"),
     };
-    let (_, client_body) = read_json(http.answer(Route::ClientSecret)).await;
-    assert_eq!(client_body["error"]["message"], "400: bad body");
-    assert_eq!(client_body["error"]["type"], "invalid_request_error");
+    let (_, client_body) = read_json(answer(http, Route::ClientSecret)).await;
+    assert_eq!(
+        text(at(&client_body, &["error", "message"])),
+        Some("400: bad body")
+    );
+    assert_eq!(
+        text(at(&client_body, &["error", "type"])),
+        Some("invalid_request_error")
+    );
     let transcription_http = Raised::Http {
         status: 400,
         detail: String::from("bad body"),
     };
-    let (_, transcription_body) = read_json(transcription_http.answer(Route::Transcription)).await;
-    assert_eq!(transcription_body["error"]["message"], "bad body");
+    let (_, transcription_body) = read_json(answer(transcription_http, Route::Transcription)).await;
+    assert_eq!(
+        text(at(&transcription_body, &["error", "message"])),
+        Some("bad body")
+    );
 
     let proxied = Raised::Proxy(Box::new(forbidden()));
-    let (status, body) = read_json(proxied.answer(Route::ClientSecret)).await;
+    let (status, body) = read_json(answer(proxied, Route::ClientSecret)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"]["type"], "permission_error");
-    assert_eq!(body["error"]["param"], "model");
+    assert_eq!(
+        text(at(&body, &["error", "type"])),
+        Some("permission_error")
+    );
+    assert_eq!(text(at(&body, &["error", "param"])), Some("model"));
     let hooked = Raised::hook(HookError::Other {
         message: String::from("hook broke"),
     });
-    let (status, body) = read_json(hooked.answer(Route::Transcription)).await;
+    let (status, body) = read_json(answer(hooked, Route::Transcription)).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["message"], "hook broke");
+    assert_eq!(text(at(&body, &["error", "message"])), Some("hook broke"));
     let (status, body) = read_json(internal_answer()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body["error"]["message"], "Internal server error");
+    assert_eq!(
+        text(at(&body, &["error", "message"])),
+        Some("Internal server error")
+    );
 
     let spy = Arc::new(SpyHooks {
         fail_pre_call: Some(forbidden()),
@@ -700,10 +811,13 @@ async fn secret_route_failure_boundaries() {
         event_recorder: None,
         tasks: None,
     };
-    let response = super::flow::client_secret_route(State(handler_state), intake, request).await;
+    let response = super::flow::secret_route(State(handler_state), intake, request).await;
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"]["message"], "model is not allowed");
+    assert_eq!(
+        text(at(&body, &["error", "message"])),
+        Some("model is not allowed")
+    );
     let failures = spy.failures.lock().unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].1, Some(403));
