@@ -50,6 +50,10 @@ INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, members_with_roles) VALUES
     ('team-a', 'Alpha', '[]'::jsonb),
     ('team-b', NULL, '[]'::jsonb);
 "#;
+pub(super) const SEARCH_SEED: &str = r#"
+INSERT INTO "LiteLLM_DailyUserSpend" (id, user_id, date, api_key, model, spend, prompt_tokens, completion_tokens, cache_read_input_tokens, api_requests, successful_requests, failed_requests, updated_at) VALUES
+    ('row-search', 'user-1', '2026-09-01', 'sk-a', NULL, '1.0'::text::float8, 10, 5, 0, 1, 1, 0, NOW());
+"#;
 
 fn principal(source_key: SourceKey) -> Principal {
     Principal {

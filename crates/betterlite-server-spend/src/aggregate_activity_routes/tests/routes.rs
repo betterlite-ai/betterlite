@@ -720,3 +720,104 @@ async fn route_team_aggregated_passes_the_resolved_metadata() {
     );
     assert_eq!(metadata["team-b"]["team_alias"], Json::Null);
 }
+
+// every entity's own query fields, read from one query string into its own params struct
+#[test]
+fn route_entity_parameters_reach_their_query_structs() {
+    let mut values = BTreeMap::new();
+    values.insert(String::from("start_date"), String::from("2026-09-01"));
+    values.insert(String::from("end_date"), String::from("2026-09-02"));
+    values.insert(String::from("model"), String::from("gpt-4"));
+    values.insert(String::from("api_key"), String::from("sk-key"));
+    values.insert(String::from("timezone"), String::from("60"));
+    values.insert(String::from("user_id"), String::from("user-1"));
+    values.insert(
+        String::from("include_current_utc_day"),
+        String::from("true"),
+    );
+    values.insert(String::from("team_ids"), String::from("team-a"));
+    values.insert(String::from("exclude_team_ids"), String::from("team-b"));
+    values.insert(String::from("tags"), String::from("tag-a"));
+    values.insert(String::from("organization_ids"), String::from("org-a"));
+    values.insert(
+        String::from("exclude_organization_ids"),
+        String::from("org-b"),
+    );
+    values.insert(String::from("end_user_ids"), String::from("end-a"));
+    values.insert(String::from("exclude_end_user_ids"), String::from("end-b"));
+    values.insert(String::from("agent_ids"), String::from("agent-a"));
+    values.insert(String::from("exclude_agent_ids"), String::from("agent-b"));
+    let mut issues = Vec::new();
+    assert_eq!(
+        entity_params(Entity::User, &values, &mut issues),
+        EntityQueryParams::User(UserQueryParams {
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            user_id: Some(String::from("user-1")),
+            timezone: Some(60),
+            include_current_utc_day: true,
+        })
+    );
+    assert_eq!(
+        entity_params(Entity::Team, &values, &mut issues),
+        EntityQueryParams::Team(TeamQueryParams {
+            team_ids: Some(String::from("team-a")),
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            exclude_team_ids: Some(String::from("team-b")),
+            timezone: Some(60),
+        })
+    );
+    assert_eq!(
+        entity_params(Entity::Tag, &values, &mut issues),
+        EntityQueryParams::Tag(TagQueryParams {
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            tags: Some(String::from("tag-a")),
+            timezone: Some(60),
+        })
+    );
+    assert_eq!(
+        entity_params(Entity::Organization, &values, &mut issues),
+        EntityQueryParams::Organization(OrganizationQueryParams {
+            organization_ids: Some(String::from("org-a")),
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            exclude_organization_ids: Some(String::from("org-b")),
+            timezone: Some(60),
+        })
+    );
+    assert_eq!(
+        entity_params(Entity::Customer, &values, &mut issues),
+        EntityQueryParams::Customer(CustomerQueryParams {
+            end_user_ids: Some(String::from("end-a")),
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            exclude_end_user_ids: Some(String::from("end-b")),
+            timezone: Some(60),
+        })
+    );
+    assert_eq!(
+        entity_params(Entity::Agent, &values, &mut issues),
+        EntityQueryParams::Agent(AgentQueryParams {
+            agent_ids: Some(String::from("agent-a")),
+            start_date: Some(String::from("2026-09-01")),
+            end_date: Some(String::from("2026-09-02")),
+            model: Some(String::from("gpt-4")),
+            api_key_hash: Some(String::from("sk-key")),
+            exclude_agent_ids: Some(String::from("agent-b")),
+            timezone: Some(60),
+        })
+    );
+    assert!(issues.is_empty());
+}

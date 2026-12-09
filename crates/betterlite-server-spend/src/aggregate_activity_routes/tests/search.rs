@@ -152,3 +152,29 @@ async fn search_route_reads_the_aggregate_with_the_found_keys() {
     assert!(!calls[0].include_entity_breakdown);
     assert_eq!(calls[0].api_key_limit, 100);
 }
+
+// the production source: the search reads the daily activity tables B10138's dependencies hand it
+#[tokio::test]
+async fn search_database_source_returns_the_repository_keys() {
+    let database = Database::provision(SEARCH_SEED).await;
+    let store = database.store();
+    let history = Arc::new(SpendLogHistory::default());
+    let dependencies =
+        daily_activity_dependencies(Some(&store), store.as_ref().clone(), history).unwrap();
+    let scope = DailyActivityScope::try_from(DailyActivityScopeInput {
+        table: DailyActivityTable::User,
+        entity_id_field: String::from("user_id"),
+        start_date: String::from("2026-09-01"),
+        end_date: String::from("2026-09-02"),
+        entity_ids: None,
+        api_keys: None,
+        exclude_entity_ids: Vec::new(),
+        model: None,
+        timezone_offset_minutes: None,
+        include_current_utc_day: false,
+    })
+    .unwrap();
+    let keys = dependencies.search_keys(&scope, "sk-", 100).await.unwrap();
+    database.close().await;
+    assert_eq!(keys, vec![String::from("sk-a")]);
+}
