@@ -8,7 +8,7 @@ use betterlite_models::decisions::Json;
 pub(crate) type JsonObject = IndexMap<String, Json>;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum HookError {
+pub enum HookError {
     #[error("{}", .0.message)]
     Proxy(Box<ProxyException>),
     #[error("{status}: {detail}")]
@@ -17,10 +17,10 @@ pub(crate) enum HookError {
     Other { message: String },
 }
 
-pub(crate) struct FailureInfo<'failure> {
-    pub(crate) proxy: Option<&'failure ProxyException>,
-    pub(crate) message: String,
-    pub(crate) status: Option<u16>,
+pub struct FailureInfo<'failure> {
+    pub proxy: Option<&'failure ProxyException>,
+    pub message: String,
+    pub status: Option<u16>,
 }
 
 pub(crate) struct PreCallCall<'call> {

@@ -5,7 +5,7 @@ mod dispatch;
 mod errors;
 mod flow;
 mod grants;
-pub(crate) mod hooks;
+pub mod hooks;
 mod response;
 mod state;
 mod transcription;
