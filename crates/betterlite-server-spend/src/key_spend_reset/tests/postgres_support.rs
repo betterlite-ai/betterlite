@@ -346,7 +346,7 @@ async fn exercise_failure(database: &Database, rows: &dyn KeyRows, scenario: Sce
             assert_eq!(error.status(), None);
             assert!(matches!(
                 error,
-                KeySpendResetError::Database(ResetDatabaseError::Session(DbError {
+                KeySpendResetError::Database(ResetDatabaseError::Missing(DbError {
                     error_type: ErrorType::RecordNotFound,
                     ..
                 }))

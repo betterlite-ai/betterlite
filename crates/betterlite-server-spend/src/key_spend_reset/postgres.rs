@@ -90,7 +90,7 @@ impl KeyRows for PostgresKeyRows<'_> {
 
 // Prisma's update raises P2025 when its where clause matches no row, so a token deleted after the spend write fails the reset instead of answering 200 with unpersisted windows.
 fn missing_window_row(hashed: &str) -> KeySpendResetError {
-    KeySpendResetError::Database(ResetDatabaseError::Session(DbError {
+    KeySpendResetError::Database(ResetDatabaseError::Missing(DbError {
         error_type: ErrorType::RecordNotFound,
         message: format!("no row with token = {hashed} matched the budget_limits update"),
         code: None,

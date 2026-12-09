@@ -1,6 +1,7 @@
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_cache::backend::BackendError;
 use betterlite_core::duration::error::DurationError;
+use betterlite_db::database_faults;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::key_fields::error::DecodeError;
 use rust_decimal::Decimal;
@@ -66,6 +67,9 @@ impl KeySpendResetError {
 pub enum ResetDatabaseError {
     #[error(transparent)]
     Session(#[from] DbError),
+    // a zero-row UPDATE raises no driver error, so the P2025 shape comes from the same fault type team_window_reset uses
+    #[error(transparent)]
+    Missing(#[from] database_faults::DbError),
     #[error(transparent)]
     Query(#[from] tokio_postgres::Error),
     #[error(transparent)]
