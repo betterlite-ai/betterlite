@@ -16,7 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 
-use crate::db_row_decrypt;
+use crate::db_row_decrypt::credentials::credential_list;
 use crate::state::shared::Shared;
 
 // the tail's resolved settings and repositories; the registries stay replaceable while requests run
@@ -30,7 +30,7 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, _shared: &Shared) -> Self {
-        let credentials = snapshot(db_row_decrypt::credential_list(config));
+        let credentials = snapshot(credential_list(config));
         Self {
             settings: config.sections.request_setup,
             overrides: RequestModelOverridesService::new(
