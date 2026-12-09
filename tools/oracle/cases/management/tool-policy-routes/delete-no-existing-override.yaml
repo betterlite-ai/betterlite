@@ -1,0 +1,60 @@
+# A known team or key with no block still allocates its permission row before answering 404; an unknown scope never does.
+name: tool-policy-delete-no-existing-override
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tool-policy-delete-no-existing-override}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: user-one}
+    teams:
+      - {team_id: team-a}
+    keys:
+      - {token: sk-known, user_id: user-one}
+steps:
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?team_id=team-a
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?team_id=team-missing
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?key_hash=sk-unknown
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?key_hash=sk-known
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

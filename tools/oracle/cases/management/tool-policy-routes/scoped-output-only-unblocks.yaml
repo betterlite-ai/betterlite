@@ -1,0 +1,53 @@
+# The scoped branch blocks only for input_policy blocked, so an output-only update removes the existing block.
+name: tool-policy-scoped-output-only-unblocks
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tool-policy-scoped-output-only-unblocks}
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: team-a}
+steps:
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+        team_id: team-a
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        output_policy: trusted
+        team_id: team-a
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?team_id=team-a
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
