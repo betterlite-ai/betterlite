@@ -36,7 +36,6 @@ pub(super) struct World {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<BTreeMap<String, String>>,
     pub(super) warnings: Arc<Warnings>,
-    pub(super) tasks: TaskTracker,
     pub(super) overlay: Arc<dyn ConfigOverlayPort>,
 }
 
@@ -50,7 +49,6 @@ impl World {
             secrets: Arc::new(production_secret_lookup(&state.shared.environment)),
             environment: Arc::new(state.shared.environment.clone()),
             warnings: Arc::new(Warnings::default()),
-            tasks: TaskTracker::new(),
             overlay: Arc::new(PendingConfigOverlay),
         }
     }
@@ -85,7 +83,7 @@ impl World {
     }
 
     // ProxyConfig's decryption inputs, shared with B1216's stored-row read.
-    pub(super) fn decryption(&self) -> Decryption {
+    pub(super) fn decryption(&self, tasks: &TaskTracker) -> Decryption {
         let cipher = Arc::clone(&self.cipher);
         let secrets = Arc::clone(&self.secrets);
         let environment = Arc::clone(&self.environment);
@@ -95,9 +93,15 @@ impl World {
             secrets,
             environment,
             warnings,
-            tasks: self.tasks.clone(),
+            tasks: tasks.clone(),
         }
     }
+}
+
+// One request's view of the shared world: the server tracker its secret reads register with, so shutdown drains them.
+pub(super) struct RequestWorld {
+    pub(super) world: Arc<World>,
+    pub(super) tasks: TaskTracker,
 }
 
 // load_config's Router over the same config, built once when the routes mount.

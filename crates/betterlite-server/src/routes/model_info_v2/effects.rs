@@ -22,7 +22,7 @@ use betterlite_server_management::model_info_v2::pipeline::{
 use futures_util::FutureExt as _;
 
 use self::support::spec_of_row;
-use super::world::World;
+use super::world::RequestWorld;
 use crate::health_access_and_connections::visibility::HealthRouter;
 use crate::model_info_search::enrich::{
     EnrichContext, ModelInfoCatalog, RouterSource, enrich_model_info,
@@ -41,21 +41,21 @@ use crate::team_access::caller::TeamCaller;
 mod support;
 
 #[async_trait]
-impl ModelInfoCatalog for World {
+impl ModelInfoCatalog for RequestWorld {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        let router = self.router.as_ref()?;
+        let router = self.world.router.as_ref()?;
         router.model_info(model, provider)
     }
 }
 
-impl RouterSource for World {
+impl RouterSource for RequestWorld {
     fn async_client_name(&self, _model_id: Option<&str>) -> Option<String> {
         // LiteLLM writes str() of a cached Python client here, an object repr docs/compatibility.md leaves out
         None
     }
 
     fn discovered_model_info(&self, model_id: Option<&str>) -> JsonObject {
-        let Some(router) = &self.router else {
+        let Some(router) = &self.world.router else {
             return JsonObject::new();
         };
         let catalog = router.catalog_snapshot();
@@ -90,11 +90,11 @@ enum ScopePass {
 type ScopeRows = Result<Vec<JsonObject>, ModelInfoV2Error>;
 
 // The caller's scope inputs over the proxy's store, answered as a missing database before any read.
-fn scope_inputs<'world>(
-    world: &'world World,
+fn scope_inputs<'view>(
+    view: &'view RequestWorld,
     caller: &UserAPIKeyAuth,
-) -> Result<(ManagementScopeReads<'world>, ScopeCaller), ModelInfoV2Error> {
-    let Some(client) = world.client() else {
+) -> Result<(ManagementScopeReads<'view>, ScopeCaller), ModelInfoV2Error> {
+    let Some(client) = view.world.client() else {
         return Err(ModelInfoV2Error::database_not_connected());
     };
     let scope_caller =
@@ -102,21 +102,21 @@ fn scope_inputs<'world>(
     Ok((ManagementScopeReads { client }, scope_caller))
 }
 
-fn loaded_router(world: &World) -> Result<&ProxyRouter, ModelInfoV2Error> {
-    let router = world.router.as_deref().ok_or_else(|| {
+fn loaded_router(view: &RequestWorld) -> Result<&ProxyRouter, ModelInfoV2Error> {
+    let router = view.world.router.as_deref().ok_or_else(|| {
         ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
     })?;
     Ok(router)
 }
 
 async fn scope(
-    world: &World,
+    view: &RequestWorld,
     pass: ScopePass,
     models: Vec<JsonObject>,
     caller: &UserAPIKeyAuth,
 ) -> ScopeRows {
-    let router = loaded_router(world)?;
-    let (reads, scope_caller) = scope_inputs(world, caller)?;
+    let router = loaded_router(view)?;
+    let (reads, scope_caller) = scope_inputs(view, caller)?;
     let specs = models
         .iter()
         .map(spec_of_row)
@@ -147,9 +147,9 @@ async fn scope(
 }
 
 #[async_trait]
-impl Effects for World {
+impl Effects for RequestWorld {
     fn database_connected(&self) -> bool {
-        self.store.is_some()
+        self.world.store.is_some()
     }
 
     async fn by_id(
@@ -157,12 +157,13 @@ impl Effects for World {
         model_id: &str,
         search: Option<&str>,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        let reads = self.team_reads();
+        let reads = self.world.team_reads();
         let router = self
+            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });
-        let decryption = self.decryption();
+        let decryption = self.world.decryption(&self.tasks);
         let (models, _count) = find_model_by_id(model_id, search, router, &reads, &decryption)
             .await
             .map_err(|error| team_scope_error(&error))?;
@@ -176,10 +177,10 @@ impl Effects for World {
         call: &SearchCall<'_>,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let database = PostgresSearchDatabase {
-            client: self.client(),
+            client: self.world.client(),
         };
-        let reads = self.team_reads();
-        let decrypt = self.decryption();
+        let reads = self.world.team_reads();
+        let decrypt = self.world.decryption(&self.tasks);
         let team_caller = TeamCaller::try_from(caller).ok();
         let sources = SearchSources {
             database: &database,
@@ -245,9 +246,10 @@ impl Effects for World {
         team_id: &str,
         caller: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
-        let reads = self.team_reads();
+        let reads = self.world.team_reads();
         let team_caller = TeamCaller::try_from(caller).ok();
         let router = self
+            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });

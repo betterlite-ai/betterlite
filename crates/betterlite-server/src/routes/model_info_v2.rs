@@ -8,7 +8,9 @@ use axum::routing::get;
 use axum::{Extension, Json};
 use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use betterlite_server_management::model_info_v2::pipeline::{Request, list};
+use tokio_util::task::TaskTracker;
 
+use self::world::RequestWorld;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::state::ServerState;
@@ -32,6 +34,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 async fn model_info(
     State(world): State<Arc<world::World>>,
     caller: Option<Extension<AuthContext>>,
+    Extension(tasks): Extension<TaskTracker>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = caller else {
@@ -53,8 +56,12 @@ async fn model_info(
         caller: &auth,
         query: &query,
     };
+    let request_world = RequestWorld {
+        world: Arc::clone(&world),
+        tasks,
+    };
     let rows = world.rows();
-    match list(rows, &request, world.as_ref(), world.overlay.as_ref()).await {
+    match list(rows, &request, &request_world, world.overlay.as_ref()).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => error.into_response(),
     }

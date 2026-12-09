@@ -14,10 +14,11 @@ use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use rstest::rstest;
 use serde_json::Number;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::routes;
-use super::world::World;
+use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
@@ -126,6 +127,8 @@ async fn call(
         .uri(uri)
         .body(Body::empty())
         .expect("request");
+    // the server layers its shared tracker on every request, and the handler takes it from there
+    request.extensions_mut().insert(TaskTracker::new());
     if let Some(context) = caller {
         request.extensions_mut().insert(context.clone());
     }
@@ -463,7 +466,7 @@ model_list:
 #[test]
 fn router_source_reads_the_router_discovery_cache() {
     let state = state_of(CONFIG);
-    let world = World::new(&state);
+    let world = Arc::new(World::new(&state));
     let router = world.router.as_ref().expect("router");
     let catalog = router.catalog_snapshot();
     let index = catalog.id_index.get("id-first").copied().expect("id index");
@@ -479,16 +482,30 @@ fn router_source_reads_the_router_discovery_cache() {
             },
         },
     );
+    let view = RequestWorld {
+        world: Arc::clone(&world),
+        tasks: TaskTracker::new(),
+    };
     assert_eq!(
-        world
-            .discovered_model_info(Some("id-first"))
+        view.discovered_model_info(Some("id-first"))
             .get("max_tokens"),
         Some(&Json::Number(Number::from(4321_u64)))
     );
     assert_eq!(
-        world.discovered_model_info(Some("id-second")),
+        view.discovered_model_info(Some("id-second")),
         JsonObject::new()
     );
     // LiteLLM writes str() of the async client here, an object repr docs/compatibility.md leaves out
-    assert_eq!(world.async_client_name(Some("id-first")), None);
+    assert_eq!(view.async_client_name(Some("id-first")), None);
+}
+
+// The world hands its secret reads to the request's tracker, which the server drains at shutdown.
+#[test]
+fn decryption_shares_the_request_tracker() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    let tracker = TaskTracker::new();
+    let decryption = world.decryption(&tracker);
+    tracker.close();
+    assert!(decryption.tasks.is_closed());
 }
