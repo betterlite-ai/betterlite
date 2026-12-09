@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::HeaderMap;
+use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
@@ -30,8 +30,7 @@ impl DecisionRoute {
 pub struct PreparationInput<'call> {
     pub caller: &'call AuthContext,
     pub data: &'call RequestData,
-    pub path: &'call str,
-    pub headers: &'call HeaderMap,
+    pub request: &'call Parts,
 }
 
 pub struct PreCallInput<'call> {

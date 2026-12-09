@@ -92,8 +92,7 @@ async fn advance(
         state.preparation.prepare(PreparationInput {
             caller,
             data: &raw,
-            path: parts.uri.path(),
-            headers: &parts.headers,
+            request: parts,
         }),
         &raw,
     )
