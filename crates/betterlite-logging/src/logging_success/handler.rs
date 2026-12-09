@@ -8,19 +8,17 @@ use super::assembled::{
 };
 use super::callback_failure::handle_callback_failure;
 use super::delivery::{
-    callback_logger, deliver_async, deliver_sync, global_loggers, may_run_callback,
+    DeliveryPlan, callback_logger, deliver_async, deliver_sync, global_loggers, may_run_callback,
+    plan_redaction, shared_success_call,
 };
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
 use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
 use super::prepare::{Prepared, prepare, store_payload};
 use super::redaction::redacted_payload;
-use super::request_redaction::{
-    redact_payload, redact_stored_payload, should_redact_message_logging,
-};
+use super::request_redaction::{redact_payload, redact_stored_payload};
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::event::LoggerEvent;
-use crate::dynamic_callbacks::DynamicCallback;
+use crate::callback_logger::event::{LoggerEvent, SuccessCall};
 use crate::dynamic_callbacks::DynamicCallbackLists;
 use crate::dynamic_callbacks::filters::get_combined_callback_list;
 use crate::fields::payload::StandardLoggingPayload;
@@ -41,13 +39,6 @@ pub struct SuccessHandler<'handler> {
     pub excluded_fields: &'handler [String],
     pub known_callback: &'handler (dyn Fn(&str) -> bool + Send + Sync),
     pub privacy: Settings,
-}
-
-struct DeliveryPlan {
-    prepared: Prepared,
-    callbacks: Vec<DynamicCallback>,
-    stream_event: bool,
-    redact: bool,
 }
 
 pub fn success_handler(
@@ -86,12 +77,21 @@ async fn run_async_success(
     context: &mut CorrelationContext,
 ) {
     if let Some(plan) = begin(handler, logging, call, SuccessMode::Async) {
+        let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {
                 continue;
             }
+            let details = if plan.stream_event {
+                None
+            } else {
+                logger
+                    .reads_call_details()
+                    .then(|| shared_success_call(&mut shared_call, logging, &plan))
+            };
             if let Some(event) = callback_event(handler, logging, &plan, logger, SuccessMode::Async)
-                && let Err(failure) = deliver_async(logger.as_ref(), event, plan.stream_event).await
+                && let Err(failure) =
+                    deliver_async(logger.as_ref(), event, plan.stream_event, details).await
             {
                 handle_callback_failure(handler, logger.callback_name(), &failure);
             }
@@ -137,14 +137,8 @@ fn begin(
     };
     let callbacks =
         get_combined_callback_list(dynamic.as_deref(), &global_loggers(handler.registry));
-    // the async hook loop redacts the shared payload for every logger once one has message_logging off
-    let opted_out = mode == SuccessMode::Async
-        && callbacks
-            .iter()
-            .filter_map(callback_logger)
-            .any(|logger| !logger.message_logging());
-    let redact = opted_out || should_redact_message_logging(state, handler.privacy);
-    if redact {
+    let redaction = plan_redaction(state, handler.privacy, &callbacks, mode);
+    if redaction.stored_payload_is_redacted() {
         redact_stored_payload(state);
     }
     has_run_logging(state, logging_event(mode));
@@ -152,7 +146,7 @@ fn begin(
         stream_event: state.stream == Some(true) && complete.is_none(),
         prepared,
         callbacks,
-        redact,
+        redaction,
     })
 }
 
@@ -283,7 +277,7 @@ fn event_payload(
                 plan.prepared.start_time,
                 plan.prepared.end_time,
             )?;
-            if plan.redact {
+            if plan.redaction.stored_payload_is_redacted() {
                 redact_payload(&mut built);
             }
             Some(built)
