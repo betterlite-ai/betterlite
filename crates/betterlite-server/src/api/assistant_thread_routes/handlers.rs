@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{FromRequestParts, MatchedPath, Path, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
@@ -49,12 +49,14 @@ impl<S> FromRequestParts<S> for ThreadRoute
 where
     S: Send + Sync,
 {
-    type Rejection = Infallible;
+    type Rejection = PathRejection;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let matched = Option::<MatchedPath>::from_request_parts(parts, state).await?;
+        let messages = parts
+            .extensions
+            .get::<MatchedPath>()
+            .is_some_and(|path| path.as_str().ends_with("/messages"));
         let thread_id = Option::<Path<String>>::from_request_parts(parts, state).await?;
-        let messages = matched.is_some_and(|path| path.as_str().ends_with("/messages"));
         let endpoint = if parts.method == Method::POST {
             if messages {
                 ThreadEndpoint::CreateMessage
