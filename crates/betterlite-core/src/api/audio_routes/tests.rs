@@ -2,6 +2,7 @@
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 
 use super::{SpeechRequestError, decode_speech_request};
 use crate::api::api_boundaries::ApiLimits;
@@ -9,7 +10,8 @@ use crate::api::api_boundaries::ApiLimits;
 fn limits(max_json_bytes: usize) -> ApiLimits {
     ApiLimits {
         max_json_bytes,
-        ..ApiLimits::default()
+        max_event_bytes: 1024 * 1024,
+        max_items: 64 * 1024,
     }
 }
 
@@ -41,19 +43,16 @@ fn refuses_malformed_json() {
     assert!(matches!(error, SpeechRequestError::Json { .. }));
 }
 
-#[test]
-fn refuses_non_objects() {
-    for body in [
-        b"null".as_slice(),
-        b"true".as_slice(),
-        b"1".as_slice(),
-        b"\"text\"".as_slice(),
-        b"[]".as_slice(),
-        b"[{\"input\":\"hello\"}]".as_slice(),
-    ] {
-        let error = decode_speech_request(body, &ApiLimits::default()).expect_err("not an object");
-        assert!(matches!(error, SpeechRequestError::Json { .. }));
-    }
+#[rstest]
+#[case::null(b"null".as_slice())]
+#[case::boolean(b"true".as_slice())]
+#[case::number(b"1".as_slice())]
+#[case::text(b"\"text\"".as_slice())]
+#[case::array(b"[]".as_slice())]
+#[case::array_of_objects(b"[{\"input\":\"hello\"}]".as_slice())]
+fn refuses_non_objects(#[case] body: &[u8]) {
+    let error = decode_speech_request(body, &ApiLimits::default()).expect_err("not an object");
+    assert!(matches!(error, SpeechRequestError::Json { .. }));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 
-use super::{AUDIO_SPEECH_CHUNK_SIZE_ENV, DEFAULT_AUDIO_SPEECH_CHUNK_SIZE, Raw, Settings};
+use super::{AUDIO_SPEECH_CHUNK_SIZE_ENV, DEFAULT_SPEECH_CHUNK_SIZE, Raw, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::Section as _;
 
@@ -21,19 +21,13 @@ fn settings(pairs: &[(&str, &str)]) -> Result<Settings, ConfigError> {
 #[test]
 fn loads_settings() {
     let unset = settings(&[]).expect("an unset setting takes the default");
-    assert_eq!(
-        unset.audio_speech_chunk_size,
-        DEFAULT_AUDIO_SPEECH_CHUNK_SIZE
-    );
-    assert_eq!(DEFAULT_AUDIO_SPEECH_CHUNK_SIZE, 8192);
+    assert_eq!(unset.audio_speech_chunk_size, DEFAULT_SPEECH_CHUNK_SIZE);
+    assert_eq!(DEFAULT_SPEECH_CHUNK_SIZE, 8192);
     let overridden =
         settings(&[(AUDIO_SPEECH_CHUNK_SIZE_ENV, "3")]).expect("a positive size loads");
     assert_eq!(overridden.audio_speech_chunk_size, 3);
     let empty = settings(&[(AUDIO_SPEECH_CHUNK_SIZE_ENV, "")]).expect("an empty value is unset");
-    assert_eq!(
-        empty.audio_speech_chunk_size,
-        DEFAULT_AUDIO_SPEECH_CHUNK_SIZE
-    );
+    assert_eq!(empty.audio_speech_chunk_size, DEFAULT_SPEECH_CHUNK_SIZE);
 }
 
 #[rstest]
