@@ -6,7 +6,7 @@ use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::tool_policy_store::deadline::{StatementCanceller, TlsCanceller};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_ops::tool_policy_routes;
+use betterlite_server_ops::tool_policy_routes::routes::routes as mount_tool_policy;
 use betterlite_server_ops::tool_policy_routes::state::{STATEMENT_DEADLINE, ToolPolicyState};
 use chrono::Utc;
 use secrecy::ExposeSecret as _;
@@ -18,7 +18,7 @@ use crate::state::ServerState;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let canceller = statement_canceller(state);
-    tool_policy_routes::routes(ToolPolicyState {
+    mount_tool_policy(ToolPolicyState {
         store: cli_writer_store(state),
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller,
