@@ -208,7 +208,7 @@ async fn two_callers_observe_one_refresh() {
     assert_eq!(second.unwrap().expose_secret(), "new-access");
     assert_eq!(fixture.calls(), 1);
     let stored = fixture.file();
-    let reads = fixture.oauth.files.reads.lock().unwrap();
+    let reads = fixture.oauth.files.reads.lock().unwrap().clone();
     assert!(
         reads
             .iter()
@@ -235,7 +235,7 @@ async fn file_rewritten_while_waiting_skips_the_exchange() {
     });
     assert_eq!(token.unwrap().expose_secret(), "other-access");
     assert_eq!(fixture.calls(), 0);
-    let reads = fixture.oauth.files.reads.lock().unwrap();
+    let reads = fixture.oauth.files.reads.lock().unwrap().clone();
     assert_eq!(reads.len(), 2);
     assert_eq!(reads[0].as_slice(), STALE.as_bytes());
     assert_eq!(reads[1].as_slice(), renewed.as_bytes());
