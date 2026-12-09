@@ -7,7 +7,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::sql::BASELINE;
+use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -60,8 +60,11 @@ impl Harness {
         let url = Environment::parse_from(["scim-roster-writes-tests"])
             .url
             .map(SecretString::from);
-        let mut provisioning =
-            PostgresFixture::provision_with_statements(url.as_ref(), vec![BASELINE.to_owned()]);
+        // the team read selects columns the pinned LiteLLM schema carries and the short baseline lacks
+        let statements = pinned_schema::statements()
+            .await
+            .expect("the pinned schema statements");
+        let mut provisioning = PostgresFixture::provision_with_statements(url.as_ref(), statements);
         let postgres = provisioning.resolve().await.unwrap();
         let config: Config = postgres.options.url.expose_secret().parse().unwrap();
         let pool = Pool::builder(Manager::new(config, NoTls))
