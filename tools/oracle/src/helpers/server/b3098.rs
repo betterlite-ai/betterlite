@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, Method, Request};
+use axum::http::{HeaderMap, Method, Request};
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
@@ -89,10 +89,10 @@ async fn answer(call: &Call) -> HelperResult {
     let body = body_value(&headers, &bytes)?;
     Ok(json!({
         "status": status,
-        "content_type": header(&headers, CONTENT_TYPE),
-        "cache_control": header(&headers, CACHE_CONTROL),
-        "content_disposition": header(&headers, CONTENT_DISPOSITION),
-        "allow": header(&headers, ALLOW),
+        "content_type": headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()),
+        "cache_control": headers.get(CACHE_CONTROL).and_then(|value| value.to_str().ok()),
+        "content_disposition": headers.get(CONTENT_DISPOSITION).and_then(|value| value.to_str().ok()),
+        "allow": headers.get(ALLOW).and_then(|value| value.to_str().ok()),
         "body": body,
     }))
 }
@@ -145,9 +145,7 @@ fn uri_for(call: &Call) -> String {
         return call.path.clone();
     }
     let mut serializer = Serializer::new(String::new());
-    for (name, value) in &call.query {
-        serializer.append_pair(name, value);
-    }
+    serializer.extend_pairs(&call.query);
     format!("{}?{}", call.path, serializer.finish())
 }
 
@@ -175,15 +173,12 @@ fn auth_context(caller: &Caller) -> Result<AuthContext, Box<HelperError>> {
 
 // the answer's body: a JSON document as a value, anything else as its text
 fn body_value(headers: &HeaderMap, bytes: &[u8]) -> Result<Value, Box<HelperError>> {
-    if header(headers, CONTENT_TYPE).is_some_and(|value| value == "application/json") {
+    let content_type = headers.get(CONTENT_TYPE);
+    if content_type.and_then(|value| value.to_str().ok()) == Some("application/json") {
         return serde_json::from_slice(bytes).map_err(|error| failure(error.to_string()));
     }
     let text = String::from_utf8(bytes.to_vec()).map_err(|error| failure(error.to_string()))?;
     Ok(Value::String(text))
-}
-
-fn header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 fn failure(message: String) -> Box<HelperError> {

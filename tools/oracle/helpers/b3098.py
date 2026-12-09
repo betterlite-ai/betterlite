@@ -11,6 +11,8 @@ from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAut
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.daily_activity_routes import (
     get_daily_activity_prisma_client as prisma_dependency,
+)
+from litellm.proxy.management_endpoints.daily_activity_routes import (
     get_daily_activity_repository,
     router,
 )
@@ -22,7 +24,7 @@ litellm.suppress_debug_info = True
 proxy.master_key = "sk-oracle-master"
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
-Dependency: TypeAlias = Callable[..., object]
+Dependency: TypeAlias = Callable[[], object]
 
 
 class Caller(TypedDict):
@@ -122,14 +124,14 @@ class App(FastAPI):
             overrides[get_daily_activity_repository] = self.repository_answer
             overrides[prisma_dependency] = self.prisma_answer
         if self.caller is not None:
-            overrides[user_api_key_auth] = self.caller_answer
+            overrides[cast(Dependency, user_api_key_auth)] = self.caller_answer  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
         self.dependency_overrides = overrides
         self.add_exception_handler(
-            ProxyException,
+            cast(type[Exception], ProxyException),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
             cast(ExceptionHandler, proxy.openai_exception_handler),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892-L1910
         )
         self.add_exception_handler(
-            RequestValidationError,
+            cast(type[Exception], RequestValidationError),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2034-L2046
             cast(ExceptionHandler, proxy.otel_request_validation_exception_handler),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2034-L2046
         )
         self.include_router(router)
