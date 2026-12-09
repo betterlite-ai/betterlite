@@ -245,7 +245,7 @@ pub(crate) trait ModifyTeamLookup {
 struct DeleteTeamLookup<'tables>(&'tables dyn KeyDeleteTables);
 
 #[async_trait]
-impl<'tables> ModifyTeamLookup for DeleteTeamLookup<'tables> {
+impl ModifyTeamLookup for DeleteTeamLookup<'_> {
     type Error = KeyDeleteError;
 
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
