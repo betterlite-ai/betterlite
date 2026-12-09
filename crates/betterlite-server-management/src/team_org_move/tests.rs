@@ -656,7 +656,7 @@ async fn alias_create_upsert_actor() {
 #[tokio::test]
 async fn audit_before_double_json() {
     let mut team_row = team("team-a");
-    team_row.members = vec![member(Some("u1"), None)];
+    team_row.members = vec![member(Some("u1"), Some("u1@example.com"))];
     let row = team_row.build();
     let projected = team_audit_value(&row).expect("the before image encodes");
     let before = serde_json::to_string(&JsonValue::String(projected))
