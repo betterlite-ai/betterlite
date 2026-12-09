@@ -5,6 +5,7 @@ use crate::scim_access_reconciliation::tests::postgres_support::Harness;
 
 const SEED: &str = r#"
 INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ('test-user-a'), ('test-user-b');
+INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ('budget-1', 'seed', 'seed');
 INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by") VALUES ('org-1', 'org-1', 'budget-1', 'test-user-b', 'test-user-b');
 INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ('inv-user', 'test-user-a', NOW(), NOW(), 'test-user-b', NOW(), 'test-user-b'), ('inv-created', 'test-user-b', NOW(), NOW(), 'test-user-a', NOW(), 'test-user-b'), ('inv-updated', 'test-user-b', NOW(), NOW(), 'test-user-b', NOW(), 'test-user-a'), ('inv-other', 'test-user-b', NOW(), NOW(), 'test-user-b', NOW(), 'test-user-b');
 INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id") VALUES ('test-user-a', 'org-1'), ('test-user-b', 'org-1');
