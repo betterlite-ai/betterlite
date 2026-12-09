@@ -1,9 +1,12 @@
 #![cfg(test)]
 
+use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_management::model_info_v1::error::ModelInfoError;
+use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 
-use super::spec_of_row;
+use super::{SpecOfRowError, spec_of_row};
 
 #[test]
 fn the_spec_carries_only_the_top_level_extras() {
@@ -26,4 +29,22 @@ fn the_spec_carries_only_the_top_level_extras() {
     assert!(spec.extra.get("model_info").is_none());
     // DeploymentSpec::new drops nulls, and the listing keeps an enriched model_info's null keys
     assert!(matches!(spec.model_info.get("nullable"), Some(Json::Null)));
+}
+
+#[test]
+fn a_spec_error_carries_the_status_and_message_each_route_answers() {
+    let message = "litellm_params is not an object".to_owned();
+    let v1 = ModelInfoError::from(SpecOfRowError(message.clone()));
+    assert_eq!(v1.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(v1.detail, Json::Text(message.clone()));
+    let v2 = ModelInfoV2Error::from(SpecOfRowError(message.clone()));
+    match v2 {
+        ModelInfoV2Error::Detail { status, detail } => {
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(detail, Json::Text(message));
+        }
+        ModelInfoV2Error::DatabaseUnavailable | ModelInfoV2Error::Internal(_) => {
+            panic!("a spec error answers the detail envelope")
+        }
+    }
 }

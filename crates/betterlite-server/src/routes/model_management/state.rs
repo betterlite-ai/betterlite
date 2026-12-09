@@ -95,3 +95,29 @@ fn text_field<'row>(row: &'row JsonObject, field: &str) -> Option<&'row str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use betterlite_models::decisions::Json;
+    use betterlite_models::model_registration::JsonObject;
+    use betterlite_router::catalog_updates::entries::ModelEntry;
+
+    use super::prepare_management;
+    use crate::routes::tests::empty_config;
+
+    #[test]
+    fn managed_entries_get_an_id_and_lose_their_api_key() {
+        let config = empty_config();
+        let mut params = JsonObject::new();
+        params.insert("api_key".to_owned(), Json::Text("sk-secret".to_owned()));
+        let mut entries = vec![ModelEntry {
+            model_name: "chat".to_owned(),
+            litellm_params: params,
+            model_info: JsonObject::new(),
+            extra: JsonObject::new(),
+        }];
+        prepare_management(&config, &mut entries);
+        assert!(entries[0].model_info.contains_key("id"));
+        assert!(!entries[0].litellm_params.contains_key("api_key"));
+    }
+}
