@@ -172,6 +172,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tag_query"
+path = "fuzz_targets/tag_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tag_request"
 path = "fuzz_targets/tag_request.rs"
 test = false

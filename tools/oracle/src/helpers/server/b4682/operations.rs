@@ -1,18 +1,18 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::{JsonValue, PinnedMCPTool};
-use betterlite_server::mcp::catalog_guard::headers::{
+use betterlite_server_mcp::mcp::catalog_guard::headers::{
     HeaderSanitizeContext, logging_safe_mcp_headers,
 };
-use betterlite_server::mcp::catalog_guard::pin::pin_tool_catalog;
-use betterlite_server::mcp::catalog_guard::prefix::{PrefixPolicy, strip_known_server_prefix};
-use betterlite_server::mcp::catalog_guard::types::{MCPServer, MCPTool};
+use betterlite_server_mcp::mcp::catalog_guard::pin::pin_tool_catalog;
+use betterlite_server_mcp::mcp::catalog_guard::prefix::{PrefixPolicy, strip_known_server_prefix};
+use betterlite_server_mcp::mcp::catalog_guard::types::{MCPServer, MCPTool};
 use serde_json::{Value, json};
 
 use super::input::{PinnedInput, ServerInput, ToolInput};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::catalog_guard::description_overrides;
+use betterlite_server_mcp::mcp::catalog_guard::description_overrides;
 
 mod scan;
 

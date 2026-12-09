@@ -114,8 +114,8 @@ description: >-
   implementation claim.
 scope:
   paths:
-    - crates/betterlite-server/src/mcp/gateway_parity.rs
-    - crates/betterlite-server/src/mcp/gateway_parity/**
+    - crates/betterlite-server-mcp/src/mcp/gateway_parity.rs
+    - crates/betterlite-server-mcp/src/mcp/gateway_parity/**
     - tools/oracle/cases/http/mcp-gateway-parity/**
     - tools/oracle/fuzz/corpus/http_case/mcp-gateway-parity-*
   lint_tables: false
@@ -158,7 +158,7 @@ checks:
   commands:
     - id: composition-tests
       why: Registry sharing, authorization-before-egress, tracing handoff or SSE shutdown is not exercised through the actual application.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^mcp::gateway_parity::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::gateway_parity::/)'
     - id: case-files
       why: There are no newly added MCP integration cases or the shared OpenAPI fixture is absent.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/mcp-gateway-parity)" && test -f tools/oracle/cases/http/mcp-gateway-parity/fixtures/openapi.json

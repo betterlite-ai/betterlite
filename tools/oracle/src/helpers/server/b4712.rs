@@ -11,14 +11,16 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
-use betterlite_server::mcp::server_writes::create::create_mcp_server;
+use betterlite_server_mcp::mcp::server_writes::create::create_mcp_server;
 // ast-grep-ignore: no-long-names
-use betterlite_server::mcp::server_writes::create::create_mcp_server_if_identifier_free as create_if_free_row;
-use betterlite_server::mcp::server_writes::decode::decode_server_row;
-use betterlite_server::mcp::server_writes::delete::delete_mcp_server;
-use betterlite_server::mcp::server_writes::draft::{create_draft_mcp_server, get_draft_mcp_server};
-use betterlite_server::mcp::server_writes::update::update_mcp_server;
-use betterlite_server::mcp::server_writes::{CreatedServer, DraftOptions, UpdatedServer};
+use betterlite_server_mcp::mcp::server_writes::create::create_mcp_server_if_identifier_free as create_if_free_row;
+use betterlite_server_mcp::mcp::server_writes::decode::decode_server_row;
+use betterlite_server_mcp::mcp::server_writes::delete::delete_mcp_server;
+use betterlite_server_mcp::mcp::server_writes::draft::{
+    create_draft_mcp_server, get_draft_mcp_server,
+};
+use betterlite_server_mcp::mcp::server_writes::update::update_mcp_server;
+use betterlite_server_mcp::mcp::server_writes::{CreatedServer, DraftOptions, UpdatedServer};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

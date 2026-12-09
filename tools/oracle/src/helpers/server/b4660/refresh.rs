@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::outbound_credentials::authz_code_refresher::AuthorizationCodeRefresher;
-use betterlite_server::mcp::outbound_credentials::per_user_oauth_store::chain::SharedBinding;
-use betterlite_server::mcp::outbound_credentials::{OAuthToken, TokenRefresher as _};
+use betterlite_server_mcp::mcp::outbound_credentials::authz_code_refresher::AuthorizationCodeRefresher;
+use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::chain::SharedBinding;
+use betterlite_server_mcp::mcp::outbound_credentials::{OAuthToken, TokenRefresher as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

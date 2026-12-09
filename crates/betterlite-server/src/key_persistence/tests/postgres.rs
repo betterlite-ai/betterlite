@@ -460,7 +460,7 @@ async fn native_get_spend_routes_without_license() {
         .expect("the spend routes permission");
     assert_eq!(
         row.get("permissions"),
-        Some(&text("{\"get_spend_routes\":true}"))
+        Some(&json(r#"{"get_spend_routes":true}"#))
     );
     let stored = database
         .key_row("sk-spend-routes")
@@ -468,7 +468,7 @@ async fn native_get_spend_routes_without_license() {
         .expect("the key row");
     assert_eq!(
         field(&stored, "permissions"),
-        &text("{\"get_spend_routes\":true}")
+        &json(r#"{"get_spend_routes":true}"#)
     );
     database.close().await;
 }
@@ -571,16 +571,13 @@ pub(super) async fn pinned_rows() {
     for name in ["aliases", "config", "permissions"] {
         assert_eq!(field(&stored, name), field(&row, name), "{name}");
     }
-    let metadata = stored_text(&stored, "metadata");
-    assert_eq!(
-        Some(&JsonData::String(metadata.clone())),
-        row.get("metadata")
-    );
+    assert_eq!(field(&stored, "metadata"), field(&row, "metadata"));
+    let metadata = serde_json::to_string(field(&stored, "metadata")).expect("the metadata renders");
     assert!(!metadata.contains("sk-callback"));
     assert!(metadata.contains("litellm_enc::"));
     assert_eq!(
         field(&stored, "model_max_budget"),
-        &text("{\"gpt-4o\":{\"max_budget\":12}}")
+        &json(r#"{"gpt-4o":{"max_budget":12}}"#)
     );
     assert_eq!(
         field(&stored, "budget_fallbacks"),
@@ -588,7 +585,7 @@ pub(super) async fn pinned_rows() {
     );
     assert_eq!(
         field(&stored, "router_settings"),
-        &text("{\"num_retries\":1}")
+        &json(r#"{"num_retries":1}"#)
     );
     assert_eq!(
         field(&stored, "allowed_cache_controls"),

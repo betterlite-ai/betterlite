@@ -89,6 +89,8 @@ fn seeded_setup() -> ScenarioSetup {
             user_id: "user-a".to_owned(),
             team_id: None,
             role: Some(CallerRole::InternalUser),
+            blocked: None,
+            expires: None,
         }],
         managed_files,
         managed_objects,

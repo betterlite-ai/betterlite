@@ -34,6 +34,8 @@ fn key(token: &str, user_id: &str, team_id: Option<&str>) -> KeyRow {
         user_id: user_id.to_owned(),
         team_id: team_id.map(ToOwned::to_owned),
         role: None,
+        blocked: None,
+        expires: None,
     }
 }
 

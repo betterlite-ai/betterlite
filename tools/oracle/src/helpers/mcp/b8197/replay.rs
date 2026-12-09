@@ -5,16 +5,16 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
-use betterlite_server::mcp::ops_auth::PreparedHeaders;
-use betterlite_server::mcp::ops_listing::Request;
-use betterlite_server::mcp::ops_listing::backend::{
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::ops_auth::PreparedHeaders;
+use betterlite_server_mcp::mcp::ops_listing::Request;
+use betterlite_server_mcp::mcp::ops_listing::backend::{
     Backend, DiscoveryItems, DiscoveryKind, ServerCall,
 };
-use betterlite_server::mcp::ops_listing::credentials::{CredentialError, Credentials};
-use betterlite_server::mcp::ops_listing::scope::Scope;
-use betterlite_server::mcp::ops_scoping::denial::Denial;
-use betterlite_server::mcp::tool_listing::error::{Failure, ListingError, map_failure};
+use betterlite_server_mcp::mcp::ops_listing::credentials::{CredentialError, Credentials};
+use betterlite_server_mcp::mcp::ops_listing::scope::Scope;
+use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
+use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::io::{Error, ErrorKind};

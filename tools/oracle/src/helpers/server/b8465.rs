@@ -6,10 +6,12 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::tool_call::error::CallError;
-use betterlite_server::mcp::tool_call::headers::{HeaderInput, prepare_headers, select_credential};
-use betterlite_server::mcp::tool_call::resolve::{Lookup, resolve_server};
-use betterlite_server::mcp::upstream_auth::Headers;
+use betterlite_server_mcp::mcp::tool_call::error::CallError;
+use betterlite_server_mcp::mcp::tool_call::headers::{
+    HeaderInput, prepare_headers, select_credential,
+};
+use betterlite_server_mcp::mcp::tool_call::resolve::{Lookup, resolve_server};
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

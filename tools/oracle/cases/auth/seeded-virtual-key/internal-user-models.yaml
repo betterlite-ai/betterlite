@@ -1,0 +1,25 @@
+# The internal_user key authenticates from the database and lists the configured deployment.
+name: seeded-virtual-key-internal-user-models
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: seeded-virtual-key-internal-user-models}
+request:
+  method: GET
+  path: /v1/models
+  headers:
+    authorization: Bearer sk-member-token
+  body: null
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    keys: [{token: sk-member-token, user_id: member-owner, role: internal_user}]
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

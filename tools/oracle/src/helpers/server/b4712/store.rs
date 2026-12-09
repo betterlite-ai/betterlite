@@ -8,8 +8,8 @@ use betterlite_db::mcp::table_access::rows::{RowFields, ServerUpdate};
 use betterlite_db::mcp::table_access::types::{
     IdentifierField, LockedWrite, LockedWriteOutcome, McpTableError, ServerWrite,
 };
-use betterlite_server::mcp::outbound_credentials::iso_to_epoch;
-use betterlite_server::mcp::server_writes::{
+use betterlite_server_mcp::mcp::outbound_credentials::iso_to_epoch;
+use betterlite_server_mcp::mcp::server_writes::{
     ChildTable, ServerWriteStore, TokenCacheError, TokenCacheInvalidation,
 };
 use chrono::{DateTime, Utc};

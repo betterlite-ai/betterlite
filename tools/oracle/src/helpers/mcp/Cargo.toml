@@ -25,6 +25,7 @@ betterlite-redact = { path = "../../../../../crates/betterlite-redact" }
 betterlite-secrets = { path = "../../../../../crates/betterlite-secrets" }
 betterlite-semantic = { path = "../../../../../crates/betterlite-semantic" }
 betterlite-server = { path = "../../../../../crates/betterlite-server" }
+betterlite-server-mcp = { path = "../../../../../crates/betterlite-server-mcp" }
 betterlite-server-ops = { path = "../../../../../crates/betterlite-server-ops" }
 chrono.workspace = true
 hex = "0.4.3"

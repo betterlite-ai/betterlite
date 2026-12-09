@@ -1,0 +1,15 @@
+kind: helper
+name: auth-jwt-key-resolution-issuer-scoped-mapping
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: fallback_team_mapping
+    claims: {role: admin, _litellm_jwt_issuer: "https://idp.example"}
+    cache:
+      "jwt_key_mapping:https://idp.example:role:admin": hash-scoped
+    identity:
+      hash-scoped: {user_id: user-1, team_id: team-1, org_id: org-1}
+env: {}
+compare: {ignore: []}

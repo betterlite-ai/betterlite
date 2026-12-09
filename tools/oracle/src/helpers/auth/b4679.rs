@@ -11,7 +11,7 @@ use betterlite_mcp::credential_scrub::{
 use betterlite_mcp::envelope::EnvelopeIdentity;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::live_admission::envelope_match::{
+use betterlite_server_mcp::mcp::live_admission::envelope_match::{
     // ast-grep-ignore: no-long-names
     explicit_credential_matches_envelope as matches_envelope,
     is_auth_admission_code,

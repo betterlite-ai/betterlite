@@ -1,12 +1,12 @@
 use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::search_handlers::error::SearchHandlerError;
-use betterlite_server::mcp::search_handlers::types::{
+use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
+use betterlite_server_mcp::mcp::search_handlers::types::{
     AgentSearchRequest, HandlerContext, McpToolSearchRequest, ProxyToolRequest, SkillSearchRequest,
     ToolCallRequest,
 };
-use betterlite_server::mcp::search_handlers::{
+use betterlite_server_mcp::mcp::search_handlers::{
     handle_agent_search, handle_mcp_proxy_tool, handle_mcp_tool_call, handle_mcp_tool_search,
     handle_skill_search,
 };
