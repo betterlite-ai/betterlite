@@ -20,6 +20,7 @@ use tracing::subscriber::set_default;
 use crate::aggregate_activity_routes::fold::{MetricsError, search_rows, sum_metrics};
 use crate::aggregate_activity_routes::query::entity_params;
 use crate::aggregate_activity_routes::state::ActivityReports;
+use crate::aggregate_activity_routes::{TEAM_AGGREGATED_DESCRIPTION, USER_AGGREGATED_DESCRIPTION};
 use crate::daily_activity_common::dependencies::daily_activity_dependencies;
 use crate::daily_activity_entities::query::{
     AgentQueryParams, CustomerQueryParams, EntityQueryParams, OrganizationQueryParams,
