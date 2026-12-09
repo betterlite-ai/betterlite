@@ -77,6 +77,7 @@ impl TeamOrgMoveError {
         };
         error
             .denial()
+            // ast-grep-ignore: no-long-names - LiteLLM's exception type
             .map(ModelAccessDeniedProxyException::as_proxy_exception)
     }
 }

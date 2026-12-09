@@ -14,7 +14,7 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser as _;
-use deadpool_postgres::{Manager, Pool};
+use deadpool_postgres::{Client, Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
@@ -68,36 +68,24 @@ impl Database {
         }
     }
 
+    async fn client(&self) -> Client {
+        self.store.session().await.expect("a database session")
+    }
+
     async fn execute(&self, sql: &str) {
-        self.store
-            .session()
-            .await
-            .expect("a database session")
-            .batch_execute(sql)
-            .await
-            .expect("the seed statement");
+        let client = self.client().await;
+        let run = client.batch_execute(sql).await;
+        run.expect("the seed statement");
     }
 
     async fn scalar_text(&self, sql: &str) -> String {
-        self.store
-            .session()
-            .await
-            .expect("a database session")
-            .query_one(sql, &[])
-            .await
-            .expect("the scalar query")
-            .get(0)
+        let row = self.client().await.query_one(sql, &[]).await;
+        row.expect("the scalar query").get(0)
     }
 
     async fn scalar_i64(&self, sql: &str) -> i64 {
-        self.store
-            .session()
-            .await
-            .expect("a database session")
-            .query_one(sql, &[])
-            .await
-            .expect("the count query")
-            .get(0)
+        let row = self.client().await.query_one(sql, &[]).await;
+        row.expect("the count query").get(0)
     }
 
     async fn close(self) {

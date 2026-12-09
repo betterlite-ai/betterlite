@@ -18,8 +18,8 @@ pub enum TeamUpdateAuditError {
 
 // existing_team_row.json(exclude_none=True) is a JSON string, then json.dumps wraps it again: the before image is deliberately encoded twice
 pub fn team_update_before_value(team: &LiteLLMTeamTable) -> Result<String, serde_json::Error> {
-    let projected = team_audit_value(team)?;
-    serde_json::to_string(&JsonValue::String(projected))
+    team_audit_value(team)
+        .and_then(|projected| serde_json::to_string(&JsonValue::String(projected)))
 }
 
 pub struct TeamUpdateAudit<'entry> {

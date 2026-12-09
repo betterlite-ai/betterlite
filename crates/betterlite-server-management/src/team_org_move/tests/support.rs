@@ -224,15 +224,20 @@ impl OrgFixture<'_> {
     }
 }
 
-pub(super) const fn organization(organization_id: &str) -> OrgFixture<'_> {
+const EMPTY_ORGANIZATION: OrgFixture<'static> = OrgFixture {
+    organization_id: "",
+    models: Vec::new(),
+    max_budget: None,
+    tpm_limit: None,
+    rpm_limit: None,
+    members: Vec::new(),
+    teams: Vec::new(),
+};
+
+pub(super) fn organization(organization_id: &str) -> OrgFixture<'_> {
     OrgFixture {
         organization_id,
-        models: Vec::new(),
-        max_budget: None,
-        tpm_limit: None,
-        rpm_limit: None,
-        members: Vec::new(),
-        teams: Vec::new(),
+        ..EMPTY_ORGANIZATION
     }
 }
 
@@ -296,6 +301,13 @@ impl FakeOrganizations {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn record(&self, call: String) {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
+    }
 }
 
 #[async_trait]
@@ -304,10 +316,7 @@ impl OrganizationReadStore for FakeOrganizations {
         &self,
         user_id: Option<&str>,
     ) -> Result<Vec<String>, OrganizationReadError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("membership:{user_id:?}"));
+        self.record(format!("membership:{user_id:?}"));
         Ok(Vec::new())
     }
 
@@ -322,10 +331,7 @@ impl OrganizationReadStore for FakeOrganizations {
         &self,
         organization_id: &str,
     ) -> Result<Option<OrganizationTableWithMembers>, OrganizationReadError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(organization_id.to_owned());
+        self.record(organization_id.to_owned());
         Ok(self
             .organization
             .as_ref()
