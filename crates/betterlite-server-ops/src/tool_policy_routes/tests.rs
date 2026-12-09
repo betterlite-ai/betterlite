@@ -389,7 +389,7 @@ async fn refresh_failure_keeps_write() {
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     let client = harness.pool.get().await.expect("a fixture connection");
     let row = client
-        .query_opt(TOOL_ROW_SQL, &[&"get_weather"])
+        .query_one(TOOL_ROW_SQL, &[&"get_weather"])
         .await
         .expect("the policy write persists");
     assert_eq!(row.get::<_, String>(0), "blocked");
