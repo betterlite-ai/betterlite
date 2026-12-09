@@ -16,3 +16,6 @@ kept_bugs:
   - what: create_thread reads the body and forwards nothing from it; a custom_llm_provider or metadata in the body is ignored.
     why: A working proxy setup relies on the create call taking its provider from assistant_settings, so the discarded body stays.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13350-L13362
+  - what: get_messages ignores the caller's limit, order, after and before query parameters and any body keys, so the provider list call carries no pagination parameters and matches LiteLLM's messages.list(thread_id=thread_id) call.
+    why: LiteLLM's handler never reads those query parameters or the GET body and forwards only thread_id, and a working setup, including the OpenAI SDK's messages.list, relies on that route shape, so the silent drop stays.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13602-L13632
