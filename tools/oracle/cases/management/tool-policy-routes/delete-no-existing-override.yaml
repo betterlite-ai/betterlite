@@ -58,3 +58,15 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
+  # Starlette's :path converter matches an empty tool name, which still resolves the scope.
+  - request:
+      method: DELETE
+      path: /v1/tool//overrides?team_id=team-a
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
