@@ -106,55 +106,31 @@ impl From<TeamAccessError> for MemberWriteError {
     }
 }
 
+// The Access variant carries its own HTTP mapping; every other variant goes through the failure facts.
 impl From<TeamMemberIdentityError> for MemberWriteError {
     fn from(error: TeamMemberIdentityError) -> Self {
-        match error {
-            TeamMemberIdentityError::Access(access) => Self::from(access),
-            other @ (TeamMemberIdentityError::NoDbConnected
-            | TeamMemberIdentityError::MissingTeamId
-            | TeamMemberIdentityError::MissingMember
-            | TeamMemberIdentityError::AlreadyInTeam(_)
-            | TeamMemberIdentityError::NotAllowed { .. }
-            | TeamMemberIdentityError::SelfJoinControls
-            | TeamMemberIdentityError::SelfJoinAdmin
-            | TeamMemberIdentityError::SelfJoinIdentity
-            | TeamMemberIdentityError::TeamMissing { .. }
-            | TeamMemberIdentityError::MemberMissing { .. }
-            | TeamMemberIdentityError::Database(_)
-            | TeamMemberIdentityError::Roster(_)
-            | TeamMemberIdentityError::RosterWrite(_)
-            | TeamMemberIdentityError::Payload(_)
-            | TeamMemberIdentityError::Audit(_)) => from_team_member_identity(&other),
+        if let TeamMemberIdentityError::Access(access) = error {
+            return Self::from(access);
         }
+        from_team_member_identity(&error)
     }
 }
 
 impl From<MemberIdentityError> for MemberWriteError {
     fn from(error: MemberIdentityError) -> Self {
-        match error {
-            MemberIdentityError::Caller(access) => Self::from(access),
-            other @ (MemberIdentityError::MissingIdentity
-            | MemberIdentityError::MultipleUsers { .. }
-            | MemberIdentityError::IdentityMismatch { .. }
-            | MemberIdentityError::ProvisioningForbidden { .. }
-            | MemberIdentityError::AddMember { .. }
-            | MemberIdentityError::Store(_)
-            | MemberIdentityError::UserQuery(_)
-            | MemberIdentityError::UserRead(_)) => from_member_identity(&other),
+        if let MemberIdentityError::Caller(access) = error {
+            return Self::from(access);
         }
+        from_member_identity(&error)
     }
 }
 
 impl From<MemberAddError> for MemberWriteError {
     fn from(error: MemberAddError) -> Self {
-        match error {
-            MemberAddError::Member(inner) => Self::from(inner),
-            other @ (MemberAddError::TeamDeleted { .. }
-            | MemberAddError::Database(_)
-            | MemberAddError::Roster(_)
-            | MemberAddError::Payload(_)
-            | MemberAddError::Timeout { .. }) => from_member_add(&other),
+        if let MemberAddError::Member(inner) = error {
+            return Self::from(inner);
         }
+        from_member_add(&error)
     }
 }
 
@@ -204,22 +180,10 @@ impl From<BulkRemovalError> for MemberWriteError {
     }
 }
 
-impl From<serde_json::Error> for MemberWriteError {
-    fn from(source: serde_json::Error) -> Self {
-        Self::Internal {
-            message: source.to_string(),
-        }
-    }
-}
-
 fn from_team_member_identity(error: &TeamMemberIdentityError) -> MemberWriteError {
     if let Some(exception) = error.proxy_exception() {
         return MemberWriteError::Proxy(Box::new(exception.clone()));
     }
-    from_failure_facts(error)
-}
-
-fn from_failure_facts(error: &TeamMemberIdentityError) -> MemberWriteError {
     let Some(failure) = error.failure() else {
         return MemberWriteError::Internal {
             message: error.to_string(),
