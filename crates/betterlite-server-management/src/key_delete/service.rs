@@ -1,13 +1,15 @@
+use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 // ast-grep-ignore: no-long-names
 use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::management_admins::scope::{AdminCaller, is_team_admin};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
-use super::caller::DeleteCaller;
+use super::caller::{DeleteCaller, INTERNAL_JOBS_API_KEY};
 use super::error::KeyDeleteError;
 use super::ports::{KeyDeleteTables, KeyGroupSync, KeyInvalidation};
 use super::response::{DeleteOutcome, DeleteResponse, DeletedKeys};
@@ -94,23 +96,14 @@ impl KeyDeleteService<'_> {
         row: &LiteLLMVerificationToken,
         caller: &DeleteCaller,
     ) -> Result<bool, KeyDeleteError> {
-        if caller.user_role == Some(UserRole::ProxyAdmin) || caller.is_internal_job() {
-            return Ok(true);
-        }
-        if let Some(team_id) = row.team_id.as_deref() {
-            let Some(team) = self.tables.find_team(team_id).await? else {
-                return Ok(false);
-            };
-            let admin = AdminCaller {
-                user_id: caller.user_id.as_deref(),
-                proxy_admin: false,
-            };
-            if is_team_admin(&admin, &team) {
-                return Ok(true);
-            }
-            return Ok(owner_matches(row, caller));
-        }
-        Ok(owner_matches(row, caller))
+        can_modify_verification_token(
+            caller.user_id.as_deref(),
+            caller.user_role,
+            caller.api_key.as_ref(),
+            row,
+            &DeleteTeamLookup(self.tables),
+        )
+        .await
     }
 
     async fn jwt_keys(
@@ -241,7 +234,51 @@ fn row_tokens(rows: &[LiteLLMVerificationToken]) -> Vec<String> {
         .collect()
 }
 
-fn owner_matches(row: &LiteLLMVerificationToken, caller: &DeleteCaller) -> bool {
-    // an absent owner never matches, not even against a caller without a user id
-    row.user_id.is_some() && row.user_id == caller.user_id
+// can_modify_verification_token: proxy admins and the internal jobs key skip the team read, then a team admin or the key's owner may modify it
+#[async_trait]
+pub(crate) trait ModifyTeamLookup {
+    type Error: Send;
+
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, Self::Error>;
+}
+
+struct DeleteTeamLookup<'tables>(&'tables dyn KeyDeleteTables);
+
+#[async_trait]
+impl ModifyTeamLookup for DeleteTeamLookup<'_> {
+    type Error = KeyDeleteError;
+
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, KeyDeleteError> {
+        KeyDeleteTables::find_team(self.0, team_id).await
+    }
+}
+
+pub(crate) async fn can_modify_verification_token<L>(
+    user_id: Option<&str>,
+    user_role: Option<UserRole>,
+    api_key: Option<&SecretString>,
+    row: &LiteLLMVerificationToken,
+    teams: &L,
+) -> Result<bool, L::Error>
+where
+    L: ModifyTeamLookup + Sync + ?Sized,
+{
+    if user_role == Some(UserRole::ProxyAdmin)
+        || api_key.is_some_and(|given| given.expose_secret() == INTERNAL_JOBS_API_KEY)
+    {
+        return Ok(true);
+    }
+    if let Some(team_id) = row.team_id.as_deref() {
+        let Some(team) = teams.find_team(team_id).await? else {
+            return Ok(false);
+        };
+        let admin = AdminCaller {
+            user_id,
+            proxy_admin: false,
+        };
+        if is_team_admin(&admin, &team) {
+            return Ok(true);
+        }
+    }
+    Ok(row.user_id.is_some() && row.user_id.as_deref() == user_id)
 }

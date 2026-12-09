@@ -1,0 +1,1 @@
+team_ids=team-a&exclude_team_ids=team-b&tags=prod&organization_ids=org-1&exclude_organization_ids=org-2&end_user_ids=eu-1&exclude_end_user_ids=eu-2&agent_ids=agent-1&exclude_agent_ids=agent-2

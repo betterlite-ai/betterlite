@@ -6,8 +6,9 @@ use serde::Serialize;
 const PAGE: i64 = 1;
 const PAGE_SIZE: i64 = 50;
 const PAGE_SIZE_LIMIT: i64 = 1000;
-const INT_MESSAGE: &str = "Input should be a valid integer, unable to parse string as an integer";
-const BOOL_MESSAGE: &str = "Input should be a valid boolean, unable to interpret input";
+pub const INT_MESSAGE: &str =
+    "Input should be a valid integer, unable to parse string as an integer";
+pub const BOOL_MESSAGE: &str = "Input should be a valid boolean, unable to interpret input";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserActivityQuery {
@@ -136,7 +137,8 @@ fn integer(issues: &mut Vec<QueryIssue>, name: &'static str, value: Option<&str>
 }
 
 // pydantic reads an int from text: surrounding whitespace, one sign, digits with single underscores between them, and a zero fraction past a dot
-fn parse_int_text(text: &str) -> Option<i64> {
+#[must_use]
+pub fn parse_int_text(text: &str) -> Option<i64> {
     let trimmed = text.trim();
     let (negative, unsigned) = trimmed.strip_prefix('-').map_or_else(
         || (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
@@ -183,7 +185,8 @@ fn int_from_magnitude(magnitude: u128, negative: bool) -> i64 {
     }
 }
 
-fn boolean(value: &str) -> Option<bool> {
+#[must_use]
+pub fn boolean(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {
         // ast-grep-ignore: no-python-habits - pydantic's bool_parsing spells out these literals; betterlite_env::flag drops t, f, y and n and reads an empty value as unset
         "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
@@ -193,7 +196,8 @@ fn boolean(value: &str) -> Option<bool> {
     }
 }
 
-fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {
+#[must_use]
+pub fn issue(kind: &'static str, name: &'static str, message: &str) -> QueryIssue {
     QueryIssue {
         kind,
         loc: ["query", name],
