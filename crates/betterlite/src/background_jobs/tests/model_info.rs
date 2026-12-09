@@ -70,6 +70,19 @@ async fn model_info_refresh_shutdown_removes_the_job_from_the_proxy_scheduler() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn model_info_refresh_shutdown_leaves_an_already_removed_job_alone() {
+    let harness = harness();
+    let mut scheduler = proxy(&harness);
+    let mut handle = register_model_info_refresh(Some(&mut scheduler), inputs(&harness)).unwrap();
+    scheduler.start();
+    handle.shutdown(Some(&mut scheduler)).unwrap();
+    handle.shutdown(Some(&mut scheduler)).unwrap();
+    assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
+    assert_eq!(SchedulerState::Running, scheduler.state());
+    scheduler.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
 async fn model_info_refresh_is_skipped_when_the_setting_is_exactly_true() {
     let harness = harness_with(&[("disable_model_info_refresh", JsonValue::from(true))]);
     let mut scheduler = proxy(&harness);

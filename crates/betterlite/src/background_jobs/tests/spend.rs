@@ -1,9 +1,15 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
+use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{
+    LockCache, LockCacheError, LockScript, NoPodLockEventSink, PodLockManager,
+};
 use betterlite_server_management::jobs::ptu::PTU_ROLLUP_SCHEDULE;
 use betterlite_server_management::ui_session_cleanup::CLEANUP_JOB_NAME;
 use chrono::TimeDelta;
+use uuid::Uuid;
 
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::ports::{SpendExportKind, SpendExportSetup};
@@ -18,6 +24,70 @@ use super::support::{
     FixedRng, assert_before, capture_logs, harness, harness_with, origin, period, register,
     registered, store,
 };
+
+#[derive(Default)]
+struct FakeLockCache {
+    owners: Mutex<BTreeMap<String, String>>,
+}
+
+impl LockCache for FakeLockCache {
+    async fn get_owner(&self, key: &str) -> Result<Option<Vec<u8>>, LockCacheError> {
+        let owners = self.owners.lock().unwrap();
+        Ok(owners.get(key).map(|owner| owner.as_bytes().to_vec()))
+    }
+
+    async fn set_owner_if_absent(
+        &self,
+        key: &str,
+        owner: &str,
+        _ttl_seconds: i64,
+    ) -> Result<bool, LockCacheError> {
+        let mut owners = self.owners.lock().unwrap();
+        if owners.contains_key(key) {
+            return Ok(false);
+        }
+        owners.insert(key.to_owned(), owner.to_owned());
+        Ok(true)
+    }
+
+    async fn delete(&self, key: &str) -> Result<i64, LockCacheError> {
+        let mut owners = self.owners.lock().unwrap();
+        Ok(owners.remove(key).map_or(0, |_owner| 1))
+    }
+
+    fn compare_and_delete_script(&self) -> Option<Arc<dyn LockScript>> {
+        None
+    }
+}
+
+fn pod_id() -> PodId {
+    let uuid = Uuid::try_parse("00000000-0000-4000-8000-000000000000").unwrap();
+    PodId::try_from(uuid).unwrap()
+}
+
+#[tokio::test]
+async fn the_spend_lock_adapter_delegates_to_the_one_pod_lock_manager() {
+    let cache = Arc::new(FakeLockCache::default());
+    let manager = PodLockManager::new(
+        Some(Arc::clone(&cache)),
+        60,
+        Arc::new(NoPodLockEventSink),
+        pod_id(),
+    );
+    let lock: &dyn SpendLockManager = &manager;
+    assert_eq!(
+        Some(true),
+        lock.acquire_lock("weekly_spend_report_job", Some(300), false)
+            .await
+    );
+    assert_eq!(
+        Some(false),
+        lock.acquire_lock("weekly_spend_report_job", Some(300), false)
+            .await
+    );
+    lock.release_lock("weekly_spend_report_job").await;
+    assert!(cache.owners.lock().unwrap().is_empty());
+}
 
 #[tokio::test(start_paused = true)]
 async fn exports_register_focus_and_mavvrik_by_default() {

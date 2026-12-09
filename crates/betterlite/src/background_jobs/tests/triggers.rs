@@ -59,6 +59,15 @@ fn local_cron_advances_past_an_already_fired_slot() {
 }
 
 #[test]
+fn local_cron_fires_at_its_own_slot_when_now_lies_exactly_on_it() {
+    let trigger = pacific_daily(9, 0);
+    let fire = trigger
+        .next_fire_time(None, instant(1_780_329_600))
+        .unwrap();
+    assert_eq!(instant(1_780_329_600), fire);
+}
+
+#[test]
 fn local_cron_rejects_an_unusable_hour() {
     let invalid_hour = LocalTimeCron::daily("America/Los_Angeles", 24, 0);
     let _error = invalid_hour.err().unwrap();

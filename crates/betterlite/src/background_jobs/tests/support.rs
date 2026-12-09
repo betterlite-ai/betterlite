@@ -787,7 +787,7 @@ impl Harness {
         }
     }
 
-    fn database(&self) -> DatabaseHandle {
+    pub(super) fn database(&self) -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
