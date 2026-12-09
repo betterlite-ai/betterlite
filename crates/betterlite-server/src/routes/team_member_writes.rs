@@ -3,6 +3,9 @@ mod engine;
 mod respond;
 mod service;
 
+#[path = "team_member_writes/tests.rs"]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -23,7 +26,7 @@ use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::{
     TeamMemberAddRequest, TeamMemberUpdateRequest,
 };
-use betterlite_server_management::team_member_writes::error::MemberWriteError;
+use betterlite_server_management::team_member_writes::error::{InternalFailure, MemberWriteError};
 use betterlite_server_management::team_member_writes::response::{
     TeamAddMemberResponse, TeamMemberUpdateResponse,
 };
@@ -135,9 +138,7 @@ fn prepare(
     engine: &Engine,
     source: Option<&UserAPIKeyAuth>,
 ) -> Result<PreparedWrite, MemberWriteError> {
-    let auth = default_management_auth(source).map_err(|error| MemberWriteError::Internal {
-        message: error.to_string(),
-    })?;
+    let auth = default_management_auth(source).map_err(InternalFailure::from)?;
     let Some(store) = engine.store.clone() else {
         return Err(MemberWriteError::Detail {
             status: 500_u16,

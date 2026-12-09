@@ -21,7 +21,7 @@ use betterlite_server_management::team_member_add_service::MEMBER_ADD_TX_TIMEOUT
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 use betterlite_server_management::team_member_resets::postgres::PostgresMemberResets;
 use betterlite_server_management::team_member_writes::add::TeamMemberAdd;
-use betterlite_server_management::team_member_writes::error::MemberWriteError;
+use betterlite_server_management::team_member_writes::error::{InternalFailure, MemberWriteError};
 use betterlite_server_management::team_member_writes::ports::MemberUpdateInput;
 use betterlite_server_management::team_member_writes::postgres::{
     PostgresMemberAdd, PostgresMemberUpdate,
@@ -44,12 +44,12 @@ use super::engine::{Engine, RouteDeps};
 // The three collaborators a call cannot run without; a server missing one answers 500.
 fn route_deps<'engine>(
     engine: &'engine Engine,
-    route: &str,
+    route: &'static str,
 ) -> Result<RouteDeps<'engine>, MemberWriteError> {
     let Some(deps) = engine.deps() else {
-        return Err(MemberWriteError::Internal {
-            message: format!("the team member {route} route is not wired"),
-        });
+        return Err(MemberWriteError::Internal(InternalFailure::Unwired {
+            route,
+        }));
     };
     Ok(deps)
 }
@@ -141,22 +141,29 @@ impl<'deps> AddWiring<'deps> {
             budget: &self.selection,
             timeout: MEMBER_ADD_TX_TIMEOUT,
         };
-        self.service(&session).add_members(request, auth).await
+        self.service(&session)?.add_members(request, auth).await
     }
 
     fn service<'service>(
         &'service self,
         session: &'service PostgresMemberAdd<'_>,
-    ) -> TeamMemberAdd<'service, NoOpMetric> {
-        TeamMemberAdd {
+    ) -> Result<TeamMemberAdd<'service, NoOpMetric>, MemberWriteError> {
+        let available_teams = match &self.engine.available_teams {
+            AvailableTeams::Configured(teams) => Some(teams.as_slice()),
+            AvailableTeams::Absent => None,
+            AvailableTeams::Invalid(defect) => {
+                tracing::error!(error = %defect, "the available_teams setting is invalid");
+                return Err(MemberWriteError::from(InternalFailure::from(
+                    defect.clone(),
+                )));
+            }
+        };
+        Ok(TeamMemberAdd {
             session: Some(session),
             identity: &self.identity,
             lookup: &self.lookup,
             access: self.deps.access,
-            available_teams: match &self.engine.available_teams {
-                AvailableTeams::Configured(teams) => Some(teams.as_slice()),
-                AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
-            },
+            available_teams,
             created_audit: &self.deps.audit.created,
             membership_audit: &self.deps.audit.membership,
             team_cache: self.deps.invalidation,
@@ -169,7 +176,7 @@ impl<'deps> AddWiring<'deps> {
             },
             reset: &self.engine.reset,
             database: &self.engine.database,
-        }
+        })
     }
 }
 
