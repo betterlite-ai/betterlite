@@ -1,9 +1,12 @@
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_repository::table::TokenValue;
+use betterlite_db::table_ops::columns::TeamColumn;
 use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::Decimal;
 
-use super::support::{FakeFlag, Scenario, team};
+use super::support::{FakeFlag, Scenario, auth, json, team};
 use crate::team_update::execute::TeamUpdateResponse;
+use crate::team_update::steps::columns;
 
 fn object(text: &str) -> JsonData {
     serde_json::from_str(text).expect("stored JSON text")
@@ -494,6 +497,158 @@ async fn audit_after_refresh() {
     assert_eq!(
         after,
         &serde_json::to_string(&written).expect("the stored patch serializes")
+    );
+}
+
+// every team column the update can write, so a dropped name fails its own column test
+const ALL_COLUMNS: &str = r#"{
+    "team_id": "team-1",
+    "team_alias": "Team One",
+    "organization_id": "org-1",
+    "object_permission_id": "perm-1",
+    "members_with_roles": [{"user_id": "alice", "role": "user"}],
+    "metadata": {"owner": "alice"},
+    "max_budget": 100,
+    "soft_budget": 50,
+    "models": ["gpt-4"],
+    "max_parallel_requests": 2,
+    "tpm_limit": 3,
+    "rpm_limit": 4,
+    "tpd_limit": 5,
+    "budget_duration": "1d",
+    "budget_reset_at": "2026-05-02T00:00:00Z",
+    "blocked": true,
+    "router_settings": {"weights": {"gpt-4": {"dep-1": 1}}},
+    "team_member_permissions": ["/team/update"],
+    "access_group_ids": ["group-1"],
+    "policies": ["policy-1"],
+    "default_team_member_models": ["gpt-4"],
+    "budget_limits": [{"budget_duration": "1d"}],
+    "model_id": 7,
+    "model_max_budget": {"gpt-4": {"max_budget": 10}},
+    "model_spend": {"gpt-4": 1.5}
+}"#;
+
+#[test]
+fn all_columns_map_to_their_kinds() {
+    let JsonData::Object(kv) = json(ALL_COLUMNS) else {
+        panic!("the fixture is an object");
+    };
+    let written = columns::team_write_values(&kv).expect("every team field encodes");
+    assert_eq!(written.len(), 25);
+    assert_eq!(
+        written.get(&TeamColumn::TeamAlias),
+        Some(&TokenValue::Text("Team One".to_owned()))
+    );
+    assert_eq!(
+        written.get(&TeamColumn::MaxBudget),
+        Some(&TokenValue::Number(Decimal::from(100)))
+    );
+    assert_eq!(
+        written.get(&TeamColumn::TpmLimit),
+        Some(&TokenValue::Integer(3))
+    );
+    assert_eq!(
+        written.get(&TeamColumn::Blocked),
+        Some(&TokenValue::Bool(true))
+    );
+    assert_eq!(
+        written.get(&TeamColumn::Models),
+        Some(&TokenValue::TextArray(vec!["gpt-4".to_owned()]))
+    );
+    assert!(matches!(
+        written.get(&TeamColumn::Metadata),
+        Some(TokenValue::Json(_))
+    ));
+}
+
+#[tokio::test]
+async fn metadata_identity_fields_from_auth() {
+    let mut scenario = Scenario::new();
+    scenario.auth = auth(&[
+        ("user_id", "alice"),
+        ("user_email", ""),
+        ("user_role", "proxy_admin"),
+        ("token", "sk-admin"),
+    ]);
+    scenario
+        .run(r#"{"team_id":"team-1","metadata":{"owner":"bob"}}"#)
+        .call()
+        .await
+        .expect("the metadata validator runs");
+    let records = scenario.fake.records();
+    assert_eq!(records.validated_user_id, Some(Some("alice".to_owned())));
+    assert_eq!(records.validated_user_email, Some(None));
+    assert_eq!(
+        records.validated_user_role,
+        Some(Some("proxy_admin".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn metadata_backed_field_copies_stored_metadata() {
+    let scenario = Scenario::new();
+    scenario
+        .run(r#"{"team_id":"team-1","allowed_passthrough_routes":["/v1/chat/completions"]}"#)
+        .call()
+        .await
+        .expect("the proxy admin sets the route grant");
+    let JsonData::Object(metadata) = written_metadata(&scenario) else {
+        panic!("the stored metadata is an object");
+    };
+    assert_eq!(
+        metadata.get("owner"),
+        Some(&JsonData::String("alice".to_owned()))
+    );
+    assert!(matches!(
+        metadata.get("allowed_passthrough_routes"),
+        Some(JsonData::Array(_))
+    ));
+}
+
+#[tokio::test]
+async fn submitted_metadata_survives_member_fields() {
+    let mut scenario = Scenario::new();
+    scenario.fake.budget_id = Some("budget-new".to_owned());
+    scenario
+        .run(r#"{"team_id":"team-1","metadata":{"owner":"bob"},"team_member_budget":10}"#)
+        .call()
+        .await
+        .expect("the update lands");
+    let JsonData::Object(metadata) = written_metadata(&scenario) else {
+        panic!("the stored metadata is an object");
+    };
+    assert_eq!(
+        metadata.get("owner"),
+        Some(&JsonData::String("bob".to_owned()))
+    );
+    assert_eq!(
+        metadata.get("team_member_budget_id"),
+        Some(&JsonData::String("budget-new".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn empty_budget_id_skips_backfill() {
+    let mut scenario = Scenario::new();
+    scenario.fake.budget_id = Some(String::new());
+    scenario
+        .run(r#"{"team_id":"team-1","team_member_budget":10}"#)
+        .call()
+        .await
+        .expect("an empty budget id leaves the roster alone");
+    let records = scenario.fake.records();
+    assert!(
+        !records
+            .calls
+            .iter()
+            .any(|call| call == "backfill_member_budgets")
+    );
+    assert!(
+        !records
+            .calls
+            .iter()
+            .any(|call| call == "evict_member_caches")
     );
 }
 

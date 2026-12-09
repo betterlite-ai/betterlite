@@ -91,6 +91,9 @@ pub(crate) struct Records {
     pub guard: Option<Option<MaxBudgetGuard>>,
     pub validated_metadata: Option<JsonData>,
     pub validated_existing_metadata: Option<Option<JsonData>>,
+    pub validated_user_id: Option<Option<String>>,
+    pub validated_user_email: Option<Option<String>>,
+    pub validated_user_role: Option<Option<String>>,
     pub guarded_servers: Option<Option<Vec<String>>>,
     pub guarded_existing_id: Option<Option<String>>,
     pub guarded_is_admin: Option<bool>,
@@ -240,6 +243,9 @@ impl TeamUpdateEffects for Fake {
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.validated_metadata = Some(request.metadata.clone());
         records.validated_existing_metadata = Some(request.existing_metadata.cloned());
+        records.validated_user_id = Some(request.user_id.map(str::to_owned));
+        records.validated_user_email = Some(request.user_email.map(str::to_owned));
+        records.validated_user_role = Some(request.user_role.map(str::to_owned));
         Ok(())
     }
 

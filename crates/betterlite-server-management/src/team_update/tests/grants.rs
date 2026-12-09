@@ -6,7 +6,7 @@ use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_base::team_access::access::TeamRole;
 use rust_decimal::Decimal;
 
-use super::support::Scenario;
+use super::support::{Scenario, team};
 use crate::team_limits::guard::MaxBudgetGuard;
 use crate::team_update::error::TeamUpdateError;
 
@@ -278,4 +278,56 @@ fn proxy_exception_mapping() {
 fn unknown_failure_500() {
     let error = TeamUpdateError::plain("a serializer refused the metadata");
     assert_eq!(error.status_code(), 500);
+}
+
+#[tokio::test]
+async fn estimate_per_model_admin_only() {
+    let scenario = org_admin();
+    let (status, message) = status_text(
+        &scenario,
+        r#"{"team_id":"team-1","default_estimated_output_tokens_per_model":{"gpt-4":10}}"#,
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert!(
+        message.contains("default_estimated_output_tokens_per_model"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn team_admin_keeps_stored_estimates() {
+    let mut scenario = Scenario::team_admin(&["team_alias"]);
+    scenario.fake.team = Some(team(
+        r#"{"team_id":"team-1","team_alias":"Team One","organization_id":"org-1","metadata":{"owner":"alice","default_estimated_output_tokens":100}}"#,
+    ));
+    scenario
+        .run(r#"{"team_id":"team-1","team_alias":"Renamed"}"#)
+        .call()
+        .await
+        .expect("an omitted metadata keeps the stored estimate");
+}
+
+#[tokio::test]
+async fn model_budget_ceiling_always_checked() {
+    let scenario = Scenario::new();
+    scenario
+        .run(r#"{"team_id":"team-1","team_alias":"Renamed"}"#)
+        .call()
+        .await
+        .expect("the update lands");
+    let records = scenario.fake.records();
+    assert!(
+        records
+            .calls
+            .iter()
+            .any(|call| call == "model_budget_ceiling")
+    );
+    assert!(
+        records
+            .model_authority
+            .expect("the ceiling authority ran")
+            .is_some(),
+        "the stored model budgets reach the authority check"
+    );
 }

@@ -1,4 +1,5 @@
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::team_access::access::TeamRole;
 
 use super::support::{FakeFlag, Scenario, json};
 use crate::team_request_contracts::update::UpdateTeamRequest;
@@ -248,6 +249,26 @@ async fn invalid_model_budget() {
         message,
         "model_max_budget['gpt-4'].max_budget must be a non-negative finite number. Received: -1"
     );
+}
+
+#[tokio::test]
+async fn destination_admin_moves_team() {
+    let mut scenario = Scenario::member("alice");
+    scenario.fake.role = Some(TeamRole::OrgAdmin);
+    scenario.fake.flags.insert(FakeFlag::DestinationAdmin);
+    scenario
+        .run(r#"{"team_id":"team-1","organization_id":"org-2"}"#)
+        .call()
+        .await
+        .expect("the destination org admin moves the team");
+    let records = scenario.fake.records();
+    assert!(
+        records
+            .calls
+            .iter()
+            .any(|call| call == "destination_org_admin")
+    );
+    assert_eq!(records.moves, vec!["org-2".to_owned()]);
 }
 
 #[tokio::test]
