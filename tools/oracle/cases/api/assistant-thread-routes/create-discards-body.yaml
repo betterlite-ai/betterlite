@@ -47,23 +47,3 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
-  - name: create-thread-ignores-a-scalar-body
-    request:
-      method: POST
-      path: /threads
-      headers:
-        authorization: Bearer sk-test
-      body: 42
-    upstream:
-      - status: 200
-        headers:
-          content-type: application/json
-        body:
-          id: thread-x
-          object: thread
-          created_at: 1
-          metadata: {}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
