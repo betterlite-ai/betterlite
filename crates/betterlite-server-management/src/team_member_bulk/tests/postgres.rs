@@ -1,4 +1,5 @@
 #![allow(
+    clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "each name states one LiteLLM behavior and asserts it end to end"
 )]
@@ -19,6 +20,7 @@ use tokio_postgres::{Config, NoTls};
 
 use super::support::{
     FakeLookup, OrgAdmins, access, admin_viewer, plain_user, proxy_admin, strings, team,
+    team_admin_member,
 };
 use crate::member_request_contracts::members::{OneOrMany, TeamMemberAddRequest};
 use crate::team_member_bulk::bulk_add::BulkTeamMemberAdd;
@@ -212,7 +214,7 @@ pub(super) async fn bulk_failure_preserves_writes() {
 pub(super) async fn write_scope_and_exact_list() {
     let harness = Harness::open().await;
     harness.seed_team("t1", ROSTER_BOSS).await;
-    let lookup = FakeLookup::new(team("t1", &[], None, None));
+    let lookup = FakeLookup::new(team("t1", &[team_admin_member("boss")], None, None));
     let tables = PostgresTeamPermissions {
         store: Arc::clone(&harness.store),
     };
@@ -240,6 +242,10 @@ pub(super) async fn write_scope_and_exact_list() {
         .update(&team_scoped, &plain_user("boss"))
         .await
         .unwrap();
+    // The seeded column set leaves admins, members and models NULL; Prisma reads them as empty lists.
+    assert_eq!(returned.fields.base.admins, strings(&[]));
+    assert_eq!(returned.fields.base.members, strings(&[]));
+    assert_eq!(returned.fields.base.models, strings(&[]));
     assert_eq!(
         returned.fields.base.team_member_permissions,
         Some(strings(&["/key/generate"]))

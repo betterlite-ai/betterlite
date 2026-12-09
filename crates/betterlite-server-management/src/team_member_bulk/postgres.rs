@@ -4,7 +4,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::table_ops::rows::RowDecoder as _;
+use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
+use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
@@ -14,7 +15,14 @@ use crate::team_member_bulk::ports::{
 };
 use crate::team_member_writes::error::{InternalFailure, MemberWriteError};
 
-const UPDATE_SQL: &str = "UPDATE \"LiteLLM_TeamTable\" SET \"team_member_permissions\" = $2::TEXT[], \"updated_at\" = (NOW() AT TIME ZONE 'UTC') WHERE \"team_id\" = $1 RETURNING row_to_json(\"LiteLLM_TeamTable\")::TEXT";
+// Prisma hands LiteLLM an empty list for a NULL admins, members or models column, so the returned row carries one too
+const UPDATE_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" AS team
+    SET "team_member_permissions" = $2::TEXT[], "updated_at" = (NOW() AT TIME ZONE 'UTC')
+    WHERE team."team_id" = $1
+    RETURNING (to_jsonb(team) || jsonb_build_object(
+        'admins', COALESCE(to_jsonb(team."admins"), '[]'::JSONB),
+        'members', COALESCE(to_jsonb(team."members"), '[]'::JSONB),
+        'models', COALESCE(to_jsonb(team."models"), '[]'::JSONB)))::TEXT"#;
 const BY_IDS_SQL: &str = "SELECT \"team_id\", \"team_member_permissions\" FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = ANY($1::TEXT[]) ORDER BY \"team_id\" ASC";
 const PAGE_SQL: &str = "SELECT \"team_id\", \"team_member_permissions\" FROM \"LiteLLM_TeamTable\" WHERE ($1::TEXT IS NULL OR \"team_id\" > $1) ORDER BY \"team_id\" ASC LIMIT $2";
 
@@ -103,8 +111,11 @@ fn decode_team(row: &Row) -> Result<LiteLLMTeamTable, MemberWriteError> {
     let text: String = row
         .try_get(0)
         .map_err(|driver| MemberWriteError::from(backend::<Infallible>(driver)))?;
-    LiteLLMTeamTable::decode_row(&text)
-        .map_err(|_| MemberWriteError::Internal(InternalFailure::TeamRow))
+    let record = TeamRecord::parse(text.as_bytes()).map_err(TeamQueryError::from)?;
+    let Some(team) = decode_team_record(record.as_ref()).map_err(TeamQueryError::from)? else {
+        return Err(MemberWriteError::Internal(InternalFailure::TeamRow));
+    };
+    Ok(team)
 }
 
 fn permission_row(row: &Row) -> Result<TeamPermissionRow, MemberWriteError> {
