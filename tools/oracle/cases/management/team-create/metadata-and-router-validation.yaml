@@ -1,0 +1,33 @@
+# Metadata that passes the validator still reaches router-weight validation, which refuses an
+# unknown deployment before any row is written.
+name: team-create-metadata-and-router-validation
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: router-team
+    metadata:
+      owner: ops
+    router_settings:
+      weights:
+        gpt-4:
+          deployment-x: 1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
