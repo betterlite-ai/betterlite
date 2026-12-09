@@ -141,7 +141,9 @@ fn apply_metadata_backing(
         && (!member_fields.is_empty() || steps::writes_metadata_backed_field(updated_kv))
     {
         updated_kv.insert("metadata".to_owned(), JsonData::Object(stored.clone()));
-    } else if matches!(updated_kv.get("metadata"), Some(JsonData::Object(_))) {
+        return;
+    }
+    if matches!(updated_kv.get("metadata"), Some(JsonData::Object(_))) {
         steps::restore_system_metadata(updated_kv, existing);
     }
 }

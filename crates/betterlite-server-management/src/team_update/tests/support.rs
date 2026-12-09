@@ -120,7 +120,7 @@ pub(crate) struct Fake {
     pub model_id: Option<i64>,
     pub row: Option<LiteLLMTeamTable>,
     pub failures: BTreeSet<&'static str>,
-    records: Mutex<Records>,
+    pub records: Mutex<Records>,
 }
 
 impl Fake {
@@ -180,11 +180,7 @@ fn seal(value: &mut JsonData) {
         JsonData::Object(fields) => {
             if let Some(JsonData::Object(vars)) = fields.get_mut("callback_vars") {
                 for variable in vars.values_mut() {
-                    if let JsonData::String(text) = variable
-                        && !text.starts_with("sealed:")
-                    {
-                        *variable = JsonData::String(format!("sealed:{text}"));
-                    }
+                    seal_callback_var(variable);
                 }
             }
             for field in fields.values_mut() {
@@ -193,6 +189,16 @@ fn seal(value: &mut JsonData) {
         }
         JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) => {}
     }
+}
+
+fn seal_callback_var(variable: &mut JsonData) {
+    let JsonData::String(text) = variable else {
+        return;
+    };
+    if text.starts_with("sealed:") {
+        return;
+    }
+    *variable = JsonData::String(format!("sealed:{text}"));
 }
 
 #[async_trait]
@@ -561,7 +567,7 @@ impl Scenario {
         }
     }
 
-    pub(crate) fn run(&self, text: &str) -> Run<'_> {
+    pub(crate) fn run<'run>(&'run self, text: &'run str) -> Run<'run> {
         self.run_changed_by(text, None)
     }
 

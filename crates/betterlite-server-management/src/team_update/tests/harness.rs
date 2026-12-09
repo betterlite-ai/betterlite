@@ -24,8 +24,10 @@ impl Harness {
         let now = DateTime::parse_from_rfc3339("2026-05-01T10:00:00Z")
             .expect("a fixed clock")
             .with_timezone(&Utc);
-        let general = GeneralSettingsMap::from_value(&JsonData::Object(BTreeMap::new()))
-            .expect("an empty general settings map");
+        let value = serde_json::to_value(JsonData::Object(BTreeMap::new()))
+            .expect("an empty settings document");
+        let general =
+            GeneralSettingsMap::from_value(&value).expect("an empty general settings map");
         Self {
             general,
             team_fields: TeamFieldsSettings::default(),

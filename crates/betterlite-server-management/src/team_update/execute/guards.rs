@@ -105,7 +105,7 @@ fn batch_fields_set(request: &UpdateTeamRequest) -> BTreeSet<BatchEnqueuedTokenL
     fields
 }
 
-fn check_metadata_grants(
+pub(super) fn check_metadata_grants(
     request: &UpdateTeamRequest,
     existing: &LiteLLMTeamTable,
     caller: &TeamUpdateCaller<'_>,

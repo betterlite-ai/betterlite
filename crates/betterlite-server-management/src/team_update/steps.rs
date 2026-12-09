@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -56,7 +57,7 @@ pub fn validate_budget_limits(
     clocks: ResetClocks<'_>,
     database: &TimeZoneDatabase,
 ) -> Result<(), TeamUpdateError> {
-    let status = axum::http::StatusCode::BAD_REQUEST;
+    let status = StatusCode::BAD_REQUEST;
     for duration in [
         fields.budget_duration.as_deref(),
         fields.team_member_budget_duration.as_deref(),
