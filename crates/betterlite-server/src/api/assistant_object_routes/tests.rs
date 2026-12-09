@@ -609,7 +609,10 @@ fn hidden_map(text: &str) -> JsonMap {
     serde_json::from_str(text).expect("the hidden params")
 }
 
-fn reply_record<T: DeserializeOwned>(body: &str) -> T {
+fn reply_record<T>(body: &str) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(body).expect("the fixture record")
 }
 

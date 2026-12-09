@@ -191,7 +191,7 @@ struct FailureContext<'context> {
 
 fn dispatch_failure(error: AssistantDispatchError, context: &FailureContext<'_>) -> HandledFailure {
     let raised_failure = match error {
-        AssistantDispatchError::Failure { failure } => route_failure(*failure),
+        AssistantDispatchError::Failure { failure } => route_failure(&failure),
         AssistantDispatchError::ReadDelete(read_delete) => {
             read_delete_failure(*read_delete, context)
         }
@@ -252,7 +252,7 @@ fn limit_failure(error: ApiLimitError) -> RouteFailure {
 fn sdk_failure(raised_error: &Raised, context: &FailureContext<'_>) -> RouteFailure {
     let provider = provider_name(context);
     let create_failure = raised(raised_error, "", &provider, Entry::Async, context.redactor);
-    route_failure(AssistantFailure::from(create_failure))
+    route_failure(&AssistantFailure::from(create_failure))
 }
 
 fn provider_name(context: &FailureContext<'_>) -> String {
@@ -269,12 +269,12 @@ fn provider_name(context: &FailureContext<'_>) -> String {
 }
 
 // the dispatcher's own failure carries the attributes the legacy handler reads off the exception
-const fn route_failure(failure: AssistantFailure) -> RouteFailure {
+fn route_failure(failure: &AssistantFailure) -> RouteFailure {
     RouteFailure {
         status: failure.status,
-        kind: failure.kind,
-        param: failure.param,
-        code: failure.code,
-        message: failure.message,
+        kind: failure.kind.clone(),
+        param: failure.param.clone(),
+        code: failure.code.clone(),
+        message: failure.message.clone(),
     }
 }

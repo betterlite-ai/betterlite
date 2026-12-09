@@ -12,7 +12,7 @@ use betterlite_models::decisions::Json;
 use super::ObjectState;
 use super::failure::{self as failure_response, HandledFailure, RouteFailure};
 use super::headers::success_headers;
-use super::hooks::{FailureCall, ObjectHooks};
+use super::hooks::FailureCall;
 use super::objects::{ObjectOperation, ObjectReply};
 use super::preparation;
 use crate::api::assistant_dispatch::body::{AssistantBodyError, decode_assistant_body};
@@ -248,7 +248,7 @@ async fn fail(
 
 // asyncio.create_task(update_request_status(...)) on the server-owned tracker
 fn schedule_status(state: &ObjectState, caller: &IntakeCaller, call_id: &str) {
-    let hooks: Arc<dyn ObjectHooks> = Arc::clone(&state.hooks);
+    let hooks = Arc::clone(&state.hooks);
     let owned_call_id = call_id.to_owned();
     let Some(tasks) = caller.tasks.as_ref() else {
         hooks.update_request_status(&owned_call_id, "success");

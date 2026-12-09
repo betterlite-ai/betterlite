@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::Json as JsonBody;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
@@ -75,11 +75,13 @@ pub(crate) fn legacy_response(failure: &HandledFailure, list: bool) -> Response 
         }
     };
     // ProxyException.__init__ rewrites these three messages to a fixed code
-    if message.contains(NO_HEALTHY_DEPLOYMENT) || message.contains(NO_DEPLOYMENTS) {
-        code_text = String::from("429");
+    code_text = if message.contains(NO_HEALTHY_DEPLOYMENT) || message.contains(NO_DEPLOYMENTS) {
+        String::from("429")
     } else if message.contains(TAG_ROUTING_DENIED) {
-        code_text = String::from("401");
-    }
+        String::from("401")
+    } else {
+        code_text
+    };
     let parsed = if code_text.is_empty() {
         Some(500_u16)
     } else {
@@ -98,7 +100,7 @@ pub(crate) fn legacy_response(failure: &HandledFailure, list: bool) -> Response 
     };
     let wire_status =
         StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (wire_status, Json(body)).into_response()
+    (wire_status, JsonBody(body)).into_response()
 }
 
 fn attributes(failure: &HandledFailure) -> (Option<u16>, WireField, WireField, WireField, String) {
@@ -129,7 +131,7 @@ fn internal_server_error() -> Response {
             error_type: INTERNAL_TYPE,
         },
     };
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+    (StatusCode::INTERNAL_SERVER_ERROR, JsonBody(body)).into_response()
 }
 
 #[derive(Serialize)]
