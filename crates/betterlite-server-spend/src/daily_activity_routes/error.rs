@@ -24,7 +24,7 @@ pub(crate) enum RouteError {
 }
 
 // An HTTP failure keeps its status; every other failure reaches the client as the analytics 500
-fn route_failure(status: Option<u16>, error: String) -> RouteError {
+const fn route_failure(status: Option<u16>, error: String) -> RouteError {
     match status {
         Some(code) => RouteError::Http {
             status: code,
@@ -75,7 +75,9 @@ impl From<EntityScopeError> for RouteError {
                 ScopesError::Team(team) => Self::from(team),
                 ScopesError::Scope(scope) => route_failure(None, scope.to_string()),
             },
-            failed => route_failure(None, failed.to_string()),
+            failed @ (EntityScopeError::Tag(_)
+            | EntityScopeError::Customer(_)
+            | EntityScopeError::NotBuilt { .. }) => route_failure(None, failed.to_string()),
         }
     }
 }
@@ -156,7 +158,7 @@ impl FailureLine {
         match self {
             Self::KeyPage => tracing::error!("Daily activity key page failed: {message}"),
             Self::ModelTopKeys => {
-                tracing::error!("Daily activity model top keys failed: {message}")
+                tracing::error!("Daily activity model top keys failed: {message}");
             }
             Self::CacheLeakage => {
                 tracing::error!("Daily activity cache leakage keys failed: {message}");

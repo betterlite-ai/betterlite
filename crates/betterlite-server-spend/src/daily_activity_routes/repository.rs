@@ -54,7 +54,7 @@ impl KeyActivityRepository for SpendActivityRepository {
         offset: i64,
         limit: i64,
     ) -> Result<KeyPage, DailyActivityRepositoryError> {
-        DailyActivityRepository::key_page(self, scope, offset, limit).await
+        self.key_page(scope, offset, limit).await
     }
 
     async fn model_top_keys(
@@ -64,7 +64,7 @@ impl KeyActivityRepository for SpendActivityRepository {
         by_model_group: bool,
         limit: i64,
     ) -> Result<Vec<KeySpendRow>, DailyActivityRepositoryError> {
-        DailyActivityRepository::model_top_keys(self, scope, model_group, by_model_group, limit)
+        self.model_top_keys(scope, model_group, by_model_group, limit)
             .await
     }
 
@@ -73,7 +73,7 @@ impl KeyActivityRepository for SpendActivityRepository {
         scope: &DailyActivityScope,
         limit: i64,
     ) -> Result<Vec<KeySpendRow>, DailyActivityRepositoryError> {
-        DailyActivityRepository::cache_leakage_keys(self, scope, limit).await
+        self.cache_leakage_keys(scope, limit).await
     }
 
     async fn key_metadata(
@@ -81,7 +81,7 @@ impl KeyActivityRepository for SpendActivityRepository {
         api_keys: &BTreeSet<String>,
         window: Option<SpendLogsWindow>,
     ) -> Result<BTreeMap<String, KeyMetadataRow>, DailyActivityRepositoryError> {
-        DailyActivityRepository::key_metadata(self, api_keys, window).await
+        self.key_metadata(api_keys, window).await
     }
 }
 

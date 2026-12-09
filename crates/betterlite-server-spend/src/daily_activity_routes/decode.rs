@@ -94,12 +94,12 @@ pub(crate) fn decode_report(
     let query = entity_query(resolver.entity, &values, &mut issues);
     let params = match kind {
         ReportKind::KeyPage => ReportParams::KeyPage {
-            offset: bounded_integer(&values, "offset", 0, OFFSET_BOUNDS, &mut issues),
+            offset: bounded_integer(&values, "offset", 0, &OFFSET_BOUNDS, &mut issues),
             limit: bounded_integer(
                 &values,
                 "limit",
                 KEY_PAGE_DEFAULT,
-                KEY_PAGE_BOUNDS,
+                &KEY_PAGE_BOUNDS,
                 &mut issues,
             ),
         },
@@ -110,7 +110,7 @@ pub(crate) fn decode_report(
                 &values,
                 "limit",
                 MODEL_TOP_KEYS_DEFAULT,
-                MODEL_TOP_KEYS_BOUNDS,
+                &MODEL_TOP_KEYS_BOUNDS,
                 &mut issues,
             ),
         },
@@ -119,7 +119,7 @@ pub(crate) fn decode_report(
                 &values,
                 "limit",
                 CACHE_LEAKAGE_DEFAULT,
-                CACHE_LEAKAGE_BOUNDS,
+                &CACHE_LEAKAGE_BOUNDS,
                 &mut issues,
             ),
         },
@@ -153,7 +153,7 @@ fn bounded_integer(
     values: &BTreeMap<String, String>,
     name: &'static str,
     default: i64,
-    bounds: Bounds,
+    bounds: &Bounds,
     issues: &mut Vec<QueryIssue>,
 ) -> i64 {
     let value = integer(values, name, issues).unwrap_or(default);

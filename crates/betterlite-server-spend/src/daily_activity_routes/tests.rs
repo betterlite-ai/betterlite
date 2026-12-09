@@ -32,12 +32,12 @@ use crate::daily_activity_scopes::resolvers::USER_RESOLVER;
 
 #[tokio::test]
 async fn route_key_page_answers_the_default_page() {
-    let mut fake = FakeRepository::default();
-    fake.page = KeyPage {
+    let mut repository = FakeRepository::default();
+    repository.page = KeyPage {
         rows: vec![spend_row("sk-a"), spend_row("sk-b")],
         total_api_keys: 7,
     };
-    let fake = Arc::new(fake);
+    let fake = Arc::new(repository);
     let uri = format!("{USER_KEYS}?{DATES}");
     let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -611,12 +611,12 @@ async fn route_built_repository_answers_no_database_for_every_read() {
 
 #[tokio::test]
 async fn mapping_key_activity_rows_reads_metadata_once_for_the_key_set_and_scope_window() {
-    let mut fake = FakeRepository::default();
-    fake.metadata = BTreeMap::from([
+    let mut repository = FakeRepository::default();
+    repository.metadata = BTreeMap::from([
         (String::from("sk-a"), metadata_row("sk-a", "alias-a")),
         (String::from("sk-b"), metadata_row("sk-b", "alias-b")),
     ]);
-    let fake = Arc::new(fake);
+    let fake = Arc::new(repository);
     let scope = resolved("2026-01-01", "2026-01-03").await;
     let rows = vec![spend_row("sk-a"), spend_row("sk-b"), spend_row("sk-a")];
     let mapped = key_activity_rows(fake.as_ref(), rows, &scope)
@@ -647,9 +647,9 @@ async fn mapping_key_activity_rows_reads_metadata_for_an_empty_row_list() {
 
 #[tokio::test]
 async fn mapping_key_activity_rows_keeps_order_and_nulls_a_missing_row() {
-    let mut fake = FakeRepository::default();
-    fake.metadata = BTreeMap::from([(String::from("sk-a"), metadata_row("sk-a", "alias-a"))]);
-    let fake = Arc::new(fake);
+    let mut repository = FakeRepository::default();
+    repository.metadata = BTreeMap::from([(String::from("sk-a"), metadata_row("sk-a", "alias-a"))]);
+    let fake = Arc::new(repository);
     let scope = resolved("2026-01-01", "2026-01-03").await;
     let rows = vec![spend_row("sk-a"), spend_row("sk-b"), spend_row("sk-a")];
     let mapped = key_activity_rows(fake.as_ref(), rows, &scope)

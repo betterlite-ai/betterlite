@@ -33,7 +33,7 @@ pub(super) async fn key_report(
     let failure = route.kind.failure_line();
     let prepared = match prepare(caller, &state, failure) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if !request.issues.is_empty() {
         return validation(request.issues);
@@ -56,19 +56,14 @@ async fn report_body(
     query: &EntityQuery,
     params: ReportParams,
 ) -> Result<KeyReportResponse, RouteError> {
-    let context = EntityScopeContext {
-        auth,
-        lookup: source.lookup.as_ref(),
-        database: source.database.clone(),
-    };
+    let context = scoped(auth, source);
     let repository = source.repository.repository();
     let resolved = resolved_scope(entity_resolver.entity, &context, query, false).await?;
-    let response = match params {
+    Ok(match params {
         ReportParams::KeyPage { offset, limit } => {
             let page = repository.key_page(&resolved.scope, offset, limit).await?;
-            let api_keys = key_activity_rows(repository, page.rows, &resolved).await?;
             KeyReportResponse::KeyPage(DailyActivityKeyPageResponse {
-                api_keys,
+                api_keys: key_activity_rows(repository, page.rows, &resolved).await?,
                 total_api_keys: page.total_api_keys,
                 offset,
                 limit,
@@ -82,22 +77,33 @@ async fn report_body(
             let rows = repository
                 .model_top_keys(&resolved.scope, &model_group, by_model_group, limit)
                 .await?;
-            let api_keys = key_activity_rows(repository, rows, &resolved).await?;
             KeyReportResponse::ModelTopKeys(ModelTopKeysResponse {
                 model: model_group,
                 by_model_group,
-                api_keys,
+                api_keys: key_activity_rows(repository, rows, &resolved).await?,
             })
         }
         ReportParams::CacheLeakage { limit } => {
             let rows = repository
                 .cache_leakage_keys(&resolved.scope, limit)
                 .await?;
-            let api_keys = key_activity_rows(repository, rows, &resolved).await?;
-            KeyReportResponse::CacheLeakage(CacheLeakageKeysResponse { api_keys })
+            KeyReportResponse::CacheLeakage(CacheLeakageKeysResponse {
+                api_keys: key_activity_rows(repository, rows, &resolved).await?,
+            })
         }
-    };
-    Ok(response)
+    })
+}
+
+// The caller, lookup and store every report resolves its entity scope through
+fn scoped<'caller>(
+    auth: &'caller UserAPIKeyAuth,
+    source: &'caller RequestSource,
+) -> EntityScopeContext<'caller> {
+    EntityScopeContext {
+        auth,
+        lookup: source.lookup.as_ref(),
+        database: source.database.clone(),
+    }
 }
 
 // LiteLLM's RequestValidationError handler sends only type, loc and msg, in the order the parameters were validated

@@ -37,17 +37,17 @@ pub(super) fn prepare(
     caller: Option<Extension<AuthContext>>,
     state: &DailyActivityRouteState,
     line: FailureLine,
-) -> Result<Prepared, Response> {
+) -> Result<Prepared, Box<Response>> {
     let Some(Extension(context)) = caller else {
-        return Err(unauthenticated());
+        return Err(Box::new(unauthenticated()));
     };
     let auth = match caller_auth(&context.principal) {
         Ok(auth) => auth,
-        Err(error) => return Err(RouteError::from(error).into_response(line)),
+        Err(error) => return Err(Box::new(RouteError::from(error).into_response(line))),
     };
     let source = match request_source(state) {
         Ok(source) => source,
-        Err(error) => return Err(RouteError::from(error).into_response(line)),
+        Err(error) => return Err(Box::new(RouteError::from(error).into_response(line))),
     };
     Ok(Prepared { auth, source })
 }
@@ -71,10 +71,10 @@ fn request_source(state: &DailyActivityRouteState) -> Result<RequestSource, Prox
         });
     };
     let database = state.database.clone();
-    let repository = match state.repository.as_ref() {
-        Some(test) => RepositorySource::Test(Arc::clone(test)),
-        None => RepositorySource::Built(dependencies),
-    };
+    let repository = state.repository.as_ref().map_or_else(
+        || RepositorySource::Built(dependencies),
+        |test| RepositorySource::Test(Arc::clone(test)),
+    );
     Ok(RequestSource {
         database,
         lookup: Arc::clone(lookup),
