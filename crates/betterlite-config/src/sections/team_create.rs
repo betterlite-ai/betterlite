@@ -12,6 +12,7 @@ use crate::raw::RawNumber;
 use crate::resolve::{parse_money, resolve_number, resolve_string};
 use crate::sections::Section;
 use crate::sections::settings::JsonValue;
+use crate::sections::team_limits::DefaultTeamParams;
 
 pub const SETTINGS_PATH: &str = "litellm_settings.default_team_settings";
 
@@ -27,25 +28,17 @@ pub struct Settings {
     pub default_team_settings: Vec<TeamDefaultSettings>,
 }
 
-impl Settings {
-    // the legacy fallback uses only the first entry, and only when it names a max_budget
-    #[must_use]
-    pub fn legacy_max_budget(&self) -> Option<Decimal> {
-        self.default_team_settings
-            .first()
-            .and_then(|entry| entry.max_budget)
-    }
-}
-
-// default_team_params beats the legacy list, and the request beats both
+// default_team_params beats the legacy list, and the request beats both; the legacy list counts only its first entry
 #[must_use]
 pub fn effective_max_budget(
-    params: Option<&crate::sections::team_limits::DefaultTeamParams>,
+    params: Option<&DefaultTeamParams>,
     legacy: &Settings,
 ) -> Option<Decimal> {
-    params
-        .and_then(|settings| settings.max_budget)
-        .or_else(|| legacy.legacy_max_budget())
+    let defaults = match legacy.default_team_settings.as_slice() {
+        [] => None,
+        [first, ..] => first.max_budget,
+    };
+    params.and_then(|settings| settings.max_budget).or(defaults)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -100,7 +93,7 @@ where
     let JsonValue::Object(fields) = entry else {
         return Err(invalid_entry(index, type_name(entry)));
     };
-    let Some(JsonValue::String(team_id)) = fields.get("team_id") else {
+    let Some(JsonValue::String(raw_team_id)) = fields.get("team_id") else {
         let names = fields
             .keys()
             .map(|name| format!("'{name}'"))
@@ -112,7 +105,7 @@ where
         ));
     };
     let path = format!("{SETTINGS_PATH}[{index}]");
-    let team_id = resolve_string(team_id.clone(), &format!("{path}.team_id"), lookup)?;
+    let team_id = resolve_string(raw_team_id.clone(), &format!("{path}.team_id"), lookup)?;
     let max_budget = match fields.get("max_budget") {
         None | Some(JsonValue::Null) => None,
         Some(amount) => {

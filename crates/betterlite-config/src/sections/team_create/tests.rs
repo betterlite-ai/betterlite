@@ -12,8 +12,9 @@ use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::team_create::{
     SETTINGS_PATH, Settings, TeamDefaultSettings, effective_max_budget,
 };
+use crate::types::Config;
 
-fn loaded(source: &str) -> crate::types::Config {
+fn loaded(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -21,7 +22,7 @@ fn loaded(source: &str) -> crate::types::Config {
     .unwrap()
 }
 
-fn loaded_with(source: &str, lookup: BTreeMap<String, String>) -> crate::types::Config {
+fn loaded_with(source: &str, lookup: BTreeMap<String, String>) -> Config {
     ConfigLoader { lookup }.load(source).unwrap()
 }
 
@@ -31,10 +32,6 @@ fn failed(source: &str) -> ConfigError {
     }
     .load(source)
     .unwrap_err()
-}
-
-fn settings(source: &str) -> Settings {
-    loaded(source).sections.team_create
 }
 
 fn money(text: &str) -> Decimal {
@@ -132,13 +129,13 @@ litellm_settings:
     budget_duration: 30d
 ",
     );
-    let params = written
+    let written_params = written
         .sections
         .team_limits
         .default_team_params
         .as_ref()
         .unwrap();
-    assert_eq!(params.budget_duration.as_deref(), Some("30d"));
+    assert_eq!(written_params.budget_duration.as_deref(), Some("30d"));
 }
 
 #[test]
@@ -174,17 +171,29 @@ litellm_settings:
       max_budget: 7
 ",
     );
-    assert_eq!(no_amount.sections.team_create.legacy_max_budget(), None);
+    assert_eq!(
+        effective_max_budget(
+            no_amount.sections.team_limits.default_team_params.as_ref(),
+            &no_amount.sections.team_create
+        ),
+        None
+    );
 
     let empty = loaded("litellm_settings:\n  default_team_settings: []\n");
     assert_eq!(empty.sections.team_create, Settings::default());
-    assert_eq!(empty.sections.team_create.legacy_max_budget(), None);
+    assert_eq!(
+        effective_max_budget(
+            empty.sections.team_limits.default_team_params.as_ref(),
+            &empty.sections.team_create
+        ),
+        None
+    );
 
     let absent = loaded("litellm_settings: {}\n");
     assert_eq!(absent.sections.team_create, Settings::default());
 }
 
-fn settings_of(config: &crate::types::Config) -> Settings {
+fn settings_of(config: &Config) -> Settings {
     config.sections.team_create.clone()
 }
 
