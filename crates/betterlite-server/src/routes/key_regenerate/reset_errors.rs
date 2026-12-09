@@ -3,13 +3,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
-use betterlite_server_base::error_body::denial_response;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_spend::key_spend_reset::error::KeySpendResetError;
 use serde::Serialize;
 
-use super::errors::caught;
-use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
+use super::errors;
 use crate::state::ServerState;
 
 // FastAPI's HTTPException(detail=<string>)
@@ -85,22 +83,14 @@ fn render_lookup(error: &TeamLookupError) -> Response {
     }
 }
 
-// The final except: log, then answer with B2400's internal_server_error projection.
+// The final except: the route's log line, then the same B2400 projection the regenerate route answers with.
 #[cfg_attr(test, mutants::skip)]
 fn unhandled(state: &ServerState, error: &KeySpendResetError) -> Response {
-    let message = error.to_string();
-    tracing::error!("Error resetting key spend: {message}");
     let failure = CaughtFailure::Failure {
         class: "Exception",
-        message,
+        message: error.to_string(),
     };
-    let exception = handle_exception_on_proxy(
-        caught(&failure),
-        None,
-        &*state.proxy_diagnostics.notices,
-        None,
-    );
-    denial_response(&exception)
+    errors::failure_response(state, "Error resetting key spend", &failure)
 }
 
 // FastAPI renders HTTPException(detail=...) as {"detail": <detail unchanged>}; a failure with no HTTP status keeps the gateway's plain 500.

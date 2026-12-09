@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::postgres_store::session::PostgresStore;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive as _;
@@ -76,10 +77,25 @@ impl KeyRows for PostgresKeyRows<'_> {
             .session()
             .await
             .map_err(ResetDatabaseError::from)?;
-        client
+        let updated = client
             .execute(WINDOWS_SQL, &[&hashed, &limits])
             .await
             .map_err(ResetDatabaseError::from)?;
+        if updated == 0 {
+            return Err(missing_window_row(hashed));
+        }
         Ok(())
     }
+}
+
+// Prisma's update raises P2025 when its where clause matches no row, so a token deleted after the spend write fails the reset instead of answering 200 with unpersisted windows.
+fn missing_window_row(hashed: &str) -> KeySpendResetError {
+    KeySpendResetError::Database(ResetDatabaseError::Session(DbError {
+        error_type: ErrorType::RecordNotFound,
+        message: format!("no row with token = {hashed} matched the budget_limits update"),
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    }))
 }

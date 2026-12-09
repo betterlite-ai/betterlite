@@ -33,7 +33,7 @@ use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::state::ServerState;
 
 const REGENERATE_PATH: &str = "/key/regenerate";
-// the trailing dispatcher B1100 reserved: every /key/... tail ends here and only /regenerate maps to a key
+// the trailing dispatcher B1100 reserved: every /key/... tail ends here, and only /regenerate and /reset_spend are stripped to a key target
 const TAIL_PATH: &str = "/key/{*tail}";
 const FUNCTION_NAME: &str = "regenerate_key_fn";
 const RESET_SUFFIX: &str = "/reset_spend";
@@ -229,7 +229,7 @@ async fn regenerate_handler(
         .map_err(|failure| {
             Box::new(ManagementFailure {
                 exception: ExceptionFacts::default(),
-                error: errors::failure_response(server, &failure),
+                error: errors::failure_response(server, "Error regenerating key", &failure),
             })
         })
         .and_then(|response| {
@@ -239,7 +239,11 @@ async fn regenerate_handler(
                 .map_err(|error| {
                     Box::new(ManagementFailure {
                         exception: ExceptionFacts::default(),
-                        error: errors::failure_response(server, &CaughtFailure::from(error)),
+                        error: errors::failure_response(
+                            server,
+                            "Error regenerating key",
+                            &CaughtFailure::from(error),
+                        ),
                     })
                 })
         })

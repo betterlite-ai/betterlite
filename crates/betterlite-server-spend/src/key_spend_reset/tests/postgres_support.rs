@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -12,6 +13,7 @@ use serde::Deserialize;
 use tokio_postgres::NoTls;
 
 use super::support::{call, decimal, proxy_admin};
+use crate::key_spend_reset::error::{KeySpendResetError, ResetDatabaseError};
 use crate::key_spend_reset::fixtures::fakes::{FakeClock, ResetEvent};
 use crate::key_spend_reset::fixtures::harness::Harness;
 use crate::key_spend_reset::ports::KeyRows;
@@ -19,8 +21,8 @@ use crate::key_spend_reset::postgres::PostgresKeyRows;
 use crate::key_spend_reset::service::KeySpendReset;
 
 const PINNED_SEED: &str = "INSERT INTO \"LiteLLM_BudgetTable\" (\"budget_id\", \"max_budget\") VALUES ('budget-lower', 4.0); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"max_budget\", \"budget_id\", \"budget_limits\") VALUES ('key-pinned', 7.5, 10.0, 'budget-lower', to_jsonb('[{\"budget_duration\":\"1h\",\"model\":\"m\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\") VALUES ('key-plain', 1.0)";
-const FAILURE_SEED: &str = "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-spend-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-window-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-broadcast-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-evict-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text))";
-const FAILURE_TRIGGERS: &str = "CREATE FUNCTION fail_reset_spend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'spend blocked'; END $$; CREATE TRIGGER fail_reset_spend BEFORE UPDATE ON \"LiteLLM_VerificationToken\" FOR EACH ROW WHEN (OLD.\"token\" = 'key-spend-fail') EXECUTE FUNCTION fail_reset_spend(); CREATE FUNCTION fail_reset_windows() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'window blocked'; END $$; CREATE TRIGGER fail_reset_windows BEFORE UPDATE ON \"LiteLLM_VerificationToken\" FOR EACH ROW WHEN (OLD.\"token\" = 'key-window-fail' AND NEW.\"budget_limits\" IS DISTINCT FROM OLD.\"budget_limits\") EXECUTE FUNCTION fail_reset_windows()";
+const FAILURE_SEED: &str = "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-spend-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-window-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-broadcast-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-evict-fail', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text)); INSERT INTO \"LiteLLM_VerificationToken\" (\"token\", \"spend\", \"budget_limits\") VALUES ('key-window-vanish', 5.0, to_jsonb('[{\"budget_duration\":\"1h\"}]'::text))";
+const FAILURE_TRIGGERS: &str = "CREATE FUNCTION fail_reset_spend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'spend blocked'; END $$; CREATE TRIGGER fail_reset_spend BEFORE UPDATE ON \"LiteLLM_VerificationToken\" FOR EACH ROW WHEN (OLD.\"token\" = 'key-spend-fail') EXECUTE FUNCTION fail_reset_spend(); CREATE FUNCTION fail_reset_windows() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'window blocked'; END $$; CREATE TRIGGER fail_reset_windows BEFORE UPDATE ON \"LiteLLM_VerificationToken\" FOR EACH ROW WHEN (OLD.\"token\" = 'key-window-fail' AND NEW.\"budget_limits\" IS DISTINCT FROM OLD.\"budget_limits\") EXECUTE FUNCTION fail_reset_windows(); CREATE FUNCTION skip_reset_windows() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; CREATE TRIGGER skip_reset_windows BEFORE UPDATE ON \"LiteLLM_VerificationToken\" FOR EACH ROW WHEN (OLD.\"token\" = 'key-window-vanish' AND NEW.\"budget_limits\" IS DISTINCT FROM OLD.\"budget_limits\") EXECUTE FUNCTION skip_reset_windows()";
 
 #[derive(Parser)]
 struct Environment {
@@ -241,6 +243,7 @@ pub(super) async fn failure_effects() {
     };
     exercise_failure(&database, &rows, Scenario::Spend).await;
     exercise_failure(&database, &rows, Scenario::Window).await;
+    exercise_failure(&database, &rows, Scenario::Vanished).await;
     exercise_failure(&database, &rows, Scenario::Counter).await;
     exercise_failure(&database, &rows, Scenario::Eviction).await;
     database.close().await;
@@ -250,6 +253,7 @@ pub(super) async fn failure_effects() {
 enum Scenario {
     Spend,
     Window,
+    Vanished,
     Counter,
     Eviction,
 }
@@ -259,6 +263,7 @@ impl Scenario {
         match self {
             Self::Spend => "key-spend-fail",
             Self::Window => "key-window-fail",
+            Self::Vanished => "key-window-vanish",
             Self::Counter => "key-broadcast-fail",
             Self::Eviction => "key-evict-fail",
         }
@@ -267,7 +272,7 @@ impl Scenario {
     fn stored_spend(self) -> Decimal {
         match self {
             Self::Spend => decimal("5"),
-            Self::Window | Self::Counter | Self::Eviction => decimal("1"),
+            Self::Window | Self::Vanished | Self::Counter | Self::Eviction => decimal("1"),
         }
     }
 
@@ -279,10 +284,11 @@ impl Scenario {
         let events = fakes.events();
         match self {
             Self::Spend => assert!(events.is_empty()),
-            Self::Window => {
+            Self::Window | Self::Vanished => {
+                let lifetime = format!("spend:key:{}", self.key());
                 assert!(events.iter().any(|event| matches!(
                     event,
-                    ResetEvent::Memory { key, .. } if key == "spend:key:key-window-fail"
+                    ResetEvent::Memory { key, .. } if key == &lifetime
                 )));
                 assert!(
                     !events.iter().any(
@@ -316,7 +322,7 @@ fn evicted(events: &[ResetEvent]) -> bool {
 async fn exercise_failure(database: &Database, rows: &dyn KeyRows, scenario: Scenario) {
     let mut fakes = Harness::new(None);
     match scenario {
-        Scenario::Spend | Scenario::Window => {}
+        Scenario::Spend | Scenario::Window | Scenario::Vanished => {}
         Scenario::Counter => fakes.spend.memory_fails = true,
         Scenario::Eviction => fakes.eviction.failing = true,
     }
@@ -335,6 +341,17 @@ async fn exercise_failure(database: &Database, rows: &dyn KeyRows, scenario: Sce
             result.expect("a failed eviction is best effort").spend,
             decimal("1")
         ),
+        Scenario::Vanished => {
+            let error = result.expect_err("a vanished window row");
+            assert_eq!(error.status(), None);
+            assert!(matches!(
+                error,
+                KeySpendResetError::Database(ResetDatabaseError::Session(DbError {
+                    error_type: ErrorType::RecordNotFound,
+                    ..
+                }))
+            ));
+        }
         Scenario::Spend | Scenario::Window | Scenario::Counter => {
             assert_eq!(result.expect_err("a blocked write").status(), None);
         }

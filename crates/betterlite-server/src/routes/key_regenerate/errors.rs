@@ -38,10 +38,14 @@ pub(super) fn caught(failure: &CaughtFailure) -> CaughtException<'_> {
     }
 }
 
-// The route's own except at the end of regenerate_key_fn: log, then answer with the B2400 projection.
+// The route's own except at the end of regenerate_key_fn and of reset_key_spend_fn: log under the route's label, then answer with the B2400 projection.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn failure_response(state: &ServerState, failure: &CaughtFailure) -> Response {
-    tracing::error!("Error regenerating key: {}", failure.message());
+pub(super) fn failure_response(
+    state: &ServerState,
+    label: &str,
+    failure: &CaughtFailure,
+) -> Response {
+    tracing::error!("{label}: {}", failure.message());
     let exception = handle_exception_on_proxy(
         caught(failure),
         None,
