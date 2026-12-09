@@ -90,30 +90,34 @@ impl Ports {
     fn lock(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    // the three pre-dispatch stages answer their configured error, else the value they were given
+    fn answer_or_fail<T>(&self, error: Option<&ProxyHookError>, answer: T) -> Reply<T> {
+        if let Some(error) = error {
+            return Err(DecisionsRouteError::Pipeline(error.clone()));
+        }
+        Ok(answer)
+    }
 }
 
 #[async_trait]
 impl DecisionPreparation for Ports {
     async fn prepare(&self, input: PreparationInput<'_>) -> Reply<PreparedDecision> {
         self.lock().record_prepare(input.data);
-        if let Some(error) = &self.prepare_error {
-            return Err(DecisionsRouteError::Pipeline(error.clone()));
-        }
-        Ok(PreparedDecision {
+        let decision = PreparedDecision {
             data: self.prepared.clone().unwrap_or_else(|| input.data.clone()),
             call_id: self.answer.call_id.clone(),
             key: self.answer.key.clone(),
             logging: self.answer.logging.clone(),
             version: self.answer.version.clone(),
-        })
+        };
+        self.answer_or_fail(self.prepare_error.as_ref(), decision)
     }
 
     async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Reply<RequestData> {
         self.lock().record_hook(input.route, input.data);
-        if let Some(error) = &self.hook_error {
-            return Err(DecisionsRouteError::Pipeline(error.clone()));
-        }
-        Ok(self.hooked.clone().unwrap_or_else(|| input.data.clone()))
+        let data = self.hooked.clone().unwrap_or_else(|| input.data.clone());
+        self.answer_or_fail(self.hook_error.as_ref(), data)
     }
 }
 
@@ -121,13 +125,13 @@ impl DecisionPreparation for Ports {
 impl DecisionDispatch for Ports {
     async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<DispatchAnswer> {
         self.lock().record_dispatch(input.route, input.data);
-        if let Some(error) = &self.dispatch_error {
-            return Err(DecisionsRouteError::Pipeline(error.clone()));
-        }
-        Ok(DispatchAnswer {
-            response: self.response.clone().unwrap_or(Json::Null),
-            hidden_params: self.answer.hidden_params.clone(),
-        })
+        self.answer_or_fail(
+            self.dispatch_error.as_ref(),
+            DispatchAnswer {
+                response: self.response.clone().unwrap_or(Json::Null),
+                hidden_params: self.answer.hidden_params.clone(),
+            },
+        )
     }
 }
 
