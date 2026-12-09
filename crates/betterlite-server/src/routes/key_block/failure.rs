@@ -40,9 +40,8 @@ pub(super) fn failure_response(
         return denial_response(&exception);
     }
     if let Some((status, object)) = error.http() {
-        let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let exception = HttpException {
-            status: status_code,
+            status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             detail: detail_of(error.to_string().as_str(), object),
             headers: HeaderMap::new(),
         };
