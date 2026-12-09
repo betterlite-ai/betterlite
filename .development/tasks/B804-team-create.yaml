@@ -139,6 +139,9 @@ description: >-
   B1100 registers routes/team_create.rs as a stub, so fill only crates/betterlite-server/src/routes/team_create.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/team_member_budgets/ports.rs"
+    - "crates/betterlite-server-management/src/team_member_budgets/error.rs"
+    - "crates/betterlite-server-management/src/team_member_budgets/create.rs"
     - crates/betterlite-server-management/src/team_create.rs
     - crates/betterlite-server-management/src/team_create/**
     - crates/betterlite-server/Cargo.toml
