@@ -180,17 +180,19 @@ async fn assert_body_limit() {
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
     let payload = format!("\"{}\"", "a".repeat(16 * 1024 * 1024 + 8));
-    let exchange = Exchange {
-        method: "POST",
-        uri: "/v1/assistants",
-        body: Some(&payload),
-        authorization: None,
-    };
-    let reply = respond(&application, exchange, &Caller::direct(&server)).await;
-    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
-    assert_eq!(error_field(&reply, "param"), text("body"));
-    assert_eq!(error_field(&reply, "code"), text("request_too_large"));
+    for method in ["POST", "GET"] {
+        let exchange = Exchange {
+            method,
+            uri: "/v1/assistants",
+            body: Some(&payload),
+            authorization: None,
+        };
+        let reply = respond(&application, exchange, &Caller::direct(&server)).await;
+        assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
+        assert_eq!(error_field(&reply, "param"), text("body"));
+        assert_eq!(error_field(&reply, "code"), text("request_too_large"));
+    }
     assert!(scripts.calls().is_empty());
 }
 
