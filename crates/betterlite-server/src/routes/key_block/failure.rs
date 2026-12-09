@@ -22,7 +22,7 @@ pub(super) fn facts(error: &KeyBlockError) -> ExceptionFacts {
         );
     }
     if let Some((status, _object)) = error.http() {
-        return failure_facts("HTTPException", error.detail(), Some(status));
+        return failure_facts("HTTPException", error.to_string(), Some(status));
     }
     failure_facts("Exception", error.to_string(), None)
 }
@@ -43,7 +43,7 @@ pub(super) fn failure_response(
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let exception = HttpException {
             status,
-            detail: detail_of(error.detail().as_str(), object),
+            detail: detail_of(error.to_string().as_str(), object),
             headers: HeaderMap::new(),
         };
         return http_exception_response(error_request(state, method, path, headers), &exception);

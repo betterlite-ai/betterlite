@@ -28,7 +28,7 @@ use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::health::{
     HEALTH_MOCK_RESPONSE, HEALTH_MODEL, HealthCapture, HealthCaptureHandle, HealthDependencies,
-    HealthProbe, HealthProbeRequest, HealthTimer, KeyHealthResponse, key_health,
+    HealthProbe, HealthProbeError, HealthProbeRequest, HealthTimer, KeyHealthResponse, key_health,
 };
 use betterlite_server_management::key_block::ports::CallbackVarDecryptor;
 use uuid::Uuid;
@@ -112,7 +112,7 @@ impl CompletionProbe {
 
 #[async_trait]
 impl HealthProbe for CompletionProbe {
-    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), String> {
+    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), HealthProbeError> {
         for callback in callback_names(request.logging) {
             if let Err(error) =
                 resolve_callback_string(callback, &TrustedCallbacks::default(), &UnwiredLoggers)
@@ -139,7 +139,9 @@ impl HealthProbe for CompletionProbe {
             created,
         ) {
             Ok(_response) => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(HealthProbeError::Failed {
+                message: error.to_string(),
+            }),
         }
     }
 }

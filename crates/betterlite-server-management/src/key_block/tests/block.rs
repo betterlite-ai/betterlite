@@ -21,6 +21,7 @@ use crate::key_create_caller::CreateCaller;
 
 struct Fixture {
     store: ScriptedStore,
+    database: bool,
     teams: FakeTeams,
     org_admins: Vec<(String, String)>,
     invalidation: FakeInvalidation,
@@ -31,6 +32,7 @@ impl Fixture {
     fn new(finds: Vec<Option<LiteLLMVerificationToken>>) -> Self {
         Self {
             store: ScriptedStore::new(finds),
+            database: true,
             teams: FakeTeams::new(Vec::new()),
             org_admins: Vec::new(),
             invalidation: FakeInvalidation::ok(),
@@ -63,31 +65,20 @@ impl Fixture {
         self
     }
 
+    fn without_database(mut self) -> Self {
+        self.database = false;
+        self
+    }
+
     async fn set(
         &self,
         request: &BlockRequest<'_>,
         caller: &CreateCaller,
         team_caller: &TeamCaller,
     ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+        let store: Option<&dyn KeyBlockStore> = self.database.then_some(&self.store);
         let deps = BlockDependencies {
-            store: Some(&self.store),
-            teams: &self.teams,
-            org_roles: org_roles(self.org_admins.clone()),
-            audit: &self.audit.audit,
-            invalidation: &self.invalidation,
-            now: now(),
-        };
-        set_blocked(request, caller, team_caller, &deps).await
-    }
-
-    async fn set_without_database(
-        &self,
-        request: &BlockRequest<'_>,
-        caller: &CreateCaller,
-        team_caller: &TeamCaller,
-    ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
-        let deps = BlockDependencies {
-            store: None,
+            store,
             teams: &self.teams,
             org_roles: org_roles(self.org_admins.clone()),
             audit: &self.audit.audit,
@@ -127,9 +118,9 @@ fn assert_proxy(error: &KeyBlockError, code: &str, error_type: &str, param: &str
 
 #[test]
 fn block_key_format_boundaries() {
-    for accepted in ["sk-a", "sk-A_9-z", "sk-0123456789_-abcdefghij"] {
-        assert!(is_valid_api_key(accepted), "{accepted} should be accepted");
-    }
+    assert!(is_valid_api_key("sk-a"));
+    assert!(is_valid_api_key("sk-A_9-z"));
+    assert!(is_valid_api_key("sk-0123456789_-abcdefghij"));
     let hundred = format!("sk-{}", "a".repeat(97));
     assert_eq!(hundred.len(), 100);
     assert!(is_valid_api_key(hundred.as_str()));
@@ -141,11 +132,14 @@ fn block_key_format_boundaries() {
     let mixed_hex = format!("0123456789ABCDEFabcdef{}", "0".repeat(42));
     assert_eq!(mixed_hex.len(), 64);
     assert!(is_valid_api_key(mixed_hex.as_str()));
-    for rejected in [
-        "", "ab", "sk-", "SK-abc", "sk-a.b", "sk-a b", "sk-a!", "sk-a/",
-    ] {
-        assert!(!is_valid_api_key(rejected), "{rejected} should be rejected");
-    }
+    assert!(!is_valid_api_key(""));
+    assert!(!is_valid_api_key("ab"));
+    assert!(!is_valid_api_key("sk-"));
+    assert!(!is_valid_api_key("SK-abc"));
+    assert!(!is_valid_api_key("sk-a.b"));
+    assert!(!is_valid_api_key("sk-a b"));
+    assert!(!is_valid_api_key("sk-a!"));
+    assert!(!is_valid_api_key("sk-a/"));
     assert!(!is_valid_api_key("a".repeat(63).as_str()));
     assert!(!is_valid_api_key("a".repeat(65).as_str()));
     assert!(!is_valid_api_key("g".repeat(64).as_str()));
@@ -329,7 +323,7 @@ async fn block_personal_owner_denied() {
     assert_eq!(error.class(), ExceptionClass::Http);
     assert_eq!(error.http(), Some((403, true)));
     assert_eq!(
-        error.detail(),
+        error.to_string(),
         "Only proxy admins, team admins, or org admins can call /key/block. user_role=internal_user, user_id=owner"
     );
     assert_eq!(fixture.store.update_count(), 0);
@@ -348,7 +342,7 @@ async fn unblock_personal_owner_denied() {
         .await
         .expect_err("a personal key's owner is not an admin");
     assert_eq!(error.http(), Some((403, true)));
-    assert!(error.detail().contains("/key/unblock"));
+    assert!(error.to_string().contains("/key/unblock"));
 }
 
 #[tokio::test]
@@ -364,7 +358,7 @@ async fn block_viewer_denied() {
         .await
         .expect_err("an admin viewer is not a proxy admin");
     assert_eq!(error.http(), Some((403, true)));
-    assert!(error.detail().contains("user_role=proxy_admin_viewer"));
+    assert!(error.to_string().contains("user_role=proxy_admin_viewer"));
 }
 
 #[tokio::test]
@@ -395,7 +389,7 @@ async fn block_missing_admin_vs_member() {
         .await
         .expect_err("the access check misses the target");
     assert_eq!(member_error.http(), Some((404, true)));
-    assert_eq!(member_error.detail(), "Key not found: hash-missing");
+    assert_eq!(member_error.to_string(), "Key not found: hash-missing");
 
     let admin_fixture = Fixture::new(vec![None]);
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
@@ -436,10 +430,10 @@ async fn block_target_removed_between_reads() {
 
 #[tokio::test]
 async fn block_no_database() {
-    let fixture = Fixture::new(Vec::new());
+    let fixture = Fixture::new(Vec::new()).without_database();
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let error = fixture
-        .set_without_database(
+        .set(
             &request("sk-valid-key", "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),

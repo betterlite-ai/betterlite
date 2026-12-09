@@ -76,14 +76,14 @@ impl Harness {
 
     async fn settings_stamp(&self, token: &str) -> Option<String> {
         let client = self.pool.get().await.expect("a pooled client");
-        client
-            .query_one(
+        let row = client
+            .query_opt(
                 "SELECT \"settings_updated_at\"::text FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = $1",
                 &[&token],
             )
             .await
-            .expect("the fixture read")
-            .get(0)
+            .expect("the fixture read");
+        row.map(|row| row.get(0))
     }
 
     async fn close(self) {

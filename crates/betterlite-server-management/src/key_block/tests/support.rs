@@ -33,19 +33,20 @@ pub(super) fn token(hash: &str, team_id: Option<&str>) -> LiteLLMVerificationTok
 }
 
 pub(super) fn caller(user_id: &str, role: Option<&str>, api_key: &str) -> CreateCaller {
-    serde_json::from_value(json!({
+    let body = json!({
         "user_id": user_id,
         "user_role": role,
         "api_key": api_key,
         "metadata": {},
-    }))
-    .expect("a caller")
+    });
+    serde_json::from_value(body).expect("a caller")
 }
 
 pub(super) fn team_caller(user_id: &str, role: Option<&str>) -> TeamCaller {
+    let parsed = role.map(|text| text.parse::<UserRole>().expect("a role"));
     TeamCaller {
         user_id: Some(user_id.to_owned()),
-        user_role: role.map(|text| text.parse::<UserRole>().expect("a role")),
+        user_role: parsed,
         team_id: None,
         team_service_account: false,
     }
@@ -147,11 +148,12 @@ pub(super) struct FakeTeams {
 
 impl FakeTeams {
     pub(super) fn new(teams: Vec<TeamBase<String>>) -> Self {
+        let mut by_id = BTreeMap::new();
+        for row in teams {
+            by_id.insert(row.team_id.clone(), row);
+        }
         Self {
-            teams: teams
-                .into_iter()
-                .map(|row| (row.team_id.clone(), row))
-                .collect(),
+            teams: by_id,
             loads: Mutex::new(Vec::new()),
         }
     }

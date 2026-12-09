@@ -2,12 +2,13 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 use serde_json::json;
 
 use super::super::error::{ExceptionClass, KeyBlockError};
 use super::super::health::{
     HEALTH_MESSAGE, HEALTH_MOCK_RESPONSE, HEALTH_MODEL, HealthCapture, HealthCaptureHandle,
-    HealthDependencies, HealthProbe, HealthProbeRequest, HealthTimer, key_health,
+    HealthDependencies, HealthProbe, HealthProbeError, HealthProbeRequest, HealthTimer, key_health,
 };
 use super::super::ports::CallbackVarDecryptor;
 
@@ -117,7 +118,7 @@ impl FakeProbe {
 
 #[async_trait]
 impl HealthProbe for FakeProbe {
-    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), String> {
+    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), HealthProbeError> {
         *self.seen.lock().expect("a lock") = Some(Seen {
             model: request.model.to_owned(),
             message: request.message.to_owned(),
@@ -125,7 +126,9 @@ impl HealthProbe for FakeProbe {
             logging: request.logging.clone(),
         });
         match &self.error {
-            Some(error) => Err(error.clone()),
+            Some(message) => Err(HealthProbeError::Failed {
+                message: message.clone(),
+            }),
             None => Ok(()),
         }
     }
@@ -198,16 +201,18 @@ fn metadata(logging: &JsonValue) -> JsonValue {
     json!({"logging": logging})
 }
 
+#[rstest]
+#[case::null_value(json!(null))]
+#[case::empty_object(json!({}))]
+#[case::other_field(json!({"other": 1}))]
 #[tokio::test]
-async fn health_no_logging() {
-    for value in [json!(null), json!({}), json!({"other": 1})] {
-        let world = World::new(metadata(&logging(&["gcs_bucket"])), "", FakeProbe::ok());
-        let response = world.run(&value).await.expect("a healthy response");
-        assert_eq!(response.key, "healthy");
-        assert!(response.logging_callbacks.is_none());
-        assert_eq!(world.decryptor.calls(), 0);
-        assert!(world.probe.seen().is_none());
-    }
+async fn health_no_logging(#[case] value: JsonValue) {
+    let world = World::new(metadata(&logging(&["gcs_bucket"])), "", FakeProbe::ok());
+    let response = world.run(&value).await.expect("a healthy response");
+    assert_eq!(response.key, "healthy");
+    assert!(response.logging_callbacks.is_none());
+    assert_eq!(world.decryptor.calls(), 0);
+    assert!(world.probe.seen().is_none());
 }
 
 #[tokio::test]

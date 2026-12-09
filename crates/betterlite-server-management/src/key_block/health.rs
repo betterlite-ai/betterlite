@@ -34,10 +34,17 @@ pub struct HealthProbeRequest<'request> {
     pub logging: &'request JsonValue,
 }
 
+// the mock completion's failure, carrying the text the unhealthy details show
+#[derive(Debug, thiserror::Error)]
+pub enum HealthProbeError {
+    #[error("{message}")]
+    Failed { message: String },
+}
+
 // B1137/B1103 preparation, then B004/B012's mock completion with the key's callbacks attached
 #[async_trait]
 pub trait HealthProbe: Send + Sync {
-    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), String>;
+    async fn probe(&self, request: &HealthProbeRequest<'_>) -> Result<(), HealthProbeError>;
 }
 
 // the root ERROR capture StreamHandler; the real proxy has no capture layer to install into
@@ -73,9 +80,11 @@ pub async fn key_health(
     }
     let decrypted = deps.decryptor.decrypt(metadata).await;
     let Some(logging) = decrypted.get("logging") else {
-        return Err(health_failed(String::from("'logging'")));
+        return Err(KeyBlockError::HealthFailed {
+            message: String::from("'logging'"),
+        });
     };
-    let callbacks = callback_names(logging).map_err(health_failed)?;
+    let callbacks = callback_names(logging)?;
     let handle = deps.capture.begin();
     let request = HealthProbeRequest {
         model: HEALTH_MODEL,
@@ -86,25 +95,24 @@ pub async fn key_health(
     if let Err(error) = deps.probe.probe(&request).await {
         // the source leaks its handler here; the deviation detaches it on every path
         handle.detach();
-        let details = format!("Logging test failed: {error}");
-        return Ok(unhealthy(callbacks, redacted_details(&details, logging)));
+        let details = redacted_details(&format!("Logging test failed: {error}"), logging);
+        return Ok(health_response("unhealthy", callbacks, details));
     }
     deps.timer.wait(HEALTH_WAIT_SECONDS).await;
     let log_contents = handle.errors();
     handle.detach();
     if log_contents.is_empty() {
+        let names: Vec<String> = callbacks.iter().map(json_display).collect();
+        let sent_to = names.join(", ");
         let details = format!(
-            "No logger exceptions triggered, system is healthy. Manually check if logs were sent to {} ",
-            python_list_repr(&callbacks)
+            "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [{sent_to}] "
         );
-        return Ok(healthy(callbacks, redacted_details(&details, logging)));
+        let details = redacted_details(&details, logging);
+        return Ok(health_response("healthy", callbacks, details));
     }
     let details = format!("Logger exceptions triggered, system is unhealthy: {log_contents}");
-    Ok(unhealthy(callbacks, redacted_details(&details, logging)))
-}
-
-fn health_failed(message: String) -> KeyBlockError {
-    KeyBlockError::HealthFailed { message }
+    let details = redacted_details(&details, logging);
+    Ok(health_response("unhealthy", callbacks, details))
 }
 
 fn healthy_without_logging() -> KeyHealthResponse {
@@ -114,23 +122,16 @@ fn healthy_without_logging() -> KeyHealthResponse {
     }
 }
 
-fn healthy(callbacks: Vec<JsonValue>, details: String) -> KeyHealthResponse {
+fn health_response(
+    verdict: &'static str,
+    callbacks: Vec<JsonValue>,
+    details: String,
+) -> KeyHealthResponse {
     KeyHealthResponse {
-        key: "healthy",
+        key: verdict,
         logging_callbacks: Some(LoggingCallbackStatus {
             callbacks,
-            status: "healthy",
-            details,
-        }),
-    }
-}
-
-fn unhealthy(callbacks: Vec<JsonValue>, details: String) -> KeyHealthResponse {
-    KeyHealthResponse {
-        key: "unhealthy",
-        logging_callbacks: Some(LoggingCallbackStatus {
-            callbacks,
-            status: "unhealthy",
+            status: verdict,
             details,
         }),
     }
@@ -148,21 +149,24 @@ fn logging_metadata(metadata: &JsonValue) -> Option<()> {
 }
 
 // for callback in key_logging: callback.get("callback_name") is not None, in source order
-fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, String> {
+fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, KeyBlockError> {
     let JsonValue::Array(entries) = logging else {
-        return Err(not_iterable(logging));
+        return Err(KeyBlockError::HealthFailed {
+            message: not_iterable(logging),
+        });
     };
     let mut names = Vec::with_capacity(entries.len());
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
-            return Err(format!(
-                "'{}' object has no attribute 'get'",
-                python_type_name(entry)
-            ));
+            return Err(KeyBlockError::HealthFailed {
+                message: format!("'{}' object has no attribute 'get'", json_type_name(entry)),
+            });
         };
         match fields.get("callback_name") {
             Some(JsonValue::Null) | None => {
-                return Err(String::from("callback_name is required in key_logging"));
+                return Err(KeyBlockError::HealthFailed {
+                    message: String::from("callback_name is required in key_logging"),
+                });
             }
             Some(name) => names.push(name.clone()),
         }
@@ -176,53 +180,58 @@ fn not_iterable(value: &JsonValue) -> String {
             String::from("'str' object has no attribute 'get'")
         }
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
-            format!("'{}' object is not iterable", python_type_name(value))
+            format!("'{}' object is not iterable", json_type_name(value))
         }
     }
 }
 
-fn python_type_name(value: &JsonValue) -> &'static str {
-    match value {
-        JsonValue::Null => "NoneType",
-        JsonValue::Bool(_) => "bool",
-        JsonValue::Number(number) => {
-            if number.is_i64() || number.is_u64() {
-                "int"
-            } else {
-                "float"
-            }
-        }
-        JsonValue::String(_) => "str",
-        JsonValue::Array(_) => "list",
-        JsonValue::Object(_) => "dict",
+fn json_type_name(value: &JsonValue) -> &'static str {
+    if let JsonValue::Null = value {
+        return "NoneType";
     }
+    if let JsonValue::Bool(_) = value {
+        return "bool";
+    }
+    if let JsonValue::Number(number) = value {
+        return if number.is_i64() || number.is_u64() {
+            "int"
+        } else {
+            "float"
+        };
+    }
+    if let JsonValue::String(_) = value {
+        return "str";
+    }
+    if let JsonValue::Array(_) = value {
+        return "list";
+    }
+    "dict"
 }
 
-// Python's repr of the list of callback names, which the source interpolates into the details
-pub fn python_list_repr(values: &[JsonValue]) -> String {
-    let rendered: Vec<String> = values.iter().map(python_repr).collect();
-    format!("[{}]", rendered.join(", "))
-}
-
-fn python_repr(value: &JsonValue) -> String {
+// the list text the source's f-string interpolates into the details
+fn json_display(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => String::from("None"),
         JsonValue::Bool(true) => String::from("True"),
         JsonValue::Bool(false) => String::from("False"),
         JsonValue::Number(number) => number.to_string(),
-        JsonValue::String(text) => python_string_repr(text),
-        JsonValue::Array(items) => python_list_repr(items),
+        JsonValue::String(text) => string_display(text),
+        JsonValue::Array(items) => {
+            let names: Vec<String> = items.iter().map(json_display).collect();
+            let joined = names.join(", ");
+            format!("[{joined}]")
+        }
         JsonValue::Object(fields) => {
             let entries: Vec<String> = fields
                 .iter()
-                .map(|(key, item)| format!("{}: {}", python_string_repr(key), python_repr(item)))
+                .map(|(key, item)| format!("{}: {}", string_display(key), json_display(item)))
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
     }
 }
 
-fn python_string_repr(text: &str) -> String {
+fn string_display(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

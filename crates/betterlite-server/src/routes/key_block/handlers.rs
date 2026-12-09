@@ -70,20 +70,23 @@ struct ValidationBody {
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn mount(state: Arc<KeyBlockState>) -> Router {
     Router::new()
-        .route(BLOCK_PATH, post(block))
-        .route(UNBLOCK_PATH, post(unblock))
+        .route(BLOCK_PATH, post(change))
+        .route(UNBLOCK_PATH, post(change))
         .route(HEALTH_PATH, post(super::health::health))
         .with_state(state)
 }
 
+// the matched path picks the mutation, its wrapper function name and the blocked value
 #[cfg_attr(test, mutants::skip)]
-async fn block(State(state): State<Arc<KeyBlockState>>, request: Request<Body>) -> Response {
-    change_block(&state, request, BLOCK_PATH, BLOCK_FUNCTION, true).await
-}
-
-#[cfg_attr(test, mutants::skip)]
-async fn unblock(State(state): State<Arc<KeyBlockState>>, request: Request<Body>) -> Response {
-    change_block(&state, request, UNBLOCK_PATH, UNBLOCK_FUNCTION, false).await
+async fn change(State(state): State<Arc<KeyBlockState>>, request: Request<Body>) -> Response {
+    let blocking = request.uri().path() == BLOCK_PATH;
+    let route = if blocking { BLOCK_PATH } else { UNBLOCK_PATH };
+    let function_name = if blocking {
+        BLOCK_FUNCTION
+    } else {
+        UNBLOCK_FUNCTION
+    };
+    change_block(&state, request, route, function_name, blocking).await
 }
 
 #[cfg_attr(test, mutants::skip)]

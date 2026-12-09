@@ -104,30 +104,18 @@ impl KeyBlockError {
     // an HTTPException's status and whether its detail is the {"error": ...} object
     #[must_use]
     pub fn http(&self) -> Option<(u16, bool)> {
-        match self {
-            Self::AccessKeyNotFound { .. } => Some((404_u16, true)),
-            Self::Forbidden { .. } => Some((403_u16, true)),
-            Self::TeamLookup(error) => error
-                .http()
-                .map(|(status, detail)| (status, matches!(detail, Detail::Error))),
-            Self::NoDatabase(_)
-            | Self::InvalidKeyFormat
-            | Self::MissingKey
-            | Self::HealthFailed { .. }
-            | Self::Access(_)
-            | Self::Audit(_)
-            | Self::Database(_)
-            | Self::Decode(_)
-            | Self::Patch(_)
-            | Self::Encode(_)
-            | Self::Caller(_) => None,
+        if let Self::AccessKeyNotFound { .. } = self {
+            return Some((404_u16, true));
         }
-    }
-
-    // the HTTPException detail, dict or text as http() reports it
-    #[must_use]
-    pub fn detail(&self) -> String {
-        self.to_string()
+        if let Self::Forbidden { .. } = self {
+            return Some((403_u16, true));
+        }
+        if let Self::TeamLookup(error) = self {
+            return error
+                .http()
+                .map(|(status, detail)| (status, matches!(detail, Detail::Error)));
+        }
+        None
     }
 
     #[must_use]
