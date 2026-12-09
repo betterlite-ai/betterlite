@@ -3,24 +3,35 @@
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access::reads::{GrantSources, HumanSources, TargetAgents};
 use betterlite_auth::agent_access::resolver::AgentAccessResolver;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
+use betterlite_auth::auth_identity::records::{
+    CredentialRef, NetworkContext, Principal, SourceKey,
+};
+use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::identity::AgentIdentityFailure;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::management_rbac::{FeatureSwitches, Settings as FeatureSettings};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_base::management_admins::scope::AdminCaller;
+use betterlite_server_base::management_rbac::FeatureName;
+use betterlite_server_base::management_rbac::guard::AdminPrivileges;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use self::support::Database;
 use super::access::{AgentAccessPolicy as _, AgentRegistryAccess};
+use super::features::{AgentFeatureError, AgentFeatureGate, StoreAgentFeatureGate};
 use super::postgres::PgAgentReads;
 use super::{AgentKeyRow, AgentReads as _, AgentSpendRow};
 
@@ -373,4 +384,88 @@ async fn the_resolver_adapter_answers_the_grant_for_allowed() {
     assert!(granting.allowed("agent-1", &auth).await.unwrap());
     let refusing = access_resolver(&[]);
     assert!(!refusing.allowed("agent-1", &auth).await.unwrap());
+}
+
+struct FakePrivileges {
+    granted: bool,
+}
+
+#[async_trait]
+impl AdminPrivileges for FakePrivileges {
+    type Failure = Infallible;
+
+    async fn has_admin_privileges(&self, _caller: &AdminCaller<'_>) -> Result<bool, Infallible> {
+        Ok(self.granted)
+    }
+}
+
+fn store_gate(settings: FeatureSettings, granted: bool) -> StoreAgentFeatureGate {
+    StoreAgentFeatureGate {
+        settings,
+        privileges: Arc::new(FakePrivileges { granted }),
+    }
+}
+
+fn caller_principal(role: &str) -> Principal {
+    let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
+    fields.insert(String::from("user_role"), JsonData::String(role.to_owned()));
+    fields.insert(
+        String::from("api_key"),
+        JsonData::String(String::from("sk-test")),
+    );
+    fields.insert(
+        String::from("user_id"),
+        JsonData::String(String::from("user-1")),
+    );
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    Principal {
+        principal_type: PrincipalType::Human,
+        subject: String::from("caller"),
+        issuer: None,
+        audience: Vec::new(),
+        user: None,
+        organization: None,
+        teams: Vec::new(),
+        project: None,
+        end_user: None,
+        roles: Vec::new(),
+        scopes: Vec::new(),
+        auth_method: AuthMethod::ApiKey,
+        credential_ref: CredentialRef::default(),
+        network: NetworkContext::default(),
+        source_key: SourceKey(Some(auth)),
+    }
+}
+
+fn agents_disabled(team_admins_allowed: bool) -> FeatureSettings {
+    FeatureSettings {
+        agents: FeatureSwitches {
+            disabled: true,
+            team_admins_allowed,
+        },
+        vector_stores: FeatureSwitches::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_feature_refuses_a_non_admin() {
+    let gate = store_gate(agents_disabled(false), false);
+    match gate.check(&caller_principal("internal_user")).await {
+        Err(AgentFeatureError::Denied(FeatureName::Agents)) => {}
+        other => panic!("expected a denial, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_feature_admits_a_granted_team_admin() {
+    let gate = store_gate(agents_disabled(true), true);
+    gate.check(&caller_principal("internal_user"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_proxy_admin_passes_a_disabled_feature() {
+    let gate = store_gate(agents_disabled(false), false);
+    gate.check(&caller_principal("proxy_admin")).await.unwrap();
 }
