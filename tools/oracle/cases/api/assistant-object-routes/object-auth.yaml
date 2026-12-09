@@ -1,0 +1,151 @@
+kind: http_scenario
+name: assistant-object-auth
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: v1-invalid-key-list-denied
+    request:
+      method: GET
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-invalid
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-invalid-key-list-denied
+    request:
+      method: GET
+      path: /assistants
+      headers:
+        authorization: Bearer sk-invalid
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: v1-invalid-key-create-denied
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-invalid
+        content-type: application/json
+      body:
+        model: gpt-4o-mini
+        name: helper
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-invalid-key-create-denied
+    request:
+      method: POST
+      path: /assistants
+      headers:
+        authorization: Bearer sk-invalid
+        content-type: application/json
+      body:
+        model: gpt-4o-mini
+        name: helper
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: v1-invalid-key-delete-denied
+    request:
+      method: DELETE
+      path: /v1/assistants/asst_a
+      headers:
+        authorization: Bearer sk-invalid
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-invalid-key-delete-denied
+    request:
+      method: DELETE
+      path: /assistants/asst_a
+      headers:
+        authorization: Bearer sk-invalid
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: v1-master-key-list-succeeds
+    request:
+      method: GET
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: asst_a
+              object: assistant
+              created_at: 1
+              model: gpt-4o-mini
+              tools: []
+          has_more: false
+          first_id: asst_a
+          last_id: asst_a
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: bare-master-key-list-succeeds
+    request:
+      method: GET
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: asst_a
+              object: assistant
+              created_at: 1
+              model: gpt-4o-mini
+              tools: []
+          has_more: false
+          first_id: asst_a
+          last_id: asst_a
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []

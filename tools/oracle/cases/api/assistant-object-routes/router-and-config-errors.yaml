@@ -1,0 +1,53 @@
+kind: http_scenario
+name: assistant-object-router-and-config-errors
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: list-without-assistant-settings
+    request:
+      method: GET
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: create-without-assistant-settings
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        model: gpt-4o-mini
+        name: helper
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: delete-without-assistant-settings
+    request:
+      method: DELETE
+      path: /v1/assistants/asst_a
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

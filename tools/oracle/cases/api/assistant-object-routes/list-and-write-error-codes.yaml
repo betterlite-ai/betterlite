@@ -1,0 +1,141 @@
+kind: http_scenario
+name: assistant-object-list-and-write-error-codes
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: list-missing-assistant-404
+    request:
+      method: GET
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: missing assistant
+            type: invalid_request_error
+            param: assistant_id
+            code: missing_assistant
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: create-missing-assistant-404
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        model: gpt-4o-mini
+        name: helper
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: missing assistant
+            type: invalid_request_error
+            param: assistant_id
+            code: missing_assistant
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: delete-missing-assistant-404
+    request:
+      method: DELETE
+      path: /v1/assistants/asst_a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 404
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: missing assistant
+            type: invalid_request_error
+            param: assistant_id
+            code: missing_assistant
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: list-provider-502-without-code
+    request:
+      method: GET
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 502
+        headers:
+          content-type: application/json
+        body:
+          message: busy
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: create-provider-502-without-code
+    request:
+      method: POST
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        model: gpt-4o-mini
+        name: helper
+    upstream:
+      - status: 502
+        headers:
+          content-type: application/json
+        body:
+          message: busy
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: delete-provider-502-without-code
+    request:
+      method: DELETE
+      path: /assistants/asst_a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 502
+        headers:
+          content-type: application/json
+        body:
+          message: busy
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: [authorization, openai-beta]
+      ignore: []

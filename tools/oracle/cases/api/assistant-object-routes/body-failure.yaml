@@ -1,0 +1,87 @@
+kind: http_scenario
+name: assistant-object-body-failure
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: v1-create-empty-body
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-create-empty-body
+    request:
+      method: POST
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: v1-create-array-body
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: []
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-create-array-body
+    request:
+      method: POST
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: []
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: v1-create-string-body
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: '"{"'
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

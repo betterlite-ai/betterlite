@@ -1,0 +1,129 @@
+kind: http_scenario
+name: assistant-list-ignores-pagination
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: v1-list-query-and-body-ignored
+    request:
+      method: GET
+      path: /v1/assistants?limit=1&order=asc&after=asst_old&before=asst_new
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        limit: 1
+        order: asc
+        after: asst_old
+        before: asst_new
+        custom_llm_provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: asst_a
+              object: assistant
+              created_at: 1
+              model: gpt-4o-mini
+              tools: []
+          has_more: false
+          first_id: asst_a
+          last_id: asst_a
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: bare-list-body-ignored
+    request:
+      method: GET
+      path: /assistants
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        limit: 1
+        order: asc
+        custom_llm_provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: asst_a
+              object: assistant
+              created_at: 1
+              model: gpt-4o-mini
+              tools: []
+          has_more: false
+          first_id: asst_a
+          last_id: asst_a
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+  - name: v1-delete-body-cannot-override-path
+    request:
+      method: DELETE
+      path: /v1/assistants/asst_a
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        assistant_id: other
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: asst_a
+          object: assistant.deleted
+          deleted: true
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+      body: whole
+  - name: bare-delete-body-cannot-override-path
+    request:
+      method: DELETE
+      path: /assistants/asst_a
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        assistant_id: other
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: asst_a
+          object: assistant.deleted
+          deleted: true
+    compare:
+      headers: []
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, openai-beta]
+      ignore: []
+      body: whole
