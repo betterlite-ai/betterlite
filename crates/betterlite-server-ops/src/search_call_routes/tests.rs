@@ -87,6 +87,15 @@ async fn route_call_paths_need_a_key() {
 }
 
 #[tokio::test]
+async fn route_call_paths_check_the_key_before_the_body() {
+    let harness = Harness::default().without_key();
+    let (status, body) = harness.send(Method::POST, "/v1/search/alpha", "{").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, UNAUTHORIZED);
+    assert!(harness.pipeline.stages().is_empty());
+}
+
+#[tokio::test]
 async fn route_list_paths_need_a_key() {
     let harness = Harness::default().without_key();
     for path in ["/v1/search/tools", "/search/tools"] {
