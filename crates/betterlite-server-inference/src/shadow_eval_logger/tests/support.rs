@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_db::shadow_tables::rows::FunnelStage;
-use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::{
     GuardrailRequestSnapshot, LoggerEvent, SuccessCall,
 };
@@ -332,14 +332,14 @@ impl ShadowEvaluation for EvaluationFake {
     async fn evaluate(&self, call: ShadowEvaluationCall) {
         self.calls.lock().unwrap().push(call);
         let started = self.started.lock().unwrap().clone();
-        if let Some(started) = started
-            && started.send(()).await.is_err()
+        if let Some(sender) = started
+            && sender.send(()).await.is_err()
         {
             return;
         }
         let gate = self.gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.notified().await;
+        if let Some(waiter) = gate {
+            waiter.notified().await;
         }
     }
 }

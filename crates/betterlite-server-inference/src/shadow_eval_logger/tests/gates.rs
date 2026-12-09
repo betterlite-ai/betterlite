@@ -52,8 +52,8 @@ async fn internal_call_origin_gate_skips_only_a_truthy_origin(
 ) {
     let fixture = fixture();
     let mut metadata = request_metadata();
-    if let Some(origin) = origin {
-        metadata.insert("internal_call_origin".to_owned(), origin);
+    if let Some(origin_value) = origin {
+        metadata.insert("internal_call_origin".to_owned(), origin_value);
     }
     run_chat(&fixture, metadata, false).await;
     assert_eq!(fixture.jobs.reads(), count(proceeds));

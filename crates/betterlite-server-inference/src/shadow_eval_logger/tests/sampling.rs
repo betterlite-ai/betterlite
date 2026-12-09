@@ -22,7 +22,7 @@ use super::support::{
 use crate::shadow_eval_job_loading::cache::Clock;
 use crate::shadow_eval_job_loading::jobs::{ActiveShadowEvalJob, ShadowEvalDirection};
 use crate::shadow_eval_job_loading::loader::ShadowJobLoader;
-use crate::shadow_eval_logger::traits::{ActiveJobSource, SamplingClock, WallClock};
+use crate::shadow_eval_logger::traits::{ActiveJobSource, SamplingClock as _, WallClock};
 
 fn keyed(jobs: Vec<ActiveShadowEvalJob>) -> Fixture {
     let fixture = Fixture::new();
@@ -46,12 +46,12 @@ fn sampled_ids(fixture: &Fixture) -> Vec<String> {
 
 fn routed(model: Option<&str>) -> IndexMap<String, Json> {
     let mut metadata = request_metadata();
-    if let Some(model) = model {
+    if let Some(routed_model) = model {
         metadata.insert(
             "routing_decision".to_owned(),
             Json::Object(IndexMap::from([(
                 "router_model_name".to_owned(),
-                Json::Text(model.to_owned()),
+                Json::Text(routed_model.to_owned()),
             )])),
         );
     }

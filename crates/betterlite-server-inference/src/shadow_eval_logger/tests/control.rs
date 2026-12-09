@@ -98,11 +98,11 @@ async fn the_control_tier_reads_the_label_then_the_tier(
 ) {
     let fixture = keyed();
     let mut fields = Vec::new();
-    if let Some(label) = label {
-        fields.push(("tier_label", Json::Text(label.to_owned())));
+    if let Some(label_text) = label {
+        fields.push(("tier_label", Json::Text(label_text.to_owned())));
     }
-    if let Some(tier) = tier {
-        fields.push(("tier", Json::Text(tier.to_owned())));
+    if let Some(tier_text) = tier {
+        fields.push(("tier", Json::Text(tier_text.to_owned())));
     }
     log_success(&fixture, payload(), with_decision(fields)).await;
     fixture.finish().await;
@@ -120,8 +120,8 @@ async fn the_control_tier_reads_the_label_then_the_tier(
 async fn a_non_numeric_classifier_cost_reads_as_zero(#[case] cost: Option<Json>) {
     let fixture = keyed();
     let mut fields = Vec::new();
-    if let Some(cost) = cost {
-        fields.push(("classifier_cost", cost));
+    if let Some(cost_value) = cost {
+        fields.push(("classifier_cost", cost_value));
     }
     log_success(&fixture, payload(), with_decision(fields)).await;
     fixture.finish().await;
@@ -156,4 +156,6 @@ async fn an_unjudgeable_sample_is_counted_per_eligible_job() {
     let state = fixture.logger.admission.lock().unwrap();
     assert_eq!(state.in_flight, 0);
     assert!(state.job_starts.is_empty());
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(state);
 }
