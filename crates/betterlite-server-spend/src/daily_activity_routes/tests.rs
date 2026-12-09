@@ -101,6 +101,19 @@ async fn route_key_page_accepts_a_zero_fraction_integer() {
 }
 
 #[tokio::test]
+async fn route_key_page_saturates_an_offset_beyond_i64() {
+    let uri = format!("{USER_KEYS}?{DATES}&offset=99999999999999999999");
+    let reply = get(
+        user_app(Arc::new(FakeRepository::default())),
+        Some(&caller(ADMIN)),
+        &uri,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains(r#""offset":9223372036854775807"#));
+}
+
+#[tokio::test]
 async fn route_key_page_rejects_a_fractional_integer() {
     let uri = format!("{USER_KEYS}?{DATES}&timezone=1.5");
     let reply = get(
@@ -507,6 +520,17 @@ async fn route_cache_leakage_rejects_limit_zero() {
 async fn route_registers_a_key_path_for_every_entity(#[case] path: &str) {
     let reply = get(all_resolvers(), None, path).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{path}");
+}
+
+#[tokio::test]
+async fn route_agent_reports_answer_the_unbuilt_scope_as_the_analytics_500() {
+    let uri = format!("/agent/daily/activity/aggregated/keys?{DATES}");
+    let reply = get(all_resolvers(), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.body,
+        r#"{"detail":{"error":"Failed to fetch analytics: agent analytics is not built yet"}}"#
+    );
 }
 
 #[rstest]
