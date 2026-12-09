@@ -57,7 +57,8 @@ pub fn daily_activity_dependencies(
     })
 }
 
-// a session only fails before a row is decoded, so its InvalidRecord carries Infallible
+// a session only fails before a row is decoded, so its InvalidRecord carries Infallible; no test reaches it without a pool
+#[cfg_attr(test, mutants::skip)]
 fn session_error(error: DbError) -> DbError<RowError> {
     match error {
         DbError::NoDbConnected => DbError::NoDbConnected,
@@ -80,78 +81,38 @@ fn session_error(error: DbError) -> DbError<RowError> {
     }
 }
 
+// every read opens its own pooled session in place of Prisma's client binding; one macro keeps the five forwarders from becoming copies
+macro_rules! session_operation {
+    ($name:ident($($argument:ident: $type:ty),*) -> $result:ty) => {
+        fn $name<'database>(
+            &'database self,
+            $($argument: $type,)*
+        ) -> DatabaseFuture<'database, $result> {
+            Box::pin(async move {
+                let session = self.store.session().await.map_err(session_error)?;
+                let database = PostgresDailyActivityDatabase {
+                    writer: &session,
+                    reader: None,
+                };
+                database.$name($($argument),*).await
+            })
+        }
+    };
+}
+
 impl DailyActivityDatabase for StoreActivityDatabase {
-    fn query_raw<'database>(
-        &'database self,
-        query: &'database SqlQuery,
-    ) -> DatabaseFuture<'database, Option<Vec<DatabaseRow>>> {
-        Box::pin(async move {
-            let session = self.store.session().await.map_err(session_error)?;
-            let database = PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: None,
-            };
-            database.query_raw(query).await
-        })
-    }
-
-    fn active_tokens<'database>(
-        &'database self,
-        tokens: &'database [String],
-    ) -> DatabaseFuture<'database, Vec<VerificationTokenRow>> {
-        Box::pin(async move {
-            let session = self.store.session().await.map_err(session_error)?;
-            let database = PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: None,
-            };
-            database.active_tokens(tokens).await
-        })
-    }
-
-    fn deleted_tokens<'database>(
-        &'database self,
-        tokens: &'database [String],
-    ) -> DatabaseFuture<'database, Vec<DeletedVerificationTokenRow>> {
-        Box::pin(async move {
-            let session = self.store.session().await.map_err(session_error)?;
-            let database = PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: None,
-            };
-            database.deleted_tokens(tokens).await
-        })
-    }
-
-    fn count_daily<'database>(
-        &'database self,
-        table: DailyActivityTable,
-        predicate: &'database SqlQuery,
-    ) -> DatabaseFuture<'database, i64> {
-        Box::pin(async move {
-            let session = self.store.session().await.map_err(session_error)?;
-            let database = PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: None,
-            };
-            database.count_daily(table, predicate).await
-        })
-    }
-
-    fn find_daily<'database>(
-        &'database self,
+    session_operation!(query_raw(query: &'database SqlQuery) -> Option<Vec<DatabaseRow>>);
+    session_operation!(active_tokens(tokens: &'database [String]) -> Vec<VerificationTokenRow>);
+    session_operation!(
+        deleted_tokens(tokens: &'database [String]) -> Vec<DeletedVerificationTokenRow>
+    );
+    session_operation!(
+        count_daily(table: DailyActivityTable, predicate: &'database SqlQuery) -> i64
+    );
+    session_operation!(find_daily(
         table: DailyActivityTable,
         predicate: &'database SqlQuery,
         skip: i64,
-        take: i64,
-    ) -> DatabaseFuture<'database, Vec<DailyActivityRow>> {
-        Box::pin(async move {
-            let session = self.store.session().await.map_err(session_error)?;
-            let database = PostgresDailyActivityDatabase {
-                writer: &session,
-                reader: None,
-            };
-            database.find_daily(table, predicate, skip, take).await
-        })
-    }
+        take: i64
+    ) -> Vec<DailyActivityRow>);
 }

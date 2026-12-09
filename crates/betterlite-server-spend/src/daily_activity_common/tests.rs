@@ -92,6 +92,19 @@ fn entity_query(
     }
 }
 
+fn assert_date_range_error(
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    expected: Option<&str>,
+    user_aggregated: bool,
+) {
+    let query = entity_query(None, start_date, end_date);
+    let wanted = expected.map(|reason| InvalidDateRange {
+        reason: String::from(reason),
+    });
+    assert_eq!(date_range_error(&query, user_aggregated), wanted);
+}
+
 #[rstest]
 #[case::missing_both(None, None, Some("Please provide start_date and end_date"))]
 #[case::missing_start(
@@ -140,11 +153,7 @@ fn date_aggregated_range_follows_the_aggregated_check(
     #[case] end_date: Option<&str>,
     #[case] expected: Option<&str>,
 ) {
-    let query = entity_query(None, start_date, end_date);
-    let wanted = expected.map(|reason| InvalidDateRange {
-        reason: String::from(reason),
-    });
-    assert_eq!(date_range_error(&query, false), wanted);
+    assert_date_range_error(start_date, end_date, expected, false);
 }
 
 #[rstest]
@@ -162,11 +171,7 @@ fn date_user_aggregated_range_checks_only_canonical_dates(
     #[case] end_date: Option<&str>,
     #[case] expected: Option<&str>,
 ) {
-    let query = entity_query(None, start_date, end_date);
-    let wanted = expected.map(|reason| InvalidDateRange {
-        reason: String::from(reason),
-    });
-    assert_eq!(date_range_error(&query, true), wanted);
+    assert_date_range_error(start_date, end_date, expected, true);
 }
 
 #[tokio::test]
