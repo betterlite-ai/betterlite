@@ -499,7 +499,7 @@ fn router_source_reads_the_router_discovery_cache() {
     assert_eq!(view.async_client_name(Some("id-first")), None);
 }
 
-// The world hands its secret reads to the request's tracker, which the server drains at shutdown.
+// The world hands its secret reads to the request's tracker so the server drains them at shutdown.
 #[test]
 fn decryption_shares_the_request_tracker() {
     let state = state_of(CONFIG);
