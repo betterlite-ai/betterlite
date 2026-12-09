@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Callable
-from typing import Final, NotRequired, Required, TypeAlias, TypedDict, cast
+from typing import Final, Required, TypeAlias, TypedDict, cast
+from urllib.parse import urlencode
 
 import litellm
 import litellm.proxy.proxy_server as proxy
@@ -16,7 +17,6 @@ from litellm.proxy.management_endpoints.daily_activity_routes import (
 from litellm.types.repositories.daily_activity import DailyActivityScope, ExportRow, ExportType
 from pydantic import JsonValue, TypeAdapter
 from starlette.types import ExceptionHandler
-from urllib.parse import urlencode
 
 litellm.suppress_debug_info = True
 proxy.master_key = "sk-oracle-master"
