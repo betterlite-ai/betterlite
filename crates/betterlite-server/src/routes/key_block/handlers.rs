@@ -9,10 +9,11 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_block::error::KeyBlockError;
-use betterlite_server_management::key_block::ports::KeyBlockStore;
+use betterlite_server_management::key_block::ports::{KeyBlockStore, UpdatedToken};
 use betterlite_server_management::key_block::postgres::PostgresKeyBlock;
 use betterlite_server_management::key_block::request::BlockKeyRequest;
 use betterlite_server_management::key_block::service::{
@@ -117,8 +118,29 @@ async fn change_block(
         blocked,
     };
     let outcome = Box::pin(manage_change(&change)).await;
+    change_response(state, &incoming, blocked, outcome)
+}
+
+// block_key answers its model and unblock_key the Prisma record; a failure keeps the route's facts
+#[cfg_attr(test, mutants::skip)]
+fn change_response(
+    state: &KeyBlockState,
+    incoming: &Incoming,
+    blocked: bool,
+    outcome: Result<Option<UpdatedToken>, KeyBlockError>,
+) -> Response {
     match outcome {
-        Ok(record) => Json(record).into_response(),
+        Ok(Some(updated)) if !blocked => match prisma_record(&updated) {
+            Ok(body) => Json(body).into_response(),
+            Err(error) => failure_response(
+                state,
+                &incoming.method,
+                incoming.path.as_str(),
+                &incoming.headers,
+                &error,
+            ),
+        },
+        Ok(record) => Json(record.map(|updated| updated.token)).into_response(),
         Err(error) => failure_response(
             state,
             &incoming.method,
@@ -127,6 +149,34 @@ async fn change_block(
             &error,
         ),
     }
+}
+
+// unblock_key carries no return annotation, so FastAPI serializes the raw Prisma record: the
+// relations ride along as null, the column keeps its organization_id name and policies stays.
+// litellm_budget_table and object_permission already sit in the token model as null.
+const PRISMA_TOKEN_RELATIONS: [&str; 3] = [
+    "litellm_organization_table",
+    "litellm_project_table",
+    "jwt_key_mappings",
+];
+
+pub(super) fn prisma_record(updated: &UpdatedToken) -> Result<JsonData, KeyBlockError> {
+    let serialized = serde_json::to_value(&updated.token).map_err(KeyBlockError::Encode)?;
+    let JsonData::Object(mut fields) =
+        serde_json::from_value::<JsonData>(serialized).map_err(KeyBlockError::Encode)?
+    else {
+        return Err(KeyBlockError::Decode(TokenDecodeError::NotAnObject));
+    };
+    let organization_id = fields.remove("org_id").unwrap_or(JsonData::Null);
+    fields.insert(String::from("organization_id"), organization_id);
+    fields.insert(
+        String::from("policies"),
+        JsonData::Array(updated.policies.clone()),
+    );
+    for relation in PRISMA_TOKEN_RELATIONS {
+        fields.insert(String::from(relation), JsonData::Null);
+    }
+    Ok(JsonData::Object(fields))
 }
 
 // the default auth's caller, or the 401/500 the route renders for a key it cannot read
@@ -182,9 +232,7 @@ async fn read_change(request: Request<Body>) -> Result<Incoming, Box<Response>> 
 
 // B865's wrapper around one block or unblock handler: no alert, no span and no cached key
 #[cfg_attr(test, mutants::skip)]
-async fn manage_change(
-    change: &Change<'_>,
-) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+async fn manage_change(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyBlockError> {
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
@@ -198,7 +246,7 @@ async fn manage_change(
         http_request: None,
     };
     management_endpoint_wrapper::<
-        Option<LiteLLMVerificationToken>,
+        Option<UpdatedToken>,
         KeyBlockError,
         _,
         NoEffects,
@@ -215,7 +263,7 @@ async fn manage_change(
 
 // DB check, format, hash, access, second read, audit, update and cache eviction
 #[cfg_attr(test, mutants::skip)]
-async fn run_block(change: &Change<'_>) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+async fn run_block(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyBlockError> {
     let table = change
         .state
         .database

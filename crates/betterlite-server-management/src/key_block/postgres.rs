@@ -6,9 +6,7 @@ use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
-use betterlite_db::key_repository::decode::{
-    TokenDecodeError, decode_mapping, decode_token_record,
-};
+use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_db::postgres_store::errors::backend;
@@ -18,7 +16,7 @@ use betterlite_server_base::key_fields::shared::with_settings_updated_at;
 use chrono::{DateTime, Utc};
 
 use super::error::KeyBlockError;
-use super::ports::KeyBlockStore;
+use super::ports::{KeyBlockStore, UpdatedToken};
 use crate::key_patch_fields::transaction::update_statement;
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 
@@ -59,7 +57,7 @@ impl KeyBlockStore for PostgresKeyBlock<'_> {
         hash: &str,
         blocked: bool,
         now: DateTime<Utc>,
-    ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+    ) -> Result<Option<UpdatedToken>, KeyBlockError> {
         let mut values = BTreeMap::new();
         values.insert(String::from("blocked"), JsonData::Bool(blocked));
         let mut record = with_settings_updated_at(&values, now);
@@ -89,8 +87,17 @@ impl KeyBlockStore for PostgresKeyBlock<'_> {
             .try_get(0)
             .map_err(backend)
             .map_err(KeyBlockError::Database)?;
-        decode_token_record(text.as_bytes())
-            .map(Some)
-            .map_err(KeyBlockError::Decode)
+        let value: JsonData = serde_json::from_str(text.as_str())
+            .map_err(|source| KeyBlockError::Decode(TokenDecodeError::RowJson(source)))?;
+        let JsonData::Object(fields) = value else {
+            return Err(KeyBlockError::Decode(TokenDecodeError::NotAnObject));
+        };
+        // a NULL policies column reads as [] the way Prisma's list validator fills it
+        let policies = match fields.get("policies") {
+            Some(JsonData::Array(items)) => items.clone(),
+            Some(_) | None => Vec::new(),
+        };
+        let token = decode_mapping(fields).map_err(KeyBlockError::Decode)?;
+        Ok(Some(UpdatedToken { token, policies }))
     }
 }

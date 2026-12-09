@@ -1,11 +1,21 @@
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::team::TeamBase;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 use super::error::KeyBlockError;
+
+// The update's row plus the policies list its Prisma model carries: the shared token model has
+// no policies field, and unblock_key answers with the Prisma record.
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdatedToken {
+    pub token: LiteLLMVerificationToken,
+    pub policies: Vec<JsonData>,
+}
 
 // VerificationTokenRepository: find_unique before the update and once inside the access check
 #[async_trait]
@@ -18,7 +28,7 @@ pub trait KeyBlockStore: Send + Sync {
         hash: &str,
         blocked: bool,
         now: DateTime<Utc>,
-    ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError>;
+    ) -> Result<Option<UpdatedToken>, KeyBlockError>;
 }
 
 // get_team_object(check_db_only=True) for the target key's team

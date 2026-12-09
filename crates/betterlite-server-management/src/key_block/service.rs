@@ -12,7 +12,7 @@ use tracing::warn;
 
 use super::access::{AccessDependencies, check_key_admin_access};
 use super::error::KeyBlockError;
-use super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation};
+use super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation, UpdatedToken};
 use super::request::is_valid_api_key;
 use crate::key_create_caller::CreateCaller;
 use crate::key_events::audit::{KeyAuditEntry, KeyEventAudit};
@@ -41,7 +41,7 @@ pub async fn set_blocked(
     caller: &CreateCaller,
     team_caller: &TeamCaller,
     deps: &BlockDependencies<'_>,
-) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+) -> Result<Option<UpdatedToken>, KeyBlockError> {
     let Some(store) = deps.store else {
         return Err(KeyBlockError::NoDatabase(String::from(DATABASE_MESSAGE)));
     };

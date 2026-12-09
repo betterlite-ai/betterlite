@@ -2,6 +2,8 @@ mod deps;
 mod failure;
 mod handlers;
 mod health;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 

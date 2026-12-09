@@ -12,12 +12,12 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::access::check_key_admin_access;
 use super::super::error::{ExceptionClass, KeyBlockError};
-use super::super::ports::KeyBlockStore;
+use super::super::ports::{KeyBlockStore, UpdatedToken};
 use super::super::request::{BlockKeyRequest, is_valid_api_key};
 use super::super::service::{BlockDependencies, BlockRequest, set_blocked};
 use super::support::{
     AuditHarness, FakeInvalidation, FakeOrgRoles, FakeTeams, ScriptedStore, audit_harness, caller,
-    now, team, team_caller, token,
+    now, team, team_caller, token, updated,
 };
 use crate::key_create_caller::CreateCaller;
 
@@ -86,7 +86,7 @@ impl Fixture {
         request: &TestRequest,
         caller: &CreateCaller,
         team_caller: &TeamCaller,
-    ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+    ) -> Result<Option<UpdatedToken>, KeyBlockError> {
         let store: Option<&dyn KeyBlockStore> = self.database.then_some(&self.store);
         let deps = BlockDependencies {
             store,
@@ -224,7 +224,7 @@ async fn block_hash_case_preserved() {
 async fn block_proxy_admin() {
     let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]);
-    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
+    *fixture.store.updated.lock().expect("a lock") = Some(updated(token(KEY_HASH, None)));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
@@ -245,7 +245,7 @@ async fn block_proxy_admin() {
 async fn unblock_proxy_admin() {
     let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
-    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
+    *fixture.store.updated.lock().expect("a lock") = Some(updated(token(KEY_HASH, None)));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
@@ -647,7 +647,7 @@ async fn block_null_update_result() {
 async fn block_cache_failure_after_write() {
     let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_invalidation(FakeInvalidation::failing());
-    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
+    *fixture.store.updated.lock().expect("a lock") = Some(updated(token(KEY_HASH, None)));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(

@@ -19,7 +19,7 @@ use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
 use rust_decimal::Decimal;
 
 use super::super::error::KeyBlockError;
-use super::super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation};
+use super::super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation, UpdatedToken};
 use crate::key_create_caller::CreateCaller;
 use crate::key_events::audit::{KeyAuditScheduler, KeyEventAudit};
 
@@ -39,6 +39,14 @@ pub(super) fn token(hash: &str, team_id: Option<&str>) -> LiteLLMVerificationTok
         team_id.map_or(JsonValue::Null, |id| JsonValue::String(id.to_owned())),
     );
     serde_json::from_value(JsonValue::Object(row)).expect("a key row")
+}
+
+// the update's answer for a scripted store: the row with no policies column
+pub(super) fn updated(row: LiteLLMVerificationToken) -> UpdatedToken {
+    UpdatedToken {
+        token: row,
+        policies: Vec::new(),
+    }
 }
 
 pub(super) fn caller(user_id: &str, role: Option<&str>, api_key: &str) -> CreateCaller {
@@ -110,7 +118,7 @@ fn team_admin(user_id: &str) -> JsonValue {
 pub(super) struct ScriptedStore {
     pub finds: Mutex<Vec<Option<LiteLLMVerificationToken>>>,
     pub find_calls: Mutex<Vec<String>>,
-    pub updated: Mutex<Option<LiteLLMVerificationToken>>,
+    pub updated: Mutex<Option<UpdatedToken>>,
     pub updates: Mutex<Vec<(String, bool, DateTime<Utc>)>>,
     pub update_error: Mutex<Option<KeyBlockError>>,
     pub audit_probe: Option<Arc<Mutex<usize>>>,
@@ -163,7 +171,7 @@ impl KeyBlockStore for ScriptedStore {
         hash: &str,
         blocked: bool,
         now: DateTime<Utc>,
-    ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
+    ) -> Result<Option<UpdatedToken>, KeyBlockError> {
         if let Some(probe) = &self.audit_probe {
             let count = *probe.lock().expect("a lock");
             *self.audit_count_at_update.lock().expect("a lock") = Some(count);
