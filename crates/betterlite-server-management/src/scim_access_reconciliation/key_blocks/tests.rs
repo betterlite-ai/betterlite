@@ -3,6 +3,7 @@
 mod database;
 mod support;
 
+use std::fs;
 use std::sync::Arc;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -11,6 +12,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use rstest::rstest;
 use secrecy::SecretString;
+use tempfile::NamedTempFile;
+use tracing::subscriber::{DefaultGuard, set_default};
 
 use self::support::{
     EventLog, NoopSpend, NoopTransport, RecordingCache, RecordingEviction, ScriptedRows, key_row,
@@ -22,6 +25,17 @@ use super::{SCIM_BLOCKED_METADATA_KEY, key_was_scim_blocked, set_user_keys_block
 
 fn payload(json: &str) -> Payload {
     serde_json::from_str(json).unwrap()
+}
+
+fn capture_logs() -> (NamedTempFile, DefaultGuard) {
+    let log = NamedTempFile::new().unwrap();
+    let writer = Arc::new(log.reopen().unwrap());
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(writer)
+        .finish();
+    (log, set_default(subscriber))
 }
 
 #[rstest]
@@ -77,6 +91,31 @@ async fn blocking_tags_every_unblocked_key_and_evicts_only_after_all_writes() {
             String::from("evict:key-a"),
             String::from("evict:key-b"),
         ]
+    );
+}
+
+#[tokio::test]
+async fn blocking_logs_the_flipped_key_count_for_the_user() {
+    let (log, guard) = capture_logs();
+    let rows = ScriptedRows {
+        candidates: vec![
+            key_row(r#"{"token": "key-a", "user_id": "test-user-a"}"#),
+            key_row(r#"{"token": "key-b", "user_id": "test-user-a"}"#),
+        ],
+        ..ScriptedRows::default()
+    };
+    let eviction = RecordingEviction {
+        log: EventLog::default(),
+    };
+    let affected = set_user_keys_blocked(&rows, &eviction, "test-user-a", true)
+        .await
+        .unwrap();
+    assert_eq!(affected, 2);
+    drop(guard);
+    let output = fs::read_to_string(log.path()).unwrap();
+    assert!(
+        output.contains("SCIM: blocked 2 virtual key(s) for user_id=test-user-a"),
+        "{output}"
     );
 }
 
