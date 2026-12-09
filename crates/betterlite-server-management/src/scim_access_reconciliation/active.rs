@@ -18,7 +18,7 @@ pub fn scim_active_value(metadata: Option<&Payload>) -> Option<bool> {
         JsonData::Number(number) => Some(
             number
                 .as_f64()
-                .is_some_and(|magnitude| magnitude.abs() > 0.0),
+                .is_some_and(|magnitude| magnitude.abs() > 0.0_f64),
         ),
         JsonData::String(text) => Some(!text.is_empty()),
         JsonData::Array(items) => Some(!items.is_empty()),

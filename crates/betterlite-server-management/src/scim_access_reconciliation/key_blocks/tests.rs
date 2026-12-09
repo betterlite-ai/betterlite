@@ -158,6 +158,7 @@ async fn unblocking_flips_only_the_boolean_marker_and_strips_it() {
         Some(&JsonData::String(String::from("ops")))
     );
     assert!(!writes[0].metadata.0.contains_key(SCIM_BLOCKED_METADATA_KEY));
+    drop(writes);
     assert_eq!(
         log.events(),
         vec![
@@ -231,6 +232,7 @@ async fn a_failed_write_keeps_the_rows_before_it_and_evicts_nothing() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].token, "key-a");
     assert!(writes[0].blocked);
+    drop(writes);
     assert_eq!(
         log.events(),
         vec![
