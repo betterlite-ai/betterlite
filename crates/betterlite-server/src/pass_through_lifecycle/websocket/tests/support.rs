@@ -60,9 +60,9 @@ use crate::pass_through_logging::success_completion::completion::{
 };
 use crate::pass_through_logging::success_completion::state::PAYLOAD_KEY;
 use crate::pass_through_logging::success_completion::testing::{self, SilentEarlyExits};
-use crate::passthrough::EndpointType;
 use crate::passthrough::callbacks::TeamCallbackWiring;
 use crate::passthrough::websocket::WebSocketState;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 include!("support/sockets.rs");
 include!("support/hooks.rs");

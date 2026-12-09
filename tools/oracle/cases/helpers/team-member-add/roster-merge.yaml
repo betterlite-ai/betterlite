@@ -1,0 +1,47 @@
+kind: helper
+name: team-member-add-roster-merge
+call:
+  b10141:
+    request:
+      team_id: team-1
+      member:
+        - user_email: known@example.com
+          role: user
+        - user_id: existing
+          role: user
+        - user_id: fresh
+          role: admin
+    team:
+      team_id: team-1
+      members_with_roles:
+        - user_id: existing
+          user_email: existing@example.com
+          role: user
+    updated_users:
+      - user_id: known-user
+        user_email: known@example.com
+calls:
+  - b10141:
+      request:
+        team_id: team-1
+        member:
+          user_id: solo
+          role: user
+      team:
+        team_id: team-1
+        members_with_roles: []
+      updated_users: []
+  - b10141:
+      request:
+        team_id: team-1
+        member:
+          - user_email: absent@example.com
+            role: user
+          - user_email: absent@example.com
+            role: admin
+      team:
+        team_id: team-1
+        members_with_roles: []
+      updated_users: []
+env: {}
+compare: {ignore: []}

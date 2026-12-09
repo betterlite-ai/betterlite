@@ -2,11 +2,11 @@ use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome};
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
-use betterlite_server::mcp::search_handlers::ports::{
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::search_handlers::ports::{
     McpDenial, McpOperations, SearchPortError, ToolExecution,
 };
-use betterlite_server::mcp::search_handlers::types::{CallerScope, McpRequestScope};
+use betterlite_server_mcp::mcp::search_handlers::types::{CallerScope, McpRequestScope};
 use serde_json::json;
 
 use super::fakes::Fakes;

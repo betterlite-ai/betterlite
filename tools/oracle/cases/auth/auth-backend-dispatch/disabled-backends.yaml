@@ -1,0 +1,27 @@
+name: auth-backend-dispatch-disabled-backends
+# all three switches literal false, so a JWT-shaped bearer is an ordinary virtual key on both sides
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: false
+    enable_oauth2_auth: false
+    enable_oauth2_proxy_auth: false
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwic3ViIjoidXNlci0xIn0.c2ln
+  body:
+    model: oracle-model
+    messages:
+      - {role: user, content: hi}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

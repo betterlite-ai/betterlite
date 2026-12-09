@@ -24,10 +24,12 @@ betterlite-mcp = { path = "../../../../../crates/betterlite-mcp" }
 betterlite-models = { path = "../../../../../crates/betterlite-models" }
 betterlite-oracle-helper-api = { path = "../../../helper-api" }
 betterlite-oracle-runner = { path = "../../../runner" }
+betterlite-paths = { path = "../../../../../crates/betterlite-paths" }
 betterlite-redact = { path = "../../../../../crates/betterlite-redact" }
 betterlite-redis = { path = "../../../../../crates/betterlite-redis" }
 betterlite-secrets = { path = "../../../../../crates/betterlite-secrets" }
 betterlite-server = { path = "../../../../../crates/betterlite-server" }
+betterlite-server-mcp = { path = "../../../../../crates/betterlite-server-mcp" }
 chrono.workspace = true
 hex = "0.4.3"
 http = "1.5.0"

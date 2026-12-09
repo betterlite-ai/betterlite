@@ -5,7 +5,7 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::admin_credential_view::redact_mcp_credentials;
+use betterlite_server_mcp::mcp::admin_credential_view::redact_mcp_credentials;
 use serde::{Deserialize, Serialize};
 
 mod tests;

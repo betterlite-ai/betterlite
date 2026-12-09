@@ -21,8 +21,8 @@ use super::errors::PassThroughError;
 use super::logging::PassThroughLoggingObject;
 use crate::guardrails::callback_caps::errors::{HttpException, ModifiedResponseError};
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
-use crate::passthrough::EndpointType;
 use crate::passthrough::request_context::PassThroughKwargs;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 #[derive(Clone, Debug, Default)]
 pub struct PassThroughArgs {

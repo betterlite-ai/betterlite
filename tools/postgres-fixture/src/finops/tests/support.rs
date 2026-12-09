@@ -20,75 +20,52 @@ pub(super) fn secret(value: &str) -> SecretString {
     SecretString::from(value.to_owned())
 }
 
-fn fixture_users() -> Vec<UserRow> {
-    vec![
-        UserRow {
-            user_id: "alice".to_owned(),
-            user_email: None,
-        },
-        UserRow {
-            user_id: "bob".to_owned(),
-            user_email: None,
-        },
-    ]
-}
-
 fn fixture_keys() -> Vec<KeyRow> {
-    vec![
-        KeyRow {
-            token: secret("sk-alice-token"),
-            user_id: "alice".to_owned(),
-            team_id: Some("team-red".to_owned()),
-            role: Some(CallerRole::ProxyAdmin),
-        },
-        KeyRow {
-            token: secret("sk-second-red"),
-            user_id: "alice".to_owned(),
-            team_id: Some("team-red".to_owned()),
-            role: None,
-        },
-        KeyRow {
-            token: secret("sk-bob-token"),
-            user_id: "bob".to_owned(),
-            team_id: Some("team-blue".to_owned()),
-            role: None,
-        },
-        KeyRow {
-            token: secret("sk-teamless-token"),
-            user_id: "bob".to_owned(),
-            team_id: None,
-            role: None,
-        },
-    ]
+    let mut admin = KeyRow::new("sk-alice-token", "alice");
+    admin.team_id = Some("team-red".to_owned());
+    admin.role = Some(CallerRole::ProxyAdmin);
+    let mut red = KeyRow::new("sk-second-red", "alice");
+    red.team_id = Some("team-red".to_owned());
+    let mut blue = KeyRow::new("sk-bob-token", "bob");
+    blue.team_id = Some("team-blue".to_owned());
+    vec![admin, red, blue, KeyRow::new("sk-teamless-token", "bob")]
 }
 
-fn fixture_teams() -> Vec<TeamRow> {
-    vec![
+fn fill_fixture(seed: &mut FixtureSeed, finops: FinOpsSeed) {
+    seed.users = vec![
+        UserRow {
+            user_id: "alice".to_owned(),
+            user_email: None,
+            models: Vec::new(),
+        },
+        UserRow {
+            user_id: "bob".to_owned(),
+            user_email: None,
+            models: Vec::new(),
+        },
+    ];
+    seed.keys = fixture_keys();
+    seed.teams = vec![
         TeamRow {
             team_id: "team-red".to_owned(),
             team_alias: Some("Red Team".to_owned()),
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         },
         TeamRow {
             team_id: "team-blue".to_owned(),
             team_alias: Some("Blue Team".to_owned()),
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
         },
-    ]
-}
-
-fn fixture_budgets() -> Vec<BudgetRow> {
-    vec![BudgetRow {
+    ];
+    seed.budgets = vec![BudgetRow {
         budget_id: "budget-1".to_owned(),
         user_id: "alice".to_owned(),
         max_budget: Some(Decimal::new(1000, 2)),
         soft_budget: None,
-    }]
-}
-
-fn fill_fixture(seed: &mut FixtureSeed, finops: FinOpsSeed) {
-    seed.users = fixture_users();
-    seed.keys = fixture_keys();
-    seed.teams = fixture_teams();
-    seed.budgets = fixture_budgets();
+        allowed_models: Vec::new(),
+    }];
     seed.finops = Some(finops);
 }
 

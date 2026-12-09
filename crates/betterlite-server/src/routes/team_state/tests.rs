@@ -68,8 +68,8 @@ struct Environment {
 // LiteLLM's wrapper sends the alert, then the success span, then evicts the updated team
 #[tokio::test]
 async fn wrapper_evicts_after_alert_and_span() {
-    let harness = Harness::default();
-    let auth = actor_auth();
+    let harness = Harness::new().unwrap();
+    let auth = actor_auth().unwrap();
     let parent = parent_span();
     let data = ManagementData::UpdateTeam("team-a");
     let result: Result<(), TeamStateError> = wrap(

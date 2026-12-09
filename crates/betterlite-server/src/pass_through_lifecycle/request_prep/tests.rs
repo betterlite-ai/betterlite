@@ -23,7 +23,7 @@ use super::send::UpstreamSender;
 use super::types::{
     FailureCause, IncomingRequest, PassThroughArgs, PreparedRequest, ProxyHooks as _, ResponseView,
 };
-use crate::passthrough::EndpointType;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use support::{Harness, RecordingHooks};
 
 fn empty_response(status: u16) -> ResponseView {

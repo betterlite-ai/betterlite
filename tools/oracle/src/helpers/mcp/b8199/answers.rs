@@ -8,11 +8,11 @@ use betterlite_mcp::wire_compat::capabilities::discovery::DiscoverResult;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::mcp::ops_gateway::context::OperationContext;
-use betterlite_server::mcp::ops_gateway::dispatch::GatewayOperations;
-use betterlite_server::mcp::ops_gateway::error::GatewayError;
-use betterlite_server::mcp::ops_gateway::operation::GatewayOperation;
-use betterlite_server::mcp::ops_gateway::results::{GatewayResult, ListToolsResult};
+use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+use betterlite_server_mcp::mcp::ops_gateway::dispatch::GatewayOperations;
+use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
+use betterlite_server_mcp::mcp::ops_gateway::operation::GatewayOperation;
+use betterlite_server_mcp::mcp::ops_gateway::results::{GatewayResult, ListToolsResult};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 

@@ -15,15 +15,15 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::names::add_server_prefix_to_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
 use betterlite_prompts::arguments::json::Object;
-use betterlite_server::mcp::catalog_guard::types::MCPTool;
-use betterlite_server::mcp::ops_execution::types::RequestData;
-use betterlite_server::mcp::ops_execution::virtual_dispatch::VirtualCall;
-use betterlite_server::mcp::ops_gateway::backend::{
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::ops_execution::types::RequestData;
+use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::VirtualCall;
+use betterlite_server_mcp::mcp::ops_gateway::backend::{
     DetailCall, EnrichCall, ExecuteCall, GatewayBackend, ListingCall, ScopedCall, ToolCall,
 };
-use betterlite_server::mcp::ops_gateway::error::GatewayError;
-use betterlite_server::mcp::ops_gateway::operation::ProgressSink;
-use betterlite_server::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
+use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
+use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
+use betterlite_server_mcp::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;

@@ -24,6 +24,7 @@ use crate::request_form::{
     DetailBody, FORM_CONTENT_TYPES, ValidationBody, last_value, read_form, validation_body,
 };
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::InstalledKeys;
 
 pub(crate) const AUTHORIZE_PATH: &str = "/v1/mcp/oauth/authorize";
 // FastAPI's declaration order decides the order of the 422 entries.
@@ -38,10 +39,15 @@ struct ConsentState {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let installed: Arc<dyn KeyAuthenticator> = Arc::new(InstalledKeys {
+        state: Arc::clone(state),
+    });
+    let authenticator: Option<Arc<dyn KeyAuthenticator>> =
+        state.auth_resource_grants.database.then_some(installed);
     router_with(Arc::new(ConsentState {
         codes: AuthCodeStore::new(),
         master_key: state.config.general_settings.master_key.clone(),
-        authenticator: state.auth_key_lookup.authenticator.clone(),
+        authenticator,
     }))
 }
 

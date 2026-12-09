@@ -6,7 +6,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::active_subjects::presented_key::litellm_key_from_request;
+use betterlite_server_mcp::mcp::active_subjects::presented_key::litellm_key_from_request;
 use chrono::Utc;
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};

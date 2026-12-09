@@ -25,6 +25,7 @@ fn user(user_id: &str) -> UserRow {
     UserRow {
         user_id: user_id.to_owned(),
         user_email: None,
+        models: Vec::new(),
     }
 }
 
@@ -34,6 +35,12 @@ fn key(token: &str, user_id: &str, team_id: Option<&str>) -> KeyRow {
         user_id: user_id.to_owned(),
         team_id: team_id.map(ToOwned::to_owned),
         role: None,
+        blocked: None,
+        expires: None,
+        models: Vec::new(),
+        allowed_routes: Vec::new(),
+        access_group_ids: Vec::new(),
+        project_id: None,
     }
 }
 
@@ -41,6 +48,8 @@ fn team(team_id: &str) -> TeamRow {
     TeamRow {
         team_id: team_id.to_owned(),
         team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
     }
 }
 
@@ -48,6 +57,7 @@ fn membership(user_id: &str, team_id: &str) -> Membership {
     Membership {
         user_id: user_id.to_owned(),
         team_id: team_id.to_owned(),
+        budget_id: None,
     }
 }
 
@@ -257,6 +267,8 @@ pub(super) fn seed_with(
             membership("alice", "team-blue"),
         ],
         budgets: Vec::new(),
+        projects: Vec::new(),
+        access_groups: Vec::new(),
         jwt_mappings: Vec::new(),
         daily_usage: None,
         finops: Some(key_alias_metadata()),

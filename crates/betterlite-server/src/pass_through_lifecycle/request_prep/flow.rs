@@ -25,11 +25,12 @@ use super::steps::{
 use super::types::{FailureContext, IncomingRequest, PassThroughArgs, PreparedRequest};
 use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
+use crate::passthrough::get_endpoint_type;
 use crate::passthrough::multipart::is_multipart;
 use crate::passthrough::request_context::{
     PassThroughContextError, PassThroughKey, PassThroughKwargs,
 };
-use crate::passthrough::{EndpointType, get_endpoint_type};
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 pub(super) struct Inputs {
     pub(super) call_id: String,

@@ -61,24 +61,17 @@ fn postgres_admin_url() -> Option<SecretString> {
 
 fn seeded_setup() -> ScenarioSetup {
     let (managed_files, managed_objects, vector_stores) = seeded_managed();
+    let (users, teams, memberships) = seeded_principals();
     ScenarioSetup {
-        users: vec![UserRow {
-            user_id: "user-a".to_owned(),
-            user_email: Some("user-a@example.com".to_owned()),
-        }],
-        teams: vec![TeamRow {
-            team_id: "team-a".to_owned(),
-            team_alias: None,
-        }],
-        memberships: vec![Membership {
-            user_id: "user-a".to_owned(),
-            team_id: "team-a".to_owned(),
-        }],
+        users,
+        teams,
+        memberships,
         budgets: vec![BudgetRow {
             budget_id: "budget-a".to_owned(),
             user_id: "user-a".to_owned(),
             max_budget: None,
             soft_budget: None,
+            allowed_models: Vec::new(),
         }],
         jwt_mappings: vec![JwtMapping {
             subject: "subject-a".to_owned(),
@@ -89,12 +82,39 @@ fn seeded_setup() -> ScenarioSetup {
             user_id: "user-a".to_owned(),
             team_id: None,
             role: Some(CallerRole::InternalUser),
+            blocked: None,
+            expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
         }],
         managed_files,
         managed_objects,
         vector_stores,
         polling: Vec::new(),
     }
+}
+
+fn seeded_principals() -> (Vec<UserRow>, Vec<TeamRow>, Vec<Membership>) {
+    (
+        vec![UserRow {
+            user_id: "user-a".to_owned(),
+            user_email: Some("user-a@example.com".to_owned()),
+            models: Vec::new(),
+        }],
+        vec![TeamRow {
+            team_id: "team-a".to_owned(),
+            team_alias: None,
+            models: Vec::new(),
+            access_group_ids: Vec::new(),
+        }],
+        vec![Membership {
+            user_id: "user-a".to_owned(),
+            team_id: "team-a".to_owned(),
+            budget_id: None,
+        }],
+    )
 }
 
 fn seeded_managed() -> (

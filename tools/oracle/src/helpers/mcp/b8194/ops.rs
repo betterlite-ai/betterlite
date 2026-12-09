@@ -5,11 +5,13 @@ use betterlite_mcp::credential_contracts::auth_spec::AuthResolution;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::mcp::debug::auth_diagnostics::{MCPAuthDiagnostics, record_auth_resolution};
-use betterlite_server::mcp::debug::headers::{DebugHeaderInputs, build_debug_headers};
-use betterlite_server::mcp::debug::is_debug_enabled;
-use betterlite_server::mcp::debug::preview::preview;
-use betterlite_server::mcp::debug::preview::text::safe_upstream_url;
+use betterlite_server_mcp::mcp::debug::auth_diagnostics::{
+    MCPAuthDiagnostics, record_auth_resolution,
+};
+use betterlite_server_mcp::mcp::debug::headers::{DebugHeaderInputs, build_debug_headers};
+use betterlite_server_mcp::mcp::debug::is_debug_enabled;
+use betterlite_server_mcp::mcp::debug::preview::preview;
+use betterlite_server_mcp::mcp::debug::preview::text::safe_upstream_url;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 

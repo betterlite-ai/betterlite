@@ -4,6 +4,7 @@ use std::future::{Future as _, poll_fn};
 use std::task::Poll;
 use std::{process, time::Duration};
 
+use chrono::DateTime;
 use clap::Parser;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -17,7 +18,10 @@ use crate::connection::{
 };
 use crate::error::FixtureError;
 use crate::fixtures::http_scenarios::{ScenarioSetup, apply_setup};
-use crate::seed::{BudgetRow, CallerRole, FixtureSeed, KeyRow, Membership, TeamRow, UserRow};
+use crate::seed::{
+    AccessGroupRow, BudgetRow, CallerRole, FixtureSeed, KeyRow, Membership, ProjectRow, TeamRow,
+    UserRow,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn url(value: &str) -> SecretString {
@@ -58,12 +62,19 @@ fn fixture_seed(user_id: &str, token: &str) -> FixtureSeed {
     seed.users.push(UserRow {
         user_id: user_id.to_owned(),
         user_email: None,
+        models: Vec::new(),
     });
     seed.keys.push(KeyRow {
         token: url(token),
         user_id: user_id.to_owned(),
         team_id: None,
         role: None,
+        blocked: None,
+        expires: None,
+        models: Vec::new(),
+        allowed_routes: Vec::new(),
+        access_group_ids: Vec::new(),
+        project_id: None,
     });
     seed
 }
@@ -177,6 +188,12 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         user_id: "user".to_owned(),
         team_id: None,
         role: Some(second_role),
+        blocked: None,
+        expires: None,
+        models: Vec::new(),
+        allowed_routes: Vec::new(),
+        access_group_ids: Vec::new(),
+        project_id: None,
     });
     let result = seed.validate();
     if second_role == CallerRole::InternalUser {
@@ -186,6 +203,90 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
             matches!(result, Err(FixtureError::ConflictingUserRole { user_id }) if user_id == "user")
         );
     }
+}
+impl KeyRow {
+    // The bare row repeats across the fixture's own seeds: a key with no team, role or state.
+    pub(crate) fn new(token: &str, user_id: &str) -> Self {
+        Self {
+            token: url(token),
+            user_id: user_id.to_owned(),
+            team_id: None,
+            role: None,
+            blocked: None,
+            expires: None,
+            models: Vec::new(),
+            allowed_routes: Vec::new(),
+            access_group_ids: Vec::new(),
+            project_id: None,
+        }
+    }
+}
+
+#[test]
+fn key_rows_compare_by_every_field() {
+    let base = KeyRow::new("first-token", "user");
+    assert_eq!(base, base.clone());
+    let mut token = base.clone();
+    token.token = url("second-token");
+    assert_ne!(base, token);
+    let mut user = base.clone();
+    user.user_id = "other-user".to_owned();
+    assert_ne!(base, user);
+    let mut team = base.clone();
+    team.team_id = Some("other-team".to_owned());
+    assert_ne!(base, team);
+    let mut role = base.clone();
+    role.role = Some(CallerRole::ProxyAdmin);
+    assert_ne!(base, role);
+    let mut blocked = base.clone();
+    blocked.blocked = Some(false);
+    assert_ne!(base, blocked);
+    let mut expires = base.clone();
+    expires.expires = DateTime::from_timestamp(1_577_836_801, 0);
+    assert_ne!(base, expires);
+    let mut models = base.clone();
+    models.models = vec!["gpt-second".to_owned()];
+    assert_ne!(base, models);
+    let mut routes = base.clone();
+    routes.allowed_routes = vec!["/v1/chat/completions".to_owned()];
+    assert_ne!(base, routes);
+    let mut groups = base.clone();
+    groups.access_group_ids = vec!["group-second".to_owned()];
+    assert_ne!(base, groups);
+    let mut project = base.clone();
+    project.project_id = Some("project-second".to_owned());
+    assert_ne!(base, project);
+}
+
+#[tokio::test]
+async fn key_rows_write_blocked_and_expires() {
+    let mut seed = fixture_seed("key-state-user", "open-token");
+    seed.keys.push(KeyRow {
+        token: url("blocked-token"),
+        user_id: "key-state-user".to_owned(),
+        team_id: None,
+        role: None,
+        blocked: Some(true),
+        expires: DateTime::from_timestamp(1_577_836_800, 0),
+        models: Vec::new(),
+        allowed_routes: Vec::new(),
+        access_group_ids: Vec::new(),
+        project_id: None,
+    });
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &seed).await;
+    let blocked = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS TRUE";
+    assert_eq!(fixture_scalar::<i64>(&fixture, blocked).await, 1);
+    let open = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS NULL";
+    assert_eq!(fixture_scalar::<i64>(&fixture, open).await, 1);
+    let expires = "SELECT extract(epoch from \"expires\")::bigint FROM \"LiteLLM_VerificationToken\" WHERE \"blocked\" IS TRUE";
+    assert_eq!(
+        fixture_scalar::<i64>(&fixture, expires).await,
+        1_577_836_800
+    );
+    let unset = "SELECT count(*) FROM \"LiteLLM_VerificationToken\" WHERE \"expires\" IS NULL";
+    assert_eq!(fixture_scalar::<i64>(&fixture, unset).await, 1);
+    fixture.close_async().await.unwrap();
 }
 #[tokio::test]
 async fn independent_databases_have_all_baseline_foreign_keys() {
@@ -332,10 +433,13 @@ fn membership_seed() -> FixtureSeed {
     seed.teams.push(TeamRow {
         team_id: "team".to_owned(),
         team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
     });
     seed.memberships.push(Membership {
         user_id: "user".to_owned(),
         team_id: "team".to_owned(),
+        budget_id: None,
     });
     seed
 }
@@ -360,22 +464,138 @@ async fn unreachable_configured_url_fails() {
     assert!(matches!(result, Err(FixtureError::Connect(_))));
 }
 
+#[derive(Debug, Clone, Copy)]
+enum DuplicateSeed {
+    Member,
+    Grant,
+}
+
 #[rstest]
-#[case::user("user")]
-#[case::key("key")]
-#[case::membership("membership")]
-fn duplicate_identity_fails_before_connection(#[case] kind: &str) {
-    let mut seed = membership_seed();
+#[case::user(DuplicateSeed::Member, "user")]
+#[case::key(DuplicateSeed::Member, "key")]
+#[case::membership(DuplicateSeed::Member, "membership")]
+#[case::project(DuplicateSeed::Grant, "project")]
+#[case::access_group_id(DuplicateSeed::Grant, "access group id")]
+#[case::access_group_name(DuplicateSeed::Grant, "access group name")]
+fn duplicate_identities_fail(#[case] base: DuplicateSeed, #[case] kind: &str) {
+    let mut seed = match base {
+        DuplicateSeed::Member => membership_seed(),
+        DuplicateSeed::Grant => grant_seed(),
+    };
     match kind {
         "user" => seed.users.extend_from_within(..),
         "key" => seed.keys.extend_from_within(..),
         "membership" => seed.memberships.extend_from_within(..),
+        "project" => seed.projects.extend_from_within(..),
+        "access group id" => seed.access_groups.extend_from_within(..),
+        "access group name" => seed.access_groups.push(AccessGroupRow {
+            access_group_id: "other-group".to_owned(),
+            access_group_name: "Key Group".to_owned(),
+            access_model_names: Vec::new(),
+        }),
         _ => panic!("unknown identity"),
     }
     assert!(matches!(
         seed.validate(),
         Err(FixtureError::DuplicateIdentity { .. })
     ));
+}
+
+fn grant_seed() -> FixtureSeed {
+    let mut seed = membership_seed();
+    seed.projects.push(ProjectRow {
+        project_id: "project".to_owned(),
+        models: Vec::new(),
+        created_by: "user".to_owned(),
+        updated_by: "user".to_owned(),
+    });
+    seed.access_groups.push(AccessGroupRow {
+        access_group_id: "key-group".to_owned(),
+        access_group_name: "Key Group".to_owned(),
+        access_model_names: Vec::new(),
+    });
+    seed.access_groups.push(AccessGroupRow {
+        access_group_id: "team-group".to_owned(),
+        access_group_name: "Team Group".to_owned(),
+        access_model_names: Vec::new(),
+    });
+    seed.budgets.push(budget_row("budget", "user", None));
+    seed.keys[0].project_id = Some("project".to_owned());
+    seed.keys[0].access_group_ids = vec!["key-group".to_owned()];
+    seed.teams[0].access_group_ids = vec!["team-group".to_owned()];
+    seed.memberships[0].budget_id = Some("budget".to_owned());
+    seed
+}
+
+#[test]
+fn grant_seed_validates() {
+    grant_seed().validate().unwrap();
+}
+
+#[rstest]
+#[case::key_project("key", "project", "project")]
+#[case::key_access_group("key", "access group", "key-group")]
+#[case::team_access_group("team", "access group", "team-group")]
+#[case::membership_budget("membership", "budget", "budget")]
+fn missing_grant_reference_fails(
+    #[case] relation: &str,
+    #[case] kind: &str,
+    #[case] identity: &str,
+) {
+    let mut seed = grant_seed();
+    match kind {
+        "project" => seed.projects.clear(),
+        "budget" => seed.budgets.clear(),
+        "access group" => {
+            let index = seed
+                .access_groups
+                .iter()
+                .position(|row| row.access_group_id == identity)
+                .unwrap();
+            seed.access_groups.remove(index);
+        }
+        _ => panic!("unknown reference"),
+    }
+    assert!(matches!(
+        seed.validate(),
+        Err(FixtureError::MissingReference {
+            relation: actual_relation,
+            kind: actual_kind,
+            identity: actual_identity,
+        }) if actual_relation == relation && actual_kind == kind && actual_identity == identity
+    ));
+}
+
+#[test]
+fn missing_principal_reference_fails() {
+    let mut no_user = fixture_seed("user", "token");
+    no_user.users.clear();
+    let Err(FixtureError::MissingReference {
+        relation: user_relation,
+        kind: user_kind,
+        identity: user_identity,
+    }) = no_user.validate()
+    else {
+        panic!("a key whose user is missing must fail validation");
+    };
+    assert_eq!(
+        (user_relation, user_kind, user_identity.as_str()),
+        ("key", "principal", "user")
+    );
+    let mut no_team = fixture_seed("user", "token");
+    no_team.keys[0].team_id = Some("team".to_owned());
+    let Err(FixtureError::MissingReference {
+        relation: team_relation,
+        kind: team_kind,
+        identity: team_identity,
+    }) = no_team.validate()
+    else {
+        panic!("a key whose team is missing must fail validation");
+    };
+    assert_eq!(
+        (team_relation, team_kind, team_identity.as_str()),
+        ("key", "team", "team")
+    );
 }
 
 const BUDGET_ROWS: &str = "SELECT string_agg(concat_ws('|', \"budget_id\", \"max_budget\"::text, coalesce(\"soft_budget\"::text, '<null>')), ',' ORDER BY \"budget_id\") FROM \"LiteLLM_BudgetTable\"";
@@ -386,6 +606,7 @@ fn budget_row(budget_id: &str, user_id: &str, soft_budget: Option<Decimal>) -> B
         user_id: user_id.to_owned(),
         max_budget: Some(Decimal::new(6, 0)),
         soft_budget,
+        allowed_models: Vec::new(),
     }
 }
 
@@ -436,6 +657,7 @@ fn budget_rows_write_soft_budget() {
     setup.users.push(UserRow {
         user_id: "setup-user".to_owned(),
         user_email: None,
+        models: Vec::new(),
     });
     setup.budgets.push(budget_row(
         "budget-setup",

@@ -1,0 +1,15 @@
+kind: helper
+name: auth-jwt-key-resolution-winner-disappeared
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: auto_register
+    claims: {role: admin}
+    mapping_write: unique
+env: {}
+compare:
+  ignore:
+    - pointer: /value/error/message
+      why: betterlite writes its own 503 detail, and the lint bans the non-ASCII dash LiteLLM's text uses

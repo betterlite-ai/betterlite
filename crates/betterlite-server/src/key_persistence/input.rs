@@ -24,7 +24,7 @@ pub enum TableName {
     User,
 }
 
-// A mapping argument: the source's default is an empty dict, while an explicit None is stored as the text "null".
+// A mapping argument: the source's default is an empty dict, while an explicit None stays null.
 #[derive(Debug, Clone)]
 pub struct ArgsMap<T>(pub Option<BTreeMap<String, T>>);
 
