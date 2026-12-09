@@ -1,0 +1,25 @@
+task: B806
+deviations:
+  - what: >-
+      An explicit object_permission: null is dropped from the stored update instead of being
+      written to the row as null.
+    why: >-
+      The shared object-permission handler pops the key and returns no permission id for a null
+      value, and betterlite's typed row decode treats the removed link as the absent state. LiteLLM
+      leaves object_permission: null in the Prisma payload; the observable link state is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2445-L2451
+  - what: >-
+      Callback-variable encryption failures keep the plaintext and the update continues; the
+      failure is logged as a warning.
+    why: >-
+      LiteLLM catches the exception inside encrypt_callback_vars and proceeds with unencrypted
+      values. Mandatory encryption would turn a cipher fault into a failed team update.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2107-L2565
+  - what: >-
+      A non-finite budget amount never reaches the handler: the request decode fails with a
+      field-named validation error, where LiteLLM reports the 400 non-negative finite message.
+    why: >-
+      betterlite's typed request carries Decimal amounts, so NaN and infinity cannot be represented
+      and docs/compatibility.md makes a wrong-typed value a field-named error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2154-L2182
+kept_bugs: []

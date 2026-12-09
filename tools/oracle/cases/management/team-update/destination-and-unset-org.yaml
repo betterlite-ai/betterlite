@@ -1,0 +1,21 @@
+name: team-update-destination-and-unset-org
+config: |
+  general_settings:
+    master_key: oracle-team-update-destination
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-destination, content-type: application/json}
+      body: {team_id: team-absent, organization_id: org-destination}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-destination, content-type: application/json}
+      body: {team_id: team-absent, organization_id: ""}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

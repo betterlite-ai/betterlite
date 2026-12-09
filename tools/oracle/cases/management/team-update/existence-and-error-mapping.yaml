@@ -1,0 +1,31 @@
+name: team-update-existence-and-error-mapping
+config: |
+  general_settings:
+    master_key: oracle-team-update-existence
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-existence, content-type: application/json}
+      body: {team_id: team-absent}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-existence, content-type: application/json}
+      body: {team_id: 7}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite carries the rejected input in its 422 envelope"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}

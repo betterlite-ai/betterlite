@@ -1,0 +1,14 @@
+name: team-update-admin-grants
+config: |
+  general_settings:
+    master_key: oracle-team-update-grants
+env: {}
+upstream: []
+database:
+  seed: {}
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer oracle-team-update-grants, content-type: application/json}
+  body: {team_id: team-absent, metadata: {default_estimated_output_tokens: 128, batch_enqueued_token_limit: 4}, allowed_passthrough_routes: [/v1/chat/completions], disable_global_guardrails: true}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

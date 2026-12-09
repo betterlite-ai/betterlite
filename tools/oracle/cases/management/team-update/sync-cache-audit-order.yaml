@@ -1,0 +1,14 @@
+name: team-update-sync-cache-audit-order
+config: |
+  general_settings:
+    master_key: oracle-team-update-sync
+env: {}
+upstream: []
+database:
+  seed: {}
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer oracle-team-update-sync, content-type: application/json, litellm-changed-by: alice}
+  body: {team_id: team-absent, team_alias: renamed}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

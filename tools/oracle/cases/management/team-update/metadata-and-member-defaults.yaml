@@ -1,0 +1,14 @@
+name: team-update-metadata-and-member-defaults
+config: |
+  general_settings:
+    master_key: oracle-team-update-metadata
+env: {}
+upstream: []
+database:
+  seed: {}
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer oracle-team-update-metadata, content-type: application/json}
+  body: {team_id: team-absent, metadata: {owner: alice, team_member_budget_id: forged}, team_member_budget: 10.0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
