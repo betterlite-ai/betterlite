@@ -11,6 +11,7 @@ use crate::daily_activity_scopes::resolvers::Entity;
 use super::error::DailyActivityScopeError;
 
 // _date_range_error: the user aggregated route only parses canonical dates, every other route also bounds the range
+#[must_use]
 pub fn date_range_error(query: &EntityQuery, user_aggregated: bool) -> Option<InvalidDateRange> {
     if user_aggregated {
         return parse_canonical_date_range(query.start_date.as_deref(), query.end_date.as_deref())
