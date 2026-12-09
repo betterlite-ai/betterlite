@@ -22,6 +22,16 @@ deviations:
       B1012 bounds every payload this route decrypted from the client; a real payload is a handful
       of short fields. The fallback keeps the request routable through the query model.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L412-L412
+  - what: >-
+      A versioned token whose user_id or team_id is a truthy value that is not a string (7, [1],
+      1.5, true) is read as absent, and the request continues with no user or team. LiteLLM's
+      `value or None` keeps such a value, and UserAPIKeyAuth declares both fields str | None, so
+      pydantic rejects it and the ValidationError escapes the handler as an unhandled 500.
+    why: >-
+      Only the proxy mints these tokens, and _encode_realtime_token_payload writes both IDs as
+      strings, so no working setup sends another type; a corrupted token is read as carrying no
+      principal instead of taking the request down, and no forged identity is built from it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L439-L442
 kept_bugs:
   - what: >-
       Only an integer expires_at is checked (a bool counts as 1 or 0), so a token whose expiry is a
