@@ -33,54 +33,46 @@ pub async fn object_permission_id(
     scope: Scoped<'_>,
 ) -> Result<Option<String>, ToolPolicyError> {
     match scope {
-        Scoped::Team(team_id) => team_to_object_permission_id(database, team_id).await,
-        Scoped::Key(key) => key_to_object_permission_id(database, key).await,
+        Scoped::Team(team_id) => {
+            scoped_permission_id(
+                database,
+                TEAM_PERMISSION_SQL,
+                TEAM_ATTACH_SQL,
+                team_id.trim(),
+            )
+            .await
+        }
+        Scoped::Key(key) => {
+            let hashed = if key.contains("sk-") {
+                hash_token(key)
+            } else {
+                key.to_owned()
+            };
+            scoped_permission_id(database, TOKEN_PERMISSION_SQL, TOKEN_ATTACH_SQL, &hashed).await
+        }
     }
 }
 
-async fn key_to_object_permission_id(
+// The key and team resolvers differ only in the owner row they read and the value they normalize.
+async fn scoped_permission_id(
     database: &PostgresStore,
-    key: &str,
+    find_sql: &str,
+    attach_sql: &str,
+    scope_key: &str,
 ) -> Result<Option<String>, ToolPolicyError> {
-    let hashed = if key.contains("sk-") {
-        hash_token(key)
-    } else {
-        key.to_owned()
-    };
-    if hashed.is_empty() {
+    if scope_key.is_empty() {
         return Ok(None);
     }
-    let Some(stored) = find_permission(database, TOKEN_PERMISSION_SQL, &hashed).await? else {
+    let Some(stored) = find_permission(database, find_sql, scope_key).await? else {
         return Ok(None);
     };
     if let Some(existing) = stored.filter(|text| !text.is_empty()) {
         return Ok(Some(existing));
     }
-    if let Some(created) = attach_permission(database, TOKEN_ATTACH_SQL, &hashed).await? {
+    if let Some(created) = attach_permission(database, attach_sql, scope_key).await? {
         return Ok(Some(created));
     }
-    let reloaded = find_permission(database, TOKEN_PERMISSION_SQL, &hashed).await?;
-    Ok(reloaded.flatten())
-}
-
-async fn team_to_object_permission_id(
-    database: &PostgresStore,
-    team_id: &str,
-) -> Result<Option<String>, ToolPolicyError> {
-    let clean = team_id.trim();
-    if clean.is_empty() {
-        return Ok(None);
-    }
-    let Some(stored) = find_permission(database, TEAM_PERMISSION_SQL, clean).await? else {
-        return Ok(None);
-    };
-    if let Some(existing) = stored.filter(|text| !text.is_empty()) {
-        return Ok(Some(existing));
-    }
-    if let Some(created) = attach_permission(database, TEAM_ATTACH_SQL, clean).await? {
-        return Ok(Some(created));
-    }
-    let reloaded = find_permission(database, TEAM_PERMISSION_SQL, clean).await?;
+    let reloaded = find_permission(database, find_sql, scope_key).await?;
     Ok(reloaded.flatten())
 }
 
