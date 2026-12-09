@@ -32,6 +32,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_openai::thread_runs::stream::{RunChunks, RunStreamTransport};
 use serde::de::DeserializeOwned;
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
@@ -57,6 +58,9 @@ const MODEL_CONFIG: &str = "model_list:\n  - {model_name: object-model, litellm_
 const ASSISTANT_CONFIG: &str = "model_list:\n  - {model_name: object-model, litellm_params: {model: openai/object-upstream}}\nassistant_settings:\n  custom_llm_provider: openai\n  litellm_params: {api_base: 'http://mock.test/v1', api_key: sk-assistant, max_retries: 0}\n";
 
 const MASTER_CONFIG: &str = "general_settings:\n  master_key: sk-test-master\nmodel_list:\n  - {model_name: object-model, litellm_params: {model: openai/object-upstream, api_base: 'http://127.0.0.1:9/v1', api_key: sk-deployment}}\n";
+
+// raises the buffering cap above the decoder's own 16 MiB json boundary
+const LIMIT_CONFIG: &str = "model_list:\n  - {model_name: object-model, litellm_params: {model: openai/object-upstream, api_base: 'http://127.0.0.1:9/v1', api_key: sk-deployment}}\nassistant_settings:\n  custom_llm_provider: openai\n  litellm_params: {api_base: 'http://mock.test/v1', api_key: sk-assistant, max_retries: 0}\ngeneral_settings:\n  max_request_size_mb: 20\n";
 
 const MOCK_BASE: &str = "http://mock.test/v1";
 
@@ -90,6 +94,10 @@ const TEAPOT_BODY: &str =
 
 const PLAIN_500_BODY: &str =
     r#"{"error":{"message":"boom","type":"None","param":"None","code":"500"}}"#;
+
+// ProxyException.__init__ rewrites a No-deployments message to code 429
+const NO_DEPLOYMENTS_429_BODY: &str =
+    r#"{"error":{"message":"No deployments available","type":"None","param":"None","code":"429"}}"#;
 
 const NULL_404_LIST_BODY: &str =
     r#"{"error":{"message":"missing assistant","type":null,"param":null,"code":"404"}}"#;
@@ -644,6 +652,12 @@ fn plain_failure() -> HandledFailure {
     HandledFailure::Raised(RouteFailure::plain(String::from("boom")))
 }
 
+fn no_deployments_failure() -> HandledFailure {
+    HandledFailure::Raised(RouteFailure::plain(String::from(
+        "No deployments available",
+    )))
+}
+
 fn provider_404() -> HandledFailure {
     raised(
         Some(404_u16),
@@ -865,6 +879,40 @@ async fn assistant_body_failure() {
         "'NoneType' object has no attribute 'pop'",
     )
     .await;
+    assert_non_object_failure(
+        "1",
+        Json::Number(Number::from(1_u8)),
+        "'int' object has no attribute 'pop'",
+    )
+    .await;
+    assert_non_object_failure(
+        "1.5",
+        Json::Number(Number::from_f64(1.5_f64).expect("a finite float")),
+        "'float' object has no attribute 'pop'",
+    )
+    .await;
+    assert_body_limit().await;
+}
+
+async fn assert_body_limit() {
+    let server = state_for(&load_config(LIMIT_CONFIG));
+    let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
+    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let hooks = Arc::new(RecordingHooks::default());
+    let application = routes(object_state(objects, hooks));
+    let payload = format!("\"{}\"", "a".repeat(16 * 1024 * 1024 + 8));
+    let exchange = Exchange {
+        method: "POST",
+        uri: "/v1/assistants",
+        body: Some(&payload),
+        authorization: None,
+    };
+    let reply = respond(&application, exchange, &Caller::direct(&server)).await;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
+    assert_eq!(error_field(&reply, "param"), text("body"));
+    assert_eq!(error_field(&reply, "code"), text("request_too_large"));
+    assert!(scripts.calls().is_empty());
 }
 
 async fn assert_decode_failure(body: Option<&str>) {
@@ -1020,6 +1068,14 @@ async fn assistant_list_and_write_error_codes() {
     assert_callback_code_conversions().await;
     assert_absent_code_conversions().await;
     assert_null_field_conversions().await;
+    assert_write_conversion(
+        "POST",
+        "/v1/assistants",
+        no_deployments_failure(),
+        StatusCode::TOO_MANY_REQUESTS,
+        NO_DEPLOYMENTS_429_BODY,
+    )
+    .await;
     assert_list_conversion(
         plain_failure(),
         StatusCode::INTERNAL_SERVER_ERROR,

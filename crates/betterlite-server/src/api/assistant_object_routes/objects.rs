@@ -259,13 +259,7 @@ fn sdk_failure(
     settings: &Settings,
     redactor: &Redactor,
 ) -> HandledFailure {
-    let provider = provider_text(fields, settings);
-    let failure = raised(&raised_error, "", &provider, Entry::Async, redactor);
-    HandledFailure::Raised(RouteFailure::from_failure(failure))
-}
-
-fn provider_text(fields: &BTreeMap<String, Json>, settings: &Settings) -> String {
-    match fields.get("custom_llm_provider") {
+    let provider = match fields.get("custom_llm_provider") {
         Some(Json::Text(provider)) => provider.clone(),
         Some(Json::Null) | None => settings
             .config
@@ -273,7 +267,9 @@ fn provider_text(fields: &BTreeMap<String, Json>, settings: &Settings) -> String
             .and_then(|config| config.custom_llm_provider.clone())
             .unwrap_or_default(),
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => String::new(),
-    }
+    };
+    let failure = raised(&raised_error, "", &provider, Entry::Async, redactor);
+    HandledFailure::Raised(RouteFailure::from_failure(failure))
 }
 
 impl RouteFailure {
