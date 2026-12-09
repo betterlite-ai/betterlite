@@ -65,9 +65,11 @@ fn initialized_registry() -> PolicyRegistry {
 }
 
 fn facts_naming_an_unknown_policy(policy: &str) -> PrincipalFacts {
-    let mut facts = PrincipalFacts::default();
-    facts.metadata = IndexMap::from([(POLICIES_KEY.to_owned(), Json::List(vec![text(policy)]))]);
-    facts
+    PrincipalFacts {
+        metadata: IndexMap::from([(POLICIES_KEY.to_owned(), Json::List(vec![text(policy)]))]),
+        // ast-grep-ignore: no-default-struct-update - the fixture sets only the field it reads
+        ..PrincipalFacts::default()
+    }
 }
 
 fn assert_requester_ip(
@@ -146,11 +148,14 @@ fn apply_model_overrides_applies_the_key_alias() {
     let policies = PolicyRegistry::default();
     let attachments = AttachmentRegistry::default();
     let request_setup = build_setup(&settings, &overrides, &policies, &attachments);
-    let mut principal = IntakePrincipal::default();
-    principal.aliases = Some(Json::Object(IndexMap::from([(
-        "gpt-4".to_owned(),
-        text("gpt-4o"),
-    )])));
+    let principal = IntakePrincipal {
+        aliases: Some(Json::Object(IndexMap::from([(
+            "gpt-4".to_owned(),
+            text("gpt-4o"),
+        )]))),
+        // ast-grep-ignore: no-default-struct-update - the fixture sets only the field it reads
+        ..IntakePrincipal::default()
+    };
     let mut data = request_data(&[(MODEL_FIELD, text("gpt-4"))]);
     request_setup
         .apply_model_overrides(&mut data, &principal)
