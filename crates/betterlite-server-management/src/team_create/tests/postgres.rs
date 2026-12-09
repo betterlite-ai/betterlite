@@ -529,7 +529,7 @@ async fn object_permission() {
         .database
         .one(SELECT_PERMISSION, &[&permission_id])
         .await;
-    assert_eq!(servers, r#"["srv-a"]"#);
+    assert_eq!(servers, "{srv-a}");
     fixture.close().await;
 }
 
