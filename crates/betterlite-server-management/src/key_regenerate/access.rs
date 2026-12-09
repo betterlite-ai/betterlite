@@ -173,8 +173,12 @@ fn owner_matches(row: &LiteLLMVerificationToken, caller: &CreateCaller) -> bool 
 
 fn is_internal_job(caller: &CreateCaller) -> bool {
     DeleteCaller {
+        user_id: None,
+        user_role: None,
+        token: None,
         api_key: caller.api_key.clone(),
-        ..DeleteCaller::default()
+        metadata: None,
+        team_metadata: None,
     }
     .is_internal_job()
 }
