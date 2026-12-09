@@ -327,14 +327,7 @@ async fn key_scope_resolves_a_raw_sk_key() {
 }
 
 // The insert trigger turns a needless allocation into a visible failure, so the reused permission must be found first.
-const REJECT_INSERT_FUNCTION_SQL: &str = r#"
-CREATE FUNCTION b062_reject_permission_insert() RETURNS trigger AS $$
-BEGIN
-    RAISE EXCEPTION 'b062: an existing permission must be reused';
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
-"#;
+const REJECT_INSERT_FUNCTION_SQL: &str = "CREATE FUNCTION b062_reject_permission_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'b062: an existing permission must be reused'; END $$";
 
 const REJECT_INSERT_TRIGGER_SQL: &str = r#"CREATE TRIGGER b062_reject_permission_insert BEFORE INSERT ON "LiteLLM_ObjectPermissionTable" FOR EACH ROW EXECUTE FUNCTION b062_reject_permission_insert()"#;
 
