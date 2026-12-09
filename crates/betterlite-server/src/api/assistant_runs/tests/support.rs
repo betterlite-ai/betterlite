@@ -276,9 +276,9 @@ pub(crate) fn delayed_events(event: RunEvent, delay: Duration) -> RunEventSource
 
 // A stream that yields one event only once the test signals, so a keepalive always precedes the event.
 pub(crate) fn gated_events(event: RunEvent, gate: &Arc<Notify>) -> RunEventSource {
-    let gate = Arc::clone(gate);
+    let signal = Arc::clone(gate);
     stream::once(async move {
-        gate.notified().await;
+        signal.notified().await;
         Ok(event)
     })
     .boxed()
