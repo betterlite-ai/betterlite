@@ -10,7 +10,7 @@ pub(crate) struct NamedUpload {
     closed: bool,
 }
 impl NamedUpload {
-    pub(crate) fn new(filename: String, content: Vec<u8>, closes: Arc<AtomicUsize>) -> Self {
+    pub(crate) const fn new(filename: String, content: Vec<u8>, closes: Arc<AtomicUsize>) -> Self {
         Self {
             filename,
             content,

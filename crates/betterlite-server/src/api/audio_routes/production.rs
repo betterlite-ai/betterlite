@@ -187,16 +187,16 @@ fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
     ))
 }
 fn call_failure(error: ChatError) -> AudioFailure {
-    match error {
-        ChatError::UnknownModel { model } => AudioFailure::Other(generic_failure(
+    if let ChatError::UnknownModel { model } = error {
+        return AudioFailure::Other(generic_failure(
             format!("no model_list entry is named {model}"),
             None,
             Some(String::from("model")),
             Some(400),
             None,
-        )),
-        other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
+        ));
     }
+    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 fn status_failure(status: StatusError) -> AudioFailure {
     AudioFailure::Other(generic_failure(
@@ -208,16 +208,16 @@ fn status_failure(status: StatusError) -> AudioFailure {
     ))
 }
 fn speech_failure(error: SpeechError) -> AudioFailure {
-    match error {
-        SpeechError::Status(status) => status_failure(*status),
-        other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
+    if let SpeechError::Status(status) = error {
+        return status_failure(*status);
     }
+    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 fn transcription_failure(error: TranscriptionError) -> AudioFailure {
-    match error {
-        TranscriptionError::Status(status) => status_failure(*status),
-        other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
+    if let TranscriptionError::Status(status) = error {
+        return status_failure(*status);
     }
+    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 struct SilentSpeechLogger;
 impl SpeechLogger for SilentSpeechLogger {

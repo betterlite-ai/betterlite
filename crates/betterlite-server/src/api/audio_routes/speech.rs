@@ -38,19 +38,25 @@ pub(super) async fn speech(
     let call_id = request_call_id(&headers);
     let mut data = match decode_body(&body, &call_id, include_call_id) {
         Ok(data) => data,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     prepare_data(&mut data, identity, state.user_model.as_deref(), &call_id);
-    let served = match provider_call(&state, &mut data, &call_id, include_call_id).await {
+    let served = match provider_call(&state, &mut data, &call_id).await {
         Ok(served) => served,
-        Err(response) => return response,
+        Err(failure) => {
+            return render::failure(AudioCallType::Speech, failure, &call_id, include_call_id);
+        }
     };
     success_response(served, &state, identity, &data, &call_id).await
 }
-fn decode_body(body: &Bytes, call_id: &str, include_call_id: bool) -> Result<JsonObject, Response> {
+fn decode_body(
+    body: &Bytes,
+    call_id: &str,
+    include_call_id: bool,
+) -> Result<JsonObject, Box<Response>> {
     match decode_speech_request(body, &ApiLimits::default()) {
         Ok(data) => Ok(data),
-        Err(SpeechRequestError::TooLarge { limit }) => Err(render::refused(
+        Err(SpeechRequestError::TooLarge { limit }) => Err(Box::new(render::refused(
             UploadErrorFacts {
                 status: 413,
                 error_type: "invalid_request_error",
@@ -60,13 +66,13 @@ fn decode_body(body: &Bytes, call_id: &str, include_call_id: bool) -> Result<Jso
             format!("the request body is larger than {limit} bytes"),
             call_id,
             include_call_id,
-        )),
-        Err(error @ SpeechRequestError::Json { .. }) => Err(render::failure(
+        ))),
+        Err(error @ SpeechRequestError::Json { .. }) => Err(Box::new(render::failure(
             AudioCallType::Speech,
             AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None)),
             call_id,
             include_call_id,
-        )),
+        ))),
     }
 }
 fn prepare_data(
@@ -88,27 +94,21 @@ async fn provider_call(
     state: &AudioState,
     data: &mut JsonObject,
     call_id: &str,
-    include_call_id: bool,
-) -> Result<ServedSpeech, Response> {
-    if let Some(hooks) = state.hooks.as_ref() {
-        if let Err(failure) = hooks.pre_call(AudioCallType::Speech, data, call_id).await {
-            return Err(render::failure(
-                AudioCallType::Speech,
-                failure,
-                call_id,
-                include_call_id,
-            ));
-        }
+) -> Result<ServedSpeech, AudioFailure> {
+    if let Some(hooks) = state.hooks.as_ref()
+        && let Err(failure) = hooks.pre_call(AudioCallType::Speech, data, call_id).await
+    {
+        return Err(failure);
     }
     let options = speech_options(data);
     let Some(model) = text_field(data, "model") else {
-        return Err(missing_argument("model", call_id, include_call_id));
+        return Err(missing_argument("model"));
     };
     let Some(input) = text_field(data, "input") else {
-        return Err(missing_argument("input", call_id, include_call_id));
+        return Err(missing_argument("input"));
     };
     let Some(voice) = text_field(data, "voice") else {
-        return Err(missing_argument("voice", call_id, include_call_id));
+        return Err(missing_argument("voice"));
     };
     state
         .calls
@@ -119,9 +119,6 @@ async fn provider_call(
             options: &options,
         })
         .await
-        .map_err(|failure| {
-            render::failure(AudioCallType::Speech, failure, call_id, include_call_id)
-        })
 }
 async fn success_response(
     served: ServedSpeech,
@@ -175,15 +172,14 @@ fn speech_options(data: &JsonObject) -> SpeechOptions {
         extra_headers: IndexMap::new(),
     }
 }
-fn missing_argument(argument: &str, call_id: &str, include_call_id: bool) -> Response {
-    let failure = AudioFailure::Other(generic_failure(
+fn missing_argument(argument: &str) -> AudioFailure {
+    AudioFailure::Other(generic_failure(
         format!("the speech request has no {argument}"),
         None,
         None,
         None,
         None,
-    ));
-    render::failure(AudioCallType::Speech, failure, call_id, include_call_id)
+    ))
 }
 fn speech_format(text: &str) -> Option<SpeechFormat> {
     let lowered = text.to_lowercase();

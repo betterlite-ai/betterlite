@@ -28,8 +28,8 @@ pub(super) fn fill_user(data: &mut JsonObject, caller: Option<&AuthContext>) {
     let user_id = caller
         .and_then(|context| context.principal.user.as_ref())
         .map(|user| user.id.as_str());
-    if let Some(user_id) = user_id {
-        data.insert(String::from("user"), Json::Text(user_id.to_owned()));
+    if let Some(key_user) = user_id {
+        data.insert(String::from("user"), Json::Text(key_user.to_owned()));
     }
 }
 pub(super) struct ServedTarget<'served> {

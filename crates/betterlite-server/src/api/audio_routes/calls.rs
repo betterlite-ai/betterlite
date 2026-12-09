@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use betterlite_core::api::request_form::file_size::UploadErrorFacts;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -42,17 +41,16 @@ pub(crate) struct ServedTranscription {
 }
 #[derive(Debug, Clone)]
 pub(crate) enum AudioFailure {
-    Proxy(ProxyException),
-    Http {
-        status: u16,
-        detail: String,
-        headers: HeaderMap,
-    },
-    Other(ProxyException),
-    Refused {
-        facts: UploadErrorFacts,
-        message: String,
-    },
+    Proxy(Box<ProxyException>),
+    Http(Box<HttpFailure>),
+    Other(Box<ProxyException>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct HttpFailure {
+    pub(crate) status: u16,
+    pub(crate) detail: String,
+    pub(crate) headers: HeaderMap,
 }
 #[async_trait]
 pub(crate) trait AudioCalls: Send + Sync {
@@ -82,8 +80,8 @@ pub(crate) fn generic_failure(
     param: Option<String>,
     status_code: Option<u16>,
     openai_code: Option<String>,
-) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
+) -> Box<ProxyException> {
+    Box::new(ProxyException::new(ProxyExceptionInit {
         message,
         error_type: error_type.unwrap_or_else(|| String::from("None")),
         param: Some(param.unwrap_or_else(|| String::from("None"))),
@@ -91,7 +89,7 @@ pub(crate) fn generic_failure(
         headers: BTreeMap::new(),
         openai_code,
         provider_specific_fields: BTreeMap::new(),
-    })
+    }))
 }
 pub(crate) fn text_field<'data>(data: &'data JsonObject, name: &str) -> Option<&'data str> {
     match data.get(name) {

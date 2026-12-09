@@ -1,4 +1,4 @@
-use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, with_call_id};
+use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, HttpFailure, with_call_id};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -34,38 +34,31 @@ pub(super) fn failure(
     include_call_id: bool,
 ) -> Response {
     match failure {
-        AudioFailure::Refused { facts, message } => {
-            refused(facts, message, call_id, include_call_id)
-        }
-        AudioFailure::Http {
-            status,
-            detail,
-            headers,
-        } => match call_type {
-            AudioCallType::Speech => detail_response(status, detail, &headers, call_id),
+        AudioFailure::Http(http) => match call_type {
+            AudioCallType::Speech => detail_response(&http, call_id),
             AudioCallType::Transcription => {
-                exception_response(&http_exception(status, detail, call_id), include_call_id)
+                exception_response(&http_exception(&http, call_id), include_call_id)
             }
         },
         AudioFailure::Proxy(exception) => match call_type {
             AudioCallType::Speech => {
-                exception_response(&with_call_id(exception, call_id), include_call_id)
+                exception_response(&with_call_id(*exception, call_id), include_call_id)
             }
             AudioCallType::Transcription => {
-                exception_response(&rewrapped(exception, call_id), include_call_id)
+                exception_response(&rewrapped(*exception, call_id), include_call_id)
             }
         },
         AudioFailure::Other(exception) => {
-            exception_response(&with_call_id(exception, call_id), include_call_id)
+            exception_response(&with_call_id(*exception, call_id), include_call_id)
         }
     }
 }
-fn http_exception(status: u16, detail: String, call_id: &str) -> ProxyException {
+fn http_exception(http: &HttpFailure, call_id: &str) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
-        message: detail,
+        message: http.detail.clone(),
         error_type: String::from("None"),
         param: Some(String::from("None")),
-        code: ExceptionCode::Status(i64::from(status)),
+        code: ExceptionCode::Status(i64::from(http.status)),
         headers: BTreeMap::from([(String::from(CALL_ID_HEADER), call_id.to_owned())]),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
@@ -82,14 +75,16 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         provider_specific_fields: original.provider_specific_fields,
     })
 }
-fn detail_response(status: u16, detail: String, headers: &HeaderMap, call_id: &str) -> Response {
+fn detail_response(http: &HttpFailure, call_id: &str) -> Response {
     let mut response = (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(DetailBody { detail }),
+        StatusCode::from_u16(http.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(DetailBody {
+            detail: http.detail.clone(),
+        }),
     )
         .into_response();
     insert_call_id(&mut response, call_id);
-    response.headers_mut().extend(headers.clone());
+    response.headers_mut().extend(http.headers.clone());
     response
 }
 pub(super) fn refused(

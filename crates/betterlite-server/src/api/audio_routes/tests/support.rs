@@ -30,8 +30,9 @@ use futures_util::stream::{self, BoxStream};
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
-    AudioCallType, AudioCalls, AudioFailure, AudioHooks, ServedSpeech, ServedTranscription,
-    SpeechCallInput, TranscriptionCallInput, generic_failure as generic_exception,
+    AudioCallType, AudioCalls, AudioFailure, AudioHooks, HttpFailure, ServedSpeech,
+    ServedTranscription, SpeechCallInput, TranscriptionCallInput,
+    generic_failure as generic_exception,
 };
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::auth::auth_identity::AuthContext;
@@ -135,14 +136,14 @@ pub(super) fn audio_state(
     calls: &Arc<FakeCalls>,
     hooks: Option<&Arc<FakeHooks>>,
 ) -> AudioState {
-    let calls: Arc<dyn AudioCalls> = Arc::clone(calls);
-    let hooks: Option<Arc<dyn AudioHooks>> =
+    let owned_calls: Arc<FakeCalls> = Arc::clone(calls);
+    let erased_hooks: Option<Arc<dyn AudioHooks>> =
         hooks.map(|shared| -> Arc<dyn AudioHooks> { Arc::<FakeHooks>::clone(shared) });
     AudioState {
         config: Arc::new(config.clone()),
         user_model: user_model.map(str::to_owned),
-        calls,
-        hooks,
+        calls: owned_calls,
+        hooks: erased_hooks,
         upload_closes: Arc::new(AtomicUsize::new(0)),
     }
 }
@@ -421,11 +422,11 @@ pub(super) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
 }
 
 pub(super) fn http_failure(status: u16, detail: &str, pairs: &[(&str, &str)]) -> AudioFailure {
-    AudioFailure::Http {
+    AudioFailure::Http(Box::new(HttpFailure {
         status,
         detail: detail.to_owned(),
         headers: header_map(pairs),
-    }
+    }))
 }
 
 pub(super) fn generic_failure(message: &str) -> AudioFailure {
@@ -439,7 +440,7 @@ pub(super) fn generic_failure(message: &str) -> AudioFailure {
 }
 
 pub(super) fn proxy_failure(exception: ProxyException) -> AudioFailure {
-    AudioFailure::Proxy(exception)
+    AudioFailure::Proxy(Box::new(exception))
 }
 
 pub(super) fn user_caller(id: &str) -> AuthContext {

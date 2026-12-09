@@ -36,11 +36,11 @@ pub(super) async fn transcription(
     let call_id = request_call_id(&headers);
     let (mut data, upload) = match prepare_request(&state, &headers, &body, identity, &call_id) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let (mut named, processed) = match open_upload(&state, &upload, &call_id, include_call_id) {
         Ok(opened) => opened,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let outcome = provider_call(&state, &mut data, &processed, &call_id).await;
     named.close();
@@ -63,7 +63,7 @@ fn prepare_request(
     body: &Bytes,
     caller: Option<&AuthContext>,
     call_id: &str,
-) -> Result<(JsonObject, UploadFile), Response> {
+) -> Result<(JsonObject, UploadFile), Box<Response>> {
     let include_call_id = state
         .config
         .sections
@@ -71,15 +71,15 @@ fn prepare_request(
         .include_call_id_in_error_body;
     let fields = parse_form(headers, body, call_id, include_call_id)?;
     let Some(upload) = file_upload(&fields) else {
-        return Err(validation_response());
+        return Err(Box::new(validation_response()));
     };
     if let Err(failure) = filename_check(Some(upload.filename.as_str())) {
-        return Err(render::failure(
+        return Err(Box::new(render::failure(
             AudioCallType::Transcription,
             failure,
             call_id,
             include_call_id,
-        ));
+        )));
     }
     let mut data = transcription_data(
         &fields,
@@ -96,7 +96,7 @@ fn open_upload(
     upload: &UploadFile,
     call_id: &str,
     include_call_id: bool,
-) -> Result<(NamedUpload, ProcessedAudioFile), Response> {
+) -> Result<(NamedUpload, ProcessedAudioFile), Box<Response>> {
     let mut named = NamedUpload::new(
         upload.filename.clone(),
         upload.content.clone(),
@@ -108,12 +108,12 @@ fn open_upload(
             named.close();
             let failure =
                 AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None));
-            Err(render::failure(
+            Err(Box::new(render::failure(
                 AudioCallType::Transcription,
                 failure,
                 call_id,
                 include_call_id,
-            ))
+            )))
         }
     }
 }

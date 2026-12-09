@@ -1,4 +1,4 @@
-use super::calls::{AudioCallType, AudioFailure, generic_failure, text_field};
+use super::calls::{AudioCallType, AudioFailure, HttpFailure, generic_failure, text_field};
 use super::headers::fill_user;
 use super::render;
 use crate::auth::auth_identity::AuthContext;
@@ -99,7 +99,7 @@ pub(super) fn check_upload_size(
     config: &Config,
     call_id: &str,
     include_call_id: bool,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let router_names = router_limit_names(config);
     let entries: Vec<(String, Option<f64>)> = config
         .model_list
@@ -121,12 +121,12 @@ pub(super) fn check_upload_size(
     let Err(error) = check else {
         return Ok(());
     };
-    Err(render::refused(
+    Err(Box::new(render::refused(
         error.facts(),
         error.to_string(),
         call_id,
         include_call_id,
-    ))
+    )))
 }
 fn router_limit_names(config: &Config) -> BTreeSet<String> {
     config
@@ -140,24 +140,24 @@ pub(super) fn parse_form(
     body: &[u8],
     call_id: &str,
     include_call_id: bool,
-) -> Result<FormFields, Response> {
+) -> Result<FormFields, Box<Response>> {
     let Some(content_type) = form_content_type(headers) else {
-        return Err(validation_response());
+        return Err(Box::new(validation_response()));
     };
     let parts = decode_request_form(body, content_type.as_bytes(), &FORM_LIMITS)
-        .map_err(|error| form_decode_failure(error, call_id, include_call_id))?;
+        .map_err(|error| Box::new(form_decode_failure(&error, call_id, include_call_id)))?;
     get_form_data(&parts).map_err(|error| {
         let failure =
             AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None));
-        render::failure(
+        Box::new(render::failure(
             AudioCallType::Transcription,
             failure,
             call_id,
             include_call_id,
-        )
+        ))
     })
 }
-fn form_decode_failure(error: RequestFormError, call_id: &str, include_call_id: bool) -> Response {
+fn form_decode_failure(error: &RequestFormError, call_id: &str, include_call_id: bool) -> Response {
     match error {
         RequestFormError::BodyTooLarge => render::refused(
             UploadErrorFacts {
@@ -189,11 +189,11 @@ fn form_decode_failure(error: RequestFormError, call_id: &str, include_call_id: 
     }
 }
 fn form_failure(detail: &str) -> AudioFailure {
-    AudioFailure::Http {
+    AudioFailure::Http(Box::new(HttpFailure {
         status: 400,
         detail: detail.to_owned(),
         headers: HeaderMap::new(),
-    }
+    }))
 }
 fn form_content_type(headers: &HeaderMap) -> Option<&str> {
     let text = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
