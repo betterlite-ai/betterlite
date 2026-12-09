@@ -40,13 +40,13 @@ pub fn daily_activity_dependencies(
     store: PostgresStore,
     history: Arc<SpendLogHistory>,
 ) -> Result<DailyActivityDependencies, ProxyCheckError> {
-    let database = prisma_client_or_throw(
+    let client = prisma_client_or_throw(
         database.as_ref(),
         CommonProxyErrors::DbNotConnectedError.as_str(),
     )?;
     let session_store = store.clone();
     Ok(DailyActivityDependencies {
-        database: Arc::clone(database),
+        database: Arc::clone(client),
         repository: daily_activity_repository(
             StoreActivityDatabase {
                 store: Arc::new(session_store),

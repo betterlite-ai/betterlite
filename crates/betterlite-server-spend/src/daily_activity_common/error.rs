@@ -20,7 +20,17 @@ impl From<EntityScopeError> for DailyActivityScopeError {
             EntityScopeError::Denied(denied) => {
                 Self::Public(raise_public(PublicFailure::ScopeDenied(denied)))
             }
-            other => Self::Resolver(other),
+            EntityScopeError::Scopes(scopes) => Self::Resolver(EntityScopeError::Scopes(scopes)),
+            EntityScopeError::Tag(tag) => Self::Resolver(EntityScopeError::Tag(tag)),
+            EntityScopeError::Organization(organization) => {
+                Self::Resolver(EntityScopeError::Organization(organization))
+            }
+            EntityScopeError::Customer(customer) => {
+                Self::Resolver(EntityScopeError::Customer(customer))
+            }
+            EntityScopeError::NotBuilt { entity } => {
+                Self::Resolver(EntityScopeError::NotBuilt { entity })
+            }
         }
     }
 }
