@@ -40,7 +40,6 @@ use crate::team_access::caller::TeamCaller;
 
 mod support;
 
-// The router's own model_info lookup feeds the enrichment's catalog passes.
 #[async_trait]
 impl ModelInfoCatalog for World {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
@@ -49,7 +48,6 @@ impl ModelInfoCatalog for World {
     }
 }
 
-// B845's discovery cache and the async client name, both read through the router.
 impl RouterSource for World {
     fn async_client_name(&self, _model_id: Option<&str>) -> Option<String> {
         // LiteLLM writes str() of a cached Python client here, an object repr docs/compatibility.md leaves out
