@@ -156,44 +156,43 @@ pub async fn list(
     effects: &dyn Effects,
     overlay: &dyn ConfigOverlayPort,
 ) -> Result<JsonObject, ModelInfoV2Error> {
-    let query = request.query;
     if router_models.is_empty() {
-        return Ok(page_body(empty_page(query)));
+        return Ok(page_body(empty_page(request.query)));
     }
     if !effects.database_connected() {
         return Err(ModelInfoV2Error::database_not_connected());
     }
     reload_config(overlay).await?;
     let mut models = initial_models(router_models, request, effects).await?;
-    if query.user_models_only {
+    if request.query.user_models_only {
         models = effects.user_models_only(models, request.caller).await?;
     }
-    if query.include_team_models {
+    if request.query.include_team_models {
         models = effects.team_and_direct(models, request.caller).await?;
     }
-    models = enrich_all(models, query.debug, effects).await?;
-    if let Some(team_id) = trimmed_team_id(query) {
+    models = enrich_all(models, request.query.debug, effects).await?;
+    if let Some(team_id) = trimmed_team_id(request.query) {
         models = effects
             .filter_by_team(models, &team_id, request.caller)
             .await?;
     }
-    models = sorted(models, query, effects)?;
+    models = sorted(models, request.query, effects)?;
     models = effects.agent_rows(models, request.caller).await;
     models = effects.info_filters(
         models,
         &InfoFilters {
-            exclude_auto_routers: query.exclude_auto_routers,
-            access_group: query.access_group.as_deref(),
-            wildcard_only: query.wildcard_only,
+            exclude_auto_routers: request.query.exclude_auto_routers,
+            access_group: request.query.access_group.as_deref(),
+            wildcard_only: request.query.wildcard_only,
         },
     );
     // Every earlier count is overwritten by the materialized length after the filters, as LiteLLM does after the agent rows.
     let translated = models.iter().map(translate_for_response).collect();
     let call = PageCall {
-        page: query.page,
-        size: query.size,
+        page: request.query.page,
+        size: request.query.size,
         total_count: i64::try_from(models.len()).unwrap_or(i64::MAX),
-        search: query.search.as_deref(),
+        search: request.query.search.as_deref(),
     };
     Ok(page_body(effects.paginate(translated, &call)))
 }
