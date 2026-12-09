@@ -13,8 +13,8 @@ use betterlite_server_base::error_body::unauthenticated;
 use super::body;
 use super::error::DecisionsRouteError;
 use super::state::{
-    DecisionDispatch as _, DecisionPreparation as _, DecisionRoute, DecisionsRouteState,
-    DispatchInput, ExceptionInput, PreCallInput, PreparationInput, SharedExceptionHandler as _,
+    DecisionRoute, DecisionsRouteState, DispatchInput, ExceptionInput, PreCallInput,
+    PreparationInput,
 };
 
 pub(crate) async fn handle(
@@ -52,11 +52,14 @@ async fn serve(
     }
     match advance(state, caller, route, &parts, raw).await {
         Ok(response) => (StatusCode::OK, AxumJson(response)).into_response(),
-        Err(StageFailure { data, error }) => fail(state, caller, &data, error).await,
+        Err(failure) => {
+            let StageFailure { data, error } = *failure;
+            fail(state, caller, &data, error).await
+        }
     }
 }
 
-// the failure carries a copy of the data the failing stage was given, which is what the failure hook reports
+// the failure carries a copy of the data the failing stage was given, which is what the failure hook reports; boxed to keep the Err variant under result_large_err's 128-byte cap
 struct StageFailure {
     data: RequestData,
     error: DecisionsRouteError,
@@ -84,7 +87,7 @@ async fn advance(
     route: DecisionRoute,
     parts: &Parts,
     raw: RequestData,
-) -> Result<Json, StageFailure> {
+) -> Result<Json, Box<StageFailure>> {
     let prepared = stage(
         state.preparation.prepare(PreparationInput {
             caller,
@@ -115,15 +118,15 @@ async fn advance(
     .await
 }
 
-async fn stage<Out, Work>(outcome: Work, data: &RequestData) -> Result<Out, StageFailure>
+async fn stage<Out, Work>(outcome: Work, data: &RequestData) -> Result<Out, Box<StageFailure>>
 where
     Work: Future<Output = Result<Out, DecisionsRouteError>>,
 {
     match outcome.await {
         Ok(next) => Ok(next),
-        Err(error) => Err(StageFailure {
+        Err(error) => Err(Box::new(StageFailure {
             data: data.clone(),
             error,
-        }),
+        })),
     }
 }

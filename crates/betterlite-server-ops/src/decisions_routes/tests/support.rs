@@ -119,9 +119,9 @@ impl SharedExceptionHandler for Ports {
 pub(crate) fn harness(ports: Ports) -> (Router, Arc<Mutex<Log>>) {
     let log = Arc::clone(&ports.log);
     let shared = Arc::new(ports);
-    let preparation: Arc<dyn DecisionPreparation> = Arc::clone(&shared);
-    let dispatch: Arc<dyn DecisionDispatch> = Arc::clone(&shared);
-    let exception_handler: Arc<dyn SharedExceptionHandler> = Arc::clone(&shared);
+    let preparation: Arc<dyn DecisionPreparation> = Arc::<Ports>::clone(&shared);
+    let dispatch: Arc<dyn DecisionDispatch> = Arc::<Ports>::clone(&shared);
+    let exception_handler: Arc<dyn SharedExceptionHandler> = Arc::<Ports>::clone(&shared);
     let state = DecisionsRouteState {
         preparation,
         dispatch,
