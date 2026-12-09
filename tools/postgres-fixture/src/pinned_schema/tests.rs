@@ -100,6 +100,7 @@ fn seeded_member(user_id: &str, token: &str, role: Option<CallerRole>) -> Fixtur
         team_alias: Some("Fixture Team".to_owned()),
         models: Vec::new(),
         access_group_ids: Vec::new(),
+        metadata: None,
     });
     seed.memberships.push(Membership {
         user_id: user_id.to_owned(),
@@ -117,6 +118,7 @@ fn seeded_member(user_id: &str, token: &str, role: Option<CallerRole>) -> Fixtur
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: None,
     });
     seed
 }

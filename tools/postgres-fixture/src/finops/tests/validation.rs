@@ -337,6 +337,7 @@ fn boundary_key_metadata_seed() -> FixtureSeed {
             allowed_routes: Vec::new(),
             access_group_ids: Vec::new(),
             project_id: None,
+            metadata: None,
         })
         .collect();
     let finops = FinOpsSeed {

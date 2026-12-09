@@ -323,6 +323,7 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
             team_alias: None,
             models: Vec::new(),
             access_group_ids: Vec::new(),
+            metadata: None,
         }],
         memberships: Vec::new(),
         organization_memberships: Vec::new(),

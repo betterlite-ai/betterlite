@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::{Future as _, poll_fn};
 use std::task::Poll;
 use std::{process, time::Duration};
@@ -16,6 +17,7 @@ use tokio_postgres::{Client, NoTls, types::FromSqlOwned};
 use crate::connection::{
     DatabaseNameGenerator, PostgresFixture, RandomDatabaseName, configured_options,
 };
+use crate::dashboard::payload::JsonPayload;
 use crate::error::FixtureError;
 use crate::finops::FinOpsSeed;
 use crate::finops::model::OrganizationRow;
@@ -77,6 +79,7 @@ fn fixture_seed(user_id: &str, token: &str) -> FixtureSeed {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: None,
     });
     seed
 }
@@ -196,6 +199,7 @@ fn validates_user_roles(#[case] second_role: CallerRole) {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: None,
     });
     let result = seed.validate();
     if second_role == CallerRole::InternalUser {
@@ -220,6 +224,7 @@ impl KeyRow {
             allowed_routes: Vec::new(),
             access_group_ids: Vec::new(),
             project_id: None,
+            metadata: None,
         }
     }
 }
@@ -258,6 +263,12 @@ fn key_rows_compare_by_every_field() {
     let mut project = base.clone();
     project.project_id = Some("project-second".to_owned());
     assert_ne!(base, project);
+    let mut metadata = base.clone();
+    metadata.metadata = Some(BTreeMap::from([(
+        "allowed_tools".to_owned(),
+        JsonPayload::Text("get_weather".to_owned()),
+    )]));
+    assert_ne!(base, metadata);
 }
 
 #[tokio::test]
@@ -274,6 +285,7 @@ async fn key_rows_write_blocked_and_expires() {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: None,
     });
     let admin_url = postgres_url();
     let fixture = configured_fixture(&admin_url, &seed).await;
@@ -290,6 +302,78 @@ async fn key_rows_write_blocked_and_expires() {
     assert_eq!(fixture_scalar::<i64>(&fixture, unset).await, 1);
     fixture.close_async().await.unwrap();
 }
+
+fn metadata_payload() -> BTreeMap<String, JsonPayload> {
+    BTreeMap::from([
+        (
+            "allowed_tools".to_owned(),
+            JsonPayload::Array(vec![JsonPayload::Text("get_weather".to_owned())]),
+        ),
+        (
+            "guardrails".to_owned(),
+            JsonPayload::Object(BTreeMap::from([(
+                "modify_guardrails".to_owned(),
+                JsonPayload::Bool(false),
+            )])),
+        ),
+    ])
+}
+
+fn metadata_seed() -> FixtureSeed {
+    let mut seed = fixture_seed("metadata-user", "metadata-token");
+    seed.teams.push(TeamRow {
+        team_id: "team-with".to_owned(),
+        team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
+        metadata: Some(metadata_payload()),
+    });
+    seed.teams.push(TeamRow {
+        team_id: "team-plain".to_owned(),
+        team_alias: None,
+        models: Vec::new(),
+        access_group_ids: Vec::new(),
+        metadata: None,
+    });
+    seed.keys[0].metadata = Some(metadata_payload());
+    seed.keys.push(KeyRow::new("plain-token", "metadata-user"));
+    seed
+}
+
+#[tokio::test]
+async fn key_and_team_rows_write_their_metadata() {
+    let seed = metadata_seed();
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &seed).await;
+    let team_tool = "SELECT \"metadata\"->'allowed_tools'->>0 FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'team-with'";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, team_tool).await,
+        "get_weather"
+    );
+    let team_guardrail = "SELECT \"metadata\"#>>'{guardrails,modify_guardrails}' FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'team-with'";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, team_guardrail).await,
+        "false"
+    );
+    let key_tool = format!(
+        "SELECT \"metadata\"->'allowed_tools'->>0 FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = '{}'",
+        FixtureSeed::key_hash("metadata-token")
+    );
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, &key_tool).await,
+        "get_weather"
+    );
+    let plain_team =
+        "SELECT \"metadata\"::text FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'team-plain'";
+    assert_eq!(fixture_scalar::<String>(&fixture, plain_team).await, "{}");
+    let plain_key = format!(
+        "SELECT \"metadata\"::text FROM \"LiteLLM_VerificationToken\" WHERE \"token\" = '{}'",
+        FixtureSeed::key_hash("plain-token")
+    );
+    assert_eq!(fixture_scalar::<String>(&fixture, &plain_key).await, "{}");
+    fixture.close_async().await.unwrap();
+}
+
 #[tokio::test]
 async fn independent_databases_have_all_baseline_foreign_keys() {
     let seed = membership_seed();
@@ -437,6 +521,7 @@ fn membership_seed() -> FixtureSeed {
         team_alias: None,
         models: Vec::new(),
         access_group_ids: Vec::new(),
+        metadata: None,
     });
     seed.memberships.push(Membership {
         user_id: "user".to_owned(),

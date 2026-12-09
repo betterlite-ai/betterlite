@@ -41,6 +41,7 @@ fn key(token: &str, user_id: &str, team_id: Option<&str>) -> KeyRow {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: None,
     }
 }
 
@@ -50,6 +51,7 @@ fn team(team_id: &str) -> TeamRow {
         team_alias: None,
         models: Vec::new(),
         access_group_ids: Vec::new(),
+        metadata: None,
     }
 }
 
