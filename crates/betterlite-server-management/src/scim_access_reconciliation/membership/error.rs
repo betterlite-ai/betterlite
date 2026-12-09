@@ -1,6 +1,3 @@
-use std::error::Error;
-use std::fmt;
-
 use betterlite_auth::resolved_key::auth::AuthError;
 
 use crate::team_member_delete::error::{FailureStatus, MemberDeleteError};
@@ -16,11 +13,11 @@ pub struct RosterWriteFailure {
 // The two member endpoints' errors, plus the proxy-admin principal the SCIM writes build.
 #[derive(Debug, thiserror::Error)]
 pub enum RosterWriteError {
-    #[error(transparent)]
+    #[error("{0}")]
     Add(#[from] MemberWriteError),
-    #[error(transparent)]
+    #[error("{0}")]
     Remove(#[from] MemberDeleteError),
-    #[error(transparent)]
+    #[error("{0}")]
     Principal(#[from] AuthError),
 }
 
@@ -79,24 +76,21 @@ impl ScimRosterSyncError {
         }
         500
     }
-}
 
-impl fmt::Display for ScimRosterSyncError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let descriptions = self
-            .failures
-            .iter()
-            .map(|failure| failure.description.as_str())
-            .collect::<Vec<&str>>()
-            .join("; ");
-        write!(
-            formatter,
-            "SCIM roster sync failed on {} of {} team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: {}",
-            self.failures.len(),
-            self.attempted,
-            descriptions
+    // SCIMRosterSyncError's text: the counts and the failed writes' descriptions joined with "; ".
+    #[must_use]
+    pub fn message(&self) -> String {
+        let mut descriptions = String::new();
+        for failure in &self.failures {
+            if !descriptions.is_empty() {
+                descriptions.push_str("; ");
+            }
+            descriptions.push_str(&failure.description);
+        }
+        format!(
+            "SCIM roster sync failed on {failed} of {attempted} team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: {descriptions}",
+            failed = self.failures.len(),
+            attempted = self.attempted
         )
     }
 }
-
-impl Error for ScimRosterSyncError {}

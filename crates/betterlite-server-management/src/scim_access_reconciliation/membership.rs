@@ -11,11 +11,10 @@ use crate::team_member_writes::error::MemberWriteError;
 pub mod error;
 pub mod ports;
 
-#[cfg(test)]
 mod tests;
 
 use self::error::{RosterWriteError, RosterWriteFailure, ScimRosterSyncError, roster_write_status};
-use self::ports::{TeamMembershipAdd, TeamMembershipRemove};
+use self::ports::TeamMembershipWrite;
 
 // One team membership write: an add is one call, a remove another, and the label is LiteLLM's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +35,7 @@ impl RosterWrite {
 
 // _collect_roster_write_failures over _attempt_roster_write: every write runs, in order, and the failures come back as values.
 pub struct RosterWrites<'deps> {
-    pub add: &'deps dyn TeamMembershipAdd,
-    pub remove: &'deps dyn TeamMembershipRemove,
+    pub writes: &'deps dyn TeamMembershipWrite,
 }
 
 impl RosterWrites<'_> {
@@ -74,29 +72,15 @@ impl RosterWrites<'_> {
     // _add_user_to_team and _remove_user_from_team: an existing member and an absent one are no-ops.
     async fn attempt(&self, write: &RosterWrite) -> Result<(), RosterWriteError> {
         let auth = proxy_admin()?;
-        match write {
-            RosterWrite::Add { user_id, team_id } => {
-                match self.add.add_member(user_id, team_id, &auth).await {
-                    Ok(()) => Ok(()),
-                    Err(error) if already_in_team(&error) => {
-                        tracing::debug!(
-                            "User {user_id} is already in team {team_id}, skipping add"
-                        );
-                        Ok(())
-                    }
-                    Err(error) => Err(RosterWriteError::Add(error)),
+        match self.writes.write_member(write, &auth).await {
+            Ok(()) => Ok(()),
+            Err(error) => match skip_message(write, &error) {
+                Some(message) => {
+                    tracing::debug!("{message}");
+                    Ok(())
                 }
-            }
-            RosterWrite::Remove { user_id, team_id } => {
-                match self.remove.remove_member(user_id, team_id, &auth).await {
-                    Ok(()) => Ok(()),
-                    Err(MemberDeleteError::Rejection(MemberDeleteRejection::UserNotInTeam)) => {
-                        tracing::debug!("User {user_id} is not in team {team_id}, skipping remove");
-                        Ok(())
-                    }
-                    Err(error) => Err(RosterWriteError::Remove(error)),
-                }
-            }
+                None => Err(error),
+            },
         }
     }
 }
@@ -134,6 +118,28 @@ fn record_failure(
         description: format!("{label}: {error}"),
         status_code: roster_write_status(error),
     });
+}
+
+// LiteLLM's two idempotent cases: the proxy's already-in-team type on an add, and the delete service's absent-user rejection.
+fn skip_message(write: &RosterWrite, error: &RosterWriteError) -> Option<String> {
+    match (write, error) {
+        (RosterWrite::Add { user_id, team_id }, RosterWriteError::Add(error))
+            if already_in_team(error) =>
+        {
+            Some(format!(
+                "User {user_id} is already in team {team_id}, skipping add"
+            ))
+        }
+        (
+            RosterWrite::Remove { user_id, team_id },
+            RosterWriteError::Remove(MemberDeleteError::Rejection(
+                MemberDeleteRejection::UserNotInTeam,
+            )),
+        ) => Some(format!(
+            "User {user_id} is not in team {team_id}, skipping remove"
+        )),
+        _ => None,
+    }
 }
 
 // only the ProxyException type makes an add a no-op; the same text in another error is a real failure.

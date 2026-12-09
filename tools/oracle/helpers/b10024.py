@@ -2,7 +2,11 @@ from typing import TypedDict
 
 from fastapi import HTTPException
 from litellm.proxy._types import ProxyException
-from litellm.proxy.management_endpoints.scim.scim_v2 import RosterWriteFailure, SCIMRosterSyncError, _roster_write_status  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213
+from litellm.proxy.management_endpoints.scim.scim_v2 import (  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213
+    RosterWriteFailure,
+    SCIMRosterSyncError,
+    _roster_write_status,
+)
 
 
 class Failure(TypedDict):

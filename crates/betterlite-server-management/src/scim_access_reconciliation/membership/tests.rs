@@ -9,7 +9,7 @@ use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_error::proxy_exception::ProxyException;
 use tracing::Level;
 
-use self::support::{EventLog, RecordingAdd, RecordingRemove, capture};
+use self::support::{EventLog, RecordingWrites, capture};
 use super::error::{
     RosterWriteError, RosterWriteFailure, ScimRosterSyncError, roster_write_status,
 };
@@ -116,7 +116,7 @@ fn a_unanimous_batch_keeps_its_status_and_a_mixed_one_reports_five_hundred() {
     };
     assert_eq!(unanimous.status_code(), 403);
     assert_eq!(
-        unanimous.to_string(),
+        unanimous.message(),
         "SCIM roster sync failed on 2 of 2 team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: add test-user-a to test-team-a: denied; remove test-user-a from test-team-b: denied"
     );
     let mixed = ScimRosterSyncError {
@@ -133,7 +133,7 @@ fn a_unanimous_batch_keeps_its_status_and_a_mixed_one_reports_five_hundred() {
     };
     assert_eq!(empty.status_code(), 500);
     assert_eq!(
-        empty.to_string(),
+        empty.message(),
         "SCIM roster sync failed on 0 of 0 team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: "
     );
 }
@@ -141,15 +141,11 @@ fn a_unanimous_batch_keeps_its_status_and_a_mixed_one_reports_five_hundred() {
 #[tokio::test]
 async fn writes_run_adds_first_then_removes_in_the_given_order() {
     let log = EventLog::default();
-    let add = RecordingAdd::new(log.clone(), Vec::new());
-    let remove = RecordingRemove::new(log.clone(), Vec::new());
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
+    let fake = RecordingWrites::new(log.clone(), Vec::new(), Vec::new());
+    let batch = RosterWrites { writes: &fake };
     let teams_to_add = vec![String::from("test-team-a"), String::from("test-team-b")];
     let teams_to_remove = vec![String::from("test-team-c"), String::from("test-team-d")];
-    writes
+    batch
         .patch_team_membership("test-user-a", &teams_to_add, &teams_to_remove, true)
         .await
         .unwrap();
@@ -168,25 +164,19 @@ async fn writes_run_adds_first_then_removes_in_the_given_order() {
 async fn an_existing_member_and_an_absent_one_are_no_ops_logged_at_debug() {
     let (captured, _guard) = capture(Level::DEBUG);
     let log = EventLog::default();
-    let add = RecordingAdd::new(
-        log.clone(),
+    let fake = RecordingWrites::new(
+        log,
         vec![MemberWriteError::Proxy(Box::new(proxy_exception(
             "400",
             "team_member_already_in_team",
             "already a member",
         )))],
-    );
-    let remove = RecordingRemove::new(
-        log.clone(),
         vec![MemberDeleteError::Rejection(
             MemberDeleteRejection::UserNotInTeam,
         )],
     );
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
-    writes
+    let batch = RosterWrites { writes: &fake };
+    batch
         .patch_team_membership(
             "test-user-a",
             &[String::from("test-team-a")],
@@ -209,16 +199,13 @@ async fn an_existing_member_and_an_absent_one_are_no_ops_logged_at_debug() {
 #[tokio::test]
 async fn the_no_op_text_outside_the_proxy_type_is_a_real_failure() {
     let log = EventLog::default();
-    let add = RecordingAdd::new(
-        log.clone(),
+    let fake = RecordingWrites::new(
+        log,
         vec![detail(400, "team_member_already_in_team")],
+        Vec::new(),
     );
-    let remove = RecordingRemove::new(log.clone(), Vec::new());
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
-    let failure = writes
+    let batch = RosterWrites { writes: &fake };
+    let failure = batch
         .patch_team_membership("test-user-a", &[String::from("test-team-a")], &[], true)
         .await
         .unwrap_err();
@@ -234,13 +221,9 @@ async fn the_no_op_text_outside_the_proxy_type_is_a_real_failure() {
 async fn a_failed_write_is_logged_and_collected_as_a_failure() {
     let (captured, _guard) = capture(Level::DEBUG);
     let log = EventLog::default();
-    let add = RecordingAdd::new(log.clone(), vec![detail(503, "upstream down")]);
-    let remove = RecordingRemove::new(log.clone(), Vec::new());
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
-    let error = writes
+    let fake = RecordingWrites::new(log, vec![detail(503, "upstream down")], Vec::new());
+    let batch = RosterWrites { writes: &fake };
+    let error = batch
         .patch_team_membership(
             "test-user-a",
             &[String::from("test-team-a")],
@@ -267,13 +250,9 @@ async fn a_failed_write_is_logged_and_collected_as_a_failure() {
 #[tokio::test]
 async fn a_failure_does_not_stop_the_writes_after_it() {
     let log = EventLog::default();
-    let add = RecordingAdd::new(log.clone(), vec![detail(503, "upstream down")]);
-    let remove = RecordingRemove::new(log.clone(), Vec::new());
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
-    let error = writes
+    let fake = RecordingWrites::new(log.clone(), vec![detail(503, "upstream down")], Vec::new());
+    let batch = RosterWrites { writes: &fake };
+    let error = batch
         .patch_team_membership(
             "test-user-a",
             &[String::from("test-team-a")],
@@ -298,13 +277,9 @@ async fn a_failure_does_not_stop_the_writes_after_it() {
 async fn without_raise_the_failed_batch_returns_ok_and_logs_the_error() {
     let (captured, _guard) = capture(Level::DEBUG);
     let log = EventLog::default();
-    let add = RecordingAdd::new(log.clone(), vec![detail(500, "boom")]);
-    let remove = RecordingRemove::new(log.clone(), Vec::new());
-    let writes = RosterWrites {
-        add: &add,
-        remove: &remove,
-    };
-    writes
+    let fake = RecordingWrites::new(log.clone(), vec![detail(500, "boom")], Vec::new());
+    let batch = RosterWrites { writes: &fake };
+    batch
         .patch_team_membership("test-user-a", &[String::from("test-team-a")], &[], false)
         .await
         .unwrap();

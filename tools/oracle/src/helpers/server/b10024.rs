@@ -45,12 +45,17 @@ impl Helper for Op {
             return batch_answer(failures, attempted);
         }
         if let Some(status) = input.http_status {
-            return status_answer(http_error(status));
+            return serde_json::to_value(roster_write_status(&http_error(status)))
+                .or_config_error();
         }
         if let Some(code) = input.proxy_code.as_deref() {
-            return status_answer(proxy_error(code));
+            return serde_json::to_value(roster_write_status(&proxy_error(code))).or_config_error();
         }
-        status_answer(other_error())
+        // any other exception, which _roster_write_status answers 500 for
+        serde_json::to_value(roster_write_status(&RosterWriteError::Add(
+            MemberWriteError::Internal(InternalFailure::TeamRow),
+        )))
+        .or_config_error()
     }
 }
 
@@ -68,15 +73,9 @@ fn batch_answer(failures: &[Failure], attempted: usize) -> HelperResult {
     };
     serde_json::to_value(BatchAnswer {
         status_code: error.status_code(),
-        text: error.to_string(),
+        text: error.message(),
     })
     .or_config_error()
-}
-
-// _roster_write_status: the one number the error step answers with.
-fn status_answer(error: RosterWriteError) -> HelperResult {
-    let status = roster_write_status(&error);
-    serde_json::to_value(status).or_config_error()
 }
 
 // FastAPI's HTTPException with a bare string detail.
@@ -98,9 +97,4 @@ fn proxy_error(code: &str) -> RosterWriteError {
         headers: BTreeMap::new(),
         provider_specific_fields: BTreeMap::new(),
     })))
-}
-
-// any other exception, which _roster_write_status answers 500 for.
-fn other_error() -> RosterWriteError {
-    RosterWriteError::Add(MemberWriteError::Internal(InternalFailure::TeamRow))
 }

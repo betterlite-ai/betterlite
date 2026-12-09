@@ -53,7 +53,9 @@ use crate::team_member_writes::ports::MemberAddSession;
 use crate::team_membership_effects::audit::TeamMembershipAudit;
 use crate::team_org_move::eviction::MembershipCacheEviction;
 
-use super::super::ports::{TeamMembershipAdd, TeamMembershipRemove};
+use super::super::RosterWrite;
+use super::super::error::RosterWriteError;
+use super::super::ports::{TeamMemberWrites, TeamMembershipWrite};
 
 #[derive(Clone, Default)]
 pub(crate) struct EventLog {
@@ -310,122 +312,99 @@ pub(crate) fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    pub(crate) fn add_service<'deps>(
+    pub(crate) fn write_service<'deps>(
         &'deps self,
         identity: &'deps dyn MemberIdentityTables,
         lookup: &'deps dyn ResetTeams,
-        session: &'deps dyn MemberAddSession,
-    ) -> TeamMemberAdd<'deps, NoOpMetric> {
-        TeamMemberAdd {
-            session: Some(session),
-            identity,
-            lookup,
-            access: &self.access,
-            available_teams: None,
-            created_audit: &self.created_audit,
-            membership_audit: &self.membership_audit,
-            team_cache: &self.invalidation,
-            user_cache: &self.invalidation,
-            membership_eviction: &self.membership_eviction,
-            gauge: None,
-            labels: LabelSource::Values {
-                settings: &self.labels,
-                end_user_settings: EndUserCostTrackingSettings::default(),
+        add_session: &'deps dyn MemberAddSession,
+        delete_session: &'deps dyn MemberDeleteSession,
+    ) -> TeamMemberWrites<'deps, NoOpMetric> {
+        TeamMemberWrites {
+            add: TeamMemberAdd {
+                session: Some(add_session),
+                identity,
+                lookup,
+                access: &self.access,
+                available_teams: None,
+                created_audit: &self.created_audit,
+                membership_audit: &self.membership_audit,
+                team_cache: &self.invalidation,
+                user_cache: &self.invalidation,
+                membership_eviction: &self.membership_eviction,
+                gauge: None,
+                labels: LabelSource::Values {
+                    settings: &self.labels,
+                    end_user_settings: EndUserCostTrackingSettings::default(),
+                },
+                reset: &self.reset,
+                database: &self.database,
             },
-            reset: &self.reset,
-            database: &self.database,
-        }
-    }
-
-    pub(crate) fn delete_service<'deps>(
-        &'deps self,
-        session: &'deps dyn MemberDeleteSession,
-    ) -> TeamMemberDelete<'deps, NoOpMetric> {
-        TeamMemberDelete {
-            session: Some(session),
-            access: &self.access,
-            jwt: &self.jwt,
-            audit: &self.audit,
-            membership_audit: &self.membership_audit,
-            invalidation: &self.invalidation,
-            inflight: &self.inflight,
-            gauge: None,
-            labels: LabelSource::Values {
-                settings: &self.labels,
-                end_user_settings: EndUserCostTrackingSettings::default(),
+            delete: TeamMemberDelete {
+                session: Some(delete_session),
+                access: &self.access,
+                jwt: &self.jwt,
+                audit: &self.audit,
+                membership_audit: &self.membership_audit,
+                invalidation: &self.invalidation,
+                inflight: &self.inflight,
+                gauge: None,
+                labels: LabelSource::Values {
+                    settings: &self.labels,
+                    end_user_settings: EndUserCostTrackingSettings::default(),
+                },
             },
         }
     }
 }
 
-// A scripted add for the batch tests: it records the call, its principal and the scripted outcome.
-pub(crate) struct RecordingAdd {
+// A scripted membership port for the batch tests: it records the call, its principal and the scripted outcome.
+pub(crate) struct RecordingWrites {
     pub(crate) log: EventLog,
-    errors: Mutex<VecDeque<MemberWriteError>>,
+    add_errors: Mutex<VecDeque<MemberWriteError>>,
+    remove_errors: Mutex<VecDeque<MemberDeleteError>>,
 }
 
-impl RecordingAdd {
-    pub(crate) fn new(log: EventLog, errors: Vec<MemberWriteError>) -> Self {
+impl RecordingWrites {
+    pub(crate) fn new(
+        log: EventLog,
+        add_errors: Vec<MemberWriteError>,
+        remove_errors: Vec<MemberDeleteError>,
+    ) -> Self {
         Self {
             log,
-            errors: Mutex::new(VecDeque::from(errors)),
+            add_errors: Mutex::new(VecDeque::from(add_errors)),
+            remove_errors: Mutex::new(VecDeque::from(remove_errors)),
         }
     }
 }
 
 #[async_trait]
-impl TeamMembershipAdd for RecordingAdd {
-    async fn add_member(
+impl TeamMembershipWrite for RecordingWrites {
+    async fn write_member(
         &self,
-        user_id: &str,
-        team_id: &str,
+        write: &RosterWrite,
         auth: &UserAPIKeyAuth,
-    ) -> Result<(), MemberWriteError> {
+    ) -> Result<(), RosterWriteError> {
         let caller = RemovalCaller::from_auth(auth).expect("the principal serializes");
         let role = match caller.user_role {
             Some(role) => role.to_string(),
             None => String::new(),
         };
-        self.log.push(format!("add:{user_id}:{team_id}:{role}"));
-        match lock(&self.errors).pop_front() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
-// A scripted remove for the batch tests, recording the call and the scripted outcome.
-pub(crate) struct RecordingRemove {
-    pub(crate) log: EventLog,
-    errors: Mutex<VecDeque<MemberDeleteError>>,
-}
-
-impl RecordingRemove {
-    pub(crate) fn new(log: EventLog, errors: Vec<MemberDeleteError>) -> Self {
-        Self {
-            log,
-            errors: Mutex::new(VecDeque::from(errors)),
-        }
-    }
-}
-
-#[async_trait]
-impl TeamMembershipRemove for RecordingRemove {
-    async fn remove_member(
-        &self,
-        user_id: &str,
-        team_id: &str,
-        auth: &UserAPIKeyAuth,
-    ) -> Result<(), MemberDeleteError> {
-        let caller = RemovalCaller::from_auth(auth).expect("the principal serializes");
-        let role = match caller.user_role {
-            Some(role) => role.to_string(),
-            None => String::new(),
-        };
-        self.log.push(format!("remove:{user_id}:{team_id}:{role}"));
-        match lock(&self.errors).pop_front() {
-            Some(error) => Err(error),
-            None => Ok(()),
+        match write {
+            RosterWrite::Add { user_id, team_id } => {
+                self.log.push(format!("add:{user_id}:{team_id}:{role}"));
+                match lock(&self.add_errors).pop_front() {
+                    Some(error) => Err(RosterWriteError::Add(error)),
+                    None => Ok(()),
+                }
+            }
+            RosterWrite::Remove { user_id, team_id } => {
+                self.log.push(format!("remove:{user_id}:{team_id}:{role}"));
+                match lock(&self.remove_errors).pop_front() {
+                    Some(error) => Err(RosterWriteError::Remove(error)),
+                    None => Ok(()),
+                }
+            }
         }
     }
 }

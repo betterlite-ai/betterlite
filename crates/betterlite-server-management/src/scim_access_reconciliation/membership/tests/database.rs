@@ -157,13 +157,11 @@ impl Harness {
             clock: &clock,
             timeout: MEMBER_TX_TIMEOUT,
         };
-        let add = self.support.add_service(&identity, &resets, &add_session);
-        let remove = self.support.delete_service(&delete_session);
-        let writes = RosterWrites {
-            add: &add,
-            remove: &remove,
-        };
-        writes
+        let service = self
+            .support
+            .write_service(&identity, &resets, &add_session, &delete_session);
+        let batch = RosterWrites { writes: &service };
+        batch
             .patch_team_membership(user_id, teams_to_add, teams_to_remove, raise_on_error)
             .await
     }
@@ -295,7 +293,7 @@ async fn raise_on_error_names_every_failed_write_and_the_attempted_count() {
         description.starts_with("add test-user-a to test-team-missing: "),
         "{description}"
     );
-    let text = error.to_string();
+    let text = error.message();
     assert!(
         text.starts_with(
             "SCIM roster sync failed on 1 of 2 team membership writes, leaving the roster partially updated. Retry the push to reconcile it. Failed writes: add test-user-a to test-team-missing: "
