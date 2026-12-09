@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{MatchedPath, Path, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, State};
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
@@ -30,29 +32,60 @@ enum BodyInput {
     Json(Bytes),
 }
 
-// The matched route and the method name the operation FastAPI takes from its decorator.
+// The wrapper a route and method name, as FastAPI's decorators pair them.
+enum ThreadEndpoint {
+    CreateThread,
+    GetThread,
+    CreateMessage,
+    ListMessages,
+}
+
+struct ThreadRoute {
+    endpoint: ThreadEndpoint,
+    thread_id: Option<String>,
+}
+
+impl<S> FromRequestParts<S> for ThreadRoute
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let matched = Option::<MatchedPath>::from_request_parts(parts, state).await?;
+        let thread_id = Option::<Path<String>>::from_request_parts(parts, state).await?;
+        let messages = matched.is_some_and(|path| path.as_str().ends_with("/messages"));
+        let endpoint = if parts.method == Method::POST {
+            if messages {
+                ThreadEndpoint::CreateMessage
+            } else {
+                ThreadEndpoint::CreateThread
+            }
+        } else if messages {
+            ThreadEndpoint::ListMessages
+        } else {
+            ThreadEndpoint::GetThread
+        };
+        Ok(Self {
+            endpoint,
+            thread_id: thread_id.map(|path| path.0),
+        })
+    }
+}
+
 pub(crate) async fn handle(
     State(state): State<Arc<ThreadRouteState>>,
-    matched: MatchedPath,
-    method: Method,
-    thread_id: Option<Path<String>>,
+    route: ThreadRoute,
     caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
-    let messages = matched.as_str().ends_with("/messages");
-    let (operation, input) = if method == Method::POST {
-        if messages {
-            (AssistantOperation::CreateMessage, BodyInput::Json(body))
-        } else {
-            (AssistantOperation::CreateThread, BodyInput::Discard)
-        }
-    } else if messages {
-        (AssistantOperation::ListMessages, BodyInput::Empty)
-    } else {
-        (AssistantOperation::GetThread, BodyInput::Empty)
+    let (operation, input) = match route.endpoint {
+        ThreadEndpoint::CreateMessage => (AssistantOperation::CreateMessage, BodyInput::Json(body)),
+        ThreadEndpoint::CreateThread => (AssistantOperation::CreateThread, BodyInput::Discard),
+        ThreadEndpoint::ListMessages => (AssistantOperation::ListMessages, BodyInput::Empty),
+        ThreadEndpoint::GetThread => (AssistantOperation::GetThread, BodyInput::Empty),
     };
-    let thread = thread_id.map(|path| path.0);
-    serve(state, caller, operation, thread, input).await
+    serve(state, caller, operation, route.thread_id, input).await
 }
 
 enum FailureKind {
