@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
@@ -42,7 +44,9 @@ impl RealtimeFailure {
             error_type,
             param,
             code: ExceptionCode::Status(i64::from(status)),
-            ..ProxyExceptionInit::default()
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
         })
     }
 }

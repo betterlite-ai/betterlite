@@ -211,7 +211,7 @@ impl RealtimeCallsDispatch for Transport {
         &self,
         exchange: RealtimeCallsExchange<'_>,
     ) -> Result<UpstreamAnswer, RealtimeFailure> {
-        let ephemeral_key = exchange.data.ephemeral_key()?;
+        let ephemeral_key = exchange.data.text_field("openai_ephemeral_key")?;
         let call = RealtimeCallsCall {
             common: call_common(exchange.routed, &exchange.data.fields),
             openai_ephemeral_key: ephemeral_key,

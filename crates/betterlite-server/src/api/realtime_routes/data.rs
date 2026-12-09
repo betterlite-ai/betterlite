@@ -12,16 +12,8 @@ pub(crate) struct RealtimeCallsData {
 }
 
 impl RealtimeCallsData {
-    pub(crate) fn model(&self) -> Result<&str, RealtimeFailure> {
-        self.text_field("model")
-    }
-
-    pub(crate) fn ephemeral_key(&self) -> Result<&str, RealtimeFailure> {
-        self.text_field("openai_ephemeral_key")
-    }
-
     // data[name] as the SDK call reads it: anything but a JSON string is a missing value, never a coercion.
-    fn text_field(&self, name: &str) -> Result<&str, RealtimeFailure> {
+    pub(crate) fn text_field(&self, name: &str) -> Result<&str, RealtimeFailure> {
         match self.fields.get(name) {
             Some(Json::Text(text)) => Ok(text.as_str()),
             Some(

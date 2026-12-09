@@ -188,12 +188,14 @@ fn prepared(
     let facts = PrincipalFacts {
         user_id,
         team_id,
+        // ast-grep-ignore: no-default-struct-update - the minimal UserAPIKeyAuth sets only the token's two IDs
         ..PrincipalFacts::default()
     };
     PreparedCalls {
         data: RealtimeCallsData { fields, sdp_body },
         principal: IntakePrincipal {
             facts,
+            // ast-grep-ignore: no-default-struct-update - the token carries no aliases, budgets or spans
             ..IntakePrincipal::default()
         },
     }

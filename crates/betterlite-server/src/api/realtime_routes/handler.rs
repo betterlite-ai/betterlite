@@ -69,7 +69,7 @@ async fn calls(
         Ok(updated) => data = updated,
         Err(error) => return failed(&services, &data, hook_failure(&error)).await,
     }
-    let model = match data.model() {
+    let model = match data.text_field("model") {
         Ok(model) => model.to_owned(),
         Err(failure) => return failed(&services, &data, failure).await,
     };
