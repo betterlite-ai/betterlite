@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::key_repository::TokenRepositoryError;
+use betterlite_db::key_repository::table::TokenTableError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::tool_policy_store::errors::ToolPolicyStoreError;
@@ -35,6 +36,11 @@ pub enum ToolPolicyError {
     TokenLookup {
         #[from]
         source: TokenRepositoryError<Infallible>,
+    },
+    #[error("the verification token row could not be read")]
+    TokenRow {
+        #[from]
+        source: TokenTableError,
     },
     #[error("the team lookup failed")]
     TeamLookup {
@@ -132,6 +138,7 @@ impl IntoResponse for ToolPolicyError {
             Self::Failed { detail } => internal(detail),
             Self::Database { source } => internal(source.to_string()),
             Self::TokenLookup { source } => internal(source.to_string()),
+            Self::TokenRow { source } => internal(source.to_string()),
             Self::TeamLookup { source } => internal(source.to_string()),
             Self::PermissionWrite { source } => internal(source.to_string()),
             Self::Attach { source } => internal(source.to_string()),

@@ -5,9 +5,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_hash::KeyHash;
-use betterlite_db::key_repository::TokenModel;
 use betterlite_db::key_repository::VerificationTokenRepository;
-use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
+use betterlite_db::key_repository::table::{RawTokenRow, TOKEN_TABLE_ATTRIBUTE};
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
@@ -54,18 +53,14 @@ async fn key_to_object_permission_id(
     let Some(token) = find_token(database, &hashed).await? else {
         return Ok(None);
     };
-    if let Some(existing) = token
-        .object_permission_id
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        return Ok(Some(existing.to_owned()));
+    if let Some(existing) = permission_field(&token).filter(|text| !text.is_empty()) {
+        return Ok(Some(existing));
     }
     if let Some(created) = attach_permission(database, TOKEN_ATTACH_SQL, &hashed).await? {
         return Ok(Some(created));
     }
     let reloaded = find_token(database, &hashed).await?;
-    Ok(reloaded.and_then(|row| row.object_permission_id))
+    Ok(reloaded.and_then(|row| permission_field(&row)))
 }
 
 async fn team_to_object_permission_id(
@@ -83,18 +78,19 @@ async fn team_to_object_permission_id(
         },
         use_writer: true,
     };
-    let Some(team) = repository.find_by_id(clean).await? else {
+    let table = repository.table();
+    let Some(team) = table.find_unique(clean).await? else {
         return Ok(None);
     };
-    let existing = team.fields.object_permission_id.unwrap_or_default();
+    let existing = stored_text(team.fields.get("object_permission_id")).unwrap_or_default();
     if !existing.is_empty() {
         return Ok(Some(existing));
     }
     if let Some(created) = attach_permission(database, TEAM_ATTACH_SQL, clean).await? {
         return Ok(Some(created));
     }
-    let reloaded = repository.find_by_id(clean).await?;
-    Ok(reloaded.and_then(|row| row.fields.object_permission_id))
+    let reloaded = table.find_unique(clean).await?;
+    Ok(reloaded.and_then(|row| stored_text(row.fields.get("object_permission_id"))))
 }
 
 // LiteLLM allocates the permission before the conditional attach and deletes the loser.
@@ -111,11 +107,11 @@ async fn attach_permission(
     Ok(None)
 }
 
-// B722's token repository owns the verification-token read, so this route reuses it.
+// B722's token repository owns the token read; its raw record keeps a NULL list column out of the model decode.
 async fn find_token(
     database: &PostgresStore,
     hashed: &str,
-) -> Result<Option<TokenModel>, ToolPolicyError> {
+) -> Result<Option<RawTokenRow>, ToolPolicyError> {
     let client = StoreTableClient {
         store: database,
         attributes: &[TOKEN_TABLE_ATTRIBUTE],
@@ -123,8 +119,22 @@ async fn find_token(
     let repository = VerificationTokenRepository {
         database: Some(WriterPinnedClient::Writer(&client)),
     };
-    let rows = repository.find_many_in(vec![KeyHash::from(hashed)]).await?;
-    Ok(rows.into_iter().next())
+    let table = repository.table()?;
+    Ok(table.find_unique(&KeyHash::from(hashed)).await?)
+}
+
+fn permission_field(row: &RawTokenRow) -> Option<String> {
+    let RawTokenRow(JsonData::Object(fields)) = row else {
+        return None;
+    };
+    stored_text(fields.get("object_permission_id"))
+}
+
+fn stored_text(value: Option<&JsonData>) -> Option<String> {
+    match value {
+        Some(JsonData::String(text)) => Some(text.clone()),
+        _ => None,
+    }
 }
 
 async fn create_permission(database: &PostgresStore) -> Result<String, ToolPolicyError> {
