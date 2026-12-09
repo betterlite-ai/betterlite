@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
@@ -33,6 +34,20 @@ pub(crate) struct Log {
     pub(crate) failures: Vec<(RequestData, DecisionsRouteError)>,
 }
 
+impl Log {
+    fn record_prepare(&mut self, data: &RequestData) {
+        self.prepares.push(data.clone());
+    }
+
+    fn record_hook(&mut self, route: DecisionRoute, data: &RequestData) {
+        self.hooks.push((route, data.clone()));
+    }
+
+    fn record_dispatch(&mut self, route: DecisionRoute, data: &RequestData) {
+        self.dispatches.push((route, data.clone()));
+    }
+}
+
 // the three ports answer from these fields and record each call, so a test reads what the route handed on
 #[derive(Default)]
 pub(crate) struct Ports {
@@ -45,60 +60,41 @@ pub(crate) struct Ports {
     pub(crate) dispatch_error: Option<ProxyHookError>,
 }
 
+type Reply<T> = Result<T, DecisionsRouteError>;
+
+impl Ports {
+    fn lock(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[async_trait]
 impl DecisionPreparation for Ports {
-    async fn prepare(
-        &self,
-        input: PreparationInput<'_>,
-    ) -> Result<RequestData, DecisionsRouteError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .prepares
-            .push(input.data.clone());
+    async fn prepare(&self, input: PreparationInput<'_>) -> Reply<RequestData> {
+        self.lock().record_prepare(input.data);
         if let Some(error) = &self.prepare_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        match &self.prepared {
-            Some(prepared) => Ok(prepared.clone()),
-            None => Ok(input.data.clone()),
-        }
+        Ok(self.prepared.clone().unwrap_or(input.data.clone()))
     }
 
-    async fn pre_call_hook(
-        &self,
-        input: PreCallInput<'_>,
-    ) -> Result<RequestData, DecisionsRouteError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .hooks
-            .push((input.route, input.data.clone()));
+    async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Reply<RequestData> {
+        self.lock().record_hook(input.route, input.data);
         if let Some(error) = &self.hook_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        match &self.hooked {
-            Some(hooked) => Ok(hooked.clone()),
-            None => Ok(input.data.clone()),
-        }
+        Ok(self.hooked.clone().unwrap_or(input.data.clone()))
     }
 }
 
 #[async_trait]
 impl DecisionDispatch for Ports {
-    async fn dispatch(&self, input: DispatchInput<'_>) -> Result<Json, DecisionsRouteError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .dispatches
-            .push((input.route, input.data.clone()));
+    async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<Json> {
+        self.lock().record_dispatch(input.route, input.data);
         if let Some(error) = &self.dispatch_error {
             return Err(DecisionsRouteError::Pipeline(error.clone()));
         }
-        match &self.response {
-            Some(response) => Ok(response.clone()),
-            None => Ok(Json::Null),
-        }
+        Ok(self.response.clone().unwrap_or(Json::Null))
     }
 }
 
