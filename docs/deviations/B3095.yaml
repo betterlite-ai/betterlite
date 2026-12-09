@@ -1,0 +1,12 @@
+task: B3095
+deviations:
+  - what: The four Python resolver constants, their query callables and their resolve callables become plain data plus functions chosen by an exhaustive match on `Entity`. FastAPI Query parsing and 422 answers for a malformed timezone are done by the route tasks.
+    why: rules.yaml requires a build-time set to be an enum matched exhaustively, not a registry of callables, and HTTP parsing belongs to the routes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L358-L472
+  - what: The resolvers return `EntityScopeError` (a Rust enum with a `Denied` variant) where Python returns a ScopeDenied value for the customer denial or raises an HTTPException for a forbidden organization.
+    why: One error type lets B3096 turn every failure into the same HTTP error through B3090's raise_public without catching exceptions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L76-L95
+  - what: The Agent arm of resolve_entity_scope answers EntityScopeError::NotBuilt with entity "agent" instead of resolving the agent scope; LiteLLM's _resolve_agent reads the agent endpoints and builds the agent scope.
+    why: B4787 owns the AgentActivityResolver and the real agent arm and is not built yet; this task is told to stub the arm, so betterlite answers "agent analytics is not built yet" where LiteLLM would resolve a scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_scopes.py#L201-L216
+kept_bugs: []
