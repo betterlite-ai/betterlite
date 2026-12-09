@@ -74,7 +74,7 @@ const MODELS: &str = "model_list:
       api_version: right-version
 ";
 
-// a deployment without an api_base keeps its empty string, which the route reads as unset
+// a deployment with an empty api_base takes the provider default instead of an empty string
 const NO_BASE_MODELS: &str = "model_list:
   - model_name: empty-base
     litellm_params:
@@ -286,7 +286,7 @@ async fn routing_picks_the_configured_deployment() {
     );
     let plain =
         super::call::choose(&plain_state, "empty-base", "acreate_realtime_client_secret").unwrap();
-    assert_eq!(plain.api_base, None);
+    assert_eq!(plain.api_base.as_deref(), Some("https://api.openai.com/v1"));
     let Err(absent) =
         super::call::choose(&state, "no-such-model", "acreate_realtime_client_secret")
     else {
