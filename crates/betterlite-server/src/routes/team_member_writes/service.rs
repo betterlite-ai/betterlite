@@ -136,7 +136,10 @@ fn add_service<'deps>(
         identity,
         lookup,
         access: deps.access,
-        available_teams: available_teams(engine),
+        available_teams: match &engine.available_teams {
+            AvailableTeams::Configured(teams) => Some(teams.as_slice()),
+            AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
+        },
         created_audit: &deps.audit.created,
         membership_audit: &deps.audit.membership,
         team_cache: deps.invalidation,
@@ -149,13 +152,6 @@ fn add_service<'deps>(
         },
         reset: &engine.reset,
         database: &engine.database,
-    }
-}
-
-fn available_teams(engine: &Engine) -> Option<&[String]> {
-    match &engine.available_teams {
-        AvailableTeams::Configured(teams) => Some(teams.as_slice()),
-        AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
     }
 }
 
@@ -174,29 +170,25 @@ struct UpdateWiring<'deps> {
 impl<'deps> UpdateWiring<'deps> {
     fn new(engine: &'deps Engine, store: &'deps PostgresStore) -> Result<Self, MemberWriteError> {
         let deps = route_deps(engine, "update")?;
-        let info = PostgresTeamInfoStore {
-            store,
-            availability: &engine.availability,
-        };
-        let session = PostgresMemberUpdate {
-            store,
-            timeout: MEMBER_TX_TIMEOUT,
-        };
-        let budget = SpendMemberBudgetWrite {
-            reset: &engine.reset,
-            database: &engine.database,
-        };
-        let zones = ZoneDurations {
-            database: &engine.database,
-        };
         let eviction = membership_eviction(engine, &deps);
         Ok(Self {
             engine,
             deps,
-            info,
-            session,
-            budget,
-            zones,
+            info: PostgresTeamInfoStore {
+                store,
+                availability: &engine.availability,
+            },
+            session: PostgresMemberUpdate {
+                store,
+                timeout: MEMBER_TX_TIMEOUT,
+            },
+            budget: SpendMemberBudgetWrite {
+                reset: &engine.reset,
+                database: &engine.database,
+            },
+            zones: ZoneDurations {
+                database: &engine.database,
+            },
             policy: SpendPolicy,
             eviction,
         })

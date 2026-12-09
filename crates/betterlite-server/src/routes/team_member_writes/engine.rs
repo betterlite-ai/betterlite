@@ -101,7 +101,11 @@ pub(super) fn build(state: &Arc<ServerState>) -> Engine {
         invalidation: local_invalidation(state),
         inflight: MembershipInflight::default(),
         audit: store.as_ref().map(|writer| audit_stack(state, writer)),
-        gauge: team_members_gauge(),
+        gauge: GaugeField {
+            metric_name: TEAM_MEMBERS_METRIC,
+            supported_labels: vec![String::from("team"), String::from("team_alias")],
+            collector: NoOpMetric,
+        },
         labels: PrometheusLabelSettings::with_defaults(),
         settings: state.config.sections.member_row_write.clone(),
         params: state
@@ -136,14 +140,6 @@ fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonVa
     entries
 }
 
-fn team_members_gauge() -> GaugeField<NoOpMetric> {
-    GaugeField {
-        metric_name: TEAM_MEMBERS_METRIC,
-        supported_labels: vec![String::from("team"), String::from("team_alias")],
-        collector: NoOpMetric,
-    }
-}
-
 fn cache_clock() -> CacheClock {
     Arc::new(|| {
         SystemTime::now()
@@ -152,23 +148,18 @@ fn cache_clock() -> CacheClock {
     })
 }
 
-fn dual_settings(state: &Arc<ServerState>) -> DualCacheSettings {
-    let settings = &state.config.sections.auth_cache;
-    DualCacheSettings {
-        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
-        default_redis_ttl: settings.gateway_redis_ttl,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    }
-}
-
 // the server has no shared cache assembly yet, so the endpoints evict the local tiers they install here
 fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
     let settings = &state.config.sections.auth_cache;
     let ordinary = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
     let key_objects = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, cache_clock()).ok()?;
-    let dual = dual_settings(state);
+    let dual = DualCacheSettings {
+        default_in_memory_ttl: Some(settings.gateway_memory_ttl),
+        default_redis_ttl: settings.gateway_redis_ttl,
+        batch_cache_expiry: None,
+        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+    };
     let cache = gateway_cache(
         Arc::new(ordinary),
         Arc::new(key_objects),

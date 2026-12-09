@@ -128,9 +128,6 @@ enum MemberResponse {
 struct PreparedWrite {
     auth: UserAPIKeyAuth,
     store: Arc<PostgresStore>,
-    settings: RequestBodySettings,
-    limits: ApiLimits,
-    effects: NoEffects,
 }
 
 fn prepare(
@@ -146,13 +143,7 @@ fn prepare(
             message: String::from("No db connected"),
         });
     };
-    Ok(PreparedWrite {
-        auth,
-        store,
-        settings: RequestBodySettings::default(),
-        limits: ApiLimits::default(),
-        effects: NoEffects,
-    })
+    Ok(PreparedWrite { auth, store })
 }
 
 impl MemberWriteCall {
@@ -188,12 +179,10 @@ async fn call_member_write(
     call: MemberWriteCall,
 ) -> Result<MemberResponse, MemberWriteError> {
     let prepared = prepare(&engine, source.as_ref())?;
-    let deps = no_effect_deps(
-        &prepared.settings,
-        &prepared.limits,
-        &prepared.effects,
-        &prepared.auth,
-    );
+    let settings = RequestBodySettings::default();
+    let limits = ApiLimits::default();
+    let effects = NoEffects;
+    let deps = no_effect_deps(&settings, &limits, &effects, &prepared.auth);
     let management = management_call(call.function_name(), source.as_ref());
     let call_auth = prepared.auth.clone();
     let wrapped = management_endpoint_wrapper(management, deps, async move {
