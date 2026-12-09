@@ -32,11 +32,11 @@ CREATE TABLE "LiteLLM_TeamTable" (
     object_permission_id TEXT,
     admins TEXT[],
     members TEXT[],
-    members_with_roles JSONB,
-    metadata JSONB,
+    members_with_roles JSONB NOT NULL DEFAULT '{}',
+    metadata JSONB NOT NULL DEFAULT '{}',
     max_budget DOUBLE PRECISION,
     soft_budget DOUBLE PRECISION,
-    spend DOUBLE PRECISION,
+    spend DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     models TEXT[] NOT NULL DEFAULT '{}',
     max_parallel_requests BIGINT,
     tpm_limit BIGINT,
@@ -47,8 +47,8 @@ CREATE TABLE "LiteLLM_TeamTable" (
     blocked BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP,
     updated_at TIMESTAMP,
-    model_spend JSONB,
-    model_max_budget JSONB,
+    model_spend JSONB NOT NULL DEFAULT '{}',
+    model_max_budget JSONB NOT NULL DEFAULT '{}',
     router_settings JSONB,
     team_member_permissions TEXT[],
     access_group_ids TEXT[],
@@ -67,9 +67,9 @@ CREATE TABLE "LiteLLM_ModelTable" (
 CREATE TABLE "LiteLLM_ObjectPermissionTable" (
     object_permission_id TEXT PRIMARY KEY
 );
-INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, max_budget) VALUES
-    ('team-pinned', 'before', 100),
-    ('team-stale', 'before', 100);
+INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, max_budget, admins, members, models) VALUES
+    ('team-pinned', 'before', 100, '{}', '{}', '{}'),
+    ('team-stale', 'before', 100, '{}', '{}', '{}');
 "#;
 
 async fn database() -> (PostgresFixture, Pool) {

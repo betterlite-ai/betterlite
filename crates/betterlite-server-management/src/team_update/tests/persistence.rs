@@ -246,7 +246,7 @@ async fn budget_windows_initialized() {
     };
     assert_eq!(
         window.get("reset_at"),
-        Some(&JsonData::String("2026-05-02T00:00:00Z".to_owned()))
+        Some(&JsonData::String("2026-05-02T00:00:00+00:00".to_owned()))
     );
 }
 

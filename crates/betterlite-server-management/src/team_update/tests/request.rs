@@ -216,7 +216,9 @@ async fn team_admin_filtered_request() {
         .expect("the team write carries the filtered request");
     assert_eq!(
         written.get("max_budget"),
-        Some(&JsonData::Number(serde_json::Number::from(90_i32)))
+        Some(&JsonData::Number(
+            serde_json::Number::from_f64(90.0).expect("a finite number")
+        ))
     );
     assert!(
         !written.contains_key("team_alias"),
@@ -277,9 +279,9 @@ async fn invalid_router_weights() {
         r#"{"team_id":"team-1","router_settings":{"weights":{"gpt-4":{"dep-1":0}}}}"#,
     ))
     .expect_err("weights without a positive entry are rejected");
-    assert!(
-        error.to_string().contains("Invalid router weights"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        "Each nonempty weights group must contain at least one positive weight"
     );
     let scenario = Scenario::new();
     scenario

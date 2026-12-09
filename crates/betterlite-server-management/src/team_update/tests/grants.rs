@@ -199,7 +199,9 @@ async fn org_admin_budget_growth() {
     assert_eq!(records.guard, Recorded::Captured(None));
     assert_eq!(
         records.written.as_ref().and_then(|kv| kv.get("max_budget")),
-        Some(&JsonData::Number(serde_json::Number::from(200_i32)))
+        Some(&JsonData::Number(
+            serde_json::Number::from_f64(200.0).expect("a finite number")
+        ))
     );
 }
 
@@ -297,15 +299,25 @@ async fn estimate_per_model_admin_only() {
 
 #[tokio::test]
 async fn team_admin_keeps_stored_estimates() {
-    let mut scenario = Scenario::team_admin(&["team_alias"]);
+    let mut scenario = Scenario::team_admin(&["tpm_limit"]);
     scenario.fake.team = Some(team(
         r#"{"team_id":"team-1","team_alias":"Team One","organization_id":"org-1","metadata":{"owner":"alice","default_estimated_output_tokens":100}}"#,
     ));
     scenario
-        .run(r#"{"team_id":"team-1","team_alias":"Renamed"}"#)
+        .run(r#"{"team_id":"team-1","tpm_limit":42}"#)
         .call()
         .await
         .expect("an omitted metadata keeps the stored estimate");
+    let records = scenario.fake.records();
+    let written = records.written.as_ref().expect("the team write");
+    assert!(
+        !written.contains_key("metadata"),
+        "the omitted metadata is not rewritten"
+    );
+    assert!(
+        !records.calls.iter().any(|call| call == "validate_metadata"),
+        "the stored estimate is not validated against the admin-only rule"
+    );
 }
 
 #[tokio::test]
