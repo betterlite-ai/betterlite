@@ -10,7 +10,7 @@ use crate::model_info_v2::overlay::{ConfigOverlayPort, ConfigOverlayPortError};
 use crate::model_info_v2::pipeline::{Effects, Page, Query, Request, SearchCall};
 
 // The body the empty-router branch answers before the database, the config reload and the sort validation run.
-pub(super) fn empty_page(query: &Query) -> Page {
+pub(super) const fn empty_page(query: &Query) -> Page {
     Page {
         data: Vec::new(),
         total_count: 0,

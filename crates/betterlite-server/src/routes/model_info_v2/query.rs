@@ -169,7 +169,7 @@ fn boolean(value: &str) -> Option<bool> {
     }
 }
 
-fn issue(kind: &'static str, name: &'static str, msg: &'static str) -> QueryIssue {
+const fn issue(kind: &'static str, name: &'static str, msg: &'static str) -> QueryIssue {
     QueryIssue {
         kind,
         loc: ["query", name],
