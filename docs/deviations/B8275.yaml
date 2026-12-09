@@ -1,0 +1,19 @@
+task: B8275
+deviations:
+  - what: >-
+      A search tool whose search_tool_info is present and truthy but not an object lists without a
+      description; LiteLLM calls .get on that value and answers 500 with the Python error text.
+    why: >-
+      SearchToolInfoTypedDict declares search_tool_info as a mapping, and the task keeps the
+      description to a non-empty string read from that object. LiteLLM's AttributeError on a string,
+      number or list is a crash no working configuration relies on, so the listing answers 200 and
+      leaves the field out, as the task text says.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L297-L298
+  - what: >-
+      A description that is truthy but not a string (a number, true, a list or an object) is left
+      out of the listed item; LiteLLM copies that JSON value into the item unchanged.
+    why: >-
+      SearchToolInfoTypedDict declares description as a string and the task narrows the field to a
+      non-empty string, so a value of another type is dropped instead of echoed back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L298-L300
+kept_bugs: []
