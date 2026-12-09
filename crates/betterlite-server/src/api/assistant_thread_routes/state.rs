@@ -62,7 +62,7 @@ impl ThreadPrepare for LivePrepare {
                     status: failure.status.as_u16(),
                     error_type: failure.error_type.to_owned(),
                     param: failure.param.clone(),
-                    message: failure.message.clone(),
+                    message: failure.message,
                 }
             })?;
         Ok(outcome.result.data.into_iter().collect())

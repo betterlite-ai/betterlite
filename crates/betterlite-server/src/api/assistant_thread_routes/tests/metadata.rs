@@ -30,7 +30,7 @@ async fn thread_response_metadata() {
     ));
     let hooks = Arc::new(RecorderHooks::default());
     let state = route_state(
-        Arc::clone(&calls),
+        calls,
         Arc::new(TestPrepare::data(&[("litellm_call_id", text("call_123"))])),
         Arc::clone(&hooks),
         true,
@@ -96,7 +96,7 @@ async fn thread_response_metadata() {
     ));
     let hooks = Arc::new(RecorderHooks::default());
     let state = route_state(
-        Arc::clone(&calls),
+        calls,
         Arc::new(TestPrepare::data(&[])),
         Arc::clone(&hooks),
         true,

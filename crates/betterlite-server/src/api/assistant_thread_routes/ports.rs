@@ -35,12 +35,6 @@ pub(crate) trait ThreadCalls: Send + Sync {
     async fn call(&self, call: ThreadCall) -> Result<ThreadReply, CallFailure>;
 }
 
-// The request data the failure hook sees, next to the message the handler caught.
-pub(crate) struct FailureCall<'call> {
-    pub(crate) message: &'call str,
-    pub(crate) data: &'call JsonMap,
-}
-
 // An HTTPException a hook raises; the first one becomes the answer.
 pub(crate) struct HttpFailure {
     pub(crate) status: u16,
@@ -49,7 +43,7 @@ pub(crate) struct HttpFailure {
 
 #[async_trait]
 pub(crate) trait ThreadHooks: Send + Sync {
-    async fn failure(&self, call: FailureCall<'_>) -> Option<HttpFailure>;
+    async fn failure(&self, message: &str, data: &JsonMap) -> Option<HttpFailure>;
 
     fn success(&self, call_id: &str);
 }
@@ -59,7 +53,7 @@ pub(crate) struct PassThroughHooks;
 
 #[async_trait]
 impl ThreadHooks for PassThroughHooks {
-    async fn failure(&self, _call: FailureCall<'_>) -> Option<HttpFailure> {
+    async fn failure(&self, _message: &str, _data: &JsonMap) -> Option<HttpFailure> {
         None
     }
 

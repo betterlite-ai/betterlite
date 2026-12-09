@@ -44,7 +44,7 @@ use crate::state::ServerState;
 use super::body::BodyFailure;
 use super::error::CallFailure;
 use super::ports::{
-    FailureCall, HttpFailure, PrepareFailure, ThreadCall, ThreadCalls, ThreadHooks, ThreadOutcome,
+    HttpFailure, PrepareFailure, ThreadCall, ThreadCalls, ThreadHooks, ThreadOutcome,
     ThreadPrepare, ThreadReply,
 };
 use super::state::{ProductionCalls, ThreadRouteState};
@@ -224,16 +224,19 @@ impl RecorderHooks {
 
 #[async_trait]
 impl ThreadHooks for RecorderHooks {
-    async fn failure(&self, call: FailureCall<'_>) -> Option<HttpFailure> {
+    async fn failure(&self, message: &str, data: &JsonMap) -> Option<HttpFailure> {
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((call.message.to_owned(), call.data.clone()));
+            .push((message.to_owned(), data.clone()));
         self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .map(|(status, message)| HttpFailure { status, message })
+            .map(|(status, text)| HttpFailure {
+                status,
+                message: text,
+            })
     }
 
     fn success(&self, call_id: &str) {
@@ -839,8 +842,9 @@ async fn message_body_and_path_collision() {
 #[tokio::test]
 async fn thread_route_failure_envelopes() {
     let no_router = Arc::new(ScriptedCalls::default());
+    let no_router_port = Arc::clone(&no_router);
     let state = route_state(
-        Arc::clone(&no_router),
+        no_router_port,
         Arc::new(TestPrepare::body()),
         Arc::new(RecorderHooks::default()),
         false,
@@ -885,7 +889,7 @@ async fn thread_route_failure_envelopes() {
     let hooks = Arc::new(RecorderHooks::default());
     hooks.answer(403, "denied");
     let state = route_state(
-        Arc::clone(&calls),
+        calls,
         Arc::new(TestPrepare::body()),
         Arc::clone(&hooks),
         true,

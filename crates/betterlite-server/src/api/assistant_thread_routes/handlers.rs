@@ -21,9 +21,7 @@ use crate::api::request_intake::IntakeCaller;
 use super::body::{self, BodyFailure};
 use super::error::{self, CallFailure};
 use super::headers::{self, json_map};
-use super::ports::{
-    FailureCall, HttpFailure, PrepareFailure, ThreadCall, ThreadOutcome, ThreadReply,
-};
+use super::ports::{HttpFailure, PrepareFailure, ThreadCall, ThreadOutcome, ThreadReply};
 use super::state::ThreadRouteState;
 
 // The collection discards the body, the two reads never touch it, and add_messages decodes it strictly.
@@ -41,7 +39,7 @@ enum ThreadEndpoint {
     ListMessages,
 }
 
-struct ThreadRoute {
+pub(crate) struct ThreadRoute {
     endpoint: ThreadEndpoint,
     thread_id: Option<String>,
 }
@@ -225,14 +223,7 @@ async fn failure_answer(
         "assistant thread handler traceback"
     );
     let request_data = json_map(data);
-    if let Some(http) = state
-        .hooks
-        .failure(FailureCall {
-            message: &message,
-            data: &request_data,
-        })
-        .await
-    {
+    if let Some(http) = state.hooks.failure(&message, &request_data).await {
         return error::render_http(&http);
     }
     match failure {

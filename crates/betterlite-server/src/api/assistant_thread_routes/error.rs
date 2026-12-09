@@ -50,7 +50,7 @@ impl CallFailure {
     }
 
     // the class of an SDK error names its litellm type and carries the body's type, param and code
-    fn from_class(class: &ErrorClass, message: String) -> Self {
+    fn from_class(class: &ErrorClass, message: &str) -> Self {
         if matches!(class, ErrorClass::Unclassified(_)) {
             return Self::plain(class_message(class));
         }
@@ -69,13 +69,13 @@ impl CallFailure {
 
 impl From<&ThreadFailure> for CallFailure {
     fn from(failure: &ThreadFailure) -> Self {
-        Self::from_class(&failure.class, class_message(&failure.class))
+        Self::from_class(&failure.class, &class_message(&failure.class))
     }
 }
 
 impl From<&MessageFailure> for CallFailure {
     fn from(failure: &MessageFailure) -> Self {
-        Self::from_class(&failure.class, class_message(&failure.class))
+        Self::from_class(&failure.class, &class_message(&failure.class))
     }
 }
 
@@ -86,8 +86,8 @@ impl From<&AssistantDispatchError> for CallFailure {
             | AssistantDispatchError::TypeError { message }
             | AssistantDispatchError::Invalid { message } => Self::plain(message.clone()),
             // str(KeyError) renders the quoted key, which is what the wrapper's f"{e}" catches
-            AssistantDispatchError::KeyError { .. } => Self::plain(error.to_string()),
-            AssistantDispatchError::Definitions(_)
+            AssistantDispatchError::KeyError { .. }
+            | AssistantDispatchError::Definitions(_)
             | AssistantDispatchError::ReadDelete(_)
             | AssistantDispatchError::Run(_) => Self::plain(error.to_string()),
             AssistantDispatchError::Failure { failure } => Self {
