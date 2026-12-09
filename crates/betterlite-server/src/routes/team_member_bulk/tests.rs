@@ -466,17 +466,16 @@ async fn all_users_lists_the_newest_first() {
     let fixture = task.resolve().await.unwrap();
     let config: Config = fixture.options.url.expose_secret().parse().unwrap();
     let pool = Pool::builder(Manager::new(config, NoTls)).build().unwrap();
-    {
-        let client = pool.get().await.unwrap();
-        client
-            .batch_execute(
-                r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "created_at")
-                VALUES ('older', 'older@example.com', '2024-01-01 00:00:00'),
-                       ('newer', 'newer@example.com', '2024-06-01 00:00:00')"#,
-            )
-            .await
-            .unwrap()
-    };
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(
+            r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "created_at")
+            VALUES ('older', 'older@example.com', '2024-01-01 00:00:00'),
+                   ('newer', 'newer@example.com', '2024-06-01 00:00:00')"#,
+        )
+        .await
+        .unwrap();
+    drop(client);
     let call = MemberAddCall {
         store: Arc::new(PostgresStore {
             pool: Some(pool.clone()),
