@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use secrecy::ExposeSecret as _;
 use tokio_postgres::{Client, types::ToSql};
 
+use crate::dashboard::payload::JsonPayload;
 use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
@@ -46,6 +49,12 @@ const KEY_INSERT: &str = "INSERT INTO \"LiteLLM_VerificationToken\" (\"token\",\
 // allowed_routes, access_group_ids and project_id are pinned-schema columns, so a row that sets none writes none
 const KEY_PINNED_UPDATE: &str = "UPDATE \"LiteLLM_VerificationToken\" SET \"allowed_routes\" = COALESCE($2, \"allowed_routes\"), \"access_group_ids\" = COALESCE($3, \"access_group_ids\"), \"project_id\" = COALESCE($4, \"project_id\") WHERE \"token\" = $1";
 
+const TEAM_METADATA_UPDATE: &str =
+    "UPDATE \"LiteLLM_TeamTable\" SET \"metadata\" = $2::text::jsonb WHERE \"team_id\" = $1";
+
+const KEY_METADATA_UPDATE: &str =
+    "UPDATE \"LiteLLM_VerificationToken\" SET \"metadata\" = $2::text::jsonb WHERE \"token\" = $1";
+
 const ROLE_UPDATE: &str =
     "UPDATE \"LiteLLM_UserTable\" SET \"user_role\" = $1 WHERE \"user_id\" = $2";
 
@@ -59,6 +68,7 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     insert_rows!(client, &seed.budgets, BUDGET_INSERT, budget_id, max_budget, soft_budget, user_id, user_id);
     insert_rows!(client, &seed.memberships, MEMBERS_INSERT, user_id, team_id, budget_id);
     seed_keys(client, seed).await?;
+    seed_metadata(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
@@ -194,4 +204,31 @@ async fn seed_keys(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureErr
         }
     }
     Ok(())
+}
+
+// only a row that sets metadata writes it, so every other row keeps the column's empty default
+async fn seed_metadata(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
+    for row in &seed.teams {
+        if let Some(metadata) = &row.metadata {
+            set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, metadata).await?;
+        }
+    }
+    for row in &seed.keys {
+        if let Some(metadata) = &row.metadata {
+            let hash = FixtureSeed::key_hash(row.token.expose_secret());
+            set_metadata(client, KEY_METADATA_UPDATE, &hash, metadata).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn set_metadata(
+    client: &Client,
+    statement: &str,
+    target: &str,
+    metadata: &BTreeMap<String, JsonPayload>,
+) -> Result<(), FixtureError> {
+    let text = serde_json::to_string(metadata)
+        .map_err(|source| FixtureError::MetadataNotSerializable { source })?;
+    execute(client, statement, &[&target, &text]).await
 }

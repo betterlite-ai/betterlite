@@ -5,14 +5,13 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 
 use crate::daily_usage::{self, DailyUsageRow};
-use crate::dashboard::{self, DashboardSeed};
+use crate::dashboard::{self, DashboardSeed, payload::JsonPayload};
 use crate::dashboard_governance::{self, DashboardGovernanceSeed};
 use crate::discovery_skills::DiscoverySeed;
 use crate::error::FixtureError;
-use crate::finops::FinOpsSeed;
+use crate::finops::{FinOpsSeed, model::secret_eq};
 use crate::scim::ScimSeed;
 use crate::search_tools::SearchSeed;
 use crate::seed_validate::{unique, validate_grants, validate_references};
@@ -82,16 +81,14 @@ pub struct KeyRow {
     pub access_group_ids: Vec<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<BTreeMap<String, JsonPayload>>,
 }
 
 impl PartialEq for KeyRow {
     fn eq(&self, other: &Self) -> bool {
-        bool::from(
-            self.token
-                .expose_secret()
-                .as_bytes()
-                .ct_eq(other.token.expose_secret().as_bytes()),
-        ) && self.user_id == other.user_id
+        secret_eq(&self.token, &other.token)
+            && self.user_id == other.user_id
             && self.team_id == other.team_id
             && self.role == other.role
             && self.blocked == other.blocked
@@ -100,6 +97,7 @@ impl PartialEq for KeyRow {
             && self.allowed_routes == other.allowed_routes
             && self.access_group_ids == other.access_group_ids
             && self.project_id == other.project_id
+            && self.metadata == other.metadata
     }
 }
 
@@ -125,6 +123,8 @@ pub struct TeamRow {
     pub models: Vec<String>,
     #[serde(default)]
     pub access_group_ids: Vec<String>,
+    #[serde(default)]
+    pub metadata: Option<BTreeMap<String, JsonPayload>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
