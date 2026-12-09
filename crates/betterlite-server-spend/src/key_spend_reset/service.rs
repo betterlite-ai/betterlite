@@ -13,7 +13,7 @@ use tracing::warn;
 use crate::key_spend_reset::counters::set_spend_counter;
 use crate::key_spend_reset::error::KeySpendResetError;
 use crate::key_spend_reset::ports::{KeyEviction, KeyRows, ResetClock, ResetTeams};
-use crate::key_spend_reset::record::{KeyRecord, ResetSpendResponse};
+use crate::key_spend_reset::record::{KeyRecord, ResetSpendResponse, UpdatedKey};
 use crate::key_spend_reset::value::{advance_windows, validate_reset_value};
 
 // The request handler's arguments: the path target, its decoded amount and the accepted audit header.
@@ -54,17 +54,7 @@ impl KeySpendReset<'_> {
         call: &ResetCall<'_>,
     ) -> Result<ResetSpendResponse, KeySpendResetError> {
         let rows = self.rows.ok_or(KeySpendResetError::NoDatabase)?;
-        let hashed = if call.key.contains("sk") {
-            hash_token(call.key)
-        } else {
-            call.key.to_owned()
-        };
-        let record =
-            rows.find_key(&hashed)
-                .await?
-                .ok_or_else(|| KeySpendResetError::KeyNotFound {
-                    key: shown_key(call.key),
-                })?;
+        let (hashed, record) = resolve(rows, call).await?;
         let previous_spend = record.spend.unwrap_or(Decimal::ZERO);
         let budget_max_budget = record
             .litellm_budget_table
@@ -77,21 +67,10 @@ impl KeySpendReset<'_> {
             budget_max_budget,
         )?;
         self.authorize(caller, &record).await?;
-        let updated = rows
-            .set_spend(&hashed, call.reset_to)
-            .await?
-            .ok_or(KeySpendResetError::UpdateFailed)?;
-        let counter_key = format!("spend:key:{hashed}");
-        set_spend_counter(self.spend, self.transport, &counter_key, call.reset_to).await?;
-        self.reset_windows(rows, &hashed, record.budget_limits.as_ref())
+        let updated = self
+            .apply(rows, &hashed, call.reset_to, record.budget_limits.as_ref())
             .await?;
-        if let Err(error) = self.eviction.evict(&hashed).await {
-            warn!(
-                subject = hashed.as_str(),
-                %error,
-                "Failed to invalidate cached key entry {hashed}; a stale key object may be served until its TTL expires: {error}"
-            );
-        }
+        self.invalidate(&hashed).await;
         Ok(ResetSpendResponse {
             key_hash: hashed,
             spend: call.reset_to,
@@ -99,6 +78,35 @@ impl KeySpendReset<'_> {
             max_budget: updated.max_budget,
             budget_reset_at: updated.budget_reset_at,
         })
+    }
+
+    // The source's separate writes: the spend row, the lifetime counter, then the advanced windows.
+    async fn apply(
+        &self,
+        rows: &dyn KeyRows,
+        hashed: &str,
+        reset_to: Decimal,
+        stored: Option<&JsonData>,
+    ) -> Result<UpdatedKey, KeySpendResetError> {
+        let updated = rows
+            .set_spend(hashed, reset_to)
+            .await?
+            .ok_or(KeySpendResetError::UpdateFailed)?;
+        let counter_key = format!("spend:key:{hashed}");
+        set_spend_counter(self.spend, self.transport, &counter_key, reset_to).await?;
+        self.reset_windows(rows, hashed, stored).await?;
+        Ok(updated)
+    }
+
+    // _delete_cache_key_object is best effort: its failure warns and never fails the reset.
+    async fn invalidate(&self, hashed: &str) {
+        if let Err(error) = self.eviction.evict(hashed).await {
+            warn!(
+                subject = hashed,
+                %error,
+                "Failed to invalidate cached key entry {hashed}; a stale key object may be served until its TTL expires: {error}"
+            );
+        }
     }
 
     // _check_proxy_or_team_admin_for_key: a proxy admin, else an admin of the key's own team.
@@ -138,6 +146,25 @@ impl KeySpendReset<'_> {
         }
         Ok(())
     }
+}
+
+// The substring hash rule, then find_unique with the budget relation included.
+async fn resolve(
+    rows: &dyn KeyRows,
+    call: &ResetCall<'_>,
+) -> Result<(String, KeyRecord), KeySpendResetError> {
+    let hashed = if call.key.contains("sk") {
+        hash_token(call.key)
+    } else {
+        call.key.to_owned()
+    };
+    let record = rows
+        .find_key(&hashed)
+        .await?
+        .ok_or_else(|| KeySpendResetError::KeyNotFound {
+            key: shown_key(call.key),
+        })?;
+    Ok((hashed, record))
 }
 
 // The 404 names the target without echoing a secret: a supplied token is redacted like B779's.

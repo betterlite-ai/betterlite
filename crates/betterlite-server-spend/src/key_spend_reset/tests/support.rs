@@ -36,7 +36,7 @@ fn caller(role: Option<UserRole>, user_id: &str) -> TeamCaller {
     }
 }
 
-pub(super) const fn call<'call>(key: &'call str, reset_to: Decimal) -> ResetCall<'call> {
+pub(super) const fn call(key: &str, reset_to: Decimal) -> ResetCall<'_> {
     ResetCall {
         key,
         reset_to,
@@ -45,7 +45,7 @@ pub(super) const fn call<'call>(key: &'call str, reset_to: Decimal) -> ResetCall
 }
 
 #[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+pub(super) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
     pub(super) fn text(&self) -> String {

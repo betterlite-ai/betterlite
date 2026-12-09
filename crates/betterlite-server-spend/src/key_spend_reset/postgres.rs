@@ -35,11 +35,11 @@ impl PostgresKeyRows<'_> {
             .session()
             .await
             .map_err(ResetDatabaseError::from)?;
-        let row = client
+        let found = client
             .query_opt(sql, params)
             .await
             .map_err(ResetDatabaseError::from)?;
-        let Some(row) = row else {
+        let Some(row) = found else {
             return Ok(None);
         };
         let text: String = row.try_get(0).map_err(ResetDatabaseError::from)?;

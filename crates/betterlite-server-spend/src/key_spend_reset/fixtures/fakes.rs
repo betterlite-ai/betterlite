@@ -2,6 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
@@ -26,7 +27,7 @@ pub struct FakeClock {
 
 impl FakeClock {
     #[must_use]
-    pub fn new(base: DateTime<Utc>) -> Self {
+    pub const fn new(base: DateTime<Utc>) -> Self {
         Self {
             base,
             step_seconds: 0,
@@ -46,6 +47,7 @@ impl ResetClock for FakeClock {
         let mut calls = lock(&self.calls);
         let offset = self.step_seconds.saturating_mul(*calls);
         *calls = calls.saturating_add(1);
+        drop(calls);
         let delta = TimeDelta::try_seconds(offset).unwrap_or_default();
         self.base.checked_add_signed(delta).unwrap_or(self.base)
     }
@@ -162,7 +164,7 @@ pub struct FakeTeams {
 
 impl FakeTeams {
     #[must_use]
-    pub fn new(team: Option<LiteLLMTeamTableCachedObj>, log: Arc<EventLog>) -> Self {
+    pub const fn new(team: Option<LiteLLMTeamTableCachedObj>, log: Arc<EventLog>) -> Self {
         Self { team, log }
     }
 }
@@ -174,11 +176,9 @@ impl ResetTeams for FakeTeams {
             team_id: team_id.to_owned(),
         });
         self.team.clone().ok_or_else(|| {
-            KeySpendResetError::Team(
-                betterlite_auth::auth_team_lookup::error::TeamLookupError::TeamNotFound {
-                    team_id: team_id.to_owned(),
-                },
-            )
+            KeySpendResetError::Team(TeamLookupError::TeamNotFound {
+                team_id: team_id.to_owned(),
+            })
         })
     }
 }
@@ -190,7 +190,7 @@ pub struct FakeEviction {
 
 impl FakeEviction {
     #[must_use]
-    pub fn new(log: Arc<EventLog>) -> Self {
+    pub const fn new(log: Arc<EventLog>) -> Self {
         Self {
             failing: false,
             log,

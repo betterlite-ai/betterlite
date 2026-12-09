@@ -19,7 +19,7 @@ pub struct FakeSpend {
 
 impl FakeSpend {
     #[must_use]
-    pub fn new(log: Arc<EventLog>) -> Self {
+    pub const fn new(log: Arc<EventLog>) -> Self {
         Self {
             memory_fails: false,
             redis_fails: false,
@@ -75,7 +75,7 @@ pub struct FakeTransport {
 
 impl FakeTransport {
     #[must_use]
-    pub fn new(log: Arc<EventLog>) -> Self {
+    pub const fn new(log: Arc<EventLog>) -> Self {
         Self { log }
     }
 }

@@ -18,7 +18,7 @@ pub struct KeyRecord {
 }
 
 // The include's row: the validation reads only the budget's ceiling.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct BudgetRelation {
     #[serde(default, with = "rust_decimal::serde::float_option")]
     pub max_budget: Option<Decimal>,

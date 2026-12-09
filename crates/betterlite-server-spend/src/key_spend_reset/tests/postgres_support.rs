@@ -3,9 +3,10 @@ use std::sync::Arc;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use chrono::{DateTime, SecondsFormat, TimeDelta};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use tokio_postgres::NoTls;
@@ -68,7 +69,7 @@ impl Database {
             .unwrap();
     }
 
-    async fn token_state(&self, token: &str) -> (f64, Option<String>) {
+    async fn token_state(&self, token: &str) -> (Decimal, Option<String>) {
         let client = self.store.session().await.unwrap();
         let row = client
             .query_one(
@@ -77,7 +78,9 @@ impl Database {
             )
             .await
             .unwrap();
-        (row.get(0), row.get(1))
+        let stored: f64 = row.get(0);
+        let spend = Decimal::try_from(stored).expect("a decimal spend");
+        (spend, row.get(1))
     }
 
     async fn text_scalar(&self, sql: &str) -> Option<String> {
@@ -86,10 +89,11 @@ impl Database {
         row.get(0)
     }
 
-    async fn float_scalar(&self, sql: &str) -> f64 {
+    async fn decimal_scalar(&self, sql: &str) -> Decimal {
         let client = self.store.session().await.unwrap();
         let row = client.query_one(sql, &[]).await.unwrap();
-        row.get(0)
+        let stored: f64 = row.get(0);
+        Decimal::try_from(stored).expect("a decimal scalar")
     }
 
     async fn int_scalar(&self, sql: &str) -> i64 {
@@ -104,6 +108,15 @@ impl Database {
             pool.close();
         }
         fixture.close_async().await.unwrap();
+    }
+
+    async fn assert_budget_limits_column(&self) {
+        let catalog = self
+            .int_scalar(
+                "SELECT count(*) FROM information_schema.columns WHERE table_name = 'LiteLLM_VerificationToken' AND column_name = 'budget_limits' AND data_type = 'jsonb'",
+            )
+            .await;
+        assert_eq!(catalog, 1);
     }
 }
 
@@ -125,7 +138,7 @@ struct StoredWindow {
     reset_at: Option<String>,
 }
 
-fn at(base: DateTime<chrono::Utc>, seconds: i64) -> String {
+fn at(base: DateTime<Utc>, seconds: i64) -> String {
     let delta = TimeDelta::try_seconds(seconds).expect("a small delta");
     base.checked_add_signed(delta)
         .expect("an in-range timestamp")
@@ -148,13 +161,7 @@ fn window_event(event: &ResetEvent) -> Option<&str> {
 pub(super) async fn pinned_rows() {
     let database = Database::provision().await;
     database.execute(PINNED_SEED).await;
-    let catalog = database
-        .int_scalar(
-            "SELECT count(*) FROM information_schema.columns WHERE table_name = 'LiteLLM_VerificationToken' AND column_name = 'budget_limits' AND data_type = 'jsonb'",
-        )
-        .await;
-    assert_eq!(catalog, 1);
-
+    database.assert_budget_limits_column().await;
     let base = DateTime::from_timestamp(1_800_000_000, 0).expect("the clock base");
     let mut fakes = Harness::new(None);
     fakes.clock = FakeClock::new(base);
@@ -162,15 +169,28 @@ pub(super) async fn pinned_rows() {
         store: database.store.as_ref(),
     };
     let reset = service(&rows, &fakes);
+    assert_lower_budget_rejected(&reset, &database).await;
+    assert_pinned_reset(&reset, &database, &fakes, base).await;
+    assert_plain_reset(&reset, &database).await;
+    database.close().await;
+}
 
+async fn assert_lower_budget_rejected(reset: &KeySpendReset<'_>, database: &Database) {
     let error = reset
         .reset(&proxy_admin(), &call("key-pinned", decimal("5")))
         .await
         .expect_err("above the linked budget");
     assert_eq!(error.to_string(), "reset_to (5) must be <= budget (4)");
     assert_eq!(error.status(), Some(400));
-    assert_eq!(database.token_state("key-pinned").await.0, 7.5);
+    assert_eq!(database.token_state("key-pinned").await.0, decimal("7.5"));
+}
 
+async fn assert_pinned_reset(
+    reset: &KeySpendReset<'_>,
+    database: &Database,
+    fakes: &Harness,
+    base: DateTime<Utc>,
+) {
     let response = reset
         .reset(&proxy_admin(), &call("key-pinned", decimal("1")))
         .await
@@ -180,11 +200,11 @@ pub(super) async fn pinned_rows() {
     assert_eq!(response.previous_spend, decimal("7.5"));
     assert_eq!(response.max_budget, Some(decimal("10")));
     assert_eq!(response.budget_reset_at, None);
-
     let (spend, limits) = database.token_state("key-pinned").await;
-    assert_eq!(spend, 1.0);
-    let limits = limits.expect("the persisted window text");
-    let windows: Vec<StoredWindow> = serde_json::from_str(&limits).expect("the window array");
+    assert_eq!(spend, decimal("1"));
+    let windows: Vec<StoredWindow> =
+        serde_json::from_str(&limits.expect("the persisted window text"))
+            .expect("the window array");
     let first = windows.first().expect("one persisted window");
     assert_eq!(first.reset_at.as_deref(), Some(at(base, 3_600).as_str()));
     let kind = database
@@ -194,35 +214,45 @@ pub(super) async fn pinned_rows() {
         .await;
     assert_eq!(kind.as_deref(), Some("string"));
     let budget = database
-        .float_scalar("SELECT \"max_budget\" FROM \"LiteLLM_BudgetTable\" WHERE \"budget_id\" = 'budget-lower'")
+        .decimal_scalar(
+            "SELECT \"max_budget\" FROM \"LiteLLM_BudgetTable\" WHERE \"budget_id\" = 'budget-lower'",
+        )
         .await;
-    assert_eq!(budget, 4.0);
+    assert_eq!(budget, decimal("4"));
     assert!(fakes.events().iter().any(|event| matches!(
         event,
         ResetEvent::Memory { key, value, .. }
-            if key == "spend:key:key-pinned:window:1h" && *value == 0.0
+            if key == "spend:key:key-pinned:window:1h" && *value == 0.0_f64
     )));
+}
 
+async fn assert_plain_reset(reset: &KeySpendReset<'_>, database: &Database) {
     let response = reset
         .reset(&proxy_admin(), &call("key-plain", decimal("0")))
         .await
         .expect("a key without a budget relation");
     assert_eq!(response.previous_spend, decimal("1"));
     assert_eq!(response.max_budget, None);
-
-    database.close().await;
+    assert_eq!(database.token_state("key-plain").await.0, decimal("0"));
 }
 
 pub(super) async fn failure_effects() {
     let database = Database::provision().await;
     database.execute(FAILURE_SEED).await;
     database.execute(FAILURE_TRIGGERS).await;
-
-    let fakes = Harness::new(None);
     let rows = PostgresKeyRows {
         store: database.store.as_ref(),
     };
-    let reset = service(&rows, &fakes);
+    spend_failure(&database, &rows).await;
+    window_failure(&database, &rows).await;
+    counter_failure(&database, &rows).await;
+    eviction_failure(&database, &rows).await;
+    database.close().await;
+}
+
+async fn spend_failure(database: &Database, rows: &dyn KeyRows) {
+    let fakes = Harness::new(None);
+    let reset = service(rows, &fakes);
     let error = reset
         .reset(&proxy_admin(), &call("key-spend-fail", decimal("1")))
         .await
@@ -230,21 +260,20 @@ pub(super) async fn failure_effects() {
     assert_eq!(error.status(), None);
     assert!(fakes.events().is_empty());
     let (spend, limits) = database.token_state("key-spend-fail").await;
-    assert_eq!(spend, 5.0);
+    assert_eq!(spend, decimal("5"));
     assert!(!limits.expect("the seeded windows").contains("reset_at"));
+}
 
+async fn window_failure(database: &Database, rows: &dyn KeyRows) {
     let fakes = Harness::new(None);
-    let rows = PostgresKeyRows {
-        store: database.store.as_ref(),
-    };
-    let reset = service(&rows, &fakes);
+    let reset = service(rows, &fakes);
     let error = reset
         .reset(&proxy_admin(), &call("key-window-fail", decimal("1")))
         .await
         .expect_err("the window trigger");
     assert_eq!(error.status(), None);
     let (spend, limits) = database.token_state("key-window-fail").await;
-    assert_eq!(spend, 1.0);
+    assert_eq!(spend, decimal("1"));
     assert!(!limits.expect("the seeded windows").contains("reset_at"));
     let events = fakes.events();
     assert!(events.iter().any(|event| matches!(
@@ -261,20 +290,19 @@ pub(super) async fn failure_effects() {
             .iter()
             .any(|event| matches!(event, ResetEvent::Evict { .. }))
     );
+}
 
+async fn counter_failure(database: &Database, rows: &dyn KeyRows) {
     let mut fakes = Harness::new(None);
     fakes.spend.memory_fails = true;
-    let rows = PostgresKeyRows {
-        store: database.store.as_ref(),
-    };
-    let reset = service(&rows, &fakes);
+    let reset = service(rows, &fakes);
     let error = reset
         .reset(&proxy_admin(), &call("key-broadcast-fail", decimal("1")))
         .await
         .expect_err("the counter memory tier");
     assert_eq!(error.status(), None);
     let (spend, limits) = database.token_state("key-broadcast-fail").await;
-    assert_eq!(spend, 1.0);
+    assert_eq!(spend, decimal("1"));
     assert!(!limits.expect("the seeded windows").contains("reset_at"));
     assert!(
         !fakes
@@ -282,20 +310,19 @@ pub(super) async fn failure_effects() {
             .iter()
             .any(|event| matches!(event, ResetEvent::Evict { .. }))
     );
+}
 
+async fn eviction_failure(database: &Database, rows: &dyn KeyRows) {
     let mut fakes = Harness::new(None);
     fakes.eviction.failing = true;
-    let rows = PostgresKeyRows {
-        store: database.store.as_ref(),
-    };
-    let reset = service(&rows, &fakes);
+    let reset = service(rows, &fakes);
     let response = reset
         .reset(&proxy_admin(), &call("key-evict-fail", decimal("1")))
         .await
         .expect("a failed eviction is best effort");
     assert_eq!(response.spend, decimal("1"));
     let (spend, limits) = database.token_state("key-evict-fail").await;
-    assert_eq!(spend, 1.0);
+    assert_eq!(spend, decimal("1"));
     assert!(limits.expect("the persisted windows").contains("reset_at"));
     let events = fakes.events();
     assert!(events.iter().any(|event| matches!(
@@ -305,8 +332,6 @@ pub(super) async fn failure_effects() {
     assert!(events.iter().any(|event| matches!(
         event,
         ResetEvent::Memory { key, value, .. }
-            if key == "spend:key:key-evict-fail:window:1h" && *value == 0.0
+            if key == "spend:key:key-evict-fail:window:1h" && *value == 0.0_f64
     )));
-
-    database.close().await;
 }

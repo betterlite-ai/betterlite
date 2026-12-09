@@ -11,5 +11,5 @@ async fn postgres_pinned_rows() {
 
 #[tokio::test]
 async fn postgres_failure_effects() {
-    postgres_support::failure_effects().await;
+    Box::pin(postgres_support::failure_effects()).await;
 }

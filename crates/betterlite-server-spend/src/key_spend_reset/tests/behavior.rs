@@ -83,6 +83,14 @@ fn window_counter_key(hashed: &str, duration: &str) -> String {
     format!("spend:key:{hashed}:window:{duration}")
 }
 
+fn window_memory(hashed: &str, duration: &str) -> ResetEvent {
+    ResetEvent::Memory {
+        key: window_counter_key(hashed, duration),
+        value: 0.0_f64,
+        ttl: SPEND_COUNTER_TTL_SECONDS,
+    }
+}
+
 fn position(events: &[ResetEvent], wanted: &ResetEvent) -> usize {
     events
         .iter()
@@ -167,13 +175,13 @@ async fn reset_above_current() {
     assert_eq!(harness.events(), vec![find("key-1")]);
 
     let empty = Harness::new(Some(key_record(None, None, None, None, None)));
-    let error = empty
+    let zero_error = empty
         .service()
         .reset(&proxy_admin(), &call("key-1", decimal("1")))
         .await
         .expect_err("above a null spend");
     assert_eq!(
-        error.to_string(),
+        zero_error.to_string(),
         "reset_to (1) must be <= current spend (0)"
     );
 }
@@ -202,12 +210,12 @@ async fn reset_lower_budget_ceiling() {
         None,
         Some(decimal("10")),
     )));
-    let error = lower_key
+    let key_error = lower_key
         .service()
         .reset(&proxy_admin(), &call("key-1", decimal("5")))
         .await
         .expect_err("above the key ceiling");
-    assert_eq!(error.to_string(), "reset_to (5) must be <= budget (4)");
+    assert_eq!(key_error.to_string(), "reset_to (5) must be <= budget (4)");
 
     let at_ceiling = Harness::new(Some(key_record(
         Some(decimal("10")),
@@ -346,21 +354,21 @@ async fn reset_substring_hash() {
 
     let middle = "abcskdef";
     let middle_harness = Harness::new(Some(key_record(Some(decimal("1")), None, None, None, None)));
-    let response = middle_harness
+    let middle_response = middle_harness
         .service()
         .reset(&proxy_admin(), &call(middle, decimal("0")))
         .await
         .expect("sk anywhere hashes");
-    assert_eq!(response.key_hash, hash_token(middle));
+    assert_eq!(middle_response.key_hash, hash_token(middle));
 
     let plain = "plain-token";
     let plain_harness = Harness::new(Some(key_record(Some(decimal("1")), None, None, None, None)));
-    let response = plain_harness
+    let plain_response = plain_harness
         .service()
         .reset(&proxy_admin(), &call(plain, decimal("0")))
         .await
         .expect("a stored hash is used as given");
-    assert_eq!(response.key_hash, plain);
+    assert_eq!(plain_response.key_hash, plain);
     assert_eq!(plain_harness.events()[0], find(plain));
 }
 
@@ -388,12 +396,12 @@ async fn reset_key_absent() {
     assert_eq!(error.to_string(), "Key [REDACTED] not found.");
     assert_eq!(error.status(), Some(404));
     assert_eq!(harness.events(), vec![find(&hash_token("sk-missing"))]);
-    let error = harness
+    let stored_error = harness
         .service()
         .reset(&proxy_admin(), &call("deadbeef", decimal("0")))
         .await
         .expect_err("an absent stored hash");
-    assert_eq!(error.to_string(), "Key deadbeef not found.");
+    assert_eq!(stored_error.to_string(), "Key deadbeef not found.");
 }
 
 #[tokio::test]
@@ -447,7 +455,7 @@ async fn reset_partial_lifetime_value() {
         events[2],
         ResetEvent::Memory {
             key: "spend:key:key-1".to_owned(),
-            value: 3.25,
+            value: 3.25_f64,
             ttl: SPEND_COUNTER_TTL_SECONDS,
         }
     );
@@ -455,7 +463,7 @@ async fn reset_partial_lifetime_value() {
         events[4],
         ResetEvent::Memory {
             key: "spend_db_floor:spend:key:key-1".to_owned(),
-            value: 3.25,
+            value: 3.25_f64,
             ttl: SPEND_DB_FLOOR_TTL_SECONDS,
         }
     );
@@ -492,7 +500,7 @@ async fn reset_redis_warning_continues() {
         events[4],
         ResetEvent::Memory {
             key: "spend_db_floor:spend:key:key-1".to_owned(),
-            value: 2.0,
+            value: 2.0_f64,
             ttl: SPEND_DB_FLOOR_TTL_SECONDS,
         }
     );
@@ -500,7 +508,7 @@ async fn reset_redis_warning_continues() {
         events[5],
         ResetEvent::Publish {
             key: "spend:key:key-1".to_owned(),
-            value: Some(2.0),
+            value: Some(2.0_f64),
             ttl: Some(SPEND_COUNTER_TTL_SECONDS),
         }
     );
@@ -534,6 +542,23 @@ fn at(base: DateTime<Utc>, seconds: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Micros, false)
 }
 
+fn stored_windows(events: &[ResetEvent]) -> Vec<StoredWindow> {
+    let limits = events
+        .iter()
+        .find_map(|event| match event {
+            ResetEvent::WindowWrite { limits, .. } => Some(limits.clone()),
+            ResetEvent::Find { .. }
+            | ResetEvent::SpendWrite { .. }
+            | ResetEvent::TeamRead { .. }
+            | ResetEvent::Memory { .. }
+            | ResetEvent::Redis { .. }
+            | ResetEvent::Publish { .. }
+            | ResetEvent::Evict { .. } => None,
+        })
+        .expect("one window write");
+    serde_json::from_str(&limits).expect("the window array")
+}
+
 #[tokio::test]
 async fn reset_windows_floating() {
     let base = DateTime::from_timestamp(1_800_000_000, 0).expect("the clock base");
@@ -551,14 +576,7 @@ async fn reset_windows_floating() {
         .await
         .expect("two floating windows");
     let events = harness.events();
-    let limits = events
-        .iter()
-        .find_map(|event| match event {
-            ResetEvent::WindowWrite { limits, .. } => Some(limits.clone()),
-            _ => None,
-        })
-        .expect("one window write");
-    let windows: Vec<StoredWindow> = serde_json::from_str(&limits).expect("the window array");
+    let windows = stored_windows(&events);
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0].budget_duration.as_deref(), Some("1h"));
     assert_eq!(windows[0].model.as_deref(), Some("m"));
@@ -571,16 +589,8 @@ async fn reset_windows_floating() {
         Some(at(base, 86_401).as_str())
     );
 
-    let first_counter = ResetEvent::Memory {
-        key: window_counter_key("key-1", "1h"),
-        value: 0.0,
-        ttl: SPEND_COUNTER_TTL_SECONDS,
-    };
-    let second_counter = ResetEvent::Memory {
-        key: window_counter_key("key-1", "1d"),
-        value: 0.0,
-        ttl: SPEND_COUNTER_TTL_SECONDS,
-    };
+    let first_counter = window_memory("key-1", "1h");
+    let second_counter = window_memory("key-1", "1d");
     let window_write = events
         .iter()
         .position(|event| matches!(event, ResetEvent::WindowWrite { .. }))
@@ -675,7 +685,7 @@ async fn reset_window_persist_before_counters() {
         &events,
         &ResetEvent::Memory {
             key: "spend:key:key-1".to_owned(),
-            value: 2.0,
+            value: 2.0_f64,
             ttl: SPEND_COUNTER_TTL_SECONDS,
         },
     );
@@ -683,7 +693,7 @@ async fn reset_window_persist_before_counters() {
         &events,
         &ResetEvent::Memory {
             key: window_counter_key("key-1", "1h"),
-            value: 0.0,
+            value: 0.0_f64,
             ttl: SPEND_COUNTER_TTL_SECONDS,
         },
     );
@@ -712,7 +722,7 @@ async fn reset_auth_eviction_last() {
         .position(|event| {
             matches!(
                 event,
-                ResetEvent::Publish { key, value, .. } if key.starts_with("spend_db_floor:spend:key:key-1:window:1h") && *value == Some(0.0)
+                ResetEvent::Publish { key, value, .. } if key.starts_with("spend_db_floor:spend:key:key-1:window:1h") && *value == Some(0.0_f64)
             )
         })
         .expect("the window floor publish");

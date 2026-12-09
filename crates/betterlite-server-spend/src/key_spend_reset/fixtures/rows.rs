@@ -18,8 +18,8 @@ pub fn key_record(
         max_budget,
         team_id: team_id.map(str::to_owned),
         budget_limits: windows.map(|text| JsonData::String(text.to_owned())),
-        litellm_budget_table: budget_max_budget.map(|max_budget| BudgetRelation {
-            max_budget: Some(max_budget),
+        litellm_budget_table: budget_max_budget.map(|ceiling| BudgetRelation {
+            max_budget: Some(ceiling),
         }),
     }
 }
