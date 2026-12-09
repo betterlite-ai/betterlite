@@ -133,6 +133,13 @@ impl Fake {
             .clone()
     }
 
+    pub fn post_data(&self) -> Vec<RealtimeCallsData> {
+        self.post_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn pre_call_failure(&self, error: ProxyHookError) {
         *self
             .hook_failure

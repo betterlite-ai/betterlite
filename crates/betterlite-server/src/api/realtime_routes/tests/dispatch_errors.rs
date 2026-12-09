@@ -91,6 +91,16 @@ async fn webrtc_dispatch_errors() {
     assert_eq!(fake.post_failures().len(), 1);
     assert_eq!(fake.post_failures()[0].message, "403: denied");
     assert_eq!(fake.exchanges().len(), 1);
+    // The failure hook saw the data as it stood: the enriched fields.
+    let posted_after_hook_failure = fake.post_data();
+    assert_eq!(
+        posted_after_hook_failure
+            .last()
+            .unwrap()
+            .text_field("enriched")
+            .unwrap(),
+        "yes"
+    );
 
     // A ProxyException raised by the hook keeps its type, param and decimal code.
     fake.pre_call_failure(proxy_exception(
@@ -379,4 +389,14 @@ async fn webrtc_dispatch_errors() {
     assert_eq!(body_json(&body)["error"]["message"], "enrich broke");
     assert_eq!(fake.post_failures().len(), failures_before + 1);
     assert_eq!(fake.routed_models().len(), routed_before);
+    // The enrichment failed before its returned fields could replace the data.
+    let posted_after_enrich_failure = fake.post_data();
+    assert_eq!(
+        posted_after_enrich_failure
+            .last()
+            .unwrap()
+            .fields
+            .get("enriched"),
+        None
+    );
 }
