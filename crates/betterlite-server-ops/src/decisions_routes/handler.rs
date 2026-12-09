@@ -22,7 +22,7 @@ pub(crate) async fn handle(
     caller: Option<Extension<AuthContext>>,
     request: Request,
 ) -> Response {
-    let Some(Extension(caller)) = caller else {
+    let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
     let route = if request.uri().path().ends_with("/systemone") {
@@ -30,7 +30,7 @@ pub(crate) async fn handle(
     } else {
         DecisionRoute::Decisions
     };
-    serve(&state, &caller, route, request).await
+    serve(&state, &context, route, request).await
 }
 
 async fn serve(
@@ -102,25 +102,34 @@ async fn advance(
     parts: &Parts,
     raw: RequestData,
 ) -> Result<Json, StageFailure> {
-    let prepare_outcome = state.preparation.prepare(PreparationInput {
-        caller,
-        data: &raw,
-        path: parts.uri.path(),
-        headers: &parts.headers,
-    });
-    let prepared = stage(prepare_outcome, &raw).await?;
-    let hook_outcome = state.preparation.pre_call_hook(PreCallInput {
-        caller,
-        data: &prepared,
-        route,
-    });
-    let hooked = stage(hook_outcome, &prepared).await?;
-    let dispatch_outcome = state.dispatch.dispatch(DispatchInput {
-        caller,
-        data: &hooked,
-        route,
-    });
-    stage(dispatch_outcome, &hooked).await
+    let prepared = stage(
+        state.preparation.prepare(PreparationInput {
+            caller,
+            data: &raw,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+        }),
+        &raw,
+    )
+    .await?;
+    let hooked = stage(
+        state.preparation.pre_call_hook(PreCallInput {
+            caller,
+            data: &prepared,
+            route,
+        }),
+        &prepared,
+    )
+    .await?;
+    stage(
+        state.dispatch.dispatch(DispatchInput {
+            caller,
+            data: &hooked,
+            route,
+        }),
+        &hooked,
+    )
+    .await
 }
 
 async fn stage<Out, Work>(outcome: Work, data: &RequestData) -> Result<Out, StageFailure>

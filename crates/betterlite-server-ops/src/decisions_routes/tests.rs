@@ -277,7 +277,8 @@ async fn flow_stream_true_is_not_special_cased() {
 
 #[tokio::test]
 async fn flow_oversized_body_answers_invalid_request() {
-    let text = "x".repeat(TransportLimits::DEFAULT.body_bytes + 1);
+    const OVER_LIMIT: usize = TransportLimits::DEFAULT.body_bytes + 1;
+    let text = "x".repeat(OVER_LIMIT);
     let (application, log) = harness(Ports::default());
     let response = post(&application, Some(master_caller()), "/decisions", &text).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);

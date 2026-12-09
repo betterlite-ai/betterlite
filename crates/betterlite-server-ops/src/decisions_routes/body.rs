@@ -35,7 +35,7 @@ pub(crate) fn validate(
             detail: error.to_string(),
             model: model_text(data),
         })?;
-    let body = match route {
+    let parsed = match route {
         DecisionRoute::SystemOne => {
             serde_json::from_slice::<DecisionsRequestBody>(&encoded).map(|_| ())
         }
@@ -43,7 +43,7 @@ pub(crate) fn validate(
             serde_json::from_slice::<DecisionRequestBody>(&encoded).map(|_| ())
         }
     };
-    body.map_err(|error| DecisionsRouteError::InvalidRequest {
+    parsed.map_err(|error| DecisionsRouteError::InvalidRequest {
         detail: error.to_string(),
         model: model_text(data),
     })
