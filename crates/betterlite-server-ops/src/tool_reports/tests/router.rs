@@ -543,6 +543,40 @@ async fn spend_aggregates_the_top_hundred_tools_and_only_their_days() {
     harness.close().await;
 }
 
+// Equal spend totals fall back to the tool name in both lists, which LiteLLM leaves to the database.
+#[tokio::test]
+async fn spend_orders_equal_totals_by_tool_name() {
+    let harness = Harness::start().await;
+    harness
+        .insert_daily("2026-01-01", "tie-b", 2.0, 10, 1)
+        .await;
+    harness
+        .insert_daily("2026-01-01", "tie-a", 2.0, 10, 1)
+        .await;
+    let reply = send(
+        harness.router(),
+        Method::GET,
+        "/v1/tool/spend?start_date=2026-01-01&end_date=2026-01-01",
+        Some(&admin()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
+    let body: ToolSpendResponse = serde_json::from_slice(&reply.body).unwrap();
+    let names: Vec<&str> = body
+        .by_tool
+        .iter()
+        .map(|row| row.tool_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["tie-a", "tie-b"]);
+    let days: Vec<&str> = body
+        .daily
+        .iter()
+        .map(|row| row.tool_name.as_str())
+        .collect();
+    assert_eq!(days, vec!["tie-a", "tie-b"]);
+    harness.close().await;
+}
+
 #[tokio::test]
 async fn spend_defaults_to_the_thirty_days_before_now() {
     let harness = Harness::start().await;
@@ -676,6 +710,36 @@ async fn logs_count_dangling_index_rows_and_render_the_latest_page() {
     harness.close().await;
 }
 
+// Equal start times fall back to request_id descending, so a page of logs is deterministic.
+#[tokio::test]
+async fn log_pages_order_equal_start_times_by_request_id() {
+    let harness = Harness::start().await;
+    harness
+        .insert_index("r-a", "get_weather", "2026-01-01T10:00:00")
+        .await;
+    harness
+        .insert_index("r-b", "get_weather", "2026-01-01T10:00:00")
+        .await;
+    harness
+        .insert_log("r-a", "2026-01-01T10:00:00", "", 0.5, 1, None, None)
+        .await;
+    harness
+        .insert_log("r-b", "2026-01-01T10:00:00", "", 0.5, 1, None, None)
+        .await;
+    let reply = send(
+        harness.router(),
+        Method::GET,
+        "/v1/tool/get_weather/logs?page=1&page_size=2",
+        Some(&caller("u1")),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
+    let body: ToolUsageLogsResponse = serde_json::from_slice(&reply.body).unwrap();
+    let ids: Vec<&str> = body.logs.iter().map(|log| log.id.as_str()).collect();
+    assert_eq!(ids, vec!["r-b", "r-a"]);
+    harness.close().await;
+}
+
 #[tokio::test]
 async fn logs_reject_bad_pagination_before_the_database() {
     let router = routes(state(None, Utc::now));
@@ -706,4 +770,14 @@ async fn unknown_methods_answer_405_with_the_get_allow_header() {
     let reply = send(router, Method::PUT, "/v1/tool/get_weather", None).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(reply.allow.as_deref(), Some("GET"));
+}
+
+// The suffix wildcard needs a segment after /v1/tool/, so the two spellings Starlette redirects reach no route.
+#[tokio::test]
+async fn bare_tool_paths_match_no_route() {
+    let router = routes(state(None, Utc::now));
+    let slashless = send(router.clone(), Method::GET, "/v1/tool", None).await;
+    assert_eq!(slashless.status, StatusCode::NOT_FOUND);
+    let prefix = send(router, Method::GET, "/v1/tool/", None).await;
+    assert_eq!(prefix.status, StatusCode::NOT_FOUND);
 }
