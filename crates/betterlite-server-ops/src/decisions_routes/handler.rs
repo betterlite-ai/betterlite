@@ -21,7 +21,7 @@ use super::state::{
     PreCallInput, PreparationInput, PreparedDecision, ResponseHeadersInput, SuccessHookInput,
 };
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::CustomHeadersInput;
+use crate::custom_headers::input::{CustomHeadersInput, LoggingHeaderView};
 
 pub(crate) async fn handle(
     State(state): State<DecisionsRouteState>,
@@ -189,23 +189,27 @@ fn success_headers(
     rewritten: &DispatchAnswer,
 ) -> HeaderMap {
     let request_data = request_map(data);
+    // the deployment header reads the live logging view the router wrote during dispatch, which the hook's answer carries on
+    let logging = rewritten.logging.as_ref();
     custom_headers(
         &header_input(
             prepared,
             &request_data,
             &answer.hidden_params,
             &rewritten.hidden_params,
+            logging,
         ),
         timing,
     )
 }
 
-// LiteLLM reads the identity headers off the dispatch hidden params and the timing and extra headers off the post-call hook's refreshed ones
+// LiteLLM reads the identity headers off the dispatch hidden params, the timing and extra headers off the post-call hook's refreshed ones, and the model name off the logging view dispatch recorded the deployment in
 fn header_input(
     prepared: &PreparedDecision,
     request_data: &JsonMap,
     before: &JsonMap,
     after: &JsonMap,
+    logging: Option<&LoggingHeaderView>,
 ) -> CustomHeadersInput {
     CustomHeadersInput {
         key: prepared.key.clone(),
@@ -222,7 +226,7 @@ fn header_input(
             .and_then(JsonValue::as_bool),
         request_data: request_data.clone(),
         timeout: None,
-        logging: prepared.logging.clone(),
+        logging: logging.cloned(),
         read_timing_from_logging: true,
         extra: additional_headers(after),
     }

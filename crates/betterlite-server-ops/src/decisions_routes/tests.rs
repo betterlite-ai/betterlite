@@ -555,7 +555,9 @@ fn litellm_header_answer() -> AnswerPorts {
         logging: Some(LoggingHeaderView {
             cost_breakdown: None,
             call_type: "adecisions".to_owned(),
-            litellm_params: Some(json_map(r#"{"litellm_metadata":{"deployment":"judge"}}"#)),
+            litellm_params: Some(json_map(
+                r#"{"litellm_metadata":{"deployment":"openai/judge"}}"#,
+            )),
             response_timing_metrics: None,
         }),
         version: Some("1.105.1".to_owned()),
@@ -571,15 +573,15 @@ fn litellm_header_answer() -> AnswerPorts {
 
 #[tokio::test]
 async fn flow_success_sends_the_litellm_headers() {
-    // the request model differs from the logging deployment, so the model-name header proves its source
+    // the request model, the response model and the dispatcher's logging deployment all differ, so each model header proves its source
     let body = r#"{"model":"luna","input":"heavy traffic","questions":[{"type":"predicate","name":"spam","instructions":"Spam?"}]}"#;
-    let payload = json(r#"{"model":"judge","answers":[]}"#);
+    let payload = json(r#"{"model":"served-alias","answers":[]}"#);
     let (application, _log) = harness(answering(payload.clone(), litellm_header_answer()));
     let response = post(&application, Some(master_caller()), "/v1/decisions", body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_header(&response, "x-litellm-call-id", "call-1");
     assert_header(&response, "x-litellm-model-id", "deployment-1");
-    assert_header(&response, "x-litellm-model-name", "judge");
+    assert_header(&response, "x-litellm-model-name", "openai/judge");
     assert_header(&response, "x-litellm-cache-key", "cache-1");
     assert_header(
         &response,
@@ -621,29 +623,37 @@ async fn flow_success_reads_the_model_and_limits_from_the_request() {
     assert_eq!(body_json(response).await, json(r#"{"model":"judge"}"#));
 }
 
-#[tokio::test]
-async fn flow_post_call_hook_replaces_the_answer_and_its_headers_reach_the_client() {
+// the post-call hook's own response and hidden params, so the refreshed headers prove they come from it
+fn post_call_hook_answer() -> AnswerPorts {
     let mut guardrail_headers = HeaderMap::new();
     guardrail_headers.insert("x-guardrail-ran", HeaderValue::from_static("yes"));
-    let answer = AnswerPorts {
+    AnswerPorts {
         call_id: "call-2".to_owned(),
         key: KeyHeaderView::default(),
         logging: None,
         version: None,
         hidden_params: json_map(r#"{"model_id":"deployment-1"}"#),
         success_response: Some(json(
-            r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}],"_hidden_params":{"model_id":"deployment-1"}}"#,
+            r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}],"_hidden_params":{"model_id":"post-hook-model","callback_duration_ms":12.5,"additional_headers":{"x-post-hook-hidden":"yes"}}}"#,
         )),
         success_error: None,
         success_data: None,
         response_headers: guardrail_headers,
-    };
+    }
+}
+
+#[tokio::test]
+async fn flow_post_call_hook_replaces_the_answer_and_its_headers_reach_the_client() {
     let original =
         json(r#"{"model":"judge","answers":[],"_hidden_params":{"model_id":"deployment-1"}}"#);
-    let (application, log) = harness(answering(original.clone(), answer));
+    let (application, log) = harness(answering(original.clone(), post_call_hook_answer()));
     let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_header(&response, "x-litellm-call-id", "call-2");
+    // the identity headers still come from the dispatch hidden params, while the timing and extra headers come from the hook's response
+    assert_header(&response, "x-litellm-model-id", "deployment-1");
+    assert_header(&response, "x-litellm-callback-duration-ms", "12.5");
+    assert_header(&response, "x-post-hook-hidden", "yes");
     assert_header(&response, "x-guardrail-ran", "yes");
     let rewritten = json(r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}]}"#);
     assert_eq!(body_json(response).await, rewritten);

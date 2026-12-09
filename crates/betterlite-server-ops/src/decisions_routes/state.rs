@@ -50,19 +50,19 @@ pub struct DispatchInput<'call> {
     pub route: DecisionRoute,
 }
 
-// what preparation hands on: the data the pre-call hook gets, the call id its log row already has, and the key and logging values the success headers read
+// what preparation hands on: the data the pre-call hook gets, the call id its log row already has, and the key and version values the success headers read
 pub struct PreparedDecision {
     pub data: RequestData,
     pub call_id: String,
     pub key: KeyHeaderView,
-    pub logging: Option<LoggingHeaderView>,
     pub version: Option<String>,
 }
 
-// what dispatch answers with: the provider's response and the hidden params the success step and its headers read
+// what dispatch answers with and the post-call hook hands on: the provider's response, the hidden params the success headers read, and the live logging view the router wrote the deployment into during dispatch
 pub struct DispatchAnswer {
     pub response: Json,
     pub hidden_params: JsonMap,
+    pub logging: Option<LoggingHeaderView>,
 }
 
 pub struct ExceptionInput<'call> {

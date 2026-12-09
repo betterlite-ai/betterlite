@@ -12,6 +12,7 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -94,6 +95,20 @@ fn answer_or_fail<T>(failure: Option<&ProxyHookError>, answer: T) -> Reply<T> {
     Ok(answer)
 }
 
+// LiteLLM's get_hidden_params_dict over the post-call hook's response: its _hidden_params object, else none
+fn response_hidden_params(response: &Json) -> JsonMap {
+    let Json::Object(fields) = response else {
+        return JsonMap::new();
+    };
+    let Some(hidden) = fields.get("_hidden_params") else {
+        return JsonMap::new();
+    };
+    let Ok(JsonValue::Object(params)) = serde_json::to_value(hidden) else {
+        return JsonMap::new();
+    };
+    params
+}
+
 impl Ports {
     fn lock(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
@@ -108,7 +123,6 @@ impl DecisionPreparation for Ports {
             data: self.prepared.clone().unwrap_or_else(|| input.data.clone()),
             call_id: self.answer.call_id.clone(),
             key: self.answer.key.clone(),
-            logging: self.answer.logging.clone(),
             version: self.answer.version.clone(),
         };
         answer_or_fail(self.prepare_error.as_ref(), decision)
@@ -130,6 +144,7 @@ impl DecisionDispatch for Ports {
             DispatchAnswer {
                 response: self.response.clone().unwrap_or(Json::Null),
                 hidden_params: self.answer.hidden_params.clone(),
+                logging: self.answer.logging.clone(),
             },
         )
     }
@@ -155,13 +170,18 @@ impl DecisionHooks for Ports {
         if let Some(data) = &self.answer.success_data {
             input.data.clone_from(data);
         }
+        let hidden_params = self.answer.success_response.as_ref().map_or_else(
+            || input.answer.hidden_params.clone(),
+            response_hidden_params,
+        );
         Ok(DispatchAnswer {
             response: self
                 .answer
                 .success_response
                 .clone()
                 .unwrap_or_else(|| input.answer.response.clone()),
-            hidden_params: input.answer.hidden_params.clone(),
+            hidden_params,
+            logging: input.answer.logging.clone(),
         })
     }
 
