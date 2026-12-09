@@ -224,19 +224,16 @@ impl RecorderHooks {
 
 #[async_trait]
 impl ThreadHooks for RecorderHooks {
-    async fn failure(&self, message: &str, data: &JsonMap) -> Option<HttpFailure> {
+    async fn failure(&self, text: &str, data: &JsonMap) -> Option<HttpFailure> {
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((message.to_owned(), data.clone()));
+            .push((text.to_owned(), data.clone()));
         self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .map(|(status, text)| HttpFailure {
-                status,
-                message: text,
-            })
+            .map(|(status, message)| HttpFailure { status, message })
     }
 
     fn success(&self, call_id: &str) {
