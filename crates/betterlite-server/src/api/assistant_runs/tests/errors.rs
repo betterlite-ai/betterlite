@@ -8,7 +8,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_openai::thread_runs::error::ThreadRunsError;
 use serde_json::json;
 
-use crate::api::assistant_dispatch::error::AssistantDispatchError;
+use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
 use crate::api::request_intake::IntakeCaller;
 use crate::state::ServerState;
 
@@ -33,6 +33,10 @@ async fn assistant_run_input_errors() {
     http_exception_keeps_its_status().await;
     numeric_code_wins_over_status().await;
     failure_hooks_see_the_request_data().await;
+    provider_stream_error_attributes().await;
+    provider_stream_error_fallbacks().await;
+    provider_status_error_message().await;
+    failure_hooks_see_the_exception_detail().await;
 }
 
 async fn failure_response(
@@ -65,7 +69,14 @@ async fn malformed_bodies() {
 }
 
 async fn non_object_bodies() {
-    for (body, kind) in [("null", "NoneType"), ("[]", "list")] {
+    for (body, kind) in [
+        ("null", "NoneType"),
+        ("[]", "list"),
+        ("1", "int"),
+        ("1.5", "float"),
+        ("true", "bool"),
+        ("\"x\"", "str"),
+    ] {
         let dispatch = FakeDispatch::polled(run_reply("run_a", "completed"));
         let (status, envelope, hooks) = failure_response(body, dispatch).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {body}");
@@ -201,6 +212,110 @@ async fn failure_hooks_see_the_request_data() {
     assert!(
         matches!(calls[0].data.get("assistant_id"), Some(JsonValue::String(value)) if value == "asst_a")
     );
+}
+
+fn provider_error(error: ThreadRunsError) -> AssistantDispatchError {
+    AssistantDispatchError::Run(Box::new(AssistantRunError::Dispatch(
+        AssistantsRunError::Runs(error),
+    )))
+}
+
+async fn provider_stream_error_attributes() {
+    let body =
+        br#"{"message":"overloaded","type":"server_error","param":"thread_id","code":"oops"}"#;
+    let (status, _envelope, hooks) = failure_response(
+        r#"{"assistant_id":"asst_a"}"#,
+        FakeDispatch::error(provider_error(ThreadRunsError::ProviderError {
+            body: body.to_vec(),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let view = &hooks.failure_calls()[0].view;
+    assert_eq!(view.message, "overloaded");
+    assert_eq!(
+        view.error_type,
+        WireField::Text(String::from("server_error"))
+    );
+    assert_eq!(view.param, WireField::Text(String::from("thread_id")));
+    assert_eq!(view.code, WireField::Text(String::from("oops")));
+    assert_eq!(view.status, None);
+}
+
+async fn provider_stream_error_fallbacks() {
+    for (body, message, code) in [
+        (
+            br#"{"message":""}"#.as_slice(),
+            "An error occurred during streaming",
+            WireField::Null,
+        ),
+        (
+            br#"{"message":"m","code":429}"#.as_slice(),
+            "m",
+            WireField::Text(String::from("429")),
+        ),
+        (
+            br#""boom""#.as_slice(),
+            "An error occurred during streaming",
+            WireField::Null,
+        ),
+    ] {
+        let (status, _envelope, hooks) = failure_response(
+            r#"{"assistant_id":"asst_a"}"#,
+            FakeDispatch::error(provider_error(ThreadRunsError::ProviderError {
+                body: body.to_vec(),
+            })),
+        )
+        .await;
+        assert_ne!(status, StatusCode::OK);
+        let view = &hooks.failure_calls()[0].view;
+        assert_eq!(view.message, message);
+        assert_eq!(view.code, code);
+        assert_eq!(view.error_type, WireField::Null);
+        assert_eq!(view.param, WireField::Null);
+    }
+}
+
+async fn provider_status_error_message() {
+    let (status, envelope, hooks) = failure_response(
+        r#"{"assistant_id":"asst_a"}"#,
+        FakeDispatch::error(provider_error(ThreadRunsError::Status(
+            400,
+            br#""boom""#.to_vec(),
+        ))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(envelope["error"]["code"], json!("400"));
+    assert_eq!(
+        hooks.failure_calls()[0].view.message,
+        "Error code: 400 - boom"
+    );
+}
+
+async fn failure_hooks_see_the_exception_detail() {
+    for (class, expected) in [
+        ("RateLimitError", Some(String::from("slow down"))),
+        ("BadRequestError", None),
+    ] {
+        let failure = AssistantFailure {
+            class: String::from(class),
+            status: Some(400),
+            kind: WireField::Null,
+            param: WireField::Null,
+            code: WireField::Null,
+            message: String::from("slow down"),
+        };
+        let (status, _envelope, hooks) = failure_response(
+            r#"{"assistant_id":"asst_a"}"#,
+            FakeDispatch::error(AssistantDispatchError::Failure {
+                failure: Box::new(failure),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(hooks.failure_calls()[0].view.detail, expected);
+    }
 }
 
 fn bare_caller(server: &Arc<ServerState>) -> IntakeCaller {

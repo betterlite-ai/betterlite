@@ -15,6 +15,8 @@ use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::fmt;
 
+use crate::sse_error_frames::sse_error_payload;
+
 use super::super::dispatch::RunEntry;
 use super::super::errors::ExceptionView;
 use super::super::generator::{PlainSteps, assistant_stream};
@@ -535,6 +537,24 @@ async fn assistant_run_keepalive() {
     client_keepalive_cannot_enable_pings().await;
     late_failure_is_sanitized_under_200().await;
     late_failure_hook_replaces_the_frame().await;
+    late_failure_carries_the_exception_attributes();
+}
+
+// The audit's SseFailure keeps the raw exception's code, type and param for B7324's payload.
+fn late_failure_carries_the_exception_attributes() {
+    let view = ExceptionView {
+        message: String::from("conflict"),
+        error_type: WireField::Text(String::from("my_error")),
+        param: WireField::Text(String::from("thread_id")),
+        code: WireField::Text(String::from("429")),
+        status: None,
+        detail: None,
+    };
+    let (status, payload) = sse_error_payload(&view.to_late_failure());
+    assert_eq!(status, 429);
+    assert_eq!(payload["code"], json!("429"));
+    assert_eq!(payload["type"], json!("my_error"));
+    assert_eq!(payload["param"], json!("thread_id"));
 }
 
 async fn keepalive_ping_precedes_the_first_event() {

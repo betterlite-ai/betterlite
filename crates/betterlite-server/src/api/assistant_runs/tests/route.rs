@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
+use axum::Router;
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use serde_json::json;
+use tower::ServiceExt as _;
 
 use super::super::generator::PlainSteps;
+use super::super::handler::routes as production_routes;
 use super::support::{
     FakeDispatch, FakeHooks, KEY_FIELDS, body_json, post, post_with_key, run_reply, run_state,
     send, server_with,
@@ -34,6 +38,27 @@ async fn assistant_run_aliases() {
             matches!(call.data.get("additional_instructions"), Some(Json::Text(value)) if value == "extra")
         );
         assert!(matches!(call.data.get("metadata"), Some(Json::Object(_))));
+        assert!(call.data.contains_key("proxy_server_request"));
+    }
+}
+
+// handler::routes, not the test seam: both aliases are registered on the production router.
+#[tokio::test]
+async fn assistant_run_production_routes_register_both_aliases() {
+    for uri in ["/v1/threads/thread_a/runs", "/threads/thread_a/runs"] {
+        let server = server_with("");
+        let app = Router::new()
+            .merge(production_routes(&server))
+            .layer(Extension(Arc::clone(&server)));
+        let response = app
+            .oneshot(post(uri, "{"))
+            .await
+            .expect("the route answers");
+        assert_eq!(
+            response.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{uri}"
+        );
     }
 }
 
@@ -51,6 +76,14 @@ async fn assert_alias(uri: &str, dispatch: &Arc<FakeDispatch>, expected: &JsonVa
     assert_eq!(
         headers.get("x-litellm-model-region"),
         Some(&HeaderValue::from_static("eu"))
+    );
+    assert_eq!(
+        headers.get("x-litellm-version"),
+        Some(&HeaderValue::from_static(env!("CARGO_PKG_VERSION")))
+    );
+    assert_eq!(
+        headers.get("x-litellm-key-spend"),
+        Some(&HeaderValue::from_static("0.1"))
     );
     assert!(headers.get("x-litellm-model-api-base").is_none());
     assert_eq!(&body_json(response).await, expected);

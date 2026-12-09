@@ -44,7 +44,8 @@ use super::super::hooks::{
 use super::super::state::RunRouteState;
 
 pub(crate) const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
-pub(crate) const KEY_FIELDS: &str = r#"{"api_key":"sk-run","allowed_model_region":"eu"}"#;
+pub(crate) const KEY_FIELDS: &str =
+    r#"{"api_key":"sk-run","allowed_model_region":"eu","spend":0.1}"#;
 
 pub(crate) fn server_with(extra: &str) -> Arc<ServerState> {
     let document = format!("{MODEL_LIST}{extra}");

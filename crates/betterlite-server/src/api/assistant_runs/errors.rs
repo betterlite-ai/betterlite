@@ -85,17 +85,6 @@ impl ExceptionView {
         }
     }
 
-    // getattr(e, "code", getattr(e, "status_code", 500)), stringified by ProxyException's constructor
-    fn code_text(&self) -> String {
-        match &self.code {
-            WireField::Missing(_) => self
-                .status
-                .map_or_else(|| String::from("500"), |status| status.to_string()),
-            WireField::Null => String::from("None"),
-            WireField::Text(text) => text.clone(),
-        }
-    }
-
     // async_assistants_data_generator: code=getattr(e, "status_code", 500), ignoring any code attribute
     fn generator_code(&self) -> String {
         self.status
@@ -135,19 +124,6 @@ impl ExceptionView {
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
         })
-    }
-
-    // What produce_run_stream hands B7324 when it raised: the raw exception's attributes, with
-    // the message as its detail so B7324's log line names the failure.
-    pub(crate) fn to_sse_failure(&self) -> SseFailure {
-        SseFailure {
-            status_code: self.status,
-            code: self.code_attribute(),
-            error_type: self.type_attribute(),
-            param: self.param_value(),
-            detail: Some(Box::new(JsonValue::String(self.message.clone()))),
-            provider_specific_fields: None,
-        }
     }
 
     // sse_error_payload reads the raw exception run_thread's streaming branch raised: its

@@ -249,7 +249,6 @@ fn polling_response(
             model_region,
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             request_data: hook_data.clone(),
-            read_timing_from_logging: true,
             ..CustomHeadersInput::default()
         },
         server.config.sections.detailed_timing,

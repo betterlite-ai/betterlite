@@ -94,7 +94,7 @@ fn stash_view(
     view: ExceptionView,
 ) -> Result<ProducedResponse, SseFailure> {
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
-    Err(view.to_sse_failure())
+    Err(view.to_late_failure())
 }
 
 fn stash_failure(
