@@ -61,7 +61,9 @@ async fn duplicate_existing_value_message() {
             assert_eq!(conflict.label, "email");
             assert_eq!(conflict.existing, "Stored@Example.com");
         }
-        other => panic!("expected a conflict, found {other:?}"),
+        other @ (DuplicateError::DatabaseNotConnected | DuplicateError::Lookup(_)) => {
+            panic!("expected a conflict, found {other:?}")
+        }
     }
     assert_eq!(DuplicateConflict::STATUS, 409);
     assert_eq!(
@@ -96,7 +98,9 @@ async fn duplicate_db_absent() {
             .unwrap_err();
     match session_failure {
         DuplicateError::Lookup(DuplicateLookupError::Session(DbError::NoDbConnected)) => {}
-        other => panic!("expected a missing session, found {other:?}"),
+        other @ (DuplicateError::DatabaseNotConnected
+        | DuplicateError::Conflict(_)
+        | DuplicateError::Lookup(_)) => panic!("expected a missing session, found {other:?}"),
     }
 
     let failing = ScriptedDuplicates {

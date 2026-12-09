@@ -97,50 +97,31 @@ fn defaults_null_and_empty_models() {
         ("models", JsonData::Array(vec![text("gpt-4o")])),
         ("user_email", text("default@example.com")),
     ]);
+    let internal = Some(UserRole::InternalUser);
 
     let mut empty_models = fields(&[("models", JsonData::Array(Vec::new()))]);
-    update_new_user_params(
-        &settings,
-        Some(&params),
-        &mut empty_models,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&settings, Some(&params), &mut empty_models, internal);
     assert_eq!(
         empty_models.get("models"),
         Some(&JsonData::Array(vec![text("gpt-4o")]))
     );
 
     let mut null_models = fields(&[("models", JsonData::Null)]);
-    update_new_user_params(
-        &settings,
-        Some(&params),
-        &mut null_models,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&settings, Some(&params), &mut null_models, internal);
     assert_eq!(
         null_models.get("models"),
         Some(&JsonData::Array(vec![text("gpt-4o")]))
     );
 
     let mut kept_models = fields(&[("models", JsonData::Array(vec![text("kept-model")]))]);
-    update_new_user_params(
-        &settings,
-        Some(&params),
-        &mut kept_models,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&settings, Some(&params), &mut kept_models, internal);
     assert_eq!(
         kept_models.get("models"),
         Some(&JsonData::Array(vec![text("kept-model")]))
     );
 
     let mut missing = fields(&[("user_email", JsonData::Null)]);
-    update_new_user_params(
-        &settings,
-        Some(&params),
-        &mut missing,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&settings, Some(&params), &mut missing, internal);
     assert_eq!(
         missing.get("user_email"),
         Some(&text("default@example.com"))
@@ -185,16 +166,12 @@ fn defaults_preserve_falsey() {
 
 #[test]
 fn internal_role_budget_defaults() {
-    let configured = budget_settings(Some(20.0), Some("30d"));
+    let configured = budget_settings(Some(20.0_f64), Some("30d"));
     let params = defaults(&[]);
+    let internal = Some(UserRole::InternalUser);
 
     let mut missing = fields(&[("user_role", text("internal_user"))]);
-    update_new_user_params(
-        &configured,
-        Some(&params),
-        &mut missing,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&configured, Some(&params), &mut missing, internal);
     assert_eq!(missing.get("max_budget"), Some(&number(20.0)));
     assert_eq!(missing.get("budget_duration"), Some(&text("30d")));
 
@@ -202,22 +179,12 @@ fn internal_role_budget_defaults() {
         ("max_budget", JsonData::Null),
         ("budget_duration", JsonData::Null),
     ]);
-    update_new_user_params(
-        &configured,
-        Some(&params),
-        &mut nulls,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&configured, Some(&params), &mut nulls, internal);
     assert_eq!(nulls.get("max_budget"), Some(&number(20.0)));
     assert_eq!(nulls.get("budget_duration"), Some(&text("30d")));
 
     let mut explicit = fields(&[("max_budget", number(0.0)), ("budget_duration", text(""))]);
-    update_new_user_params(
-        &configured,
-        Some(&params),
-        &mut explicit,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&configured, Some(&params), &mut explicit, internal);
     assert_eq!(explicit.get("max_budget"), Some(&number(0.0)));
     assert_eq!(explicit.get("budget_duration"), Some(&text("")));
 
@@ -233,12 +200,7 @@ fn internal_role_budget_defaults() {
 
     let unconfigured = Settings::default();
     let mut empty_globals = fields(&[("user_role", text("internal_user"))]);
-    update_new_user_params(
-        &unconfigured,
-        Some(&params),
-        &mut empty_globals,
-        Some(UserRole::InternalUser),
-    );
+    update_new_user_params(&unconfigured, Some(&params), &mut empty_globals, internal);
     assert!(!empty_globals.contains_key("max_budget"));
     assert!(!empty_globals.contains_key("budget_duration"));
 }

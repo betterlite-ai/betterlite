@@ -107,6 +107,7 @@ async fn org_lookup_no_upsert() {
     assert!(is_org_admin(&lookup, "user-1", "org-1").await.unwrap());
     let requests = lookup.requests.lock().unwrap();
     assert_eq!(requests.as_slice(), &[("user-1".to_owned(), false)]);
+    drop(requests);
 
     let viewer = ScriptedOrgUsers {
         user: Some(membership_user("internal_user")),

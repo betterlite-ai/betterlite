@@ -107,7 +107,9 @@ pub(crate) struct RecordingHasher {
 #[async_trait]
 impl PasswordHashing for RecordingHasher {
     async fn hash_password(&self, _password: &SecretString) -> Result<String, UiSessionError> {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
+        drop(calls);
         if self.failure {
             return Err(UiSessionError::InvalidMetadata);
         }
@@ -130,11 +132,12 @@ impl BreachScreening for RecordingBreach {
         &self,
         _password: &SecretString,
     ) -> Result<(), PasswordError> {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        match &self.failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
+        drop(calls);
+        self.failure
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 }
 
@@ -262,14 +265,17 @@ fn recorded_team_call(call: &TeamAddCall<'_>) -> RecordedTeamCall {
             member.base.user_email.clone(),
             member.role.clone(),
         ),
-        OneOrMany::Many(members) => match members.first() {
-            Some(member) => (
-                member.base.user_id.clone(),
-                member.base.user_email.clone(),
-                member.role.clone(),
-            ),
-            None => (None, None, MemberRole::User),
-        },
+        OneOrMany::Many(members) => {
+            members
+                .first()
+                .map_or((None, None, MemberRole::User), |member| {
+                    (
+                        member.base.user_id.clone(),
+                        member.base.user_email.clone(),
+                        member.role.clone(),
+                    )
+                })
+        }
     };
     RecordedTeamCall {
         team_id: call.request.team_id.clone(),
@@ -287,10 +293,9 @@ fn recorded_team_call(call: &TeamAddCall<'_>) -> RecordedTeamCall {
 impl TeamMemberAdder for RecordingTeamAdder {
     async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
         push_call(&self.calls, recorded_team_call(call));
-        match &self.failure {
-            None => Ok(()),
-            Some(failure) => Err(failure.to_error()),
-        }
+        self.failure
+            .as_ref()
+            .map_or(Ok(()), |failure| Err(failure.to_error()))
     }
 }
 

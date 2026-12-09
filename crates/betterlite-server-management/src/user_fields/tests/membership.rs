@@ -35,6 +35,8 @@ async fn org_member_shape() {
             && recorded.caller.as_deref() == Some("caller-1")
             && recorded.path == "/user/new"
     }));
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(calls);
 }
 
 #[tokio::test]
@@ -58,6 +60,8 @@ async fn org_failures_discarded() {
         .collect();
     organization_ids.sort_unstable();
     assert_eq!(organization_ids, vec!["org-1", "org-2", "org-3"]);
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(calls);
 }
 
 #[tokio::test]
@@ -81,6 +85,8 @@ async fn team_member_arguments() {
     assert_eq!(recorded.budget_duration, None);
     assert_eq!(recorded.allowed_models, None);
     assert_eq!(recorded.caller.as_deref(), Some("caller-1"));
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(calls);
 }
 
 #[tokio::test]

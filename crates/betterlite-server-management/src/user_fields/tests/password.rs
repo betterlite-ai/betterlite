@@ -160,7 +160,12 @@ async fn password_validation_no_mutation() {
             .unwrap_or_else(PoisonError::into_inner),
         0
     );
+}
 
+// a hashing failure leaves the plaintext untouched, the same way a policy failure does
+#[tokio::test]
+async fn password_hash_failure_no_mutation() {
+    let policy = password_policy::Settings::default();
     let failing_hasher = RecordingHasher {
         hash: "argon2-hash".to_owned(),
         failure: true,

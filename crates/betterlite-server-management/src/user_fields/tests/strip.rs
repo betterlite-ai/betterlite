@@ -36,7 +36,11 @@ fn strip_password_supported_shapes() {
             ),
         ]))
     );
+}
 
+// only the response object and one object directly under data lose the field
+#[test]
+fn strip_password_leaves_other_shapes() {
     let deeper = JsonData::Object(fields(&[(
         "data",
         JsonData::Object(fields(&[(

@@ -3,16 +3,6 @@ use crate::user_fields::roles::{OFFERED_ROLES, available_roles};
 #[test]
 fn available_role_subset_and_literals() {
     let roles = available_roles();
-    let keys: Vec<&str> = roles.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        vec![
-            "proxy_admin",
-            "proxy_admin_viewer",
-            "internal_user",
-            "internal_user_viewer",
-        ]
-    );
     assert_eq!(roles.len(), OFFERED_ROLES.len());
     assert!(!roles.contains_key("org_admin"));
     assert!(!roles.contains_key("team"));
@@ -43,6 +33,22 @@ fn available_role_subset_and_literals() {
     assert_eq!(
         roles["internal_user_viewer"].ui_label,
         "Internal User (View Only)"
+    );
+}
+
+// ui_get_available_role builds the map in the LitellmUserRoles declaration order
+#[test]
+fn available_roles_in_enum_order() {
+    let roles = available_roles();
+    let keys: Vec<&str> = roles.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "proxy_admin",
+            "proxy_admin_viewer",
+            "internal_user",
+            "internal_user_viewer",
+        ]
     );
 }
 

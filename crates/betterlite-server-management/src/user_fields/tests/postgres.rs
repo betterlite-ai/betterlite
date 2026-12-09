@@ -92,7 +92,9 @@ async fn duplicate_id_case_sensitive() {
             assert_eq!(conflict.label, "id");
             assert_eq!(conflict.existing, "User-One");
         }
-        other => panic!("expected a conflict, found {other:?}"),
+        other @ (DuplicateError::DatabaseNotConnected | DuplicateError::Lookup(_)) => {
+            panic!("expected a conflict, found {other:?}")
+        }
     }
 }
 
