@@ -155,7 +155,17 @@ async fn a_snapshot_with_a_stale_fingerprint_skips_a_wire_surface() {
     let body = snapshot_body("from the snapshot");
     let snapshot = GuardrailRequestSnapshot::capture(&body, &captured).unwrap();
     let mut current = guardrail_metadata("pre_call");
-    current.insert("guardrail_name".to_owned(), Json::Text("other".to_owned()));
+    // the fingerprint covers only the guardrail entries, so a changed entry makes the captured snapshot stale
+    current.insert(
+        "standard_logging_guardrail_information".to_owned(),
+        Json::List(vec![Json::Object(IndexMap::from([
+            (
+                "guardrail_mode".to_owned(),
+                Json::Text("pre_call".to_owned()),
+            ),
+            ("guardrail_name".to_owned(), Json::Text("other".to_owned())),
+        ]))]),
+    );
     let mut request = payload();
     request.call_type = "anthropic_messages".to_owned();
     fixture
@@ -166,6 +176,7 @@ async fn a_snapshot_with_a_stale_fingerprint_skips_a_wire_surface() {
         .await;
     fixture.finish().await;
     assert_eq!(fixture.jobs.reads(), 0);
+    assert!(fixture.funnel.events().is_empty());
 }
 
 #[tokio::test]
