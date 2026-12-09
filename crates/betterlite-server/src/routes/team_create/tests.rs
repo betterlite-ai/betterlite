@@ -37,6 +37,7 @@ use betterlite_server_spend::budget_api::values::BudgetResetClock;
 use betterlite_server_spend::member_budget_patch::ports::BudgetTable as _;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
@@ -338,49 +339,54 @@ async fn budget_write_without_a_budget_id_is_rejected() {
     );
 }
 
-#[test]
-fn budget_write_errors_classify_like_litellm() {
-    let refusal = budget_write_error(BudgetApiError::BadRequest {
+#[rstest]
+#[case::bad_request(
+    BudgetApiError::BadRequest {
         detail: String::from("max_budget must be a non-negative finite number"),
-    });
-    let refusal_error = TeamCreateError::from(refusal);
-    assert_eq!(refusal_error.status(), 400);
-    assert_eq!(
-        refusal_error.to_string(),
-        "max_budget must be a non-negative finite number"
-    );
-
-    let duplicate = budget_write_error(BudgetApiError::Duplicate {
+    },
+    "max_budget must be a non-negative finite number"
+)]
+#[case::duplicate(
+    BudgetApiError::Duplicate {
         budget_id: String::from("team-budget-1"),
-    });
-    let duplicate_error = TeamCreateError::from(duplicate);
-    assert_eq!(duplicate_error.status(), 400);
-    assert_eq!(
-        duplicate_error.to_string(),
-        "Budget with id 'team-budget-1' already exists."
-    );
+    },
+    "Budget with id 'team-budget-1' already exists."
+)]
+fn budget_write_refusals_keep_their_bad_request_detail(
+    #[case] failure: BudgetApiError,
+    #[case] detail: &str,
+) {
+    let write_error = budget_write_error(failure);
+    assert!(matches!(
+        &write_error,
+        TeamMemberBudgetError::Budget(BudgetWriteError::Rejected { .. })
+    ));
+    let team_error = TeamCreateError::from(write_error);
+    assert_eq!(team_error.status(), 400);
+    assert_eq!(team_error.to_string(), detail);
+}
 
-    let failures = vec![
-        BudgetApiError::DbNotConnected {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-        },
-        BudgetApiError::NoDbConnected,
-        BudgetApiError::MissingRow,
-        BudgetApiError::Caller(serde_json::from_str::<i32>("not-json").unwrap_err()),
-        BudgetApiError::Store(BudgetStoreError::MissingRow),
-        BudgetApiError::Reset(DurationError::CalendarOverflow),
-    ];
-    for failure in failures {
-        let message = failure.to_string();
-        let write_error = budget_write_error(failure);
-        assert!(matches!(
-            &write_error,
-            TeamMemberBudgetError::Budget(BudgetWriteError::Failed(_))
-        ));
-        let team_error = TeamCreateError::from(write_error);
-        assert_eq!(team_error.status(), 500);
-        assert_eq!(team_error.to_string(), message);
-    }
+#[rstest]
+#[case::db_not_connected(BudgetApiError::DbNotConnected {
+    status: StatusCode::INTERNAL_SERVER_ERROR,
+})]
+#[case::no_db_connected(BudgetApiError::NoDbConnected)]
+#[case::missing_row(BudgetApiError::MissingRow)]
+#[case::caller(BudgetApiError::Caller(
+    serde_json::from_str::<i32>("not-json").unwrap_err()
+))]
+#[case::store(BudgetApiError::Store(BudgetStoreError::MissingRow))]
+#[case::reset(BudgetApiError::Reset(DurationError::CalendarOverflow))]
+fn budget_write_errors_classify_like_litellm(#[case] failure: BudgetApiError) {
+    let message = failure.to_string();
+    let write_error = budget_write_error(failure);
+    assert!(matches!(
+        &write_error,
+        TeamMemberBudgetError::Budget(BudgetWriteError::Failed(_))
+    ));
+    let team_error = TeamCreateError::from(write_error);
+    assert_eq!(team_error.status(), 500);
+    assert_eq!(team_error.to_string(), message);
 }
 
 #[tokio::test]
