@@ -29,7 +29,7 @@ pub(crate) struct RouteFailure {
 
 impl RouteFailure {
     // a plain exception carries none of the four attributes
-    pub(crate) fn plain(message: String) -> Self {
+    pub(crate) const fn plain(message: String) -> Self {
         Self {
             status: None,
             kind: WireField::MISSING,
@@ -56,7 +56,7 @@ fn detail_text(detail: &Json) -> String {
     match detail {
         Json::Text(text) => text.clone(),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            python_repr(detail)
+            detail_repr(detail)
         }
     }
 }
@@ -144,29 +144,29 @@ struct SanitizedError {
     error_type: &'static str,
 }
 
-// Python's repr of the values a handler builds into an error detail
-pub(crate) fn python_repr(value: &Json) -> String {
+// The repr text LiteLLM's detail messages carry (proxy_server.py#L13093-L13094)
+fn detail_repr(value: &Json) -> String {
     match value {
         Json::Null => String::from("None"),
         Json::Bool(true) => String::from("True"),
         Json::Bool(false) => String::from("False"),
         Json::Number(number) => number.to_string(),
-        Json::Text(text) => python_text(text),
+        Json::Text(text) => quoted_text(text),
         Json::List(items) => {
-            let rendered: Vec<String> = items.iter().map(python_repr).collect();
+            let rendered: Vec<String> = items.iter().map(detail_repr).collect();
             format!("[{}]", rendered.join(", "))
         }
         Json::Object(fields) => {
             let rendered: Vec<String> = fields
                 .iter()
-                .map(|(name, item)| format!("{}: {}", python_text(name), python_repr(item)))
+                .map(|(name, item)| format!("{}: {}", quoted_text(name), detail_repr(item)))
                 .collect();
             format!("{{{}}}", rendered.join(", "))
         }
     }
 }
 
-fn python_text(text: &str) -> String {
+fn quoted_text(text: &str) -> String {
     let mut rendered = String::with_capacity(text.len().saturating_add(2));
     rendered.push('\'');
     for character in text.chars() {

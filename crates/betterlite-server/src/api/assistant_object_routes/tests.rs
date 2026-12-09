@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the scenario helpers list every alias, ignored field and error conversion in one place"
+)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
@@ -345,13 +349,18 @@ struct Exchange<'exchange> {
 
 impl<'exchange> Exchange<'exchange> {
     #[must_use]
-    const fn get(uri: &'exchange str) -> Self {
+    const fn read(method: &'static str, uri: &'exchange str) -> Self {
         Self {
-            method: "GET",
+            method,
             uri,
             body: None,
             authorization: None,
         }
+    }
+
+    #[must_use]
+    const fn get(uri: &'exchange str) -> Self {
+        Self::read("GET", uri)
     }
 
     #[must_use]
@@ -366,12 +375,7 @@ impl<'exchange> Exchange<'exchange> {
 
     #[must_use]
     const fn delete(uri: &'exchange str) -> Self {
-        Self {
-            method: "DELETE",
-            uri,
-            body: None,
-            authorization: None,
-        }
+        Self::read("DELETE", uri)
     }
 
     #[must_use]
@@ -606,19 +610,17 @@ fn reply_record<T: DeserializeOwned>(body: &str) -> T {
 
 fn object_reply(hidden: &str) -> ObjectReply {
     let record = ObjectRecord::Object(reply_record(ASSISTANT_BODY));
-    let params = hidden_map(hidden);
     ObjectReply {
         record,
-        hidden: params,
+        hidden: hidden_map(hidden),
     }
 }
 
 fn page_reply(hidden: &str) -> ObjectReply {
     let record = ObjectRecord::Page(reply_record(PAGE_BODY));
-    let params = hidden_map(hidden);
     ObjectReply {
         record,
-        hidden: params,
+        hidden: hidden_map(hidden),
     }
 }
 
@@ -658,14 +660,18 @@ fn no_deployments_failure() -> HandledFailure {
     )))
 }
 
-fn provider_404() -> HandledFailure {
+fn fields_failure(status: u16, code: WireField, message: &str) -> HandledFailure {
     raised(
-        Some(404_u16),
+        Some(status),
         WireField::Null,
         WireField::Null,
-        WireField::Null,
-        "missing assistant",
+        code,
+        message,
     )
+}
+
+fn provider_404() -> HandledFailure {
+    fields_failure(404_u16, WireField::Null, "missing assistant")
 }
 
 fn callback_409() -> HandledFailure {
@@ -689,23 +695,12 @@ fn absent_code() -> HandledFailure {
 }
 
 fn null_fields() -> HandledFailure {
-    raised(
-        Some(400_u16),
-        WireField::Null,
-        WireField::Null,
-        WireField::Null,
-        "null fields",
-    )
+    fields_failure(400_u16, WireField::Null, "null fields")
 }
 
 fn null_fields_write() -> HandledFailure {
-    raised(
-        Some(400_u16),
-        WireField::Null,
-        WireField::Null,
-        WireField::Text(String::from("400")),
-        "null fields",
-    )
+    let code = WireField::Text(String::from("400"));
+    fields_failure(400_u16, code, "null fields")
 }
 
 include!("tests/cases.rs");

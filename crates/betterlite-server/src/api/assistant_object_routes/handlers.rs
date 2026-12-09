@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::Json as JsonBody;
+use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::api_boundaries::ApiLimitError;
@@ -25,18 +26,19 @@ pub(super) async fn list(
     caller: IntakeCaller,
     request: Request,
 ) -> Response {
+    let body = read_request_body(request).await;
+    match body {
+        Ok(_discarded) => prepare_and_serve(&state, &caller, ObjectOperation::List, None).await,
+        Err(response) => response,
+    }
+}
+
+async fn read_request_body(request: Request) -> Result<Bytes, Response> {
     let limit = body_buffering::max_body_bytes(&request);
     match body_buffering::read_body(request.into_body(), limit).await {
-        Ok(_discarded) => {}
-        Err(BufferError::TooLarge { observed }) => return body_too_large_response(observed, limit),
-        Err(BufferError::Unreadable(_error)) => return unreadable_body_response(),
-    }
-    match preparation::prepare(&caller, &[]) {
-        Ok(data) => serve(&state, &caller, ObjectOperation::List, None, data).await,
-        Err(failure) => {
-            let hook_data = Json::Object(RequestData::new());
-            fail(&state, &caller, ObjectOperation::List, &hook_data, failure).await
-        }
+        Ok(body) => Ok(body),
+        Err(BufferError::TooLarge { observed }) => Err(body_too_large_response(observed, limit)),
+        Err(BufferError::Unreadable(_error)) => Err(unreadable_body_response()),
     }
 }
 
@@ -46,23 +48,19 @@ pub(super) async fn create(
     caller: IntakeCaller,
     request: Request,
 ) -> Response {
-    let limit = body_buffering::max_body_bytes(&request);
-    let body = match body_buffering::read_body(request.into_body(), limit).await {
+    let body = match read_request_body(request).await {
         Ok(body) => body,
-        Err(BufferError::TooLarge { observed }) => return body_too_large_response(observed, limit),
-        Err(BufferError::Unreadable(_error)) => return unreadable_body_response(),
+        Err(response) => return response,
     };
     let decoded = match decode_assistant_body(&body, &state.limits) {
         Ok(decoded) => decoded,
         Err(AssistantBodyError::Limits(error)) => return limit_response(&error),
         Err(error) => {
-            let hook_data = Json::Object(RequestData::new());
-            return fail(
+            return decode_failure(
                 &state,
                 &caller,
-                ObjectOperation::Create,
-                &hook_data,
-                HandledFailure::Raised(RouteFailure::plain(error.to_string())),
+                &Json::Object(RequestData::new()),
+                error.to_string(),
             )
             .await;
         }
@@ -71,15 +69,7 @@ pub(super) async fn create(
         Json::Object(fields) => fields,
         // add_litellm_data_to_request reads "weights" off the decoded value before it reads anything else
         value @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            let message = pop_failure(&value);
-            return fail(
-                &state,
-                &caller,
-                ObjectOperation::Create,
-                &value,
-                HandledFailure::Raised(RouteFailure::plain(message)),
-            )
-            .await;
+            return decode_failure(&state, &caller, &value, pop_failure(&value)).await;
         }
     };
     let hook_data = Json::Object(fields);
@@ -91,11 +81,28 @@ pub(super) async fn create(
                 &caller,
                 ObjectOperation::Create,
                 &hook_data,
-                failure,
+                &failure,
             )
             .await
         }
     }
+}
+
+// The hook sees the data the handler held when the body failed: {} before decoding, the decoded value after.
+async fn decode_failure(
+    state: &ObjectState,
+    caller: &IntakeCaller,
+    data: &Json,
+    message: String,
+) -> Response {
+    fail(
+        state,
+        caller,
+        ObjectOperation::Create,
+        data,
+        &HandledFailure::Raised(RouteFailure::plain(message)),
+    )
+    .await
 }
 
 // delete_assistant: the body is never read, so its fields can never override the path id
@@ -104,27 +111,26 @@ pub(super) async fn delete(
     caller: IntakeCaller,
     Path(assistant_id): Path<String>,
 ) -> Response {
-    match preparation::prepare(&caller, &[]) {
-        Ok(data) => {
-            serve(
-                &state,
-                &caller,
-                ObjectOperation::Delete,
-                Some(&assistant_id),
-                data,
-            )
-            .await
-        }
+    prepare_and_serve(
+        &state,
+        &caller,
+        ObjectOperation::Delete,
+        Some(assistant_id.as_str()),
+    )
+    .await
+}
+
+async fn prepare_and_serve(
+    state: &ObjectState,
+    caller: &IntakeCaller,
+    operation: ObjectOperation,
+    assistant_id: Option<&str>,
+) -> Response {
+    match preparation::prepare(caller, &[]) {
+        Ok(data) => serve(state, caller, operation, assistant_id, data).await,
         Err(failure) => {
             let hook_data = Json::Object(RequestData::new());
-            fail(
-                &state,
-                &caller,
-                ObjectOperation::Delete,
-                &hook_data,
-                failure,
-            )
-            .await
+            fail(state, caller, operation, &hook_data, &failure).await
         }
     }
 }
@@ -144,7 +150,7 @@ async fn serve(
             caller,
             operation,
             &hook_data,
-            HandledFailure::Raised(RouteFailure::plain(String::from(
+            &HandledFailure::Raised(RouteFailure::plain(String::from(
                 "the assistant route is not attached to the server",
             ))),
         )
@@ -152,28 +158,37 @@ async fn serve(
     };
     let hook_data = Json::Object(data.clone());
     if server.executor.deployments.is_empty() {
-        let mut detail = RequestData::new();
-        detail.insert(
-            String::from("error"),
-            Json::Text(CommonProxyErrors::NoLlmRouter.as_str().to_owned()),
-        );
-        let detail = Json::Object(detail);
-        return fail(
-            state,
-            caller,
-            operation,
-            &hook_data,
-            HandledFailure::Http {
-                status: 500,
-                detail,
-            },
-        )
-        .await;
+        return no_router_failure(state, caller, operation, &hook_data).await;
     }
     match state.objects.call(operation, &data, assistant_id).await {
         Ok(reply) => succeed(state, caller, operation, &data, reply).await,
-        Err(failure) => fail(state, caller, operation, &hook_data, failure).await,
+        Err(failure) => fail(state, caller, operation, &hook_data, &failure).await,
     }
+}
+
+async fn no_router_failure(
+    state: &ObjectState,
+    caller: &IntakeCaller,
+    operation: ObjectOperation,
+    data: &Json,
+) -> Response {
+    let mut detail = RequestData::new();
+    detail.insert(
+        String::from("error"),
+        Json::Text(CommonProxyErrors::NoLlmRouter.as_str().to_owned()),
+    );
+    let envelope = Json::Object(detail);
+    fail(
+        state,
+        caller,
+        operation,
+        data,
+        &HandledFailure::Http {
+            status: 500_u16,
+            detail: envelope,
+        },
+    )
+    .await
 }
 
 async fn succeed(
@@ -196,7 +211,7 @@ async fn succeed(
         }
         Err(failure) => {
             let hook_data = Json::Object(data.clone());
-            fail(state, caller, operation, &hook_data, failure).await
+            fail(state, caller, operation, &hook_data, &failure).await
         }
     }
 }
@@ -206,7 +221,7 @@ async fn fail(
     caller: &IntakeCaller,
     operation: ObjectOperation,
     data: &Json,
-    failure: HandledFailure,
+    failure: &HandledFailure,
 ) -> Response {
     let key = caller
         .auth
@@ -218,7 +233,7 @@ async fn fail(
             key,
             FailureCall {
                 data,
-                exception: &failure,
+                exception: failure,
             },
         )
         .await;
@@ -228,19 +243,19 @@ async fn fail(
         failure.message()
     );
     tracing::debug!("Traceback (most recent call last):\n{}", failure.message());
-    failure_response::legacy_response(&failure, operation == ObjectOperation::List)
+    failure_response::legacy_response(failure, operation == ObjectOperation::List)
 }
 
 // asyncio.create_task(update_request_status(...)) on the server-owned tracker
 fn schedule_status(state: &ObjectState, caller: &IntakeCaller, call_id: &str) {
     let hooks: Arc<dyn ObjectHooks> = Arc::clone(&state.hooks);
-    let call_id = call_id.to_owned();
+    let owned_call_id = call_id.to_owned();
     let Some(tasks) = caller.tasks.as_ref() else {
-        hooks.update_request_status(&call_id, "success");
+        hooks.update_request_status(&owned_call_id, "success");
         return;
     };
     let _task = tasks.spawn(async move {
-        hooks.update_request_status(&call_id, "success");
+        hooks.update_request_status(&owned_call_id, "success");
     });
 }
 

@@ -1,156 +1,133 @@
+struct PlannedRequest {
+    method: &'static str,
+    uri: &'static str,
+    send_body: Option<&'static str>,
+    sdk_body: Option<&'static str>,
+    reply_body: &'static str,
+    sdk_path: &'static str,
+}
+
+const ALIAS_REQUESTS: [PlannedRequest; 7] = [
+    PlannedRequest {
+        method: "GET",
+        uri: "/v1/assistants",
+        send_body: None,
+        sdk_body: None,
+        reply_body: PAGE_BODY,
+        sdk_path: "/assistants?limit=20&order=desc",
+    },
+    PlannedRequest {
+        method: "GET",
+        uri: "/assistants",
+        send_body: None,
+        sdk_body: None,
+        reply_body: PAGE_BODY,
+        sdk_path: "/assistants?limit=20&order=desc",
+    },
+    PlannedRequest {
+        method: "POST",
+        uri: "/v1/assistants",
+        send_body: Some(CREATE_BODY),
+        sdk_body: Some(CREATE_BODY),
+        reply_body: ASSISTANT_BODY,
+        sdk_path: "/assistants",
+    },
+    PlannedRequest {
+        method: "POST",
+        uri: "/assistants",
+        send_body: Some(CREATE_BODY),
+        sdk_body: Some(CREATE_BODY),
+        reply_body: ASSISTANT_BODY,
+        sdk_path: "/assistants",
+    },
+    PlannedRequest {
+        method: "DELETE",
+        uri: "/v1/assistants/asst_a",
+        send_body: None,
+        sdk_body: None,
+        reply_body: DELETED_BODY,
+        sdk_path: "/assistants/asst_a",
+    },
+    PlannedRequest {
+        method: "DELETE",
+        uri: "/assistants/asst_a",
+        send_body: None,
+        sdk_body: None,
+        reply_body: DELETED_BODY,
+        sdk_path: "/assistants/asst_a",
+    },
+    PlannedRequest {
+        method: "DELETE",
+        uri: "/assistants/folder/asst_a",
+        send_body: None,
+        sdk_body: None,
+        reply_body: DELETED_BODY,
+        sdk_path: "/assistants/folder%2Fasst_a",
+    },
+];
+
+const IGNORED_INPUT_REQUESTS: [PlannedRequest; 2] = [
+    PlannedRequest {
+        method: "GET",
+        uri: "/assistants?limit=1&order=asc&after=asst_old&before=asst_new",
+        send_body: Some(PAGINATION_BODY),
+        sdk_body: None,
+        reply_body: PAGE_BODY,
+        sdk_path: "/assistants?limit=20&order=desc",
+    },
+    PlannedRequest {
+        method: "DELETE",
+        uri: "/v1/assistants/asst_a",
+        send_body: Some(DELETE_BODY),
+        sdk_body: None,
+        reply_body: DELETED_BODY,
+        sdk_path: "/assistants/asst_a",
+    },
+];
+
 #[tokio::test]
 async fn assistant_object_aliases() {
-    assert_listing_aliases().await;
-    assert_creating_aliases().await;
-    assert_deleting_aliases().await;
-}
-
-async fn assert_listing_aliases() {
-    let server = state_for(&load_config(ASSISTANT_CONFIG));
-    let recorder = Arc::new(Recorder::default());
-    recorder.queue(200, PAGE_BODY);
-    recorder.queue(200, PAGE_BODY);
-    let objects = dispatcher_objects(&server, &recorder);
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(objects, hooks));
-    for uri in ["/v1/assistants", "/assistants"] {
-        let reply = respond(&application, Exchange::get(uri), &Caller::direct(&server)).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(body_json(&reply.body), body_json(PAGE_BODY));
-    }
-    let seen = recorder.seen();
-    assert_eq!(seen.len(), 2);
-    for request in seen {
-        assert_eq!(request.method, "GET");
-        assert_eq!(
-            request.url,
-            format!("{MOCK_BASE}/assistants?limit=20&order=desc")
-        );
-        assert_eq!(
-            request.authorization.as_deref(),
-            Some("Bearer sk-assistant")
-        );
-    }
-}
-
-async fn assert_creating_aliases() {
-    let server = state_for(&load_config(ASSISTANT_CONFIG));
-    let recorder = Arc::new(Recorder::default());
-    recorder.queue(200, ASSISTANT_BODY);
-    recorder.queue(200, ASSISTANT_BODY);
-    let objects = dispatcher_objects(&server, &recorder);
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(objects, hooks));
-    for uri in ["/v1/assistants", "/assistants"] {
-        let exchange = Exchange::post(uri, CREATE_BODY);
-        let reply = respond(&application, exchange, &Caller::direct(&server)).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(body_json(&reply.body), body_json(ASSISTANT_BODY));
-    }
-    let seen = recorder.seen();
-    assert_eq!(seen.len(), 2);
-    for request in seen {
-        assert_eq!(request.method, "POST");
-        assert_eq!(request.url, format!("{MOCK_BASE}/assistants"));
-        assert_eq!(
-            request.authorization.as_deref(),
-            Some("Bearer sk-assistant")
-        );
-        assert_eq!(request.body, body_json(CREATE_BODY));
-    }
-}
-
-async fn assert_deleting_aliases() {
-    let server = state_for(&load_config(ASSISTANT_CONFIG));
-    let recorder = Arc::new(Recorder::default());
-    recorder.queue(200, DELETED_BODY);
-    recorder.queue(200, DELETED_BODY);
-    recorder.queue(200, DELETED_BODY);
-    let objects = dispatcher_objects(&server, &recorder);
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(objects, hooks));
-    for uri in [
-        "/v1/assistants/asst_a",
-        "/assistants/asst_a",
-        "/assistants/folder/asst_a",
-    ] {
-        let reply = respond(
-            &application,
-            Exchange::delete(uri),
-            &Caller::direct(&server),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(body_json(&reply.body), body_json(DELETED_BODY));
-    }
-    let seen = recorder.seen();
-    assert_eq!(seen.len(), 3);
-    assert_eq!(seen[0].url, format!("{MOCK_BASE}/assistants/asst_a"));
-    assert_eq!(seen[1].url, format!("{MOCK_BASE}/assistants/asst_a"));
-    // the catch-all keeps the slash in the identifier, and the SDK quotes it into one segment
-    assert_eq!(
-        seen[2].url,
-        format!("{MOCK_BASE}/assistants/folder%2Fasst_a")
-    );
-    for request in seen {
-        assert_eq!(request.method, "DELETE");
-        assert_eq!(request.body, Json::Null);
-    }
+    assert_requests(&ALIAS_REQUESTS).await;
 }
 
 #[tokio::test]
 async fn assistant_list_ignores_pagination() {
-    assert_list_ignores_query_and_body().await;
-    assert_delete_ignores_body().await;
+    assert_requests(&IGNORED_INPUT_REQUESTS).await;
 }
 
-async fn assert_list_ignores_query_and_body() {
+async fn assert_requests(requests: &[PlannedRequest]) {
     let server = state_for(&load_config(ASSISTANT_CONFIG));
     let recorder = Arc::new(Recorder::default());
-    recorder.queue(200, PAGE_BODY);
     let objects = dispatcher_objects(&server, &recorder);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
-    let exchange = Exchange {
-        method: "GET",
-        uri: "/assistants?limit=1&order=asc&after=asst_old&before=asst_new",
-        body: Some(PAGINATION_BODY),
-        authorization: None,
-    };
-    let reply = respond(&application, exchange, &Caller::direct(&server)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(body_json(&reply.body), body_json(PAGE_BODY));
+    for request in requests {
+        recorder.queue(200, request.reply_body);
+        let exchange = Exchange {
+            method: request.method,
+            uri: request.uri,
+            body: request.send_body,
+            authorization: None,
+        };
+        let reply = respond(&application, exchange, &Caller::direct(&server)).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(body_json(&reply.body), body_json(request.reply_body));
+    }
     let seen = recorder.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0].url,
-        format!("{MOCK_BASE}/assistants?limit=20&order=desc")
-    );
-    assert_eq!(
-        seen[0].authorization.as_deref(),
-        Some("Bearer sk-assistant")
-    );
-}
-
-async fn assert_delete_ignores_body() {
-    let server = state_for(&load_config(ASSISTANT_CONFIG));
-    let recorder = Arc::new(Recorder::default());
-    recorder.queue(200, DELETED_BODY);
-    let objects = dispatcher_objects(&server, &recorder);
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(objects, hooks));
-    let exchange = Exchange {
-        method: "DELETE",
-        uri: "/v1/assistants/asst_a",
-        body: Some(DELETE_BODY),
-        authorization: None,
-    };
-    let reply = respond(&application, exchange, &Caller::direct(&server)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(body_json(&reply.body), body_json(DELETED_BODY));
-    let seen = recorder.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].url, format!("{MOCK_BASE}/assistants/asst_a"));
+    assert_eq!(seen.len(), requests.len());
+    for (request, observed) in requests.iter().zip(seen) {
+        let expected_url = format!("{MOCK_BASE}{}", request.sdk_path);
+        assert_eq!(observed.method, request.method);
+        assert_eq!(observed.url, expected_url);
+        assert_eq!(
+            observed.authorization.as_deref(),
+            Some("Bearer sk-assistant")
+        );
+        assert_eq!(
+            observed.body,
+            request.sdk_body.map_or(Json::Null, body_json)
+        );
+    }
 }
 
 #[tokio::test]
@@ -267,8 +244,7 @@ async fn assert_non_object_failure(body: &str, decoded: Json, message: &str) {
 async fn assistant_router_and_config_errors() {
     assert_no_router_requests().await;
     assert_required_provider().await;
-    assert_http_exception().await;
-    assert_plain_exception().await;
+    assert_exception_conversions().await;
 }
 
 async fn assert_no_router_requests() {
@@ -322,48 +298,11 @@ async fn assert_required_provider() {
     assert!(recorder.seen().is_empty());
 }
 
-async fn assert_http_exception() {
-    let server = state_for(&load_config(MODEL_CONFIG));
-    let scripts = Arc::new(ScriptedObjects::failing(http_failure(418, "teapot")));
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(scripts, hooks));
-    let reply = respond(
-        &application,
-        Exchange::get("/v1/assistants"),
-        &Caller::direct(&server),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
-    assert_eq!(reply.body, TEAPOT_BODY);
-}
-
-async fn assert_plain_exception() {
-    let server = state_for(&load_config(MODEL_CONFIG));
-    let scripts = Arc::new(ScriptedObjects::failing(plain_failure()));
-    let hooks = Arc::new(RecordingHooks::default());
-    let application = routes(object_state(scripts, hooks));
-    let reply = respond(
-        &application,
-        Exchange::get("/v1/assistants"),
-        &Caller::direct(&server),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.body, PLAIN_500_BODY);
-}
-
-#[tokio::test]
-async fn assistant_list_and_write_error_codes() {
-    assert_provider_error_conversions().await;
-    assert_callback_code_conversions().await;
-    assert_absent_code_conversions().await;
-    assert_null_field_conversions().await;
-    assert_write_conversion(
-        "POST",
-        "/v1/assistants",
-        no_deployments_failure(),
-        StatusCode::TOO_MANY_REQUESTS,
-        NO_DEPLOYMENTS_429_BODY,
+async fn assert_exception_conversions() {
+    assert_list_conversion(
+        http_failure(418, "teapot"),
+        StatusCode::IM_A_TEAPOT,
+        TEAPOT_BODY,
     )
     .await;
     assert_list_conversion(
@@ -374,7 +313,12 @@ async fn assistant_list_and_write_error_codes() {
     .await;
 }
 
-async fn assert_provider_error_conversions() {
+#[tokio::test]
+async fn assistant_list_and_write_error_codes() {
+    assert_error_code_conversions().await;
+}
+
+async fn assert_error_code_conversions() {
     assert_list_conversion(provider_404(), StatusCode::NOT_FOUND, NULL_404_LIST_BODY).await;
     assert_write_conversion(
         "POST",
@@ -392,9 +336,6 @@ async fn assert_provider_error_conversions() {
         SANITIZED_BODY,
     )
     .await;
-}
-
-async fn assert_callback_code_conversions() {
     assert_list_conversion(callback_409(), StatusCode::BAD_GATEWAY, CALLBACK_502_BODY).await;
     assert_write_conversion(
         "POST",
@@ -412,9 +353,6 @@ async fn assert_callback_code_conversions() {
         CALLBACK_409_BODY,
     )
     .await;
-}
-
-async fn assert_absent_code_conversions() {
     assert_list_conversion(absent_code(), StatusCode::BAD_GATEWAY, ABSENT_502_BODY).await;
     assert_write_conversion(
         "POST",
@@ -424,9 +362,6 @@ async fn assert_absent_code_conversions() {
         ABSENT_502_BODY,
     )
     .await;
-}
-
-async fn assert_null_field_conversions() {
     assert_list_conversion(null_fields(), StatusCode::BAD_REQUEST, NULL_FIELDS_BODY).await;
     assert_write_conversion(
         "POST",
@@ -434,6 +369,20 @@ async fn assert_null_field_conversions() {
         null_fields_write(),
         StatusCode::BAD_REQUEST,
         NULL_FIELDS_BODY,
+    )
+    .await;
+    assert_write_conversion(
+        "POST",
+        "/v1/assistants",
+        no_deployments_failure(),
+        StatusCode::TOO_MANY_REQUESTS,
+        NO_DEPLOYMENTS_429_BODY,
+    )
+    .await;
+    assert_list_conversion(
+        plain_failure(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        PLAIN_500_BODY,
     )
     .await;
 }
