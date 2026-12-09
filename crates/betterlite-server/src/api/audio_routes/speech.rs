@@ -95,10 +95,8 @@ async fn provider_call(
     data: &mut JsonObject,
     call_id: &str,
 ) -> Result<ServedSpeech, AudioFailure> {
-    if let Some(hooks) = state.hooks.as_ref()
-        && let Err(failure) = hooks.pre_call(AudioCallType::Speech, data, call_id).await
-    {
-        return Err(failure);
+    if let Some(hooks) = state.hooks.as_ref() {
+        hooks.pre_call(AudioCallType::Speech, data, call_id).await?;
     }
     let options = speech_options(data);
     let Some(model) = text_field(data, "model") else {
