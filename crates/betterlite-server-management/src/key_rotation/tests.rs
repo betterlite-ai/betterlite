@@ -16,6 +16,9 @@ use betterlite_db::database_replica::routing::RouteError;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::{AutoRotateFlag, PydanticBool, ZeroRotationCount};
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
+use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
@@ -29,6 +32,7 @@ use tokio_util::task::TaskTracker;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt;
 use tracing_subscriber::fmt::MakeWriter;
+use uuid::Uuid;
 
 use super::manager::KeyRotationManager;
 use super::ports::{
@@ -386,6 +390,20 @@ async fn acquired_lock_released() {
     assert_eq!(state.acquire_ids, ["litellm_key_rotation_job"]);
     assert_eq!(state.release_ids, ["litellm_key_rotation_job"]);
     assert_eq!(state.releases, 1);
+}
+
+// the production adapter over the spend writer's pod lock: no Redis cache means no lease to take and the cycle runs unlocked
+#[tokio::test]
+async fn pod_lock_without_cache_runs_unlocked() {
+    let leases = PodLockManager::<RedisLockCache>::new(
+        None,
+        600,
+        Arc::new(NoPodLockEventSink),
+        PodId::try_from(Uuid::new_v4()).expect("the pod id mints"),
+    );
+    assert!(!leases.has_cache());
+    assert_eq!(leases.acquire("litellm_key_rotation_job", 300).await, None);
+    leases.release("litellm_key_rotation_job").await;
 }
 
 #[tokio::test]
