@@ -36,15 +36,15 @@ use crate::tool_policy_routes::state::ToolPolicyState;
 
 const USER_INSERT_SQL: &str =
     r#"INSERT INTO "LiteLLM_UserTable" (user_id, user_email, user_alias) VALUES ($1, $2, $3)"#;
-const TOKEN_INSERT_SQL: &str =
-    r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id, key_alias) VALUES ($1, $2, $3)"#;
+const TOKEN_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" (token, user_id, key_alias, models) VALUES ($1, $2, $3, '{}')"#;
 const TOOL_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_name, input_policy, output_policy, key_hash) VALUES ($1, $2, $3, 'untrusted', $4)"#;
+const DATED_TOOL_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ToolTable" (tool_id, tool_name, input_policy, output_policy, last_used_at, created_at, updated_at) VALUES ($1, $2, 'untrusted', 'untrusted', $3::text::timestamp(3), $4::text::timestamp(3), $5::text::timestamp(3))"#;
 const PERMISSION_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, blocked_tools) VALUES ($1, $2)"#;
 const TEAM_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, object_permission_id) VALUES ($1, $2, $3)"#;
 const DAILY_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_DailyToolSpend" (date, tool_name, spend, total_tokens, request_count, updated_at) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)"#;
 const HUNDRED_DAILY_ROWS_SQL: &str = r#"INSERT INTO "LiteLLM_DailyToolSpend" (date, tool_name, spend, total_tokens, request_count, updated_at) SELECT '2026-01-01', 'a-' || lpad(series::text, 3, '0'), series + 1, 10, 1, CURRENT_TIMESTAMP FROM generate_series(0, 99) AS generated(series)"#;
 const INDEX_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_SpendLogToolIndex" (request_id, tool_name, start_time) VALUES ($1, $2, $3::text::timestamp(3))"#;
-const SPEND_LOG_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, startTime, endTime, model, spend, total_tokens, messages, proxy_server_request) VALUES ($1, 'acompletion', $2::text::timestamp(3), $2::text::timestamp(3), $3, $4, $5, $6::text::jsonb, $7::text::jsonb)"#;
+const SPEND_LOG_INSERT_SQL: &str = r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, "startTime", "endTime", model, spend, total_tokens, messages, proxy_server_request) VALUES ($1, 'acompletion', $2::text::timestamp(3), $2::text::timestamp(3), $3, $4, $5, $6::text::jsonb, $7::text::jsonb)"#;
 const SPEND_JANUARY: &str = "/v1/tool/spend?start_date=2026-01-01&end_date=2026-01-31";
 const SPEND_ONE_DAY: &str = "/v1/tool/spend?start_date=2026-01-01&end_date=2026-01-01";
 const SPEND_DEFAULT_WINDOW: &str = "/v1/tool/spend?start_date=&end_date=";
@@ -601,6 +601,73 @@ async fn detail_serves_slashed_names_and_their_team_overrides() {
     harness.close().await;
 }
 
+#[derive(Deserialize)]
+struct ToolTextRow {
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    last_used_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToolListText {
+    tools: Vec<ToolTextRow>,
+}
+
+#[derive(Deserialize)]
+struct ToolDetailText {
+    tool: ToolTextRow,
+}
+
+// FastAPI's response_model writes a Prisma datetime the way pydantic writes JSON: UTC as Z, with six fraction digits when microseconds are present.
+#[tokio::test]
+async fn tool_datetimes_read_as_pydantic_json() {
+    let harness = Harness::start().await;
+    let tool_id = String::from("tool-1");
+    let tool_name = String::from("dated_tool");
+    let last_used = String::from("2026-01-03T00:00:00");
+    let created = String::from("2026-01-01T00:00:00");
+    let updated = String::from("2026-01-02T03:04:05.123");
+    harness
+        .execute(
+            DATED_TOOL_INSERT_SQL,
+            &[&tool_id, &tool_name, &last_used, &created, &updated],
+        )
+        .await;
+    let listed = get(&harness, "/v1/tool/list").await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body_text());
+    let list: ToolListText = serde_json::from_slice(&listed.body).unwrap();
+    assert_eq!(list.tools.len(), 1);
+    assert_eq!(
+        list.tools[0].created_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        list.tools[0].updated_at.as_deref(),
+        Some("2026-01-02T03:04:05.123000Z")
+    );
+    assert_eq!(
+        list.tools[0].last_used_at.as_deref(),
+        Some("2026-01-03T00:00:00Z")
+    );
+    let detailed = get(&harness, "/v1/tool/dated_tool/detail").await;
+    assert_eq!(detailed.status, StatusCode::OK, "{}", detailed.body_text());
+    let detail: ToolDetailText = serde_json::from_slice(&detailed.body).unwrap();
+    assert_eq!(
+        detail.tool.created_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        detail.tool.updated_at.as_deref(),
+        Some("2026-01-02T03:04:05.123000Z")
+    );
+    let named = get(&harness, "/v1/tool/dated_tool").await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.body_text());
+    let tool: ToolTextRow = serde_json::from_slice(&named.body).unwrap();
+    assert_eq!(tool.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(tool.last_used_at.as_deref(), Some("2026-01-03T00:00:00Z"));
+    harness.close().await;
+}
+
 #[tokio::test]
 async fn spend_checks_the_role_before_the_database() {
     let router = routes(state(None, Utc::now));
@@ -741,7 +808,7 @@ async fn logs_count_dangling_index_rows_and_render_the_latest_page() {
     assert_eq!(first.logs[0].spend.unwrap().to_string(), "2.0");
     assert_eq!(first.logs[0].total_tokens, Some(3));
     assert_eq!(first.logs[0].input_snippet.as_deref(), Some("new"));
-    assert_eq!(first.logs[0].timestamp, "2026-01-02T10:00:00");
+    assert_eq!(first.logs[0].timestamp, "2026-01-02T10:00:00+00:00");
     let second = logs_page(&harness, LOGS_SECOND_PAGE).await;
     assert_eq!(second.total, 3);
     assert_eq!(second.logs.len(), 1);

@@ -4,7 +4,7 @@ use std::fs::read;
 use std::path::PathBuf;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::tool_records::records::ToolInputPolicy;
+use betterlite_db::tool_records::records::{LiteLLMToolTableRow, ToolInputPolicy};
 use chrono::{DateTime, NaiveDateTime, TimeZone as _, Utc};
 use rstest::rstest;
 
@@ -13,6 +13,7 @@ use crate::tool_reports::decode::decode_tool_report;
 use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::handlers::{input_policy_filter, policy_options};
 use crate::tool_reports::logs::{LogPagination, log_pagination, logs_response};
+use crate::tool_reports::payload::ToolRowPayload;
 use crate::tool_reports::rows::{IndexRow, SpendLogRow, decimal_money};
 use crate::tool_reports::snippet::input_snippet_for_tool_log;
 
@@ -364,7 +365,23 @@ fn logs_response_skips_missing_spend_logs_but_keeps_the_total() {
     assert_eq!(response.logs[0].model, None);
     assert_eq!(response.logs[0].total_tokens, Some(3));
     assert_eq!(response.logs[0].input_snippet.as_deref(), Some("hi"));
-    assert_eq!(response.logs[0].timestamp, "2026-01-02T10:00:00");
+    assert_eq!(response.logs[0].timestamp, "2026-01-02T10:00:00+00:00");
+}
+
+// pydantic writes a UTC datetime with Z, an aware input in UTC keeps its instant, and microseconds take six digits.
+#[test]
+fn tool_rows_write_pydantic_json_datetimes() {
+    let row: LiteLLMToolTableRow = serde_json::from_str(
+        r#"{"tool_id":"tool-1","tool_name":"get_weather","last_used_at":null,"created_at":"2026-01-01T00:00:00+00:00","updated_at":"2026-01-01T00:00:00.123456"}"#,
+    )
+    .unwrap();
+    let payload = ToolRowPayload::from(row);
+    assert_eq!(payload.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(
+        payload.updated_at.as_deref(),
+        Some("2026-01-01T00:00:00.123456Z")
+    );
+    assert_eq!(payload.last_used_at, None);
 }
 
 #[test]

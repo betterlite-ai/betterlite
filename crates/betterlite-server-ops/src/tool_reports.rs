@@ -3,6 +3,7 @@ pub mod decode;
 pub mod error;
 pub mod handlers;
 pub mod logs;
+pub mod payload;
 pub mod rows;
 pub mod snippet;
 pub mod spend;

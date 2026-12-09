@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_records::records::{
-    LiteLLMToolTableRow, ToolDetailResponse, ToolInputPolicy, ToolListResponse, ToolPolicyOption,
-    ToolPolicyOptionsResponse, ToolSpendResponse, ToolUsageLogsResponse,
+    LiteLLMToolTableRow, ToolInputPolicy, ToolPolicyOption, ToolPolicyOptionsResponse,
+    ToolSpendResponse, ToolUsageLogsResponse,
 };
 use betterlite_db::tool_records::{overrides, queries};
 use betterlite_server_base::auth_context::AuthContext;
@@ -18,6 +18,7 @@ use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues
 use crate::tool_reports::days::{log_bounds, spend_window};
 use crate::tool_reports::error::ToolReportError;
 use crate::tool_reports::logs::{LogPagination, log_pagination, logs_response};
+use crate::tool_reports::payload::{ToolDetailPayload, ToolListPayload, ToolRowPayload};
 use crate::tool_reports::rows::{IndexPageQuery, index_page, spend_logs, spend_rows};
 use crate::tool_reports::spend::{require_spend_role, spend_response};
 
@@ -69,15 +70,19 @@ fn policy_option(value: &str, label: &str, description: &str) -> ToolPolicyOptio
 pub async fn list_tools_report(
     store: Option<&Arc<PostgresStore>>,
     raw_query: &[u8],
-) -> Result<Json<ToolListResponse>, ToolReportError> {
+) -> Result<Json<ToolListPayload>, ToolReportError> {
     let filter = input_policy_filter(raw_query)?;
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
-    let tools = queries::list_tools(Some(&client), filter).await;
+    let tools: Vec<ToolRowPayload> = queries::list_tools(Some(&client), filter)
+        .await
+        .into_iter()
+        .map(ToolRowPayload::from)
+        .collect();
     let total = i64::try_from(tools.len()).map_err(|_error| ToolReportError::Failed {
         detail: String::from("the tool list is longer than the response can count"),
     })?;
-    Ok(Json(ToolListResponse { tools, total }))
+    Ok(Json(ToolListPayload { tools, total }))
 }
 
 pub async fn tool_spend(
@@ -97,13 +102,13 @@ pub async fn tool_spend(
 pub async fn tool_detail(
     store: Option<&Arc<PostgresStore>>,
     tool_name: &str,
-) -> Result<Json<ToolDetailResponse>, ToolReportError> {
+) -> Result<Json<ToolDetailPayload>, ToolReportError> {
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
     let tool = tool_or_not_found(queries::get_tool(Some(&client), tool_name).await, tool_name)?;
     let tool_overrides = overrides::list_overrides_for_tool(Some(&client), tool_name).await;
-    let detail = ToolDetailResponse {
-        tool,
+    let detail = ToolDetailPayload {
+        tool: ToolRowPayload::from(tool),
         overrides: tool_overrides,
     };
     Ok(Json(detail))
@@ -150,10 +155,11 @@ pub async fn tool_usage_logs(
 pub async fn fetch_tool(
     store: Option<&Arc<PostgresStore>>,
     tool_name: &str,
-) -> Result<LiteLLMToolTableRow, ToolReportError> {
+) -> Result<ToolRowPayload, ToolReportError> {
     let database = store.ok_or(ToolReportError::NoDatabase)?;
     let client = database.session().await?;
     tool_or_not_found(queries::get_tool(Some(&client), tool_name).await, tool_name)
+        .map(ToolRowPayload::from)
 }
 
 fn tool_or_not_found(

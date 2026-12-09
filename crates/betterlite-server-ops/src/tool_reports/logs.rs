@@ -62,7 +62,9 @@ pub fn logs_response(
         };
         logs.push(ToolUsageLogEntry {
             id: row.request_id.clone(),
-            timestamp: isoformat_timestamp(&Timestamp::Naive(row.start_time)),
+            timestamp: isoformat_timestamp(&Timestamp::Aware(
+                row.start_time.and_utc().fixed_offset(),
+            )),
             model: model_name(&row.model),
             spend: Some(row.spend),
             total_tokens: Some(i64::from(row.total_tokens)),
