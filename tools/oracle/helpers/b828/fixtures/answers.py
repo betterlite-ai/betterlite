@@ -68,7 +68,11 @@ def call(client: TestClient, input_value: Input) -> Answer:
     else:
         method, path = "DELETE", "/organization/member_delete"
     response = client.request(method, path, content=body, headers=headers)
-    return Answer(status=response.status_code, body=JSON.validate_json(response.content), state=None)
+    return Answer(
+        status=response.status_code,
+        body=JSON.validate_json(response.content),
+        state=None,
+    )
 
 
 def state_of(database: FakePrisma | None) -> JsonValue | None:
