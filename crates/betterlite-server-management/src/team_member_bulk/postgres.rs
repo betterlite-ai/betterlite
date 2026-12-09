@@ -31,8 +31,8 @@ impl TeamPermissionTables for PostgresTeamPermissions {
         permissions: &[String],
     ) -> Result<Option<LiteLLMTeamTable>, MemberWriteError> {
         let client = self.store.session().await?;
-        let permissions = permissions.to_vec();
-        let params: [&(dyn ToSql + Sync); 2] = [&team_id, &permissions];
+        let values = permissions.to_vec();
+        let params: [&(dyn ToSql + Sync); 2] = [&team_id, &values];
         let row = client
             .query_opt(UPDATE_SQL, &params)
             .await
@@ -48,8 +48,8 @@ impl TeamPermissionTables for PostgresTeamPermissions {
         team_ids: &[String],
     ) -> Result<Vec<TeamPermissionRow>, MemberWriteError> {
         let client = self.store.session().await?;
-        let team_ids = team_ids.to_vec();
-        let params: [&(dyn ToSql + Sync); 1] = [&team_ids];
+        let ids = team_ids.to_vec();
+        let params: [&(dyn ToSql + Sync); 1] = [&ids];
         let rows = client
             .query(BY_IDS_SQL, &params)
             .await
@@ -63,9 +63,9 @@ impl TeamPermissionTables for PostgresTeamPermissions {
         limit: usize,
     ) -> Result<Vec<TeamPermissionRow>, MemberWriteError> {
         let client = self.store.session().await?;
-        let cursor = cursor.map(str::to_owned);
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let params: [&(dyn ToSql + Sync); 2] = [&cursor, &limit];
+        let after = cursor.map(str::to_owned);
+        let batch = i64::try_from(limit).unwrap_or(i64::MAX);
+        let params: [&(dyn ToSql + Sync); 2] = [&after, &batch];
         let rows = client
             .query(PAGE_SQL, &params)
             .await

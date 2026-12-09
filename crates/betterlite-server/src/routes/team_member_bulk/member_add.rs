@@ -59,8 +59,8 @@ impl BulkMemberAdd for MemberAddCall {
         request: &TeamMemberAddRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<AddedMembers, MemberWriteError> {
-        let body = serde_json::to_vec(request).map_err(InternalFailure::from)?;
-        let mut inner = Request::new(Body::from(body));
+        let wire = serde_json::to_vec(request).map_err(InternalFailure::from)?;
+        let mut inner = Request::new(Body::from(wire));
         *inner.method_mut() = Method::POST;
         *inner.uri_mut() = Uri::from_static(MEMBER_ADD_PATH);
         inner.headers_mut().insert(
@@ -73,7 +73,7 @@ impl BulkMemberAdd for MemberAddCall {
             Err(never) => match never {},
         };
         let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
+        let payload = axum::body::to_bytes(response.into_body(), RESPONSE_LIMIT)
             .await
             .map_err(|_| MemberWriteError::Detail {
                 status: 500_u16,
@@ -82,11 +82,11 @@ impl BulkMemberAdd for MemberAddCall {
         if !status.is_success() {
             return Err(MemberWriteError::Detail {
                 status: status.as_u16(),
-                message: inner_message(&body),
+                message: inner_message(&payload),
             });
         }
         let document: BTreeMap<String, JsonData> =
-            serde_json::from_slice(&body).map_err(InternalFailure::from)?;
+            serde_json::from_slice(&payload).map_err(InternalFailure::from)?;
         let updated_users = rows(&document, "updated_users");
         let updated_team_memberships = rows(&document, "updated_team_memberships");
         Ok(AddedMembers {

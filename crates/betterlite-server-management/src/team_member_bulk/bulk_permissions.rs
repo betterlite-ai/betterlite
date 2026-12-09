@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::user_roles::UserRole;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 
 use crate::team_member_bulk::ports::{
     TeamPermissionRow, TeamPermissionTables, TeamPermissionUpdate,
@@ -32,7 +32,7 @@ impl BulkTeamMemberPermissions<'_> {
                 message: String::from("No db connected"),
             });
         };
-        if auth.extra.user_role != Some(UserRole::ProxyAdmin) {
+        if !auth_is_proxy_admin(auth) {
             return Err(MemberWriteError::Detail {
                 status: 403_u16,
                 message: String::from("Only proxy admins can bulk-update team permissions"),

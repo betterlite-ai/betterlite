@@ -244,12 +244,12 @@ pub(crate) struct FakeTables {
 
 impl FakeTables {
     pub(crate) fn new(teams: &[(&str, Option<&[&str]>)]) -> Self {
-        let teams = teams
+        let stored = teams
             .iter()
             .map(|(team_id, permissions)| ((*team_id).to_owned(), (*permissions).map(strings)))
             .collect();
         Self {
-            teams: Mutex::new(teams),
+            teams: Mutex::new(stored),
             pages: Mutex::new(VecDeque::new()),
             page_calls: Mutex::new(Vec::new()),
             writes: Mutex::new(Vec::new()),

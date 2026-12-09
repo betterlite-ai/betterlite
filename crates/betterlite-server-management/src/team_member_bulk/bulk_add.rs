@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
-
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::user_roles::UserRole;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::{Member, MemberBase, MemberRole};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -63,7 +61,7 @@ async fn members_for(
     auth: &UserAPIKeyAuth,
 ) -> Result<Vec<Member>, MemberWriteError> {
     let members = if request.all_users == Some(true) {
-        if auth.extra.user_role != Some(UserRole::ProxyAdmin) {
+        if !auth_is_proxy_admin(auth) {
             return Err(MemberWriteError::Detail {
                 status: 403_u16,
                 message: ALL_USERS_RESTRICTED.to_owned(),
