@@ -216,6 +216,11 @@ async fn flow_unparsable_body_answers_invalid_request_before_dispatch(#[case] te
     r#"{"model":null,"input":"heavy traffic","questions":[]}"#,
     ""
 )]
+#[case::decisions_with_safety_identifier(
+    "/decisions",
+    r#"{"model":"luna","input":"heavy traffic","questions":[],"safety_identifier":7}"#,
+    "luna"
+)]
 #[case::decisions_without_model(
     "/decisions",
     r#"{"state":"heavy","questions":{"q":{"type":"noul","instructions":"Urgent?"}}}"#,
