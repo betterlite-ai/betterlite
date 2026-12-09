@@ -1,4 +1,4 @@
-use super::calls::{AudioFailure, CALL_ID_HEADER, call_id_headers, with_call_id};
+use super::calls::{AudioCallType, AudioFailure, CALL_ID_HEADER, with_call_id};
 use axum::Json;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -27,42 +27,36 @@ pub(super) fn exception_response(exception: &ProxyException, include_call_id: bo
     copy_headers(response.headers_mut(), &exception.headers);
     response
 }
-pub(super) fn speech_failure(
+pub(super) fn failure(
+    call_type: AudioCallType,
     failure: AudioFailure,
     call_id: &str,
     include_call_id: bool,
 ) -> Response {
     match failure {
-        AudioFailure::Proxy(exception) | AudioFailure::Other(exception) => {
-            exception_response(&with_call_id(exception, call_id), include_call_id)
+        AudioFailure::Refused { facts, message } => {
+            refused(facts, message, call_id, include_call_id)
         }
         AudioFailure::Http {
             status,
             detail,
             headers,
-        } => detail_response(status, detail, &headers, call_id),
-        AudioFailure::Refused { facts, message } => {
-            refused(facts, message, call_id, include_call_id)
-        }
-    }
-}
-pub(super) fn transcription_failure(
-    failure: AudioFailure,
-    call_id: &str,
-    include_call_id: bool,
-) -> Response {
-    match failure {
-        AudioFailure::Http { status, detail, .. } => {
-            exception_response(&http_exception(status, detail, call_id), include_call_id)
-        }
-        AudioFailure::Proxy(original) => {
-            exception_response(&rewrapped(original, call_id), include_call_id)
-        }
+        } => match call_type {
+            AudioCallType::Speech => detail_response(status, detail, &headers, call_id),
+            AudioCallType::Transcription => {
+                exception_response(&http_exception(status, detail, call_id), include_call_id)
+            }
+        },
+        AudioFailure::Proxy(exception) => match call_type {
+            AudioCallType::Speech => {
+                exception_response(&with_call_id(exception, call_id), include_call_id)
+            }
+            AudioCallType::Transcription => {
+                exception_response(&rewrapped(exception, call_id), include_call_id)
+            }
+        },
         AudioFailure::Other(exception) => {
             exception_response(&with_call_id(exception, call_id), include_call_id)
-        }
-        AudioFailure::Refused { facts, message } => {
-            refused(facts, message, call_id, include_call_id)
         }
     }
 }
@@ -72,7 +66,7 @@ fn http_exception(status: u16, detail: String, call_id: &str) -> ProxyException 
         error_type: String::from("None"),
         param: Some(String::from("None")),
         code: ExceptionCode::Status(i64::from(status)),
-        headers: call_id_headers(call_id),
+        headers: BTreeMap::from([(String::from(CALL_ID_HEADER), call_id.to_owned())]),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
@@ -83,16 +77,18 @@ fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
         error_type: original.error_type,
         param: original.param,
         code: ExceptionCode::Status(500),
-        headers: call_id_headers(call_id),
+        headers: BTreeMap::from([(String::from(CALL_ID_HEADER), call_id.to_owned())]),
         openai_code: original.openai_code,
         provider_specific_fields: original.provider_specific_fields,
     })
 }
 fn detail_response(status: u16, detail: String, headers: &HeaderMap, call_id: &str) -> Response {
-    let mut response = (status_code(status), Json(DetailBody { detail })).into_response();
-    response
-        .headers_mut()
-        .insert(header_name(CALL_ID_HEADER), header_text(call_id));
+    let mut response = (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(DetailBody { detail }),
+    )
+        .into_response();
+    insert_call_id(&mut response, call_id);
     response.headers_mut().extend(headers.clone());
     response
 }
@@ -113,23 +109,18 @@ pub(super) fn refused(
         litellm_call_id: error_body_call_id(include_call_id, Some(call_id)).map(str::to_owned),
     };
     let mut response = (
-        status_code(facts.status),
+        StatusCode::from_u16(facts.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Json(ErrorEnvelope { error: body }),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header_name(CALL_ID_HEADER), header_text(call_id));
+    insert_call_id(&mut response, call_id);
     response
 }
-fn status_code(status: u16) -> StatusCode {
-    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
-}
-fn header_name(name: &str) -> HeaderName {
-    HeaderName::from_bytes(name.as_bytes()).unwrap_or(HeaderName::from_static(CALL_ID_HEADER))
-}
-fn header_text(text: &str) -> HeaderValue {
-    HeaderValue::from_str(text).unwrap_or_else(|_error| HeaderValue::from_static(""))
+fn insert_call_id(response: &mut Response, call_id: &str) {
+    response.headers_mut().insert(
+        HeaderName::from_static(CALL_ID_HEADER),
+        HeaderValue::from_str(call_id).unwrap_or_else(|_error| HeaderValue::from_static("")),
+    );
 }
 fn copy_headers(target: &mut HeaderMap, headers: &BTreeMap<String, String>) {
     for (name, value) in headers {

@@ -100,9 +100,6 @@ pub(crate) fn text_field<'data>(data: &'data JsonObject, name: &str) -> Option<&
         | None => None,
     }
 }
-pub(crate) fn call_id_headers(call_id: &str) -> BTreeMap<String, String> {
-    BTreeMap::from([(String::from(CALL_ID_HEADER), call_id.to_owned())])
-}
 pub(crate) fn with_call_id(mut exception: ProxyException, call_id: &str) -> ProxyException {
     exception
         .headers

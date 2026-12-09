@@ -24,6 +24,7 @@ use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use std::io;
+use std::mem;
 pub(super) async fn speech(
     State(state): State<AudioState>,
     caller: Option<Extension<AuthContext>>,
@@ -59,7 +60,8 @@ fn decode_body(body: &Bytes, call_id: &str, include_call_id: bool) -> Result<Jso
             call_id,
             include_call_id,
         )),
-        Err(error @ SpeechRequestError::Json { .. }) => Err(render::speech_failure(
+        Err(error @ SpeechRequestError::Json { .. }) => Err(render::failure(
+            AudioCallType::Speech,
             AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None)),
             call_id,
             include_call_id,
@@ -77,8 +79,8 @@ fn prepare_data(
         Json::Text(call_id.to_owned()),
     );
     fill_user(data, caller);
-    if let Some(user_model) = user_model.filter(|text| !text.is_empty()) {
-        data.insert(String::from("model"), Json::Text(user_model.to_owned()));
+    if let Some(chosen) = user_model.filter(|text| !text.is_empty()) {
+        data.insert(String::from("model"), Json::Text(chosen.to_owned()));
     }
 }
 async fn provider_call(
@@ -89,7 +91,12 @@ async fn provider_call(
 ) -> Result<ServedSpeech, Response> {
     if let Some(hooks) = state.hooks.as_ref() {
         if let Err(failure) = hooks.pre_call(AudioCallType::Speech, data, call_id).await {
-            return Err(render::speech_failure(failure, call_id, include_call_id));
+            return Err(render::failure(
+                AudioCallType::Speech,
+                failure,
+                call_id,
+                include_call_id,
+            ));
         }
     }
     let options = speech_options(data);
@@ -111,7 +118,9 @@ async fn provider_call(
             options: &options,
         })
         .await
-        .map_err(|failure| render::speech_failure(failure, call_id, include_call_id))
+        .map_err(|failure| {
+            render::failure(AudioCallType::Speech, failure, call_id, include_call_id)
+        })
 }
 async fn success_response(
     served: ServedSpeech,
@@ -137,7 +146,9 @@ async fn success_response(
     if let Some(hooks) = state.hooks.as_ref() {
         match hooks.response_headers(AudioCallType::Speech, data).await {
             Ok(callback) => response_headers.extend(callback),
-            Err(failure) => return render::speech_failure(failure, call_id, include_call_id),
+            Err(failure) => {
+                return render::failure(AudioCallType::Speech, failure, call_id, include_call_id);
+            }
         }
     }
     let requested = text_field(data, "response_format");
@@ -171,36 +182,40 @@ fn missing_argument(argument: &str, call_id: &str, include_call_id: bool) -> Res
         None,
         None,
     ));
-    render::speech_failure(failure, call_id, include_call_id)
+    render::failure(AudioCallType::Speech, failure, call_id, include_call_id)
 }
 fn media_type(upstream: Option<&str>, requested: Option<&str>) -> String {
-    let upstream = upstream
+    let served_type = upstream
         .unwrap_or_default()
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    if upstream.starts_with("audio/") {
-        return upstream;
+    if served_type.starts_with("audio/") {
+        return served_type;
     }
     requested.and_then(requested_media_type).map_or_else(
         || String::from("audio/mpeg"),
         |(mime, _format)| String::from(mime),
     )
 }
+const SPEECH_MEDIA_TYPES: [(&str, &str, Option<SpeechFormat>); 8] = [
+    ("aac", "audio/aac", Some(SpeechFormat::Aac)),
+    ("flac", "audio/flac", Some(SpeechFormat::Flac)),
+    ("mp3", "audio/mpeg", Some(SpeechFormat::Mp3)),
+    ("mpa", "audio/m4a", None),
+    ("mpga", "audio/mpga", None),
+    ("opus", "audio/opus", Some(SpeechFormat::Opus)),
+    ("pcm", "audio/pcm", Some(SpeechFormat::Pcm)),
+    ("wav", "audio/wav", Some(SpeechFormat::Wav)),
+];
 fn requested_media_type(text: &str) -> Option<(&'static str, Option<SpeechFormat>)> {
-    match text.to_lowercase().as_str() {
-        "aac" => Some(("audio/aac", Some(SpeechFormat::Aac))),
-        "flac" => Some(("audio/flac", Some(SpeechFormat::Flac))),
-        "mp3" => Some(("audio/mpeg", Some(SpeechFormat::Mp3))),
-        "mpa" => Some(("audio/m4a", None)),
-        "mpga" => Some(("audio/mpga", None)),
-        "opus" => Some(("audio/opus", Some(SpeechFormat::Opus))),
-        "pcm" => Some(("audio/pcm", Some(SpeechFormat::Pcm))),
-        "wav" => Some(("audio/wav", Some(SpeechFormat::Wav))),
-        _ => None,
-    }
+    let lowered = text.to_lowercase();
+    SPEECH_MEDIA_TYPES
+        .iter()
+        .find(|(format, _mime, _format)| *format == lowered.as_str())
+        .map(|(_format, mime, format)| (*mime, *format))
 }
 fn speech_body(
     mut source: BoxStream<'static, Result<Vec<u8>, HttpError>>,
@@ -214,7 +229,7 @@ fn speech_body(
                     buffer.extend_from_slice(&bytes);
                     while buffer.len() >= chunk_size {
                         let rest = buffer.split_off(chunk_size);
-                        let chunk = std::mem::replace(&mut buffer, rest);
+                        let chunk = mem::replace(&mut buffer, rest);
                         yield Ok(Bytes::from(chunk));
                     }
                 }

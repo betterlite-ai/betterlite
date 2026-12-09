@@ -1,4 +1,4 @@
-use super::calls::{AudioFailure, generic_failure, text_field};
+use super::calls::{AudioCallType, AudioFailure, generic_failure, text_field};
 use super::headers::fill_user;
 use super::render;
 use crate::auth::auth_identity::AuthContext;
@@ -26,6 +26,11 @@ pub(super) const FILE_FIELD: &str = "file";
 const FORM_BODY_LIMIT: usize = 17 * 1024 * 1024;
 const MAX_FORM_FIELDS: usize = 1000;
 const UPLOAD_SAFETY_CAP: usize = 16 * 1024 * 1024;
+const UPLOAD_SAFETY_LIMITS: ApiLimits = ApiLimits {
+    max_json_bytes: UPLOAD_SAFETY_CAP,
+    max_event_bytes: 1024 * 1024,
+    max_items: 64 * 1024,
+};
 pub(super) const FORM_LIMITS: ApiLimits = ApiLimits {
     max_json_bytes: FORM_BODY_LIMIT,
     max_event_bytes: FORM_BODY_LIMIT,
@@ -95,11 +100,7 @@ pub(super) fn check_upload_size(
     call_id: &str,
     include_call_id: bool,
 ) -> Result<(), Response> {
-    let router_names: BTreeSet<String> = config
-        .model_list
-        .iter()
-        .map(|deployment| deployment.model_name.clone())
-        .collect();
+    let router_names = router_limit_names(config);
     let entries: Vec<(String, Option<f64>)> = config
         .model_list
         .iter()
@@ -107,21 +108,15 @@ pub(super) fn check_upload_size(
         .zip(config.sections.request_form.deployments.iter().copied())
         .collect();
     let router_limits = DeploymentUploadLimits { entries };
-    let router: Option<&dyn ModelUploadLimits> = if text_field(data, "model").is_some() {
-        Some(&router_limits)
-    } else {
-        None
-    };
-    let limits = ApiLimits {
-        max_json_bytes: UPLOAD_SAFETY_CAP,
-        ..ApiLimits::default()
-    };
+    let router: Option<&dyn ModelUploadLimits> = text_field(data, "model")
+        .is_some()
+        .then_some(&router_limits);
     let check = check_file_size_under_limit(UploadSizeCheck {
         request_data: data,
         file_size: upload.size,
         router_names: &router_names,
         router,
-        limits: &limits,
+        limits: &UPLOAD_SAFETY_LIMITS,
     });
     let Err(error) = check else {
         return Ok(());
@@ -133,6 +128,13 @@ pub(super) fn check_upload_size(
         include_call_id,
     ))
 }
+fn router_limit_names(config: &Config) -> BTreeSet<String> {
+    config
+        .model_list
+        .iter()
+        .map(|deployment| deployment.model_name.clone())
+        .collect()
+}
 pub(super) fn parse_form(
     headers: &HeaderMap,
     body: &[u8],
@@ -142,50 +144,58 @@ pub(super) fn parse_form(
     let Some(content_type) = form_content_type(headers) else {
         return Err(validation_response());
     };
-    let parts = match decode_request_form(body, content_type.as_bytes(), &FORM_LIMITS) {
-        Ok(parts) => parts,
-        Err(RequestFormError::BodyTooLarge) => {
-            return Err(render::refused(
-                UploadErrorFacts {
-                    status: 413,
-                    error_type: "invalid_request_error",
-                    param: "body",
-                    code: "request_too_large",
-                },
-                String::from("request form body is too large"),
-                call_id,
-                include_call_id,
-            ));
-        }
-        Err(RequestFormError::TooManyParts) => {
-            return Err(form_failure(TOO_MANY_FIELDS, call_id, include_call_id));
-        }
-        Err(
-            RequestFormError::ContentType
-            | RequestFormError::InvalidBody
-            | RequestFormError::MissingName
-            | RequestFormError::UnsupportedContentType(_)
-            | RequestFormError::RequestBody(_),
-        ) => {
-            return Err(form_failure(UNREADABLE_BODY, call_id, include_call_id));
-        }
-    };
+    let parts = decode_request_form(body, content_type.as_bytes(), &FORM_LIMITS)
+        .map_err(|error| form_decode_failure(error, call_id, include_call_id))?;
     get_form_data(&parts).map_err(|error| {
-        render::transcription_failure(storage_failure(error.to_string()), call_id, include_call_id)
+        let failure =
+            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None));
+        render::failure(
+            AudioCallType::Transcription,
+            failure,
+            call_id,
+            include_call_id,
+        )
     })
 }
-fn form_failure(detail: &str, call_id: &str, include_call_id: bool) -> Response {
-    render::transcription_failure(
-        AudioFailure::Http {
-            status: 400,
-            detail: detail.to_owned(),
-            headers: HeaderMap::new(),
-        },
-        call_id,
-        include_call_id,
-    )
+fn form_decode_failure(error: RequestFormError, call_id: &str, include_call_id: bool) -> Response {
+    match error {
+        RequestFormError::BodyTooLarge => render::refused(
+            UploadErrorFacts {
+                status: 413,
+                error_type: "invalid_request_error",
+                param: "body",
+                code: "request_too_large",
+            },
+            String::from("request form body is too large"),
+            call_id,
+            include_call_id,
+        ),
+        RequestFormError::TooManyParts => render::failure(
+            AudioCallType::Transcription,
+            form_failure(TOO_MANY_FIELDS),
+            call_id,
+            include_call_id,
+        ),
+        RequestFormError::ContentType
+        | RequestFormError::InvalidBody
+        | RequestFormError::MissingName
+        | RequestFormError::UnsupportedContentType(_)
+        | RequestFormError::RequestBody(_) => render::failure(
+            AudioCallType::Transcription,
+            form_failure(UNREADABLE_BODY),
+            call_id,
+            include_call_id,
+        ),
+    }
 }
-fn form_content_type<'headers>(headers: &'headers HeaderMap) -> Option<&'headers str> {
+fn form_failure(detail: &str) -> AudioFailure {
+    AudioFailure::Http {
+        status: 400,
+        detail: detail.to_owned(),
+        headers: HeaderMap::new(),
+    }
+}
+fn form_content_type(headers: &HeaderMap) -> Option<&str> {
     let text = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
     let media_type = text.split(';').next().unwrap_or_default().trim();
     FORM_CONTENT_TYPES
@@ -229,7 +239,4 @@ impl ModelUploadLimits for DeploymentUploadLimits {
             Some(None) | None => UploadLimit::Absent,
         }
     }
-}
-pub(super) fn storage_failure(message: String) -> AudioFailure {
-    AudioFailure::Other(generic_failure(message, None, None, None, None))
 }

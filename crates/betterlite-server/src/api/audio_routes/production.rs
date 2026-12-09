@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, ChatExecutor, Provider};
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::error::SpeechError;
@@ -25,7 +26,9 @@ use betterlite_openai::transcription::logging::{
 use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
 pub(crate) struct ProductionCalls {
@@ -34,12 +37,9 @@ pub(crate) struct ProductionCalls {
 #[async_trait]
 impl AudioCalls for ProductionCalls {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
-        let Provider::OpenAi { model } = &deployment.provider else {
-            return Err(unsupported(deployment));
-        };
+        let (deployment, model) = openai_deployment(&self.executor, call.model)?;
         let request = SpeechRequest {
-            model: model.as_str(),
+            model,
             input: call.input,
             voice: call.voice,
             options: call.options,
@@ -56,11 +56,8 @@ impl AudioCalls for ProductionCalls {
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
-        let deployment = pick_deployment(&self.executor, call.model).map_err(call_failure)?;
-        let Provider::OpenAi { model } = &deployment.provider else {
-            return Err(unsupported(deployment));
-        };
-        let request = transcription_request(model.as_str(), &call);
+        let (deployment, model) = openai_deployment(&self.executor, call.model)?;
+        let request = transcription_request(model, &call);
         let exchange = TranscriptionCall {
             input: call.upload.filename.clone(),
             file: call.upload,
@@ -76,12 +73,41 @@ impl AudioCalls for ProductionCalls {
         })
     }
 }
-fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
-    SpeechConnection {
+fn openai_deployment<'executor>(
+    executor: &'executor ChatExecutor,
+    model: &str,
+) -> Result<(&'executor ChatDeployment, &'executor str), AudioFailure> {
+    let deployment = pick_deployment(executor, model).map_err(call_failure)?;
+    let Provider::OpenAi {
+        model: provider_model,
+    } = &deployment.provider
+    else {
+        return Err(unsupported(deployment));
+    };
+    Ok((deployment, provider_model.as_str()))
+}
+struct ConnectionBase {
+    api_key: Option<SecretString>,
+    api_base: Option<String>,
+    timeout: Duration,
+    max_retries: u32,
+}
+fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
+    let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
+    ConnectionBase {
         api_key: deployment.api_key.clone(),
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
+        api_base,
         timeout: deployment.timeout,
         max_retries: OPENAI_MAX_RETRIES,
+    }
+}
+fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
+    let base = connection_base(deployment);
+    SpeechConnection {
+        api_key: base.api_key,
+        api_base: base.api_base,
+        timeout: base.timeout,
+        max_retries: base.max_retries,
         organization: deployment.organization.clone(),
         project: None,
         environment_organization: None,
@@ -91,12 +117,13 @@ fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
     }
 }
 fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
+    let base = connection_base(deployment);
     TranscriptionConnection {
-        api_key: deployment.api_key.clone(),
+        api_key: base.api_key,
         environment_api_key: None,
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
-        timeout: deployment.timeout,
-        max_retries: OPENAI_MAX_RETRIES,
+        api_base: base.api_base,
+        timeout: base.timeout,
+        max_retries: base.max_retries,
         shared_session: None,
     }
 }
@@ -171,27 +198,24 @@ fn call_failure(error: ChatError) -> AudioFailure {
         other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
     }
 }
+fn status_failure(status: StatusError) -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        status.message,
+        status.error_type,
+        status.param,
+        Some(status.status),
+        status.code,
+    ))
+}
 fn speech_failure(error: SpeechError) -> AudioFailure {
     match error {
-        SpeechError::Status(status) => AudioFailure::Other(generic_failure(
-            status.message,
-            status.error_type,
-            status.param,
-            Some(status.status),
-            status.code,
-        )),
+        SpeechError::Status(status) => status_failure(*status),
         other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
     }
 }
 fn transcription_failure(error: TranscriptionError) -> AudioFailure {
     match error {
-        TranscriptionError::Status(status) => AudioFailure::Other(generic_failure(
-            status.message,
-            status.error_type,
-            status.param,
-            Some(status.status),
-            status.code,
-        )),
+        TranscriptionError::Status(status) => status_failure(*status),
         other => AudioFailure::Other(generic_failure(other.to_string(), None, None, None, None)),
     }
 }
