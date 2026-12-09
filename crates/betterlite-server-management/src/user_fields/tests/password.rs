@@ -56,6 +56,37 @@ async fn password_absent_null_empty() {
     );
 }
 
+// the declared request type makes a non-text password a type error that names the field, even when prevalidated
+#[tokio::test]
+async fn password_non_text_rejected() {
+    let policy = password_policy::Settings::default();
+    let hasher = RecordingHasher {
+        hash: "argon2-hash".to_owned(),
+        failure: false,
+        calls: Mutex::new(0),
+    };
+    let breach = RecordingBreach {
+        failure: None,
+        calls: Mutex::new(0),
+    };
+    let deps = PasswordDeps {
+        policy: &policy,
+        hashing: &hasher,
+        breach: &breach,
+    };
+
+    let mut data = fields(&[("password", JsonData::Bool(true))]);
+    let failure = hash_password_in_dict(&deps, &mut data, true)
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, PasswordFieldError::NotText));
+    assert_eq!(data, fields(&[("password", JsonData::Bool(true))]));
+    assert_eq!(
+        *hasher.calls.lock().unwrap_or_else(PoisonError::into_inner),
+        0
+    );
+}
+
 #[tokio::test]
 async fn password_prevalidated_hashes() {
     let policy = password_policy::Settings::default();

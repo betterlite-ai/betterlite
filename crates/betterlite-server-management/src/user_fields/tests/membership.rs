@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_rows::member::MemberRole;
 
 use super::support::{
@@ -29,6 +30,8 @@ async fn org_member_shape() {
     for recorded in calls.iter() {
         assert_eq!(recorded.organization_id, "org-1");
         assert_eq!(recorded.member_user_id.as_deref(), Some("user-1"));
+        assert_eq!(recorded.member_user_email, None);
+        assert_eq!(recorded.role, UserRole::InternalUser);
         assert_eq!(recorded.caller.as_deref(), Some("caller-1"));
         assert_eq!(recorded.path, "/user/new");
     }

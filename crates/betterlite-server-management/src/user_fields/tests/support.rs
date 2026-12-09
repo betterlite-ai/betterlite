@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::sections::user_fields::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -162,6 +163,8 @@ impl DuplicateUserLookup for ScriptedDuplicates {
 pub(crate) struct RecordedOrganizationCall {
     pub organization_id: String,
     pub member_user_id: Option<String>,
+    pub member_user_email: Option<String>,
+    pub role: UserRole,
     pub caller: Option<String>,
     pub path: String,
 }
@@ -174,18 +177,20 @@ pub(crate) struct RecordingOrgAdder {
 #[async_trait]
 impl OrganizationMemberAdder for RecordingOrgAdder {
     async fn add_member(&self, call: OrganizationAddCall<'_>) -> Result<(), OrganizationAddError> {
-        let member_user_id = match &call.request.member {
-            OneOrMany::One(member) => member.base.user_id.clone(),
-            OneOrMany::Many(members) => members
-                .first()
-                .and_then(|member| member.base.user_id.clone()),
+        let Some(member) = (match &call.request.member {
+            OneOrMany::One(member) => Some(member),
+            OneOrMany::Many(members) => members.first(),
+        }) else {
+            panic!("the organization request carries a member");
         };
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(RecordedOrganizationCall {
                 organization_id: call.request.organization_id.clone(),
-                member_user_id,
+                member_user_id: member.base.user_id.clone(),
+                member_user_email: member.base.user_email.clone(),
+                role: member.role.clone(),
                 caller: caller_user_id(call.caller),
                 path: call.path.to_owned(),
             });
