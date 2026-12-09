@@ -19,6 +19,11 @@ use super::support::{
 };
 use crate::key_create_caller::CreateCaller;
 
+// a 64-character hex digest is a valid key value, and hash_token_if_needed keeps it as given
+const KEY_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+// a well-formed digest no scripted store answers
+const MISSING_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
 struct Fixture {
     store: ScriptedStore,
     database: bool,
@@ -190,13 +195,13 @@ async fn block_hash_case_preserved() {
 
 #[tokio::test]
 async fn block_proxy_admin() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]);
-    *fixture.store.updated.lock().expect("a lock") = Some(token("hash-key", None));
+    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -211,13 +216,13 @@ async fn block_proxy_admin() {
 
 #[tokio::test]
 async fn unblock_proxy_admin() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
-    *fixture.store.updated.lock().expect("a lock") = Some(token("hash-key", None));
+    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -232,7 +237,7 @@ async fn unblock_proxy_admin() {
 
 #[tokio::test]
 async fn block_team_admin() {
-    let target = token("hash-key", Some("t1"));
+    let target = token(KEY_HASH, Some("t1"));
     let fixture = Fixture::new(vec![Some(target.clone()), Some(target)]).with_teams(vec![team(
         "t1",
         None,
@@ -241,7 +246,7 @@ async fn block_team_admin() {
     let member = caller("u1", Some("internal_user"), "hash-u1");
     let outcome = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &member,
             &team_caller("u1", Some("internal_user")),
         )
@@ -254,7 +259,7 @@ async fn block_team_admin() {
 
 #[tokio::test]
 async fn unblock_team_admin() {
-    let target = token("hash-key", Some("t1"));
+    let target = token(KEY_HASH, Some("t1"));
     let fixture = Fixture::new(vec![Some(target.clone()), Some(target)]).with_teams(vec![team(
         "t1",
         None,
@@ -263,7 +268,7 @@ async fn unblock_team_admin() {
     let member = caller("u1", Some("internal_user"), "hash-u1");
     fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &member,
             &team_caller("u1", Some("internal_user")),
         )
@@ -274,14 +279,14 @@ async fn unblock_team_admin() {
 
 #[tokio::test]
 async fn block_team_org_admin() {
-    let target = token("hash-key", Some("t1"));
+    let target = token(KEY_HASH, Some("t1"));
     let fixture = Fixture::new(vec![Some(target.clone()), Some(target)])
         .with_teams(vec![team("t1", Some("o1"), None)])
         .with_org_admins(vec![(String::from("u2"), String::from("o1"))]);
     let member = caller("u2", Some("internal_user"), "hash-u2");
     fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &member,
             &team_caller("u2", Some("internal_user")),
         )
@@ -292,14 +297,14 @@ async fn block_team_org_admin() {
 
 #[tokio::test]
 async fn unblock_team_org_admin() {
-    let target = token("hash-key", Some("t1"));
+    let target = token(KEY_HASH, Some("t1"));
     let fixture = Fixture::new(vec![Some(target.clone()), Some(target)])
         .with_teams(vec![team("t1", Some("o1"), None)])
         .with_org_admins(vec![(String::from("u2"), String::from("o1"))]);
     let member = caller("u2", Some("internal_user"), "hash-u2");
     fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &member,
             &team_caller("u2", Some("internal_user")),
         )
@@ -310,11 +315,11 @@ async fn unblock_team_org_admin() {
 
 #[tokio::test]
 async fn block_personal_owner_denied() {
-    let fixture = Fixture::new(vec![Some(token("hash-key", None))]);
+    let fixture = Fixture::new(vec![Some(token(KEY_HASH, None))]);
     let owner = caller("owner", Some("internal_user"), "hash-owner");
     let error = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &owner,
             &team_caller("owner", Some("internal_user")),
         )
@@ -331,11 +336,11 @@ async fn block_personal_owner_denied() {
 
 #[tokio::test]
 async fn unblock_personal_owner_denied() {
-    let fixture = Fixture::new(vec![Some(token("hash-key", None))]);
+    let fixture = Fixture::new(vec![Some(token(KEY_HASH, None))]);
     let owner = caller("owner", Some("internal_user"), "hash-owner");
     let error = fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &owner,
             &team_caller("owner", Some("internal_user")),
         )
@@ -347,11 +352,11 @@ async fn unblock_personal_owner_denied() {
 
 #[tokio::test]
 async fn block_viewer_denied() {
-    let fixture = Fixture::new(vec![Some(token("hash-key", None))]);
+    let fixture = Fixture::new(vec![Some(token(KEY_HASH, None))]);
     let viewer = caller("viewer", Some("proxy_admin_viewer"), "hash-viewer");
     let error = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &viewer,
             &team_caller("viewer", Some("proxy_admin_viewer")),
         )
@@ -363,11 +368,11 @@ async fn block_viewer_denied() {
 
 #[tokio::test]
 async fn unblock_viewer_denied() {
-    let fixture = Fixture::new(vec![Some(token("hash-key", None))]);
+    let fixture = Fixture::new(vec![Some(token(KEY_HASH, None))]);
     let viewer = caller("viewer", Some("proxy_admin_viewer"), "hash-viewer");
     let error = fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &viewer,
             &team_caller("viewer", Some("proxy_admin_viewer")),
         )
@@ -382,20 +387,23 @@ async fn block_missing_admin_vs_member() {
     let member = caller("u1", Some("internal_user"), "hash-u1");
     let member_error = member_fixture
         .set(
-            &request("hash-missing", "/key/block", true),
+            &request(MISSING_HASH, "/key/block", true),
             &member,
             &team_caller("u1", Some("internal_user")),
         )
         .await
         .expect_err("the access check misses the target");
     assert_eq!(member_error.http(), Some((404, true)));
-    assert_eq!(member_error.to_string(), "Key not found: hash-missing");
+    assert_eq!(
+        member_error.to_string(),
+        format!("Key not found: {MISSING_HASH}")
+    );
 
     let admin_fixture = Fixture::new(vec![None]);
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let admin_error = admin_fixture
         .set(
-            &request("hash-missing", "/key/block", true),
+            &request(MISSING_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -412,13 +420,13 @@ async fn block_missing_admin_vs_member() {
 
 #[tokio::test]
 async fn block_target_removed_between_reads() {
-    let target = token("hash-key", Some("t1"));
+    let target = token(KEY_HASH, Some("t1"));
     let fixture =
         Fixture::new(vec![Some(target), None]).with_teams(vec![team("t1", None, Some("u1"))]);
     let member = caller("u1", Some("internal_user"), "hash-u1");
     let error = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &member,
             &team_caller("u1", Some("internal_user")),
         )
@@ -452,7 +460,7 @@ async fn block_permission_error_shape() {
     let member = caller("u1", Some("internal_user"), "hash-u1");
     let missing = fixture
         .set(
-            &request("hash-missing", "/key/block", true),
+            &request(MISSING_HASH, "/key/block", true),
             &member,
             &team_caller("u1", Some("internal_user")),
         )
@@ -461,11 +469,11 @@ async fn block_permission_error_shape() {
     assert_eq!(missing.proxy_exception(), None);
     assert_eq!(missing.http(), Some((404, true)));
 
-    let owner_fixture = Fixture::new(vec![Some(token("hash-key", None))]);
+    let owner_fixture = Fixture::new(vec![Some(token(KEY_HASH, None))]);
     let owner = caller("owner", Some("internal_user"), "hash-owner");
     let denied = owner_fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &owner,
             &team_caller("owner", Some("internal_user")),
         )
@@ -478,11 +486,11 @@ async fn block_permission_error_shape() {
 
 #[tokio::test]
 async fn block_audit_projection() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
     let mut admin = caller("u9", Some("proxy_admin"), "hash-u9");
     admin.metadata = Some(json!({"allow_litellm_changed_by_header": true}));
-    let mut block = request("hash-key", "/key/block", true);
+    let mut block = request(KEY_HASH, "/key/block", true);
     block.litellm_changed_by = Some("delegated");
     fixture
         .set(&block, &admin, &team_caller("u9", Some("proxy_admin")))
@@ -493,7 +501,7 @@ async fn block_audit_projection() {
     let record = &records[0];
     assert_eq!(record.action, AuditAction::Blocked);
     assert_eq!(record.id, "audit-id-1");
-    assert_eq!(record.object_id, "hash-key");
+    assert_eq!(record.object_id, KEY_HASH);
     assert_eq!(record.changed_by.as_deref(), Some("delegated"));
     assert_eq!(
         record
@@ -512,12 +520,12 @@ async fn block_audit_projection() {
 
 #[tokio::test]
 async fn unblock_audit_projection() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     fixture
         .set(
-            &request("hash-key", "/key/unblock", false),
+            &request(KEY_HASH, "/key/unblock", false),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -526,13 +534,13 @@ async fn unblock_audit_projection() {
     let records = fixture.audit.records.lock().expect("a lock");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].action, AuditAction::Unblocked);
-    assert_eq!(records[0].object_id, "hash-key");
+    assert_eq!(records[0].object_id, KEY_HASH);
     assert_eq!(records[0].updated_values, Some(json!({})));
 }
 
 #[tokio::test]
 async fn block_audit_before_write() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let harness = audit_harness(true);
     let scheduled = Arc::clone(&harness.scheduled);
     let fixture = Fixture::new(vec![Some(target)])
@@ -541,7 +549,7 @@ async fn block_audit_before_write() {
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -556,12 +564,12 @@ async fn block_audit_before_write() {
 
 #[tokio::test]
 async fn block_settings_stamp() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]);
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -573,12 +581,12 @@ async fn block_settings_stamp() {
 
 #[tokio::test]
 async fn block_null_update_result() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]);
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )
@@ -590,13 +598,13 @@ async fn block_null_update_result() {
 
 #[tokio::test]
 async fn block_cache_failure_after_write() {
-    let target = token("hash-key", None);
+    let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_invalidation(FakeInvalidation::failing());
-    *fixture.store.updated.lock().expect("a lock") = Some(token("hash-key", None));
+    *fixture.store.updated.lock().expect("a lock") = Some(token(KEY_HASH, None));
     let admin = caller("admin", Some("proxy_admin"), "hash-admin");
     let outcome = fixture
         .set(
-            &request("hash-key", "/key/block", true),
+            &request(KEY_HASH, "/key/block", true),
             &admin,
             &team_caller("admin", Some("proxy_admin")),
         )

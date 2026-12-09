@@ -381,6 +381,21 @@ async fn health_details_redacted() {
     let status = response.logging_callbacks.expect("logging ran");
     assert!(!status.details.contains(secret));
     assert!(status.details.contains("REDACTED"));
+
+    // a value with no known secret shape proves the callback_vars replacement itself
+    let plain = "bucket-passphrase-42";
+    let value = metadata(&json!([{
+        "callback_name": "gcs_bucket",
+        "callback_vars": {"api_key": plain},
+    }]));
+    let failure = format!("the credential {plain} was rejected");
+    let world = World::new(value.clone(), "", FakeProbe::failing(failure.as_str()));
+    let response = world.run(&value).await.expect("the route answers 200");
+    let status = response.logging_callbacks.expect("logging ran");
+    assert_eq!(
+        status.details,
+        "Logging test failed: the credential REDACTED was rejected"
+    );
 }
 
 // an empty callback_vars value is skipped, so it never turns the details into REDACTED text
