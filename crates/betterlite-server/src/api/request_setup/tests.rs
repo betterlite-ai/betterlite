@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use betterlite_auth::auth_identity::records::{
@@ -22,6 +23,9 @@ use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tracing::Level;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::fmt;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::auth::auth_identity::AuthContext;
@@ -172,6 +176,41 @@ fn object<'map>(map: &'map IndexMap<String, Json>, name: &str) -> &'map IndexMap
     }
 }
 
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn contents(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8(bytes.to_vec()).expect("the captured log lines are UTF-8")
+    }
+}
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs() -> (Captured, DefaultGuard) {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(Level::TRACE)
+        .with_ansi(false)
+        .finish();
+    (captured, set_default(subscriber))
+}
+
 fn policy(guardrail: &str, model: Option<&str>) -> RawPolicy {
     RawPolicy {
         inherit: None,
@@ -300,6 +339,29 @@ fn restores_request_guardrails() {
     let call = caller(&server, &auth_for(key(GUARDRAIL_KEY)), &[], None);
     let (_, result) = prepared(&call, GUARDRAIL_BODY);
     assert_eq!(texts(slot(&result), "guardrails"), ["req-g"]);
+}
+
+const DEBUG_KEY: &str = r#"{"api_key":"sk-debug"}"#;
+const DEBUG_RECORD: &str = "[PROXY] returned data from litellm_pre_call_utils";
+
+// the diagnostic logs the model, so the raw Authorization header in secret_fields never reaches the log
+#[test]
+fn the_debug_record_hides_raw_headers() {
+    let (logs, _guard) = capture_logs();
+    let server = state("");
+    let headers = [("authorization", "Bearer sk-raw-header")];
+    let call = caller(&server, &auth_for(key(DEBUG_KEY)), &headers, None);
+    let (_, result) = prepared(&call, CHAT);
+    assert_eq!(text(&result.data, "model"), Some("g"));
+    let secrets = object(object(&result.data, "secret_fields"), "raw_headers");
+    assert_eq!(text(secrets, "authorization"), Some("Bearer sk-raw-header"));
+    let record = logs.contents();
+    assert_eq!(
+        record.matches(DEBUG_RECORD).count(),
+        2,
+        "both preparation stages log the diagnostic: {record}"
+    );
+    assert!(!record.contains("sk-raw-header"), "{record}");
 }
 
 const ENFORCED_CREDENTIAL_EXTRA: &str = "general_settings:\n  enforced_params: [api_key]\nlitellm_settings:\n  enable_model_config_credential_overrides: true\ncredential_list:\n  - credential_name: cred-openai\n    credential_info: {provider: openai}\n    credential_values: {api_key: sk-cred}\n";

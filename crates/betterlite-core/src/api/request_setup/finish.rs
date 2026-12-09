@@ -111,8 +111,11 @@ impl RequestSetup<'_> {
         data: &mut RequestData,
         principal: &IntakePrincipal,
     ) -> Result<(), RequestSetupError> {
-        // the diagnostic LiteLLM prints after the alias rewrite and before the credential copy
-        tracing::debug!("[PROXY] returned data from litellm_pre_call_utils: {data:?}");
+        // LiteLLM's diagnostic after the alias rewrite and before the credential copy; logs the model, since the data's secret_fields holds raw header credentials
+        tracing::debug!(
+            model = ?data.get("model"),
+            "[PROXY] returned data from litellm_pre_call_utils"
+        );
         let facts = &principal.facts;
         let overrides = OverridesPrincipal {
             team_id: facts.team_id.clone(),
