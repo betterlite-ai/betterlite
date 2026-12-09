@@ -1,5 +1,6 @@
 # A caller whose stored user teams do not name the requested team gets the teamId guard's
-# 403 instead of another team's model metadata.
+# 403 instead of another team's model metadata; the status and the detail.error envelope
+# are compared, the message wording is not.
 name: model-info-v1-grants-team-id-nonmember-403
 config: |
   general_settings:
@@ -33,4 +34,10 @@ request:
   path: /model/info?teamId=team-b
   headers: {authorization: Bearer sk-member-token}
   body: null
-compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail/error
+      why: "the message is betterlite's own, while the 403 status and the FastAPI detail.error envelope are the contract"
