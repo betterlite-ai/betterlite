@@ -174,6 +174,7 @@ litellm_settings:
     tpm_limit: 10
     metadata: {tier: default}
     available_teams: [team-a]
+    tags: [default-tag]
 ";
     let input = json_object(&[
         ("user_id", text("user-1")),
@@ -183,7 +184,9 @@ litellm_settings:
         ("tpm_limit", integer(0)),
         ("metadata", JsonData::Bool(false)),
         ("available_teams", texts(&["own-team"])),
+        ("tags", JsonData::Array(Vec::new())),
     ]);
+    // an empty list is filled only for models; another key keeps its empty array
     assert_eq!(prepared(source, &input, None), object_fields(&input));
     // a null value is replaced, and available_teams is never written from the defaults
     let nulled = prepared(source, &json_object(&[("tpm_limit", JsonData::Null)]), None);
