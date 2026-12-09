@@ -46,7 +46,6 @@ pub(crate) trait ImageHooks: Send + Sync {
     async fn failure(&self, _data: &JsonMap, _failure: &ImageRouteFailure) {}
 }
 
-// until B8399 wires the proxy's services, every hook effect is the pass-through default
 pub(crate) struct PassthroughHooks;
 
 impl ImageHooks for PassthroughHooks {}
@@ -131,20 +130,20 @@ fn route_headers(
     data: &JsonMap,
     call_id: &str,
 ) -> HeaderMap {
-    let mut hidden = JsonMap::new();
-    hidden.insert(
-        String::from("model_id"),
-        JsonValue::String(deployment.model_id.clone()),
-    );
-    hidden.insert(
-        String::from("api_base"),
-        JsonValue::String(deployment.api_base.clone()),
-    );
+    let hidden = JsonMap::from_iter([
+        (
+            String::from("model_id"),
+            JsonValue::String(deployment.model_id.clone()),
+        ),
+        (
+            String::from("api_base"),
+            JsonValue::String(deployment.api_base.clone()),
+        ),
+    ]);
     let key = KeyHeaderView::from_key(auth).unwrap_or_default();
-    custom_headers(
-        &header_input(key, Some(call_id), &hidden, data, None),
-        state.detailed_timing,
-    )
+    let mut input = header_input(key, Some(call_id), &hidden, data, None);
+    input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    custom_headers(&input, state.detailed_timing)
 }
 
 // the trusted call id, model, prompt and messages are route fields; everything else reaches the SDK as optional params
@@ -160,7 +159,6 @@ pub(super) fn optional_fields(data: &JsonMap) -> IndexMap<String, Json> {
         .collect()
 }
 
-// decisions::Json mirrors the wire JSON, so the encoder converts between the two shapes
 pub(super) fn to_decision(value: &JsonValue) -> Json {
     serde_json::from_value(value.clone()).unwrap_or(Json::Null)
 }

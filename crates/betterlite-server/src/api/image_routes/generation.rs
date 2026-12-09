@@ -36,7 +36,7 @@ use super::incoming::{self, Incoming};
 use super::success::{
     Answer, execute, failure_response, now_seconds, optional_fields, to_decision,
 };
-use super::{ImageCalls, ImageState, error};
+use super::{ImageCalls, ImageState, error, provider_model};
 
 pub(super) async fn handle(
     state: &ImageState,
@@ -166,15 +166,11 @@ fn prompt_after_messages(data: &mut JsonMap) -> Result<GenerationPrompt, ImageRo
     }
     data.remove("messages");
     match data.get("prompt") {
-        None => Err(ImageRouteFailure {
-            status: 500,
-            error_type: Some(String::from("internal_server_error")),
-            param: None,
-            code: None,
-            message: String::from(
-                "Router.aimage_generation() missing 1 required positional argument: 'prompt'",
-            ),
-        }),
+        None => Err(ImageRouteFailure::plain(
+            500,
+            Some("internal_server_error"),
+            "Router.aimage_generation() missing 1 required positional argument: 'prompt'",
+        )),
         Some(JsonValue::Null) => Ok(GenerationPrompt::Value(Json::Null)),
         Some(JsonValue::String(text)) => Ok(GenerationPrompt::Text(text.clone())),
         Some(other) => Ok(GenerationPrompt::Value(to_decision(other))),
@@ -216,8 +212,7 @@ impl GenerationPort for ImageCalls {
         optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
         let prepared = prepare_image_call(SdkImageGenerationCall {
-            // the router answers a model group by calling the provider with its deployment's model
-            model: deployment.litellm_model.clone(),
+            model: provider_model(&deployment),
             prompt: prompt.to_owned(),
             optional_params: optional_params.clone(),
             api_key: deployment.api_key.clone(),

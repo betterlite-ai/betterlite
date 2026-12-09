@@ -42,15 +42,6 @@ pub(super) fn render(
         .into_response()
 }
 
-// openai_error_type falls back to the status map, except litellm.RateLimitError's own throttling type
-fn type_for(status: u16) -> &'static str {
-    if status == 429 {
-        "throttling_error"
-    } else {
-        openai_error_type_for(status)
-    }
-}
-
 fn bounded(status: u16) -> u16 {
     if (400..=599).contains(&status) {
         status
@@ -61,9 +52,14 @@ fn bounded(status: u16) -> u16 {
 
 pub(super) fn provider_failure(status: u16, message: String) -> ImageRouteFailure {
     let bounded_status = bounded(status);
+    // openai_error_type falls back to the status map, except litellm.RateLimitError's own throttling type
+    let error_type = match bounded_status {
+        429 => "throttling_error",
+        _other => openai_error_type_for(bounded_status),
+    };
     ImageRouteFailure {
         status: bounded_status,
-        error_type: Some(String::from(type_for(bounded_status))),
+        error_type: Some(String::from(error_type)),
         param: None,
         code: None,
         message,

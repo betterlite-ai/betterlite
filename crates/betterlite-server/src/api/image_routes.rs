@@ -13,6 +13,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
@@ -51,6 +52,13 @@ struct ImageState {
 
 struct ImageCalls {
     executor: Arc<ChatExecutor>,
+}
+
+// the model the provider receives: the deployment's resolved name, stripped of the litellm provider prefix
+fn provider_model(deployment: &ChatDeployment) -> String {
+    match &deployment.provider {
+        Provider::OpenAi { model } | Provider::Unsupported { model } => model.clone(),
+    }
 }
 
 fn build_state(state: &Arc<ServerState>) -> ImageState {

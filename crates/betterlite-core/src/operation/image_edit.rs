@@ -22,7 +22,6 @@ pub struct ImageEditRequest {
     pub calls: Arc<dyn ImageEditCall>,
 }
 
-// the provider call sits behind this seam, so the pipeline stays in betterlite-core
 #[async_trait]
 pub trait ImageEditCall: Send + Sync {
     async fn edit(
@@ -37,6 +36,5 @@ pub trait ImageEditCall: Send + Sync {
 
 pub struct ImageEditResult {
     pub reply: ImageGenerationReply,
-    // the provider's own response body, which is what LiteLLM answers the client with
     pub body: Json,
 }

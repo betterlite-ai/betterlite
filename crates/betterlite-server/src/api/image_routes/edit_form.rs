@@ -80,13 +80,14 @@ pub(super) fn parse_form(parts: &FormParts) -> Result<Uploads, Box<Response>> {
                 }
             },
             (name, PartValue::Upload(upload)) => match upload_field(name) {
+                // the proxy hands the SDK io.BytesIO buffers, which upload under the SDK's own names
                 Some(UploadField::Image) => uploads.image.push(ImageEditFile {
                     content: upload.content.clone(),
-                    name: Some(upload.filename.clone()),
+                    name: None,
                 }),
                 Some(UploadField::Mask) => uploads.mask.push(ImageEditFile {
                     content: upload.content.clone(),
-                    name: Some(upload.filename.clone()),
+                    name: None,
                 }),
                 None => {}
             },

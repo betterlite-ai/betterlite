@@ -24,6 +24,7 @@ use betterlite_openai::image_edits::request::{
     ImageEditRequest as SdkEditRequest, transform_image_edit_request,
 };
 use betterlite_openai::image_edits::response::transform_image_edit_response;
+use betterlite_openai::image_generation::decode::original_response;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::Method;
@@ -39,7 +40,7 @@ use crate::routing::simple_shuffle::pick_deployment;
 use super::edit_form::{edit_data, parse_form, prompt_of, upload_list};
 use super::incoming::{self, Incoming};
 use super::success::{Answer, execute, failure_response, now_seconds, optional_fields};
-use super::{ImageCalls, ImageState, error};
+use super::{ImageCalls, ImageState, error, provider_model};
 
 pub(super) async fn handle(
     state: &ImageState,
@@ -63,18 +64,12 @@ pub(super) async fn handle(
         .headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
     let form = match decode_request_form(&bytes, content_type.as_bytes(), &state.limits) {
         Ok(form) => form,
         Err(source) => {
-            let failure = ImageRouteFailure {
-                status: 400,
-                error_type: Some(String::from("invalid_request_error")),
-                param: None,
-                code: None,
-                message: source.to_string(),
-            };
+            let message = source.to_string();
+            let failure = ImageRouteFailure::plain(400, Some("invalid_request_error"), &message);
             return failure_response(state, JsonMap::new(), &failure, &call_id).await;
         }
     };
@@ -145,13 +140,20 @@ impl EditPort for ImageCalls {
         mask: Option<&[ImageEditFile]>,
         options: &ImageParams,
     ) -> Result<ImageEditResult, ImageRouteFailure> {
-        // the router answers a model group by calling the provider with its deployment's model
-        let provider_model = deployment.litellm_model.as_str();
-        let family = select_image_edit_family(provider_model);
+        // litellm.aimage_edit takes image as a required argument, so a form without one fails here
+        let Some(files) = image else {
+            return Err(ImageRouteFailure::plain(
+                500,
+                Some("internal_server_error"),
+                "aimage_edit() missing 1 required positional argument: 'image'",
+            ));
+        };
+        let provider_model = provider_model(&deployment);
+        let family = select_image_edit_family(&provider_model);
         let request = SdkEditRequest {
-            model: provider_model.to_owned(),
+            model: provider_model,
             prompt: prompt.map(str::to_owned),
-            image: image.map(|files| files.iter().cloned().map(Some).collect()),
+            image: Some(files.iter().cloned().map(Some).collect()),
             mask: mask.map(|files| files.iter().cloned().map(Some).collect()),
             options: options.clone(),
         };
@@ -200,7 +202,7 @@ impl EditPort for ImageCalls {
         }
         let reply = transform_image_edit_response(response.status, &response.body, now_seconds())
             .map_err(|source| error::edit_failure(&source))?;
-        let body = serde_json::from_slice::<Json>(&response.body)
+        let body = original_response(&response.body)
             .map_err(|source| error::provider_failure(500, source.to_string()))?;
         Ok(ImageEditResult { reply, body })
     }

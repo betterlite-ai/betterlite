@@ -32,7 +32,6 @@ pub trait ImageGenerationCall: Send + Sync {
 
 pub struct ImageGenerationResult {
     pub reply: ImageGenerationReply,
-    // the provider's own response body, which is what LiteLLM answers the client with
     pub body: Json,
 }
 

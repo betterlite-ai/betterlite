@@ -38,7 +38,6 @@ where
     Client: Sync,
 {
     let deployment = dispatch.bounded_deployment(&request.model_id, &request.call_id, context)?;
-    // image guardrails arrive with their later task, so no rule sees this request yet
     dispatch.evaluate_rules(None, &request.model_id)?;
     request
         .calls
