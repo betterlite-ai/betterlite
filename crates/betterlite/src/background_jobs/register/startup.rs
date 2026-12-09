@@ -35,7 +35,15 @@ where
     R: Rng + Send + ?Sized,
 {
     let budget_interval = budget_interval(inputs, rng)?;
-    let batch_interval = batch_interval(inputs, rng)?;
+    let configured = setting_integer(
+        &inputs.general_settings,
+        &inputs.environment,
+        "proxy_batch_write_at",
+        "PROXY_BATCH_WRITE_AT",
+        DEFAULT_BATCH_WRITE_SECONDS,
+    )?;
+    let batch_interval =
+        jittered_interval(configured, BATCH_OFFSET_MAX, "proxy_batch_write_at", rng)?;
     let misfire = Some(inputs.defaults.misfire_grace_seconds);
 
     inputs.heartbeat.beat().await;
@@ -166,31 +174,23 @@ where
         return Err(BackgroundJobError::BudgetRange { minimum, maximum });
     }
     let span = maximum.saturating_sub(minimum).min(BUDGET_OFFSET_MAX);
-    let offset = rng.random_range(0_i64..=span);
-    let interval = minimum
-        .checked_add(offset)
-        .ok_or_else(|| BackgroundJobError::OutOfRange {
-            name: "proxy_budget_rescheduler_min_time".to_owned(),
-        })?;
-    interval_seconds(interval, "proxy_budget_rescheduler_min_time")
+    jittered_interval(minimum, span, "proxy_budget_rescheduler_min_time", rng)
 }
 
-fn batch_interval<R>(inputs: &BackgroundJobInputs, rng: &mut R) -> Result<u64, BackgroundJobError>
+fn jittered_interval<R>(
+    base: i64,
+    span: i64,
+    name: &str,
+    rng: &mut R,
+) -> Result<u64, BackgroundJobError>
 where
     R: Rng + ?Sized,
 {
-    let base = setting_integer(
-        &inputs.general_settings,
-        &inputs.environment,
-        "proxy_batch_write_at",
-        "PROXY_BATCH_WRITE_AT",
-        DEFAULT_BATCH_WRITE_SECONDS,
-    )?;
-    let offset = rng.random_range(0_i64..=BATCH_OFFSET_MAX);
+    let offset = rng.random_range(0_i64..=span);
     let interval = base
         .checked_add(offset)
         .ok_or_else(|| BackgroundJobError::OutOfRange {
-            name: "proxy_batch_write_at".to_owned(),
+            name: name.to_owned(),
         })?;
-    interval_seconds(interval, "proxy_batch_write_at")
+    interval_seconds(interval, name)
 }

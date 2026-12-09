@@ -56,21 +56,22 @@ pub(super) fn setting_integer(
     env_name: &str,
     default: i64,
 ) -> Result<i64, BackgroundJobError> {
-    match settings.get(key) {
-        None | Some(JsonValue::Null) => env_integer(environment, env_name, default),
-        Some(JsonValue::Number(number)) => {
-            number
-                .as_i64()
-                .ok_or_else(|| BackgroundJobError::InvalidSetting {
-                    name: key.to_owned(),
-                })
-        }
-        Some(
-            JsonValue::Bool(_) | JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(BackgroundJobError::InvalidSetting {
-            name: key.to_owned(),
-        }),
+    let Some(value) = settings.get(key) else {
+        return env_integer(environment, env_name, default);
+    };
+    if value.is_null() {
+        return env_integer(environment, env_name, default);
     }
+    let JsonValue::Number(number) = value else {
+        return Err(BackgroundJobError::InvalidSetting {
+            name: key.to_owned(),
+        });
+    };
+    number
+        .as_i64()
+        .ok_or_else(|| BackgroundJobError::InvalidSetting {
+            name: key.to_owned(),
+        })
 }
 
 pub(super) fn env_integer(
@@ -78,14 +79,14 @@ pub(super) fn env_integer(
     name: &str,
     default: i64,
 ) -> Result<i64, BackgroundJobError> {
-    let Some(text) = environment.get(name) else {
-        return Ok(default);
-    };
-    betterlite_env::number::<i64>(name, text)
-        .map(|value| value.unwrap_or(default))
-        .map_err(|_source| BackgroundJobError::InvalidEnv {
-            name: name.to_owned(),
-        })
+    match environment.get(name) {
+        None => Ok(default),
+        Some(text) => betterlite_env::number::<i64>(name, text)
+            .map_err(|_source| BackgroundJobError::InvalidEnv {
+                name: name.to_owned(),
+            })
+            .map(|value| value.unwrap_or(default)),
+    }
 }
 
 // The shared env parser: empty counts as unset and an unreadable value is an error naming the variable.

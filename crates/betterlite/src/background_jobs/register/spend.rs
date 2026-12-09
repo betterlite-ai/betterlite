@@ -3,9 +3,9 @@ use std::sync::Arc;
 use betterlite_server_management::ui_session_cleanup::CLEANUP_JOB_NAME;
 
 use crate::background_jobs::error::BackgroundJobError;
-use crate::background_jobs::inputs::BackgroundJobInputs;
+use crate::background_jobs::inputs::{BackgroundJobInputs, LockedJobFactory};
 use crate::background_jobs::ports::BackgroundScheduler;
-use crate::background_jobs::{KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_METRICS_JOB_ID};
+use crate::background_jobs::{KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_JOB_ID};
 use crate::job_scheduler::JobSpec;
 use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::scheduled_job_stagger::NextRunTime;
@@ -16,14 +16,41 @@ mod capture;
 mod exports;
 mod ptu;
 
+struct LockedJobNames {
+    enabled_env: &'static str,
+    interval_env: &'static str,
+    id: &'static str,
+}
+
+const KEY_ROTATION: LockedJobNames = LockedJobNames {
+    enabled_env: "LITELLM_KEY_ROTATION_ENABLED",
+    interval_env: "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS",
+    id: KEY_ROTATION_JOB_ID,
+};
+const UI_CLEANUP: LockedJobNames = LockedJobNames {
+    enabled_env: "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED",
+    interval_env: "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS",
+    id: CLEANUP_JOB_NAME,
+};
+
 pub(super) async fn register(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
 ) -> Result<(), BackgroundJobError> {
     exports::register(scheduler, inputs).await?;
     prometheus_budget(scheduler, inputs)?;
-    key_rotation(scheduler, inputs)?;
-    ui_session_cleanup(scheduler, inputs)?;
+    locked_env_job(
+        scheduler,
+        inputs,
+        KEY_ROTATION,
+        &inputs.handles.key_rotation,
+    )?;
+    locked_env_job(
+        scheduler,
+        inputs,
+        UI_CLEANUP,
+        &inputs.handles.ui_session_cleanup,
+    )?;
     capture::register(scheduler, inputs)?;
     ptu::register(scheduler, inputs).await?;
     Ok(())
@@ -49,7 +76,7 @@ fn prometheus_budget(
             value: minutes,
         })?;
     scheduler.insert_job(JobSpec {
-        id: PROMETHEUS_BUDGET_METRICS_JOB_ID.to_owned(),
+        id: PROMETHEUS_BUDGET_JOB_ID.to_owned(),
         trigger: Box::new(IntervalTrigger { seconds }),
         run: Arc::clone(run),
         replace_existing: true,
@@ -60,61 +87,26 @@ fn prometheus_budget(
     Ok(())
 }
 
-fn key_rotation(
+fn locked_env_job(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
+    names: LockedJobNames,
+    factory: &LockedJobFactory,
 ) -> Result<(), BackgroundJobError> {
-    if !env_flag(&inputs.environment, "LITELLM_KEY_ROTATION_ENABLED")?.unwrap_or(false) {
+    let Some(enabled) = env_flag(&inputs.environment, names.enabled_env)? else {
+        return Ok(());
+    };
+    if !enabled {
         return Ok(());
     }
     let seconds = interval_seconds(
-        env_integer(
-            &inputs.environment,
-            "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS",
-            86_400,
-        )?,
-        "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS",
+        env_integer(&inputs.environment, names.interval_env, 86_400)?,
+        names.interval_env,
     )?;
-    let factory = Arc::clone(&inputs.handles.key_rotation);
-    let run = factory(Arc::clone(&inputs.spend_lock));
     scheduler.insert_job(JobSpec {
-        id: KEY_ROTATION_JOB_ID.to_owned(),
+        id: names.id.to_owned(),
         trigger: Box::new(IntervalTrigger { seconds }),
-        run,
-        replace_existing: false,
-        next_run_time: NextRunTime::Unset,
-        misfire_grace_seconds: None,
-        max_instances: None,
-    })?;
-    Ok(())
-}
-
-fn ui_session_cleanup(
-    scheduler: &mut dyn BackgroundScheduler,
-    inputs: &BackgroundJobInputs,
-) -> Result<(), BackgroundJobError> {
-    if !env_flag(
-        &inputs.environment,
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED",
-    )?
-    .unwrap_or(false)
-    {
-        return Ok(());
-    }
-    let seconds = interval_seconds(
-        env_integer(
-            &inputs.environment,
-            "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS",
-            86_400,
-        )?,
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS",
-    )?;
-    let factory = Arc::clone(&inputs.handles.ui_session_cleanup);
-    let run = factory(Arc::clone(&inputs.spend_lock));
-    scheduler.insert_job(JobSpec {
-        id: CLEANUP_JOB_NAME.to_owned(),
-        trigger: Box::new(IntervalTrigger { seconds }),
-        run,
+        run: factory(Arc::clone(&inputs.spend_lock)),
         replace_existing: false,
         next_run_time: NextRunTime::Unset,
         misfire_grace_seconds: None,

@@ -49,7 +49,8 @@ impl Trigger for LocalTimeCron {
             let rest = 1_000_000_000_u32.checked_sub(nanos)?;
             start.checked_add_signed(TimeDelta::nanoseconds(i64::from(rest)))?
         };
-        let instant = timestamp_of(rounded)?;
+        let subsec = i32::try_from(rounded.timestamp_subsec_nanos()).ok()?;
+        let instant = jiff::Timestamp::new(rounded.timestamp(), subsec).ok()?;
         let local = self.zone.to_datetime(instant);
         let date = local.date();
         let today = civil::DateTime::new(
@@ -77,7 +78,8 @@ impl Trigger for LocalTimeCron {
             .ok()?;
             fire = wall_clock_instant(&self.zone, next)?;
         }
-        chrono_time(fire)
+        let fire_nanos = u32::try_from(fire.subsec_nanosecond()).ok()?;
+        DateTime::from_timestamp(fire.as_second(), fire_nanos)
     }
 }
 
@@ -89,14 +91,4 @@ fn wall_clock_instant(zone: &TimeZone, civil: civil::DateTime) -> Option<jiff::T
         AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
     };
     offset.to_timestamp(civil).ok()
-}
-
-fn timestamp_of(moment: DateTime<Utc>) -> Option<jiff::Timestamp> {
-    let nanos = i32::try_from(moment.timestamp_subsec_nanos()).ok()?;
-    jiff::Timestamp::new(moment.timestamp(), nanos).ok()
-}
-
-fn chrono_time(timestamp: jiff::Timestamp) -> Option<DateTime<Utc>> {
-    let nanos = u32::try_from(timestamp.subsec_nanosecond()).ok()?;
-    DateTime::from_timestamp(timestamp.as_second(), nanos)
 }

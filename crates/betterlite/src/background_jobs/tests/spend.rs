@@ -15,7 +15,7 @@ use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::ports::{SpendExportKind, SpendExportSetup};
 use crate::background_jobs::register::register_on;
 use crate::background_jobs::{
-    KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_METRICS_JOB_ID, SPEND_CAPTURE_RATE_CHECK_JOB_ID,
+    KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_JOB_ID, SPEND_CAPTURE_CHECK_JOB_ID,
 };
 use crate::job_scheduler::SchedulerError;
 use crate::scheduled_job_stagger::NextRunTime;
@@ -210,24 +210,14 @@ async fn vantage_in_the_configuration_skips_the_database_registration() {
 async fn the_prometheus_budget_job_needs_the_flag_and_a_refresh_job() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    assert!(
-        scheduler
-            .inner
-            .get_job(PROMETHEUS_BUDGET_METRICS_JOB_ID)
-            .is_none()
-    );
+    assert!(scheduler.inner.get_job(PROMETHEUS_BUDGET_JOB_ID).is_none());
     let mut flagged = harness_with(&[]);
     flagged.prometheus = PrometheusBudgetSettings {
         initialize_budget_metrics: true,
         refresh_interval_minutes: 5,
     };
     let scheduler = registered(&flagged, 0).await;
-    assert!(
-        scheduler
-            .inner
-            .get_job(PROMETHEUS_BUDGET_METRICS_JOB_ID)
-            .is_none()
-    );
+    assert!(scheduler.inner.get_job(PROMETHEUS_BUDGET_JOB_ID).is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -240,16 +230,10 @@ async fn the_prometheus_budget_job_uses_the_configured_interval() {
     let refresh = harness.tick("prometheus_budget");
     harness.prometheus_refresh = Some(refresh);
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler
-        .specs
-        .get(PROMETHEUS_BUDGET_METRICS_JOB_ID)
-        .unwrap();
+    let spec = scheduler.specs.get(PROMETHEUS_BUDGET_JOB_ID).unwrap();
     assert!(spec.replace_existing);
     assert_eq!(None, spec.misfire_grace_seconds);
-    assert_eq!(
-        Some(300),
-        period(&scheduler, PROMETHEUS_BUDGET_METRICS_JOB_ID)
-    );
+    assert_eq!(Some(300), period(&scheduler, PROMETHEUS_BUDGET_JOB_ID));
 }
 
 #[tokio::test(start_paused = true)]
@@ -339,13 +323,10 @@ async fn the_ui_session_cleanup_job_uses_its_own_id_and_no_replacement() {
 async fn the_capture_rate_job_registers_with_its_cron_and_first_run() {
     let harness = harness();
     let scheduler = registered(&harness, 0).await;
-    let spec = scheduler
-        .specs
-        .get(SPEND_CAPTURE_RATE_CHECK_JOB_ID)
-        .unwrap();
+    let spec = scheduler.specs.get(SPEND_CAPTURE_CHECK_JOB_ID).unwrap();
     assert!(spec.replace_existing);
     assert_eq!(Some(3_600), spec.misfire_grace_seconds);
-    assert_eq!(None, period(&scheduler, SPEND_CAPTURE_RATE_CHECK_JOB_ID));
+    assert_eq!(None, period(&scheduler, SPEND_CAPTURE_CHECK_JOB_ID));
     let first_run = origin().checked_add_signed(TimeDelta::minutes(2)).unwrap();
     assert_eq!(NextRunTime::Explicit(Some(first_run)), spec.next_run_time);
 }
@@ -356,7 +337,7 @@ async fn the_capture_rate_job_reads_the_settings_on_every_run() {
     let scheduler = registered(&harness, 0).await;
     let run = scheduler
         .specs
-        .get(SPEND_CAPTURE_RATE_CHECK_JOB_ID)
+        .get(SPEND_CAPTURE_CHECK_JOB_ID)
         .unwrap()
         .run
         .clone();
@@ -384,7 +365,7 @@ async fn an_invalid_live_capture_rate_setting_is_logged_and_skipped() {
     *harness.live_settings.lock().unwrap() = invalid;
     let run = scheduler
         .specs
-        .get(SPEND_CAPTURE_RATE_CHECK_JOB_ID)
+        .get(SPEND_CAPTURE_CHECK_JOB_ID)
         .unwrap()
         .run
         .clone();
@@ -448,12 +429,14 @@ async fn every_locking_job_shares_the_one_lock() {
     assert!(names.contains(&"fallback_stats"));
     assert!(names.contains(&"key_rotation"));
     assert!(names.contains(&"ui_session_cleanup"));
-    for (_name, lock) in &entries {
-        assert!(Arc::ptr_eq(lock, &harness.lock));
-    }
+    assert!(
+        entries
+            .iter()
+            .all(|(_name, lock)| Arc::ptr_eq(lock, &harness.lock))
+    );
     let run = scheduler
         .specs
-        .get(SPEND_CAPTURE_RATE_CHECK_JOB_ID)
+        .get(SPEND_CAPTURE_CHECK_JOB_ID)
         .unwrap()
         .run
         .clone();

@@ -5,7 +5,7 @@ use betterlite_config::sections::settings::SettingsStore;
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use chrono::TimeDelta;
 
-use crate::background_jobs::SPEND_CAPTURE_RATE_CHECK_JOB_ID;
+use crate::background_jobs::SPEND_CAPTURE_CHECK_JOB_ID;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::BackgroundJobInputs;
 use crate::background_jobs::ports::BackgroundScheduler;
@@ -25,7 +25,7 @@ pub(super) fn register(
         .now()
         .checked_add_signed(delay)
         .ok_or_else(|| BackgroundJobError::OutOfRange {
-            name: SPEND_CAPTURE_RATE_CHECK_JOB_ID.to_owned(),
+            name: SPEND_CAPTURE_CHECK_JOB_ID.to_owned(),
         })?;
     let trigger = CronTrigger::from_crontab("15 1 * * *", CronZone::Utc)?;
     let port = Arc::clone(&inputs.spend_capture_rate);
@@ -43,7 +43,7 @@ pub(super) fn register(
         })
     });
     scheduler.insert_job(JobSpec {
-        id: SPEND_CAPTURE_RATE_CHECK_JOB_ID.to_owned(),
+        id: SPEND_CAPTURE_CHECK_JOB_ID.to_owned(),
         trigger: Box::new(trigger),
         run,
         replace_existing: true,
