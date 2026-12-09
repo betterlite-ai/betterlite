@@ -1,9 +1,23 @@
-use crate::state::ServerState;
-use axum::Router;
 use std::sync::Arc;
 
+use axum::Router;
+
+use crate::app::spend::cli_writer_store;
+use crate::state::ServerState;
+
+mod errors;
+mod events;
+mod http;
+mod master;
+mod run;
+mod scheduler;
+mod wiring;
+
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let Some(collabs) = wiring::collaborators(state, cli_writer_store(state)) else {
+        return Router::new();
+    };
+    scheduler::install(&collabs);
+    http::mount(Arc::new(collabs))
 }
