@@ -12,7 +12,6 @@ use betterlite_models::decisions::Json;
 use super::ObjectState;
 use super::failure::{self as failure_response, HandledFailure, RouteFailure};
 use super::headers::success_headers;
-use super::hooks::FailureCall;
 use super::objects::{ObjectOperation, ObjectReply};
 use super::preparation;
 use crate::api::assistant_dispatch::body::{AssistantBodyError, decode_assistant_body};
@@ -29,16 +28,18 @@ pub(super) async fn list(
     let body = read_request_body(request).await;
     match body {
         Ok(_discarded) => prepare_and_serve(&state, &caller, ObjectOperation::List, None).await,
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
-async fn read_request_body(request: Request) -> Result<Bytes, Response> {
+async fn read_request_body(request: Request) -> Result<Bytes, Box<Response>> {
     let limit = body_buffering::max_body_bytes(&request);
     match body_buffering::read_body(request.into_body(), limit).await {
         Ok(body) => Ok(body),
-        Err(BufferError::TooLarge { observed }) => Err(body_too_large_response(observed, limit)),
-        Err(BufferError::Unreadable(_error)) => Err(unreadable_body_response()),
+        Err(BufferError::TooLarge { observed }) => {
+            Err(Box::new(body_too_large_response(observed, limit)))
+        }
+        Err(BufferError::Unreadable(_error)) => Err(Box::new(unreadable_body_response())),
     }
 }
 
@@ -50,7 +51,7 @@ pub(super) async fn create(
 ) -> Response {
     let body = match read_request_body(request).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let decoded = match decode_assistant_body(&body, &state.limits) {
         Ok(decoded) => decoded,
@@ -111,13 +112,8 @@ pub(super) async fn delete(
     caller: IntakeCaller,
     Path(assistant_id): Path<String>,
 ) -> Response {
-    prepare_and_serve(
-        &state,
-        &caller,
-        ObjectOperation::Delete,
-        Some(assistant_id.as_str()),
-    )
-    .await
+    let id = assistant_id.as_str();
+    prepare_and_serve(&state, &caller, ObjectOperation::Delete, Some(id)).await
 }
 
 async fn prepare_and_serve(
@@ -227,16 +223,7 @@ async fn fail(
         .auth
         .as_ref()
         .and_then(|auth| auth.principal.source_key.0.as_ref());
-    state
-        .hooks
-        .post_call_failure_hook(
-            key,
-            FailureCall {
-                data,
-                exception: failure,
-            },
-        )
-        .await;
+    state.hooks.post_call_failure_hook(key, data, failure).await;
     tracing::error!(
         "litellm.proxy.proxy_server.{}(): Exception occured - {}",
         operation.function(),

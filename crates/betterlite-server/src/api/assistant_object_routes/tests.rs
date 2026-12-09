@@ -45,7 +45,7 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 
 use super::ObjectState;
 use super::failure::{HandledFailure, RouteFailure};
-use super::hooks::{FailureCall, ObjectHooks};
+use super::hooks::ObjectHooks;
 use super::objects::{
     AssistantObjects, DispatcherObjects, ObjectOperation, ObjectRecord, ObjectReply,
 };
@@ -317,10 +317,15 @@ impl RecordingHooks {
 
 #[async_trait]
 impl ObjectHooks for RecordingHooks {
-    async fn post_call_failure_hook(&self, key: Option<&UserAPIKeyAuth>, call: FailureCall<'_>) {
+    async fn post_call_failure_hook(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &Json,
+        exception: &HandledFailure,
+    ) {
         let record = RecordedFailure {
-            data: call.data.clone(),
-            message: call.exception.message(),
+            data: data.clone(),
+            message: exception.message(),
             with_key: key.is_some(),
         };
         self.failures

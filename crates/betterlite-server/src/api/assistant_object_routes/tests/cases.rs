@@ -176,7 +176,7 @@ async fn assistant_body_failure() {
 async fn assert_body_limit() {
     let server = state_for(&load_config(LIMIT_CONFIG));
     let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
     let payload = format!("\"{}\"", "a".repeat(16 * 1024 * 1024 + 8));
@@ -197,7 +197,7 @@ async fn assert_body_limit() {
 async fn assert_decode_failure(body: Option<&str>) {
     let server = state_for(&load_config(MODEL_CONFIG));
     let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, Arc::clone(&hooks)));
     let context = auth_for(key(r#"{"api_key":"sk-valid"}"#));
@@ -228,7 +228,7 @@ async fn assert_decode_failure(body: Option<&str>) {
 async fn assert_non_object_failure(body: &str, decoded: Json, message: &str) {
     let server = state_for(&load_config(MODEL_CONFIG));
     let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, Arc::clone(&hooks)));
     let context = auth_for(key(r#"{"api_key":"sk-valid"}"#));
@@ -262,7 +262,7 @@ async fn assistant_router_and_config_errors() {
 async fn assert_no_router_requests() {
     let server = state_for(&empty_config());
     let scripts = Arc::new(ScriptedObjects::replying(page_reply("{}")));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
     let (logs, _guard) = capture_logs();
@@ -442,7 +442,7 @@ async fn assert_write_conversion(
 ) {
     let server = state_for(&load_config(MODEL_CONFIG));
     let scripts = Arc::new(ScriptedObjects::failing(failure));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, hooks));
     let body = (method == "POST").then_some("{\"model\":\"gpt-4o-mini\"}");
@@ -523,7 +523,7 @@ async fn assert_empty_hidden_omitted() {
 async fn assert_status_scheduling() {
     let server = state_for(&load_config(MODEL_CONFIG));
     let scripts = Arc::new(ScriptedObjects::replying(object_reply(HIDDEN)));
-    let objects: Arc<dyn AssistantObjects> = scripts.clone();
+    let objects: Arc<dyn AssistantObjects> = Arc::clone(&scripts);
     let hooks = Arc::new(RecordingHooks::default());
     let application = routes(object_state(objects, Arc::clone(&hooks)));
     let context = auth_for(key(r#"{"api_key":"sk-key"}"#));

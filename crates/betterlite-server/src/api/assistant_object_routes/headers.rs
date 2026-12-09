@@ -18,7 +18,7 @@ pub(crate) fn success_headers(
     hidden: &JsonMap,
 ) -> Result<HeaderMap, HandledFailure> {
     let view = match key {
-        Some(key) => KeyHeaderView::from_key(key)
+        Some(present) => KeyHeaderView::from_key(present)
             .map_err(|error| HandledFailure::Raised(RouteFailure::plain(error.to_string())))?,
         None => KeyHeaderView::default(),
     };
