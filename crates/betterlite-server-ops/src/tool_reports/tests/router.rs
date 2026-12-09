@@ -643,6 +643,18 @@ async fn logs_count_dangling_index_rows_and_render_the_latest_page() {
     let reply = send(
         harness.router(),
         Method::GET,
+        "/v1/tool/get_weather/logs?page=3&page_size=1",
+        Some(&caller("u1")),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
+    let body: ToolUsageLogsResponse = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body.total, 3);
+    assert_eq!(body.logs.len(), 1);
+    assert_eq!(body.logs[0].id, "r-old");
+    let reply = send(
+        harness.router(),
+        Method::GET,
         "/v1/tool/get_weather/logs?start_date=2026-01-02&end_date=2026-01-02",
         Some(&caller("u1")),
     )
