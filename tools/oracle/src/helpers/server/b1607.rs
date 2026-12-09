@@ -6,7 +6,6 @@ use std::fmt::Display;
 use axum::body::to_bytes;
 use axum::response::IntoResponse as _;
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
@@ -102,7 +101,8 @@ fn top_spenders(seeds: &[SpendSeed]) -> Result<Vec<SpendSumRow>, Box<HelperError
     for seed in seeds {
         by_tool.push(SpendSumRow {
             tool_name: seed.tool_name.clone(),
-            spend: money(&seed.spend)?,
+            spend: decimal_money(&seed.spend.to_string())
+                .ok_or_else(|| failure(format!("not a money value: {}", seed.spend)))?,
             total_tokens: seed.total_tokens,
             request_count: seed.request_count,
         });
@@ -127,7 +127,8 @@ fn daily_spenders(
         daily.push(DailySpendRow {
             date: seed.date.clone(),
             tool_name: seed.tool_name.clone(),
-            spend: money(&seed.spend)?,
+            spend: decimal_money(&seed.spend.to_string())
+                .ok_or_else(|| failure(format!("not a money value: {}", seed.spend)))?,
             request_count: seed.request_count,
         });
     }
@@ -142,10 +143,6 @@ fn daily_order(left: &DailySpendRow, right: &DailySpendRow) -> Ordering {
         .cmp(&right.date)
         .then_with(|| right.spend.cmp(&left.spend))
         .then_with(|| left.tool_name.cmp(&right.tool_name))
-}
-
-fn money(value: &Value) -> Result<Decimal, Box<HelperError>> {
-    decimal_money(&value.to_string()).ok_or_else(|| failure(format!("not a money value: {value}")))
 }
 
 fn error_answer(error: ToolReportError) -> HelperResult {

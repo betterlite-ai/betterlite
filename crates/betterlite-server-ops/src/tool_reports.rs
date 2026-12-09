@@ -21,7 +21,7 @@ use crate::tool_policy_routes::error::DetailBody;
 use crate::tool_policy_routes::handlers::delete_override;
 use crate::tool_policy_routes::state::ToolPolicyState;
 use crate::tool_reports::handlers::{
-    list_tools_report, policy_options, tool_by_name, tool_detail, tool_spend, tool_usage_logs,
+    fetch_tool, list_tools_report, policy_options, tool_detail, tool_spend, tool_usage_logs,
 };
 
 pub const TOOL_REPORTS_PATH: &str = "/v1/tool/{*tail}";
@@ -71,7 +71,7 @@ pub(crate) async fn dispatch(
                     .await
                     .into_response()
             } else {
-                tool_by_name(store, &tail).await.into_response()
+                fetch_tool(store, &tail).await.map(Json).into_response()
             }
         }
     }

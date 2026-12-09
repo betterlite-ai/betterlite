@@ -4,7 +4,7 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_server_management::list_api::plan::query::decode_list_query;
 use betterlite_server_ops::tool_reports::days::log_bounds;
 use betterlite_server_ops::tool_reports::logs::{LogPagination, log_pagination, logs_response};
-use betterlite_server_ops::tool_reports::rows::{IndexRow, SpendLogRow};
+use betterlite_server_ops::tool_reports::rows::{IndexRow, SpendLogRow, decimal_money};
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use super::OK_STATUS;
 use super::error_answer;
 use super::failure;
-use super::money;
 
 #[derive(Debug, Clone, Deserialize)]
 struct LogsScenario {
@@ -131,7 +130,8 @@ fn spend_log(seed: &LogSeed) -> Result<SpendLogRow, Box<HelperError>> {
         request_id: seed.request_id.clone(),
         start_time,
         model: seed.model.clone(),
-        spend: money(&seed.spend)?,
+        spend: decimal_money(&seed.spend.to_string())
+            .ok_or_else(|| failure(format!("not a money value: {}", seed.spend)))?,
         total_tokens: seed.total_tokens,
         messages: data(seed.messages.as_ref())?,
         proxy_server_request: data(seed.proxy_server_request.as_ref())?,

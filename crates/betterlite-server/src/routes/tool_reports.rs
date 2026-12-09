@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
+use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_ops::tool_policy_routes::routes::POLICY_PATH;
-use betterlite_server_ops::tool_reports::handlers::tool_by_name;
+use betterlite_server_ops::tool_reports::handlers::fetch_tool;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
@@ -24,7 +25,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 async fn policy_tool(State(store): State<Option<Arc<PostgresStore>>>) -> Response {
-    tool_by_name(store.as_ref(), POLICY_TOOL_NAME)
+    fetch_tool(store.as_ref(), POLICY_TOOL_NAME)
         .await
+        .map(Json)
         .into_response()
 }

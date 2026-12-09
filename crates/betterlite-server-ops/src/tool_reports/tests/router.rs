@@ -24,6 +24,7 @@ use chrono::{DateTime, TimeZone as _, Utc};
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
+use rust_decimal::{Decimal, prelude::ToPrimitive as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use tokio_postgres::NoTls;
@@ -63,7 +64,7 @@ struct Environment {
 struct DailySpendSeed<'text> {
     date: &'text str,
     tool_name: &'text str,
-    spend: f64,
+    spend: Decimal,
     total_tokens: i64,
     request_count: i64,
 }
@@ -73,31 +74,36 @@ struct SpendLogSeed<'text> {
     request_id: &'text str,
     start_time: &'text str,
     model: &'text str,
-    spend: f64,
+    spend: Decimal,
     total_tokens: i32,
     messages: Option<&'text str>,
     proxy_server_request: Option<&'text str>,
+}
+
+// The seeds carry money as Decimal; only the insert turns it into the table's stored double.
+const fn decimal(mantissa: u32, scale: u32) -> Decimal {
+    Decimal::from_parts(mantissa, 0, 0, false, scale)
 }
 
 const TOP_HUNDRED_SEEDS: [DailySpendSeed<'static>; 3] = [
     DailySpendSeed {
         date: "2026-01-02",
         tool_name: "a-100",
-        spend: 50.5,
+        spend: decimal(505, 1),
         total_tokens: 20,
         request_count: 2,
     },
     DailySpendSeed {
         date: "2026-01-03",
         tool_name: "a-100",
-        spend: 50.5,
+        spend: decimal(505, 1),
         total_tokens: 30,
         request_count: 3,
     },
     DailySpendSeed {
         date: "2025-12-31",
         tool_name: "outside",
-        spend: 999.0,
+        spend: decimal(9990, 1),
         total_tokens: 1,
         request_count: 1,
     },
@@ -107,14 +113,14 @@ const SPEND_TIE_SEEDS: [DailySpendSeed<'static>; 2] = [
     DailySpendSeed {
         date: "2026-01-01",
         tool_name: "tie-b",
-        spend: 2.0,
+        spend: decimal(20, 1),
         total_tokens: 10,
         request_count: 1,
     },
     DailySpendSeed {
         date: "2026-01-01",
         tool_name: "tie-a",
-        spend: 2.0,
+        spend: decimal(20, 1),
         total_tokens: 10,
         request_count: 1,
     },
@@ -124,21 +130,21 @@ const DEFAULT_WINDOW_SEEDS: [DailySpendSeed<'static>; 3] = [
     DailySpendSeed {
         date: "2026-05-16",
         tool_name: "inside",
-        spend: 1.5,
+        spend: decimal(15, 1),
         total_tokens: 1,
         request_count: 1,
     },
     DailySpendSeed {
         date: "2026-06-15",
         tool_name: "edge",
-        spend: 2.5,
+        spend: decimal(25, 1),
         total_tokens: 1,
         request_count: 1,
     },
     DailySpendSeed {
         date: "2026-05-15",
         tool_name: "outside",
-        spend: 3.5,
+        spend: decimal(35, 1),
         total_tokens: 1,
         request_count: 1,
     },
@@ -155,7 +161,7 @@ const PAGE_SPEND_LOGS: [SpendLogSeed<'static>; 2] = [
         request_id: "r-old",
         start_time: "2026-01-01T10:00:00",
         model: "gpt-4",
-        spend: 0.125,
+        spend: decimal(125, 3),
         total_tokens: 7,
         messages: Some(r#"[{"role":"user","content":"old"}]"#),
         proxy_server_request: None,
@@ -164,7 +170,7 @@ const PAGE_SPEND_LOGS: [SpendLogSeed<'static>; 2] = [
         request_id: "r-new",
         start_time: "2026-01-02T10:00:00",
         model: "",
-        spend: 2.0,
+        spend: decimal(20, 1),
         total_tokens: 3,
         messages: None,
         proxy_server_request: Some(r#"{"messages":[{"content":"new"}]}"#),
@@ -181,7 +187,7 @@ const TIE_SPEND_LOGS: [SpendLogSeed<'static>; 2] = [
         request_id: "r-a",
         start_time: "2026-01-01T10:00:00",
         model: "",
-        spend: 0.5,
+        spend: decimal(5, 1),
         total_tokens: 1,
         messages: None,
         proxy_server_request: None,
@@ -190,7 +196,7 @@ const TIE_SPEND_LOGS: [SpendLogSeed<'static>; 2] = [
         request_id: "r-b",
         start_time: "2026-01-01T10:00:00",
         model: "",
-        spend: 0.5,
+        spend: decimal(5, 1),
         total_tokens: 1,
         messages: None,
         proxy_server_request: None,
@@ -255,12 +261,16 @@ impl Harness {
     }
 
     async fn insert_daily(&self, seed: DailySpendSeed<'_>) {
+        let stored_spend = seed
+            .spend
+            .to_f64()
+            .expect("the seeded spend is a stored double");
         self.execute(
             DAILY_INSERT_SQL,
             &[
                 &seed.date,
                 &seed.tool_name,
-                &seed.spend,
+                &stored_spend,
                 &seed.total_tokens,
                 &seed.request_count,
             ],
@@ -268,20 +278,36 @@ impl Harness {
         .await;
     }
 
+    async fn insert_daily_rows(&self, seeds: &[DailySpendSeed<'_>]) {
+        for seed in seeds {
+            self.insert_daily(*seed).await;
+        }
+    }
+
     async fn insert_index(&self, request_id: &str, tool_name: &str, start_time: &str) {
         self.execute(INDEX_INSERT_SQL, &[&request_id, &tool_name, &start_time])
             .await;
     }
 
+    async fn insert_index_rows(&self, rows: &[(&str, &str, &str)]) {
+        for (request_id, tool_name, start_time) in rows {
+            self.insert_index(request_id, tool_name, start_time).await;
+        }
+    }
+
     async fn insert_spend_logs(&self, seeds: &[SpendLogSeed<'_>]) {
         for seed in seeds {
+            let stored_spend = seed
+                .spend
+                .to_f64()
+                .expect("the seeded spend is a stored double");
             self.execute(
                 SPEND_LOG_INSERT_SQL,
                 &[
                     &seed.request_id,
                     &seed.start_time,
                     &seed.model,
-                    &seed.spend,
+                    &stored_spend,
                     &seed.total_tokens,
                     &seed.messages,
                     &seed.proxy_server_request,
@@ -630,9 +656,7 @@ async fn spend_rejects_a_bad_date_after_the_database_check() {
 async fn spend_aggregates_the_top_hundred_tools_and_only_their_days() {
     let harness = Harness::start().await;
     harness.execute(HUNDRED_DAILY_ROWS_SQL, &[]).await;
-    for seed in TOP_HUNDRED_SEEDS {
-        harness.insert_daily(seed).await;
-    }
+    harness.insert_daily_rows(&TOP_HUNDRED_SEEDS).await;
     let reply = spend_page(&harness, SPEND_JANUARY).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
     assert!(reply.body_text().contains("\"spend\":101.0"));
@@ -658,9 +682,7 @@ async fn spend_aggregates_the_top_hundred_tools_and_only_their_days() {
 #[tokio::test]
 async fn spend_orders_equal_totals_by_tool_name() {
     let harness = Harness::start().await;
-    for seed in SPEND_TIE_SEEDS {
-        harness.insert_daily(seed).await;
-    }
+    harness.insert_daily_rows(&SPEND_TIE_SEEDS).await;
     let reply = spend_page(&harness, SPEND_ONE_DAY).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body_text());
     let body: ToolSpendResponse = serde_json::from_slice(&reply.body).unwrap();
@@ -682,9 +704,7 @@ async fn spend_orders_equal_totals_by_tool_name() {
 #[tokio::test]
 async fn spend_defaults_to_the_thirty_days_before_now() {
     let harness = Harness::start().await;
-    for seed in DEFAULT_WINDOW_SEEDS {
-        harness.insert_daily(seed).await;
-    }
+    harness.insert_daily_rows(&DEFAULT_WINDOW_SEEDS).await;
     let reply = send(
         harness.router_at(fixed_now),
         Method::GET,
@@ -708,11 +728,7 @@ async fn spend_defaults_to_the_thirty_days_before_now() {
 #[tokio::test]
 async fn logs_count_dangling_index_rows_and_render_the_latest_page() {
     let harness = Harness::start().await;
-    for (request_id, tool_name, start_time) in PAGE_INDEX_ROWS {
-        harness
-            .insert_index(request_id, tool_name, start_time)
-            .await;
-    }
+    harness.insert_index_rows(&PAGE_INDEX_ROWS).await;
     harness.insert_spend_logs(&PAGE_SPEND_LOGS).await;
     let first = logs_page(&harness, LOGS_FIRST_PAGE).await;
     assert_eq!(first.total, 3);
@@ -738,11 +754,7 @@ async fn logs_count_dangling_index_rows_and_render_the_latest_page() {
 #[tokio::test]
 async fn logs_page_three_skips_to_the_last_row_and_ignores_a_bad_date() {
     let harness = Harness::start().await;
-    for (request_id, tool_name, start_time) in PAGE_INDEX_ROWS {
-        harness
-            .insert_index(request_id, tool_name, start_time)
-            .await;
-    }
+    harness.insert_index_rows(&PAGE_INDEX_ROWS).await;
     harness.insert_spend_logs(&PAGE_SPEND_LOGS).await;
     let third = logs_page(&harness, LOGS_THIRD_ROW).await;
     assert_eq!(third.total, 3);
@@ -761,11 +773,7 @@ async fn logs_page_three_skips_to_the_last_row_and_ignores_a_bad_date() {
 #[tokio::test]
 async fn log_pages_order_equal_start_times_by_request_id() {
     let harness = Harness::start().await;
-    for (request_id, tool_name, start_time) in TIE_INDEX_ROWS {
-        harness
-            .insert_index(request_id, tool_name, start_time)
-            .await;
-    }
+    harness.insert_index_rows(&TIE_INDEX_ROWS).await;
     harness.insert_spend_logs(&TIE_SPEND_LOGS).await;
     let body = logs_page(&harness, LOGS_FIRST_PAGE).await;
     let ids: Vec<&str> = body.logs.iter().map(|log| log.id.as_str()).collect();

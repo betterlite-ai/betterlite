@@ -147,15 +147,7 @@ pub async fn tool_usage_logs(
     )))
 }
 
-pub async fn tool_by_name(
-    store: Option<&Arc<PostgresStore>>,
-    tool_name: &str,
-) -> Result<Json<LiteLLMToolTableRow>, ToolReportError> {
-    let tool = fetch_tool(store, tool_name).await?;
-    Ok(Json(tool))
-}
-
-async fn fetch_tool(
+pub async fn fetch_tool(
     store: Option<&Arc<PostgresStore>>,
     tool_name: &str,
 ) -> Result<LiteLLMToolTableRow, ToolReportError> {
