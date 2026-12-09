@@ -1,5 +1,11 @@
-use axum::http::StatusCode;
+use std::io;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_models::decisions::Json;
+use bytes::Bytes;
+use futures_util::stream;
+use tower::ServiceExt as _;
 
 use super::support::{
     RequestSpec, app, call, content_type, fake, read, sdp_call, services, setup,
@@ -68,6 +74,28 @@ async fn body_size_is_checked_before_token_expiry() {
         Json::Text(String::from("request_too_large"))
     );
     assert_eq!(fake.exchanges().len(), 0);
+}
+
+#[tokio::test]
+async fn an_unreadable_body_answers_400() {
+    let fake = fake();
+    let application = app(&services(&fake));
+    let token = encoded(r#"{"v":"realtime_v1","ephemeral_key":"ep-test","model_id":"allowed"}"#);
+    let authorization = format!("Bearer {token}");
+    let failing = stream::iter([Err::<Bytes, io::Error>(io::Error::other(
+        "the client vanished",
+    ))]);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/realtime/calls")
+        .header("authorization", authorization)
+        .body(Body::from_stream(failing))
+        .unwrap();
+
+    let response = application.oneshot(request).await.unwrap();
+    let (status, _headers, body) = read(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body.as_ref(), b"Failed to buffer the request body");
 }
 
 #[tokio::test]

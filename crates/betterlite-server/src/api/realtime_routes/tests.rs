@@ -417,6 +417,26 @@ async fn unparsable_decrypted_payloads_stay_legacy_keys() {
 }
 
 #[tokio::test]
+async fn oversized_decrypted_payloads_stay_legacy_keys() {
+    let (fake, application, _) = setup();
+    // Over the 1 MiB decode cap, so the versioned fields are ignored and the key stays the plaintext.
+    let padding = "x".repeat(1024 * 1024);
+    let payload = format!(
+        r#"{{"v":"realtime_v1","ephemeral_key":"ep-test","model_id":"allowed","pad":"{padding}"}}"#
+    );
+
+    let chosen = routed_model(&fake, &application, &payload, "?model=other").await;
+    assert_eq!(chosen, "other");
+
+    let exchanges = fake.exchanges();
+    let last = exchanges.last().unwrap();
+    assert_eq!(
+        last.text_field("openai_ephemeral_key").unwrap(),
+        payload.as_str()
+    );
+}
+
+#[tokio::test]
 async fn principal_ids_come_from_text_token_fields() {
     let (fake, application, _) = setup();
     send_payload(
