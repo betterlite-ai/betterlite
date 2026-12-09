@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_base::management_guards::amounts;
@@ -16,9 +19,12 @@ use betterlite_server_base::management_guards::team_budget::{
 use jiff::tz::TimeZoneDatabase;
 
 use crate::key_patch_fields::soft_budget::validate_budget;
+// ast-grep-ignore: no-long-names
+use crate::team_member_budgets::backfill::backfill_team_member_budget_entries;
 use crate::team_member_budgets::input::{
-    MemberBudgetLimits, TEAM_MEMBER_BUDGET_ID, TEAM_MEMBER_FIELDS,
+    MemberBudgetLimits, RosterMember, TEAM_MEMBER_BUDGET_ID, TEAM_MEMBER_FIELDS,
 };
+use crate::team_member_budgets::postgres::PostgresMemberBudgetTables;
 // ast-grep-ignore: no-long-names
 use crate::team_member_budgets::pure::strip_system_managed_metadata_keys;
 use crate::team_request_contracts::shared::RequestProjection as _;
@@ -251,4 +257,22 @@ pub fn supplied_kv(
             "the supplied team request is not a JSON object",
         )),
     }
+}
+
+// B802's production membership tables and backfill, for the route that owns the server store.
+#[cfg_attr(test, mutants::skip)]
+pub async fn backfill_member_budget_rows(
+    store: &Arc<PostgresStore>,
+    team_id: &str,
+    roster: &[Member],
+    budget_id: &str,
+) -> Result<(), TeamUpdateError> {
+    let tables = PostgresMemberBudgetTables {
+        store: Arc::clone(store),
+    };
+    let members: Vec<RosterMember<'_>> = roster.iter().map(RosterMember::Typed).collect();
+    // ast-grep-ignore: no-long-names
+    backfill_team_member_budget_entries(&tables, team_id, &members, budget_id)
+        .await
+        .map_err(TeamUpdateError::from)
 }
