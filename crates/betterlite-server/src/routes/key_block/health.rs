@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -68,7 +68,7 @@ impl HealthCapture for BufferCapture {
         let buffer = Arc::new(Mutex::new(String::new()));
         self.buffers
             .lock()
-            .expect("the capture buffers")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Arc::clone(&buffer));
         Box::new(CaptureHandle {
             buffer,
@@ -85,14 +85,17 @@ struct CaptureHandle {
 impl HealthCaptureHandle for CaptureHandle {
     #[cfg_attr(test, mutants::skip)]
     fn errors(&self) -> String {
-        self.buffer.lock().expect("the capture buffer").clone()
+        self.buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn detach(&self) {
         self.buffers
             .lock()
-            .expect("the capture buffers")
+            .unwrap_or_else(PoisonError::into_inner)
             .retain(|buffer| !Arc::ptr_eq(buffer, &self.buffer));
     }
 }
@@ -106,9 +109,9 @@ impl CompletionProbe {
     // a root-logger ERROR reaches every handler installed while it is emitted
     #[cfg_attr(test, mutants::skip)]
     fn record(&self, message: &str) {
-        let buffers = self.buffers.lock().expect("the capture buffers");
+        let buffers = self.buffers.lock().unwrap_or_else(PoisonError::into_inner);
         for buffer in buffers.iter() {
-            let mut errors = buffer.lock().expect("the capture buffer");
+            let mut errors = buffer.lock().unwrap_or_else(PoisonError::into_inner);
             errors.push_str(message);
             errors.push('\n');
         }

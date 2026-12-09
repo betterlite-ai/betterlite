@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_cache::gateway_cache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationClock;
+use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_invalidation::ports::{
     AuthInvalidationCache, SpendCounterCache, UsageInvalidationCache,
 };
@@ -92,10 +93,7 @@ pub(super) struct CacheInvalidation {
 #[async_trait]
 impl KeyCacheInvalidation for CacheInvalidation {
     #[cfg_attr(test, mutants::skip)]
-    async fn delete_cache_key_object(
-        &self,
-        hashed_token: &str,
-    ) -> Result<(), betterlite_auth::auth_invalidation::error::InvalidationError> {
+    async fn delete_cache_key_object(&self, hashed_token: &str) -> Result<(), InvalidationError> {
         self.invalidation
             .delete_cache_key_object(hashed_token)
             .await;
@@ -138,29 +136,9 @@ impl AuditCallbackRegistry for NoCallbacks {
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
     let database = cli_writer_store(state);
-    let teams = match database.as_deref() {
-        Some(store) => TeamTable {
-            lookup: team_lookup(
-                store,
-                state.config.sections.database_failures.deadline_seconds,
-                TaskTracker::new(),
-            ),
-        },
-        None => TeamTable {
-            lookup: empty_team_lookup(),
-        },
-    };
-    let users = state.auth_key_validation.user_lookup(state, None);
-    let access = Arc::new(users.map_or_else(
-        || TeamAccess {
-            org_roles: Arc::new(DenyAllOrgRoles),
-        },
-        TeamAccess::from,
-    ));
-    let audit_store = database.as_ref().map_or_else(
-        || PostgresStore { pool: None },
-        |store| store.as_ref().clone(),
-    );
+    let teams = team_table(state, database.as_deref());
+    let access = team_access(state);
+    let audit_store = audit_source(database.as_ref());
     let buffers = Arc::new(Mutex::new(Vec::new()));
     Some(Arc::new(KeyBlockState {
         database,
@@ -170,13 +148,7 @@ pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
         invalidation: CacheInvalidation {
             invalidation: local_invalidation(state)?,
         },
-        decryptor: CipherDecryptor {
-            cipher: StoredCipher {
-                settings: state.config.general_settings.cipher.clone(),
-                nonces: OsNonces,
-                diagnostics: TracingDiagnostics,
-            },
-        },
+        decryptor: cipher_decryptor(state),
         capture: BufferCapture {
             buffers: Arc::clone(&buffers),
         },
@@ -189,6 +161,53 @@ pub(super) fn build(state: &Arc<ServerState>) -> Option<Arc<KeyBlockState>> {
             .error_body_call_id
             .include_call_id_in_error_body,
     }))
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn team_table(state: &Arc<ServerState>, database: Option<&PostgresStore>) -> TeamTable {
+    match database {
+        Some(store) => TeamTable {
+            lookup: team_lookup(
+                store,
+                state.config.sections.database_failures.deadline_seconds,
+                TaskTracker::new(),
+            ),
+        },
+        None => TeamTable {
+            lookup: empty_team_lookup(),
+        },
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn team_access(state: &Arc<ServerState>) -> Arc<TeamAccess> {
+    let users = state.auth_key_validation.user_lookup(state, None);
+    Arc::new(users.map_or_else(
+        || TeamAccess {
+            org_roles: Arc::new(DenyAllOrgRoles),
+        },
+        TeamAccess::from,
+    ))
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn audit_source(database: Option<&Arc<PostgresStore>>) -> PostgresStore {
+    let Some(store) = database else {
+        return PostgresStore { pool: None };
+    };
+    let row_store: &PostgresStore = store;
+    PostgresStore::clone(row_store)
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn cipher_decryptor(state: &Arc<ServerState>) -> CipherDecryptor {
+    CipherDecryptor {
+        cipher: StoredCipher {
+            settings: state.config.general_settings.cipher.clone(),
+            nonces: OsNonces,
+            diagnostics: TracingDiagnostics,
+        },
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -256,7 +275,7 @@ fn local_invalidation(state: &Arc<ServerState>) -> Option<AuthInvalidation> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
+const fn dual_settings(settings: &CacheSettings) -> DualCacheSettings {
     DualCacheSettings {
         default_in_memory_ttl: Some(settings.gateway_memory_ttl),
         default_redis_ttl: settings.gateway_redis_ttl,

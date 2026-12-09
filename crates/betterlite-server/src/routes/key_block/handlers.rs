@@ -101,22 +101,9 @@ async fn change_block(
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
-    let Ok(auth) = default_management_auth(incoming.source_key.as_ref()) else {
-        return authentication_error(&AuthenticationFailure::Invalid);
-    };
-    let caller = match CreateCaller::from_auth(&auth) {
-        Ok(caller) => caller,
-        Err(error) => {
-            let failure = KeyBlockError::Caller(error);
-            let headers = &incoming.headers;
-            return failure_response(
-                state,
-                &incoming.method,
-                incoming.path.as_str(),
-                headers,
-                &failure,
-            );
-        }
+    let (auth, caller) = match resolve_callers(state, &incoming) {
+        Ok(pair) => pair,
+        Err(response) => return *response,
     };
     let changed_by = header_text(&incoming.headers, CHANGED_BY_HEADER);
     let change = Change {
@@ -139,6 +126,32 @@ async fn change_block(
             &incoming.headers,
             &error,
         ),
+    }
+}
+
+// the default auth's caller, or the 401/500 the route renders for a key it cannot read
+#[cfg_attr(test, mutants::skip)]
+fn resolve_callers(
+    state: &KeyBlockState,
+    incoming: &Incoming,
+) -> Result<(UserAPIKeyAuth, CreateCaller), Box<Response>> {
+    let Ok(auth) = default_management_auth(incoming.source_key.as_ref()) else {
+        return Err(Box::new(authentication_error(
+            &AuthenticationFailure::Invalid,
+        )));
+    };
+    match CreateCaller::from_auth(&auth) {
+        Ok(caller) => Ok((auth, caller)),
+        Err(error) => {
+            let failure = KeyBlockError::Caller(error);
+            Err(Box::new(failure_response(
+                state,
+                &incoming.method,
+                incoming.path.as_str(),
+                &incoming.headers,
+                &failure,
+            )))
+        }
     }
 }
 
