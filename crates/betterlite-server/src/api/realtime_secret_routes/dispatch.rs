@@ -22,7 +22,6 @@ use chrono::Utc;
 
 use crate::state::ServerState;
 
-// The pre-call pass that serves the exchange, with this server's pooled client
 pub(crate) struct ServerDispatch<'server> {
     pub(crate) state: &'server ServerState,
 }

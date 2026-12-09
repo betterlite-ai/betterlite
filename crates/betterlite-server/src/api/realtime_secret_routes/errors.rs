@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
-use serde::Serialize;
 
 use crate::app::pass_through::configured::answers::exception_response;
 
@@ -28,7 +26,6 @@ impl Route {
     }
 }
 
-// Everything the route's try block can raise, with the failure hook reading it through an owned snapshot
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Raised {
     #[error("{}", .0.message)]
@@ -120,30 +117,11 @@ impl Raised {
     }
 }
 
-#[derive(Serialize)]
-struct InternalBody {
-    error: InternalError,
-}
-
-#[derive(Serialize)]
-struct InternalError {
-    message: &'static str,
-    #[serde(rename = "type")]
-    error_type: &'static str,
-}
-
 // B003's unhandled500 answer for everything after the route's try block
 pub(crate) fn internal_answer() -> Response {
-    let body = InternalBody {
-        error: InternalError {
-            message: "Internal server error",
-            error_type: "internal_server_error",
-        },
-    };
-    match serde_json::to_vec(&body) {
-        Ok(bytes) => super::response::json_answer(500, bytes),
-        Err(_error) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-    }
+    const BODY: &[u8] =
+        br#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+    super::response::json_answer(500, BODY.to_vec())
 }
 
 // The decoded contract was a different variant than the endpoint asked for

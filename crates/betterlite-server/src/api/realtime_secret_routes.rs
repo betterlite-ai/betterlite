@@ -24,7 +24,6 @@ use crate::state::ServerState;
 use self::hooks::{PassThroughHooks, RealtimeSecretHooks};
 use self::state::RouteState;
 
-// create_realtime_client_secret's three aliases
 pub(crate) const CLIENT_SECRETS_PATH: &str = "/v1/realtime/client_secrets";
 pub(crate) const CLIENT_SECRETS_ALIAS: &str = "/realtime/client_secrets";
 pub(crate) const OPENAI_CLIENT_SECRETS_PATH: &str = "/openai/v1/realtime/client_secrets";

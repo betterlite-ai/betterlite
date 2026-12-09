@@ -7,7 +7,6 @@ use betterlite_models::decisions::Json;
 
 pub(crate) type JsonObject = IndexMap<String, Json>;
 
-// LiteLLM's ProxyLogging raises these through its hooks; the route maps each one to its answer
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HookError {
     #[error("{}", .0.message)]
@@ -18,7 +17,6 @@ pub(crate) enum HookError {
     Other { message: String },
 }
 
-// The exception post_call_failure_hook sees, whichever branch raised it
 pub(crate) struct FailureInfo<'failure> {
     pub(crate) proxy: Option<&'failure ProxyException>,
     pub(crate) message: String,
@@ -37,7 +35,6 @@ pub(crate) struct FailureCall<'call> {
     pub(crate) exception: &'call FailureInfo<'call>,
 }
 
-// The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
 #[async_trait]
 pub(crate) trait RealtimeSecretHooks: Send + Sync {
     async fn pre_call_hook(&self, call: PreCallCall<'_>) -> Result<JsonObject, HookError>;

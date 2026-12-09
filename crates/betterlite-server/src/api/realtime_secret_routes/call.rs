@@ -33,7 +33,6 @@ use super::errors::Raised;
 use super::hooks::JsonObject;
 use super::state::RouteState;
 
-// The provider model and credentials the router picked for one routing model
 pub(crate) struct Chosen {
     pub(crate) litellm_model: String,
     pub(crate) api_base: Option<String>,
@@ -42,7 +41,6 @@ pub(crate) struct Chosen {
     pub(crate) timeout_seconds: Option<f64>,
 }
 
-// Which session endpoint the exchange serves, with its declared arguments
 pub(crate) enum Operation<'call> {
     ClientSecret {
         session: Option<&'call Json>,
@@ -128,7 +126,6 @@ pub(crate) async fn send(
     .map_err(call_raised)
 }
 
-// B014's pick over the configured model groups; its refusal is route_request's model-not-found answer
 pub(crate) fn choose(state: &RouteState, model: &str, route_type: &str) -> Result<Chosen, Raised> {
     let deployment = pick_deployment(&state.server.executor, model).map_err(|_error| {
         let missing = ProxyModelNotFoundError::new(

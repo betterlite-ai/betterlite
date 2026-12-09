@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -27,6 +28,8 @@ use betterlite_models::decisions::Json;
 use betterlite_secrets::secret_codec::{DecryptPolicy, FailureLog, FailureValue, StoredValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 use crate::api::request_intake::IntakeCaller;
@@ -45,7 +48,7 @@ use super::hooks::{
 use super::response::{self, UpstreamAnswer};
 use super::state::RouteState;
 use super::transcription;
-use super::{CLIENT_SECRETS_PATH, mount};
+use super::{CLIENT_SECRETS_PATH, TRANSCRIPTION_SESSIONS_PATH, mount};
 
 const OPEN: DecryptPolicy = DecryptPolicy {
     log: FailureLog::Debug,
@@ -87,6 +90,23 @@ fn config(source: &str) -> Config {
 
 fn models() -> Config {
     config(MODELS)
+}
+
+fn served_models(port: u16) -> Config {
+    config(&format!(
+        "model_list:
+  - model_name: gpt-realtime
+    litellm_params:
+      model: openai/gpt-realtime
+      api_key: upstream-key
+      api_base: http://127.0.0.1:{port}
+  - model_name: speech-realtime
+    litellm_params:
+      model: openai/gpt-4o-transcribe
+      api_key: upstream-key
+      api_base: http://127.0.0.1:{port}
+"
+    ))
 }
 
 fn caller(fields: &str) -> crate::auth::auth_identity::AuthContext {
@@ -133,6 +153,59 @@ async fn read(response: Response) -> (StatusCode, Vec<u8>) {
 async fn read_json(response: Response) -> (StatusCode, serde_json::Value) {
     let (status, bytes) = read(response).await;
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn serve_once(listener: TcpListener, answer: &'static str) -> (String, String) {
+    let (mut socket, _peer) = listener.accept().await.unwrap();
+    let mut received = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let (head_end, length) = loop {
+        let read = socket.read(&mut chunk).await.unwrap();
+        assert!(read > 0, "the request completes before the socket closes");
+        received.extend_from_slice(&chunk[..read]);
+        let Some(head_end) = received.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8(received[..head_end].to_vec()).unwrap();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        if received.len() >= head_end + 4 + length {
+            break (head_end, length);
+        }
+    };
+    let head = String::from_utf8(received[..head_end].to_vec()).unwrap();
+    let body = String::from_utf8(received[head_end + 4..head_end + 4 + length].to_vec()).unwrap();
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+        answer.len()
+    );
+    socket.write_all(reply.as_bytes()).await.unwrap();
+    socket.shutdown().await.unwrap();
+    (head, body)
+}
+
+fn intake_call(
+    server: &Arc<ServerState>,
+    auth: &crate::auth::auth_identity::AuthContext,
+    request: &Request<Body>,
+) -> IntakeCaller {
+    IntakeCaller {
+        server: Some(Arc::clone(server)),
+        auth: Some(auth.clone()),
+        uri: request.uri().clone(),
+        headers: request.headers().clone(),
+        host: None,
+        client_host: None,
+        event_recorder: None,
+        tasks: None,
+    }
 }
 
 fn open_token(cipher: &DbCipher, token: &str) -> serde_json::Value {
@@ -436,6 +509,83 @@ async fn transcription_token_wrapping() {
     let (status, body) = read_json(response::transcription(&route_state, &auth, secretless)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["client_secret"].is_null());
+}
+
+// The whole client-secrets handler against a provider on a socket: route, forward and seal
+#[tokio::test]
+async fn client_secret_route_reaches_the_provider() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = state_for(&served_models(port));
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let route_state = Arc::new(RouteState::new(&server, Arc::new(PassThroughHooks)));
+    let mut request = request(r#"{"model":"gpt-realtime"}"#);
+    request.extensions_mut().insert(Arc::clone(&server));
+    request.extensions_mut().insert(auth.clone());
+    let intake = intake_call(&server, &auth, &request);
+    let dispatched = Arc::clone(&route_state);
+    let (response, served) = tokio::join!(
+        super::flow::client_secret_route(State(dispatched), intake, request),
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_once(listener, r#"{"value":"eph_abc","expires_at":1234}"#)
+        )
+    );
+    let (head, sent) = served.unwrap();
+    assert!(head.contains("/v1/realtime/client_secrets"), "{head}");
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["session"]["type"], "realtime");
+    assert_eq!(sent["session"]["model"], "openai/gpt-realtime");
+    let (status, body) = read_json(response).await;
+    assert_eq!(status, StatusCode::OK);
+    let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
+    let payload = open_token(&cipher, body["value"].as_str().unwrap());
+    assert_eq!(payload["ephemeral_key"], "eph_abc");
+    assert_eq!(payload["model_id"], "gpt-realtime");
+    assert_eq!(payload["user_id"], "u1");
+}
+
+// The whole transcription handler against a provider on a socket: forward, route and seal
+#[tokio::test]
+async fn transcription_route_reaches_the_provider() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = state_for(&served_models(port));
+    let auth = caller("{}");
+    let route_state = Arc::new(RouteState::new(&server, Arc::new(PassThroughHooks)));
+    let mut request = Request::post(TRANSCRIPTION_SESSIONS_PATH)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"speech-realtime"}"#))
+        .unwrap();
+    request.extensions_mut().insert(Arc::clone(&server));
+    request.extensions_mut().insert(auth.clone());
+    let intake = intake_call(&server, &auth, &request);
+    let dispatched = Arc::clone(&route_state);
+    let (response, served) = tokio::join!(
+        super::flow::transcription_route(State(dispatched), intake, request),
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_once(
+                listener,
+                r#"{"client_secret":{"value":"eph_tr","expires_at":99}}"#
+            )
+        )
+    );
+    let (head, sent) = served.unwrap();
+    assert!(
+        head.contains("/v1/realtime/transcription_sessions"),
+        "{head}"
+    );
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["model"], "speech-realtime");
+    assert_eq!(sent["transcription_session"], json!({}));
+    let (status, body) = read_json(response).await;
+    assert_eq!(status, StatusCode::OK);
+    let cipher = stored_cipher(route_state.server.config.general_settings.cipher.clone());
+    let payload = open_token(&cipher, body["client_secret"]["value"].as_str().unwrap());
+    assert_eq!(payload["ephemeral_key"], "eph_tr");
+    assert_eq!(payload["model_id"], "speech-realtime");
+    assert_eq!(payload["session_type"], "transcription");
 }
 
 // Every failure branch between the provider answer and the handler's answer

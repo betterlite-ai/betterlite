@@ -23,7 +23,6 @@ use super::hooks::JsonObject;
 use super::state::RouteState;
 use super::wire::DECODE_LIMITS;
 
-// What the provider exchange answered, with the routing facts the token payload names
 pub(crate) struct UpstreamAnswer {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
@@ -75,7 +74,6 @@ pub(crate) fn transcription(
     }
 }
 
-// A pass-through answer keeps the upstream bytes and status, and no upstream header
 pub(crate) fn json_answer(status: u16, body: Vec<u8>) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = Response::new(Body::from(body));
@@ -186,7 +184,6 @@ fn validate_transcription(fields: &JsonObject) -> Result<Vec<u8>, WrapError> {
     }
 }
 
-// _encode_realtime_token_payload writes the expiry only when isinstance(value, int), which includes bool
 fn payload_expiry(value: Option<&Json>) -> Json {
     match value {
         Some(value @ Json::Bool(_)) => value.clone(),
@@ -196,7 +193,6 @@ fn payload_expiry(value: Option<&Json>) -> Json {
     }
 }
 
-// The response model's lax int coercion for the public expires_at, which the payload check does not apply
 fn normalize_public_expiry(fields: &mut JsonObject) {
     let Some(value) = fields.get("expires_at") else {
         return;
@@ -253,7 +249,6 @@ fn text_field(fields: &JsonObject, name: &str) -> Option<String> {
     }
 }
 
-// encrypt_value_helper over the configured signing key
 fn encrypt(state: &RouteState, payload: &str) -> Result<String, WrapError> {
     let cipher = stored_cipher(state.server.config.general_settings.cipher.clone());
     let sealed = cipher.encrypt_value(
