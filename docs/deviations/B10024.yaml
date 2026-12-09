@@ -9,6 +9,13 @@ deviations:
       into an error, and _roster_write_status reports 500 for it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213-L2218
   - what: >-
+      A ProxyException whose code carries a leading plus sign, such as "+403", resolves to 403 here,
+      where LiteLLM's str.isdigit() check answers 500.
+    why: >-
+      betterlite reads the code with parse::<u16>(), which accepts an optional plus sign, while
+      Python's isdigit() treats the sign as a non-digit and _roster_write_status falls back to 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213-L2218
+  - what: >-
       A ProxyException whose decimal code is above 65535 resolves to 500 here, where LiteLLM's
       int(exc.code) answers the larger number.
     why: >-
