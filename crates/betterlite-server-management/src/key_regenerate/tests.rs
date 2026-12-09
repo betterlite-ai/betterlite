@@ -567,7 +567,7 @@ async fn team_lookup_without_database_is_an_exception() {
 #[tokio::test]
 async fn preset_does_not_write_routes() {
     let world = World::new(Some(row(Some("user-1"), None)));
-    let mut data = body(&[("key_type", text("generate"))]);
+    let mut data = body(&[("key_type", text("llm_api"))]);
     world
         .run(
             &caller("admin", Some(UserRole::ProxyAdmin)),
