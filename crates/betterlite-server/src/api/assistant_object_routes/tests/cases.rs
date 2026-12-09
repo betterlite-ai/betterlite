@@ -158,6 +158,18 @@ async fn assistant_body_failure() {
         "'float' object has no attribute 'pop'",
     )
     .await;
+    assert_non_object_failure(
+        "true",
+        Json::Bool(true),
+        "'bool' object has no attribute 'pop'",
+    )
+    .await;
+    assert_non_object_failure(
+        "\"text\"",
+        Json::Text(String::from("text")),
+        "'str' object has no attribute 'pop'",
+    )
+    .await;
     assert_body_limit().await;
 }
 
