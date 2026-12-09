@@ -560,7 +560,7 @@ async fn flow_success_sends_the_litellm_headers() {
         }),
         version: Some("1.105.1".to_owned()),
         hidden_params: json_map(
-            r#"{"model_id":"deployment-1","cache_key":"cache-1","api_base":"https://judge.example?key=secret","additional_headers":{"x-judge-region":"eu"}}"#,
+            r#"{"model_id":"deployment-1","cache_key":"cache-1","api_base":"https://judge.example?key=secret","response_cost":0.5,"additional_headers":{"x-judge-region":"eu"}}"#,
         ),
         success_response: None,
         success_error: None,
@@ -599,6 +599,10 @@ async fn flow_success_sends_the_litellm_headers() {
     assert_eq!(
         header_value(&response, "x-judge-region").as_deref(),
         Some("eu")
+    );
+    assert_eq!(
+        header_value(&response, "x-litellm-response-cost").as_deref(),
+        Some("0.5")
     );
     assert_eq!(
         header_value(&response, "x-litellm-key-tpm-limit").as_deref(),
