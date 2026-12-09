@@ -9,8 +9,8 @@ from litellm.proxy.management_endpoints.daily_activity_scopes import (
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue
 
-from .views import JSON, scope_object
-from .wire import Caller
+from .views import scope_object
+from .wire import JSON, Caller
 
 
 class Database(PrismaClient):
@@ -35,13 +35,9 @@ async def dispatch_value(
 def resolution_value(resolution: EntityScopeResolution) -> JsonValue:
     match resolution:
         case ScopeDenied(status_code=status_code, reason=reason):
-            return denial_value(status_code, reason)
+            return {"denied": {"status_code": status_code, "reason": reason}}
         case ResolvedScope():
             return resolved_value(resolution)
-
-
-def denial_value(status_code: int, reason: str) -> JsonValue:
-    return {"denied": {"status_code": status_code, "reason": reason}}
 
 
 def resolved_value(resolved: ResolvedScope) -> JsonValue:

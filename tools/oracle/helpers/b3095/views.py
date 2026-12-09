@@ -101,14 +101,13 @@ def resolver_row(resolver: EntityScopeResolver) -> JsonValue:
         names["export"],
         names.get("cache_leakage_keys"),
     ]
-    return JSON.validate_python(
-        [
-            resolver.entity,
-            resolver.table.value,
-            resolver.entity_id_field,
-            [*resolver.route_prefixes],
-            [*resolver.tags],
-            resolver.include_entity_breakdown,
-            operations,
-        ]
-    )
+    row: list[JsonValue] = [
+        resolver.entity,
+        resolver.table.value,
+        resolver.entity_id_field,
+        [*resolver.route_prefixes],
+        [*resolver.tags],
+        resolver.include_entity_breakdown,
+        operations,
+    ]
+    return JSON.validate_python(row)

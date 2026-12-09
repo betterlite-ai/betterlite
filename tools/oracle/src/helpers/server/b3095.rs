@@ -72,16 +72,16 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         match input {
-            Input::ParseUser { query } => parse_value(EntityQueryParams::User(query.clone())),
-            Input::ParseTeam { query } => parse_value(EntityQueryParams::Team(query.clone())),
-            Input::ParseTag { query } => parse_value(EntityQueryParams::Tag(query.clone())),
+            Input::ParseUser { query } => query_value(EntityQueryParams::User(query.clone())),
+            Input::ParseTeam { query } => query_value(EntityQueryParams::Team(query.clone())),
+            Input::ParseTag { query } => query_value(EntityQueryParams::Tag(query.clone())),
             Input::ParseOrganization { query } => {
-                parse_value(EntityQueryParams::Organization(query.clone()))
+                query_value(EntityQueryParams::Organization(query.clone()))
             }
             Input::ParseCustomer { query } => {
-                parse_value(EntityQueryParams::Customer(query.clone()))
+                query_value(EntityQueryParams::Customer(query.clone()))
             }
-            Input::ParseAgent { query } => parse_value(EntityQueryParams::Agent(query.clone())),
+            Input::ParseAgent { query } => query_value(EntityQueryParams::Agent(query.clone())),
             Input::DispatchTag { caller, query } => {
                 let parsed = parse_entity_query(EntityQueryParams::Tag(query.clone()));
                 dispatch_value(caller, Entity::Tag, &parsed)
@@ -93,10 +93,6 @@ impl Helper for Op {
             Input::Resolvers => Ok(resolver_set()),
         }
     }
-}
-
-fn parse_value(params: EntityQueryParams) -> HelperResult {
-    query_value(&parse_entity_query(params))
 }
 
 fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
@@ -142,7 +138,8 @@ fn dispatch_value(caller: &Caller, entity: Entity, query: &EntityQuery) -> Helpe
     }
 }
 
-fn query_value(query: &EntityQuery) -> HelperResult {
+fn query_value(params: EntityQueryParams) -> HelperResult {
+    let query = parse_entity_query(params);
     Ok(json!({
         "entity_ids": query.entity_ids,
         "exclude_entity_ids": query.exclude_entity_ids,
