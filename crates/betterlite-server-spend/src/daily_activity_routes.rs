@@ -44,13 +44,6 @@ impl DailyActivityRouteState {
             repository: None,
         }
     }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_repository(mut self, repository: Arc<dyn KeyActivityRepository>) -> Self {
-        self.repository = Some(repository);
-        self
-    }
 }
 
 // What one path answers: the resolver that scopes it, the report it serves and the management operation name it logs under

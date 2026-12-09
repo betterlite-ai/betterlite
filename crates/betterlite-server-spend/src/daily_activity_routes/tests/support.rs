@@ -227,12 +227,16 @@ pub(super) fn lookup() -> UserLookup {
 pub(super) fn state(repository: Arc<FakeRepository>) -> DailyActivityRouteState {
     let database = Some(Arc::new(PostgresStore { pool: None }));
     let users = Arc::new(lookup());
-    DailyActivityRouteState::new(database, Some(users)).with_repository(repository)
+    let mut state = DailyActivityRouteState::new(database, Some(users));
+    state.repository = Some(repository);
+    state
 }
 
 pub(super) fn state_without_database(repository: Arc<FakeRepository>) -> DailyActivityRouteState {
     let users = Arc::new(lookup());
-    DailyActivityRouteState::new(None, Some(users)).with_repository(repository)
+    let mut state = DailyActivityRouteState::new(None, Some(users));
+    state.repository = Some(repository);
+    state
 }
 
 // the production source with a pool-less store, so every read reaches the database handle and fails there
