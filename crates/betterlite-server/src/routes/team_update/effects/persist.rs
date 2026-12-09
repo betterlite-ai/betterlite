@@ -152,11 +152,11 @@ pub(super) async fn update_model_aliases(
     user_id: Option<&str>,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<Option<i64>, TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Ok(model_id);
     };
     let rows = PostgresModelAliasRows {
-        store: store.as_ref(),
+        store: database.as_ref(),
     };
     update_model_table(aliases, model_id, user_id, LITELLM_PROXY_ADMIN_NAME, &rows)
         .await
@@ -172,11 +172,11 @@ pub(super) async fn write_team(
     now: DateTime<Utc>,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let columns = team_write_values(data)?;
-    write_team_update(store.as_ref(), team_id, &columns, guard.as_ref(), now)
+    write_team_update(database.as_ref(), team_id, &columns, guard.as_ref(), now)
         .await
         .map_err(|error| TeamUpdateError::http(error.status_code().as_u16(), &error.to_string()))
 }
@@ -187,12 +187,12 @@ pub(super) async fn sync_access_groups(
     store: Option<&Arc<PostgresStore>>,
     invalidation: Option<&AuthInvalidation>,
 ) -> Result<(), TeamUpdateError> {
-    let (Some(store), Some(invalidation)) = (store, invalidation) else {
+    let (Some(database), Some(auth_cache)) = (store, invalidation) else {
         return Err(TeamUpdateError::plain(
             "the team access group cache is not built",
         ));
     };
-    sync_team_access_groups(store.as_ref(), invalidation, team_id)
+    sync_team_access_groups(database.as_ref(), auth_cache, team_id)
         .await
         .map_err(TeamUpdateError::from)
 }
@@ -203,27 +203,28 @@ pub(super) fn schedule_audit(
     sink: Option<&Arc<AuditEventSink>>,
     spawner: &Arc<dyn AuditTaskSpawner>,
 ) {
-    let Some(sink) = sink else {
+    let Some(event_sink) = sink else {
         return;
     };
-    let sink = Arc::clone(sink);
+    let owned_sink = Arc::clone(event_sink);
     let object_id = entry.team_id.to_owned();
     let before_value = entry.before_value.to_owned();
     let after_value = entry.after_value.to_owned();
     let caller = entry.caller.clone();
     let header = entry.litellm_changed_by.map(str::to_owned);
     let task: AuditCallbackFuture = Box::pin(async move {
-        sink.create_object_audit_log(ObjectAuditLog {
-            object_id: &object_id,
-            action: AuditAction::Updated,
-            litellm_changed_by: header.as_deref(),
-            caller: &caller,
-            litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
-            table_name: AuditTable::Team,
-            before_value: Some(&before_value),
-            after_value: Some(&after_value),
-        })
-        .await;
+        owned_sink
+            .create_object_audit_log(ObjectAuditLog {
+                object_id: &object_id,
+                action: AuditAction::Updated,
+                litellm_changed_by: header.as_deref(),
+                caller: &caller,
+                litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
+                table_name: AuditTable::Team,
+                before_value: Some(&before_value),
+                after_value: Some(&after_value),
+            })
+            .await;
     });
     spawner.spawn(task);
 }

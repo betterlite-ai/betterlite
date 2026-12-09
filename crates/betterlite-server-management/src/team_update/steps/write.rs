@@ -4,6 +4,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::json_text::{
     FAILED_TO_SERIALIZE_JSON, JsonEncoder as _, SerdeJsonEncoder, jsonify_object,
 };
+use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 
 use super::super::error::TeamUpdateError;
 use crate::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
@@ -54,6 +55,7 @@ pub fn requested_mcp_servers(permission: &JsonData) -> Option<Vec<String>> {
 }
 
 // jsonify_team_object: top-level dicts, then the two list columns, become the stored JSON strings.
+#[must_use]
 pub fn jsonify_team_object(updated_kv: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
     let mut converted = jsonify_object(updated_kv, &ENCODER);
     for key in ["members_with_roles", "budget_limits"] {
@@ -73,10 +75,6 @@ fn dump(value: &JsonData) -> String {
 }
 
 pub fn safe_dump_router_settings(value: &JsonData) -> Result<String, TeamUpdateError> {
-    betterlite_logging::private_json::safe_json::safe_dumps(
-        value,
-        betterlite_logging::private_json::safe_json::DEFAULT_MAX_RECURSE_DEPTH,
-        None,
-    )
-    .map_err(|error| TeamUpdateError::plain(&error.to_string()))
+    safe_dumps(value, DEFAULT_MAX_RECURSE_DEPTH, None)
+        .map_err(|error| TeamUpdateError::plain(&error.to_string()))
 }

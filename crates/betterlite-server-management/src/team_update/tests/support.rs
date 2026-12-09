@@ -84,24 +84,32 @@ pub(crate) enum FakeFlag {
     CipherFails,
 }
 
+// A value an effect received: still `Unset` until it runs, then the argument, null included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Recorded<T> {
+    #[default]
+    Unset,
+    Captured(Option<T>),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Records {
     pub calls: Vec<String>,
     pub written: Option<BTreeMap<String, JsonData>>,
-    pub guard: Option<Option<MaxBudgetGuard>>,
+    pub guard: Recorded<MaxBudgetGuard>,
     pub validated_metadata: Option<JsonData>,
-    pub validated_existing_metadata: Option<Option<JsonData>>,
-    pub validated_user_id: Option<Option<String>>,
-    pub validated_user_email: Option<Option<String>>,
-    pub validated_user_role: Option<Option<String>>,
-    pub guarded_servers: Option<Option<Vec<String>>>,
-    pub guarded_existing_id: Option<Option<String>>,
+    pub validated_existing_metadata: Recorded<JsonData>,
+    pub validated_user_id: Recorded<String>,
+    pub validated_user_email: Recorded<String>,
+    pub validated_user_role: Recorded<String>,
+    pub guarded_servers: Recorded<Vec<String>>,
+    pub guarded_existing_id: Recorded<String>,
     pub guarded_is_admin: Option<bool>,
-    pub aliases: Option<Option<BTreeMap<String, JsonData>>>,
-    pub aliases_model_id: Option<Option<i64>>,
+    pub aliases: Recorded<BTreeMap<String, JsonData>>,
+    pub aliases_model_id: Recorded<i64>,
     pub org_limits: Option<String>,
     pub moves: Vec<String>,
-    pub model_authority: Option<Option<BTreeMap<String, JsonData>>>,
+    pub model_authority: Recorded<BTreeMap<String, JsonData>>,
     pub backfilled: Option<(String, Vec<String>, String)>,
     pub evicted: Option<(String, Vec<String>)>,
     pub refreshed: Option<String>,
@@ -208,12 +216,11 @@ impl TeamUpdateEffects for Fake {
         !self.flags.contains(&FakeFlag::NoDatabase)
     }
 
-    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
+    async fn find_team(&self, _team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
         self.record("find_team");
         if let Some(error) = self.failure("find_team") {
             return Err(error);
         }
-        let _ = team_id;
         Ok(self.team.clone())
     }
 
@@ -248,10 +255,12 @@ impl TeamUpdateEffects for Fake {
         }
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.validated_metadata = Some(request.metadata.clone());
-        records.validated_existing_metadata = Some(request.existing_metadata.cloned());
-        records.validated_user_id = Some(request.user_id.map(str::to_owned));
-        records.validated_user_email = Some(request.user_email.map(str::to_owned));
-        records.validated_user_role = Some(request.user_role.map(str::to_owned));
+        records.validated_existing_metadata =
+            Recorded::Captured(request.existing_metadata.cloned());
+        records.validated_user_id = Recorded::Captured(request.user_id.map(str::to_owned));
+        records.validated_user_email = Recorded::Captured(request.user_email.map(str::to_owned));
+        records.validated_user_role = Recorded::Captured(request.user_role.map(str::to_owned));
+        drop(records);
         Ok(())
     }
 
@@ -262,7 +271,7 @@ impl TeamUpdateEffects for Fake {
     ) -> Result<bool, TeamUpdateError> {
         self.record("destination_org_admin");
         self.failure("destination_org_admin")
-            .map_or(Ok(self.flags.contains(&FakeFlag::DestinationAdmin)), Err)
+            .map_or_else(|| Ok(self.flags.contains(&FakeFlag::DestinationAdmin)), Err)
     }
 
     async fn validate_organization_move(
@@ -342,6 +351,7 @@ impl TeamUpdateEffects for Fake {
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.member_limits = Some(limits.clone());
         records.supplied = Some(write.supplied.clone());
+        drop(records);
         Ok(())
     }
 
@@ -415,9 +425,11 @@ impl TeamUpdateEffects for Fake {
             ));
         }
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        records.guarded_servers = Some(requested_mcp_servers.map(<[String]>::to_vec));
-        records.guarded_existing_id = Some(existing_object_permission_id.map(str::to_owned));
+        records.guarded_servers = Recorded::Captured(requested_mcp_servers.map(<[String]>::to_vec));
+        records.guarded_existing_id =
+            Recorded::Captured(existing_object_permission_id.map(str::to_owned));
         records.guarded_is_admin = Some(is_proxy_admin);
+        drop(records);
         Ok(())
     }
 
@@ -475,14 +487,15 @@ impl TeamUpdateEffects for Fake {
             return Err(error);
         }
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        records.aliases = Some(aliases.cloned());
-        records.aliases_model_id = Some(model_id);
+        records.aliases = Recorded::Captured(aliases.cloned());
+        records.aliases_model_id = Recorded::Captured(model_id);
+        drop(records);
         Ok(self.model_id)
     }
 
     async fn write_team(
         &self,
-        team_id: &str,
+        _team_id: &str,
         data: &BTreeMap<String, JsonData>,
         guard: Option<MaxBudgetGuard>,
         now: DateTime<Utc>,
@@ -493,9 +506,9 @@ impl TeamUpdateEffects for Fake {
         }
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.written = Some(data.clone());
-        records.guard = Some(guard);
+        records.guard = Recorded::Captured(guard);
         records.written_now = Some(now);
-        let _ = team_id;
+        drop(records);
         if self.flags.contains(&FakeFlag::EmptyRow) {
             return Ok(None);
         }

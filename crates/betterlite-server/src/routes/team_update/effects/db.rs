@@ -35,13 +35,13 @@ pub(super) async fn find_team(
     store: Option<&Arc<PostgresStore>>,
     team_id: &str,
 ) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Ok(None);
     };
     let repository = TeamRepository {
         database: TeamDatabase {
-            db: store.as_ref(),
-            writer_db: store.as_ref(),
+            db: database.as_ref(),
+            writer_db: database.as_ref(),
         },
         use_writer: true,
     };
@@ -58,10 +58,10 @@ pub(super) async fn strongest_role(
     caller: &TeamCaller,
     team: &TeamBase<String>,
 ) -> Result<Option<TeamRole>, TeamUpdateError> {
-    let Some(access) = access else {
+    let Some(team_access) = access else {
         return Ok(None);
     };
-    access
+    team_access
         .strongest_role(caller, team)
         .await
         .map_err(TeamUpdateError::from)
@@ -73,10 +73,10 @@ pub(super) async fn destination_org_admin(
     user_id: &str,
     organization_id: &str,
 ) -> Result<bool, TeamUpdateError> {
-    let Some(access) = access else {
+    let Some(team_access) = access else {
         return Ok(false);
     };
-    access
+    team_access
         .org_roles
         .is_org_admin(user_id, organization_id)
         .await
@@ -91,7 +91,7 @@ pub(super) async fn validate_router_weights(
     router_settings: &BTreeMap<String, JsonData>,
     cipher: &CipherSettings,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let text = serde_json::to_string(router_settings)
@@ -100,7 +100,7 @@ pub(super) async fn validate_router_weights(
         serde_json::from_str(&text).map_err(|error| TeamUpdateError::plain(&error.to_string()))?;
     let availability = Availability::default();
     let models = ModelRepository::new(
-        Some(prisma(store.as_ref(), &availability)),
+        Some(prisma(database.as_ref(), &availability)),
         redis_config_change_publisher::<TableError>(None),
         None,
         db_cipher(cipher),
@@ -160,7 +160,7 @@ fn db_cipher(settings: &CipherSettings) -> DbCipher {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn prisma<'store>(
+const fn prisma<'store>(
     store: &'store PostgresStore,
     availability: &'store Availability,
 ) -> PrismaClient<'store> {

@@ -65,10 +65,10 @@ impl TeamUpdateError {
 
 impl From<ManagementGuardError> for TeamUpdateError {
     fn from(error: ManagementGuardError) -> Self {
-        match error.status_code() {
-            Some(status) => Self::http(u16::from(status), &error.to_string()),
-            None => Self::plain(&error.to_string()),
-        }
+        error.status_code().map_or_else(
+            || Self::plain(&error.to_string()),
+            |status| Self::http(u16::from(status), &error.to_string()),
+        )
     }
 }
 
@@ -80,10 +80,10 @@ impl From<AuthLimitInputsError> for TeamUpdateError {
 
 impl From<TeamAccessError> for TeamUpdateError {
     fn from(error: TeamAccessError) -> Self {
-        match error.status() {
-            Some(status) => Self::http(status, &error.to_string()),
-            None => Self::plain(&error.to_string()),
-        }
+        error.status().map_or_else(
+            || Self::plain(&error.to_string()),
+            |status| Self::http(status, &error.to_string()),
+        )
     }
 }
 
@@ -132,10 +132,10 @@ impl From<TeamContractError> for TeamUpdateError {
 
 impl From<RouterWeightError> for TeamUpdateError {
     fn from(error: RouterWeightError) -> Self {
-        match error.status_code() {
-            Some(status) => Self::http(u16::from(status), &error.to_string()),
-            None => Self::plain(&error.to_string()),
-        }
+        error.status_code().map_or_else(
+            || Self::plain(&error.to_string()),
+            |status| Self::http(u16::from(status), &error.to_string()),
+        )
     }
 }
 
@@ -150,10 +150,10 @@ impl From<TeamOrgMoveError> for TeamUpdateError {
         if let Some(exception) = error.proxy_exception() {
             return Self::Proxy(Box::new(exception.clone()));
         }
-        match error.status_code() {
-            Some(status) => Self::http(u16::from(status), &error.to_string()),
-            None => Self::plain(&error.to_string()),
-        }
+        error.status_code().map_or_else(
+            || Self::plain(&error.to_string()),
+            |status| Self::http(u16::from(status), &error.to_string()),
+        )
     }
 }
 
@@ -177,10 +177,10 @@ impl From<AdminGrantError> for TeamUpdateError {
 
 impl From<ObjectPermissionError> for TeamUpdateError {
     fn from(error: ObjectPermissionError) -> Self {
-        match error.status_code() {
-            Some(status) => Self::http(u16::from(status), &error.to_string()),
-            None => Self::plain(&error.to_string()),
-        }
+        error.status_code().map_or_else(
+            || Self::plain(&error.to_string()),
+            |status| Self::http(u16::from(status), &error.to_string()),
+        )
     }
 }
 

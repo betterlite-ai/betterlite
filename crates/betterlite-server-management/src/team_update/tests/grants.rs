@@ -6,7 +6,7 @@ use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_base::team_access::access::TeamRole;
 use rust_decimal::Decimal;
 
-use super::support::{Scenario, team};
+use super::support::{Recorded, Scenario, team};
 use crate::team_limits::guard::MaxBudgetGuard;
 use crate::team_update::error::TeamUpdateError;
 
@@ -196,10 +196,10 @@ async fn org_admin_budget_growth() {
         .await
         .expect("an org admin raises the budget without the pinned guard");
     let records = scenario.fake.records();
-    assert_eq!(records.guard, Some(None));
+    assert_eq!(records.guard, Recorded::Captured(None));
     assert_eq!(
         records.written.as_ref().and_then(|kv| kv.get("max_budget")),
-        Some(&JsonData::Number(serde_json::Number::from(200)))
+        Some(&JsonData::Number(serde_json::Number::from(200_i32)))
     );
 }
 
@@ -214,8 +214,8 @@ async fn team_admin_budget_guard() {
     let records = scenario.fake.records();
     assert_eq!(
         records.guard,
-        Some(Some(MaxBudgetGuard {
-            expected: Some(Amount(Decimal::from(100))),
+        Recorded::Captured(Some(MaxBudgetGuard {
+            expected: Some(Amount(Decimal::from(100_i32))),
         }))
     );
     let error = scenario
@@ -323,11 +323,11 @@ async fn model_budget_ceiling_always_checked() {
             .iter()
             .any(|call| call == "model_budget_ceiling")
     );
+    let Recorded::Captured(authority) = records.model_authority else {
+        panic!("the ceiling authority ran");
+    };
     assert!(
-        records
-            .model_authority
-            .expect("the ceiling authority ran")
-            .is_some(),
+        authority.is_some(),
         "the stored model budgets reach the authority check"
     );
 }

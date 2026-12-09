@@ -80,11 +80,11 @@ pub(super) async fn validate_organization_move(
     user_role: Option<UserRole>,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(store),
+        store: Arc::clone(database),
     };
     let members = NoMemberAdd;
     let fetch = OrganizationFetch {
@@ -113,11 +113,11 @@ pub(super) async fn check_org_limits(
     request: &UpdateTeamRequest,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(store),
+        store: Arc::clone(database),
     };
     let found = organizations
         .find_organization(organization_id)
@@ -128,8 +128,8 @@ pub(super) async fn check_org_limits(
     };
     let availability = Availability::default();
     let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
+        writer: database.as_ref(),
+        reader: database.as_ref(),
         availability: &availability,
     };
     check_org_team_limits(
@@ -175,13 +175,13 @@ pub(super) async fn guard_mcp_grant(
     is_proxy_admin: bool,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let availability = Availability::default();
     let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
+        writer: database.as_ref(),
+        reader: database.as_ref(),
         availability: &availability,
     };
     guard_all_proxy_team_grant(
@@ -201,13 +201,13 @@ pub(super) async fn update_object_permission(
     existing_object_permission_id: Option<&str>,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
     let availability = Availability::default();
     let client = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
+        writer: database.as_ref(),
+        reader: database.as_ref(),
         availability: &availability,
     };
     write_permission(updated_kv, existing_object_permission_id, Some(client), &[])
@@ -223,11 +223,11 @@ pub(super) async fn evict_member_caches(
     invalidation: Option<&AuthInvalidation>,
     inflight: &MembershipInflight<()>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(invalidation) = invalidation else {
+    let Some(auth_cache) = invalidation else {
         return Err(TeamUpdateError::plain("the auth cache is not built"));
     };
     let eviction = AuthMembershipEviction {
-        invalidation,
+        invalidation: auth_cache,
         inflight,
     };
     // ast-grep-ignore: no-long-names
@@ -242,14 +242,14 @@ pub(super) async fn refresh_cache(
     team: &LiteLLMTeamTable,
     invalidation: Option<&AuthInvalidation>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(invalidation) = invalidation else {
+    let Some(auth_cache) = invalidation else {
         return Err(TeamUpdateError::plain("the auth cache is not built"));
     };
     let mut cached = LiteLLMTeamTableCachedObj {
         team: team.clone(),
         last_refreshed_at: None,
     };
-    invalidation
+    auth_cache
         .cache_team_object(&team.fields.base.team_id, &mut cached)
         .await
         .map_err(TeamUpdateError::from)

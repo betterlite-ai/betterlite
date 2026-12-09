@@ -142,11 +142,11 @@ async fn negative_budget_fields() {
         message,
         "max_budget must be a non-negative finite number. Received: -1"
     );
-    let (status, message) =
+    let (soft_status, soft_message) =
         status_text(&scenario, r#"{"team_id":"team-1","soft_budget":-2.5}"#).await;
-    assert_eq!(status, 400);
+    assert_eq!(soft_status, 400);
     assert_eq!(
-        message,
+        soft_message,
         "soft_budget must be a non-negative finite number. Received: -2.5"
     );
 }
@@ -216,7 +216,7 @@ async fn team_admin_filtered_request() {
         .expect("the team write carries the filtered request");
     assert_eq!(
         written.get("max_budget"),
-        Some(&JsonData::Number(serde_json::Number::from(90)))
+        Some(&JsonData::Number(serde_json::Number::from(90_i32)))
     );
     assert!(
         !written.contains_key("team_alias"),

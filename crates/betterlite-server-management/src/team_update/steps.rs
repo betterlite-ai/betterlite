@@ -108,21 +108,19 @@ pub fn check_budget_pair(
             ));
         }
     }
-    if let Some(max) = fields.max_budget {
-        let soft = fields
+    if let Some(max) = fields.max_budget
+        && let Some(soft) = fields
             .soft_budget
-            .or_else(|| existing.fields.base.soft_budget.map(Amount));
-        if let Some(soft) = soft
-            && max.0 <= soft.0
-        {
-            return Err(TeamUpdateError::http(
-                400,
-                &format!(
-                    "max_budget ({}) must be strictly greater than soft_budget ({})",
-                    max.0, soft.0
-                ),
-            ));
-        }
+            .or_else(|| existing.fields.base.soft_budget.map(Amount))
+        && max.0 <= soft.0
+    {
+        return Err(TeamUpdateError::http(
+            400,
+            &format!(
+                "max_budget ({}) must be strictly greater than soft_budget ({})",
+                max.0, soft.0
+            ),
+        ));
     }
     Ok(())
 }
@@ -244,7 +242,6 @@ pub fn dump_router_settings(
     Ok(())
 }
 
-#[must_use]
 pub fn supplied_kv(
     request: &UpdateTeamRequest,
 ) -> Result<BTreeMap<String, JsonData>, TeamUpdateError> {

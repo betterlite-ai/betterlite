@@ -202,12 +202,12 @@ pub(super) async fn check_organization_limits(
     existing: &LiteLLMTeamTable,
     effects: &dyn TeamUpdateEffects,
 ) -> Result<(), TeamUpdateError> {
-    let organization_id = request
+    let Some(organization_id) = request
         .fields
         .organization_id
         .clone()
-        .or_else(|| existing.fields.base.organization_id.clone());
-    let Some(organization_id) = organization_id else {
+        .or_else(|| existing.fields.base.organization_id.clone())
+    else {
         return Ok(());
     };
     effects.check_org_limits(&organization_id, request).await

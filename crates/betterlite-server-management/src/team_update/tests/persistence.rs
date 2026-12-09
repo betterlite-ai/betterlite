@@ -4,7 +4,7 @@ use betterlite_db::table_ops::columns::TeamColumn;
 use betterlite_server_base::key_fields::values::Amount;
 use rust_decimal::Decimal;
 
-use super::support::{FakeFlag, Scenario, auth, json, team};
+use super::support::{FakeFlag, Recorded, Scenario, auth, json, team};
 use crate::team_update::execute::TeamUpdateResponse;
 use crate::team_update::steps::columns;
 
@@ -73,9 +73,9 @@ async fn submitted_metadata_stripped() {
         fields.get("owner"),
         Some(&JsonData::String("bob".to_owned()))
     );
-    let existing = records
-        .validated_existing_metadata
-        .expect("the stored metadata");
+    let Recorded::Captured(existing) = records.validated_existing_metadata else {
+        panic!("the stored metadata");
+    };
     let JsonData::Object(existing_fields) = existing.expect("stored metadata") else {
         panic!("stored metadata is an object");
     };
@@ -124,7 +124,10 @@ async fn member_limit_upsert() {
         .expect("the member budget is upserted");
     let records = scenario.fake.records();
     let limits = records.member_limits.expect("the limits reach the helper");
-    assert_eq!(limits.team_member_budget, Some(Amount(Decimal::from(10))));
+    assert_eq!(
+        limits.team_member_budget,
+        Some(Amount(Decimal::from(10_i32)))
+    );
     assert_eq!(limits.team_member_rpm_limit, Some(5));
     let (team_id, user_ids, budget_id) = records.backfilled.expect("the roster is backfilled");
     assert_eq!(team_id, "team-1");
@@ -272,7 +275,10 @@ async fn mcp_wildcard_grant() {
         .await
         .expect("a proxy admin grants the wildcard");
     let records = scenario.fake.records();
-    assert_eq!(records.guarded_servers, Some(Some(vec!["*".to_owned()])));
+    assert_eq!(
+        records.guarded_servers,
+        Recorded::Captured(Some(vec!["*".to_owned()]))
+    );
     assert_eq!(records.guarded_is_admin, Some(true));
     assert_eq!(
         records
@@ -400,12 +406,12 @@ async fn aliases_before_team_write() {
         .position(|call| call == "write_team")
         .expect("write");
     assert!(alias < write);
-    assert_eq!(records.aliases_model_id, Some(Some(7)));
+    assert_eq!(records.aliases_model_id, Recorded::Captured(Some(7)));
     let written = records.written.expect("the team write");
     assert!(!written.contains_key("model_aliases"));
     assert_eq!(
         written.get("model_id"),
-        Some(&JsonData::Number(serde_json::Number::from(9)))
+        Some(&JsonData::Number(serde_json::Number::from(9_i32)))
     );
 }
 
@@ -540,7 +546,7 @@ fn all_columns_map_to_their_kinds() {
     );
     assert_eq!(
         written.get(&TeamColumn::MaxBudget),
-        Some(&TokenValue::Number(Decimal::from(100)))
+        Some(&TokenValue::Number(Decimal::from(100_i32)))
     );
     assert_eq!(
         written.get(&TeamColumn::TpmLimit),
@@ -575,11 +581,14 @@ async fn metadata_identity_fields_from_auth() {
         .await
         .expect("the metadata validator runs");
     let records = scenario.fake.records();
-    assert_eq!(records.validated_user_id, Some(Some("alice".to_owned())));
-    assert_eq!(records.validated_user_email, Some(None));
+    assert_eq!(
+        records.validated_user_id,
+        Recorded::Captured(Some("alice".to_owned()))
+    );
+    assert_eq!(records.validated_user_email, Recorded::Captured(None));
     assert_eq!(
         records.validated_user_role,
-        Some(Some("proxy_admin".to_owned()))
+        Recorded::Captured(Some("proxy_admin".to_owned()))
     );
 }
 

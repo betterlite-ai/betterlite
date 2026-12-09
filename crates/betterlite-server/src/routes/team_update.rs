@@ -93,7 +93,7 @@ async fn update_team_handler(
         Err(response) => return *response,
     };
     match Presented::new(context, &headers) {
-        Ok(presented) => respond(&state, request, presented).await,
+        Ok(presented) => respond(&state, request, &presented).await,
         Err(response) => response,
     }
 }
@@ -102,7 +102,7 @@ async fn update_team_handler(
 async fn respond(
     state: &TeamUpdateRouteState,
     request: UpdateTeamRequest,
-    presented: Presented,
+    presented: &Presented,
 ) -> Response {
     let caller = TeamUpdateCaller {
         auth: &presented.auth,
@@ -110,7 +110,7 @@ async fn respond(
         litellm_changed_by: presented.changed_by.as_deref(),
     };
     let settings = settings_of(state);
-    let effects = effects_of(state, &presented);
+    let effects = effects_of(state, presented);
     let call = ManagementCall {
         function_name: "update_team",
         request_kwargs: JsonObject::new(),

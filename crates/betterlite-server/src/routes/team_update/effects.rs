@@ -50,7 +50,7 @@ pub(super) struct UpdateEffects<'a> {
 
 #[cfg_attr(test, mutants::skip)]
 impl<'a> UpdateEffects<'a> {
-    fn budget_writes(&self) -> persist::BudgetWrites<'a> {
+    const fn budget_writes(&self) -> persist::BudgetWrites<'a> {
         persist::BudgetWrites {
             store: self.budget,
             caller: self.budget_caller,

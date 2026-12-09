@@ -13,8 +13,8 @@ pub(super) async fn backfill_member_budgets(
     budget_id: &str,
     store: Option<&Arc<PostgresStore>>,
 ) -> Result<(), TeamUpdateError> {
-    let Some(store) = store else {
+    let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
     };
-    backfill_member_budget_rows(store, team_id, roster, budget_id).await
+    backfill_member_budget_rows(database, team_id, roster, budget_id).await
 }

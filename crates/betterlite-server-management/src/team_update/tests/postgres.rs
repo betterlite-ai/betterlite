@@ -1,4 +1,6 @@
-use betterlite_db::budget_permission_rows::JsonData;
+use std::collections::BTreeMap;
+
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::key_repository::table::TokenValue;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::columns::TeamColumn;
@@ -120,9 +122,7 @@ async fn alias_of(pool: &Pool, team_id: &str) -> Option<String> {
     row.get(0)
 }
 
-pub(crate) async fn pinned_rows() -> usize {
-    let (fixture, pool) = database().await;
-    let store = store(&pool);
+fn pinned_document() -> BTreeMap<String, JsonData> {
     let document = serde_json::from_str::<JsonData>(
         r#"{
             "team_alias": "pinned",
@@ -138,21 +138,10 @@ pub(crate) async fn pinned_rows() -> usize {
     let JsonData::Object(kv) = document else {
         panic!("the update is an object");
     };
-    let stored = write::jsonify_team_object(&kv);
-    let data = columns::team_write_values(&stored).expect("the columns encode");
-    let written = write_team_update(&store, "team-pinned", &data, None, instant())
-        .await
-        .expect("the row writes")
-        .expect("the row exists");
-    assert_eq!(written.fields.base.team_alias.as_deref(), Some("pinned"));
-    assert_eq!(written.fields.base.max_budget, Some(Decimal::from(90)));
-    assert!(written.fields.base.blocked);
-    assert_eq!(
-        written.fields.updated_at,
-        Some(betterlite_db::budget_permission_rows::Timestamp::Naive(
-            instant().naive_utc()
-        ))
-    );
+    write::jsonify_team_object(&kv)
+}
+
+async fn assert_stored_columns(pool: &Pool, stored: &BTreeMap<String, JsonData>) {
     let client = pool.get().await.expect("a connection");
     let row = client
         .query_one(
@@ -161,12 +150,12 @@ pub(crate) async fn pinned_rows() -> usize {
         )
         .await
         .expect("the stored row");
-    let metadata: String = row.get(0);
-    let members: String = row.get(1);
-    let router: String = row.get(2);
-    let metadata: JsonData = serde_json::from_str(&metadata).expect("stored metadata");
-    let members: JsonData = serde_json::from_str(&members).expect("stored members");
-    let router: JsonData = serde_json::from_str(&router).expect("stored router");
+    let metadata_text: String = row.get(0);
+    let members_text: String = row.get(1);
+    let router_text: String = row.get(2);
+    let metadata: JsonData = serde_json::from_str(&metadata_text).expect("stored metadata");
+    let members: JsonData = serde_json::from_str(&members_text).expect("stored members");
+    let router: JsonData = serde_json::from_str(&router_text).expect("stored router");
     assert_eq!(
         metadata,
         stored.get("metadata").cloned().unwrap_or(JsonData::Null)
@@ -185,6 +174,25 @@ pub(crate) async fn pinned_rows() -> usize {
             .cloned()
             .unwrap_or(JsonData::Null)
     );
+}
+
+pub(crate) async fn pinned_rows() -> usize {
+    let (fixture, pool) = database().await;
+    let store = store(&pool);
+    let stored = pinned_document();
+    let data = columns::team_write_values(&stored).expect("the columns encode");
+    let written = write_team_update(&store, "team-pinned", &data, None, instant())
+        .await
+        .expect("the row writes")
+        .expect("the row exists");
+    assert_eq!(written.fields.base.team_alias.as_deref(), Some("pinned"));
+    assert_eq!(written.fields.base.max_budget, Some(Decimal::from(90_i32)));
+    assert!(written.fields.base.blocked);
+    assert_eq!(
+        written.fields.updated_at,
+        Some(Timestamp::Naive(instant().naive_utc()))
+    );
+    assert_stored_columns(&pool, &stored).await;
     close(fixture, pool).await;
     6
 }
@@ -192,11 +200,10 @@ pub(crate) async fn pinned_rows() -> usize {
 pub(crate) async fn failure_effects() -> usize {
     let (fixture, pool) = database().await;
     let store = store(&pool);
-    let data = [(TeamColumn::TeamAlias, TokenValue::Text("late".to_owned()))]
-        .into_iter()
-        .collect();
+    let data =
+        std::iter::once((TeamColumn::TeamAlias, TokenValue::Text("late".to_owned()))).collect();
     let stale = MaxBudgetGuard {
-        expected: Some(Amount(Decimal::from(5))),
+        expected: Some(Amount(Decimal::from(5_i32))),
     };
     let error = write_team_update(&store, "team-stale", &data, Some(&stale), instant())
         .await
@@ -211,7 +218,7 @@ pub(crate) async fn failure_effects() -> usize {
         .expect("an absent row is not an error");
     assert!(missing.is_none());
     let current = MaxBudgetGuard {
-        expected: Some(Amount(Decimal::from(100))),
+        expected: Some(Amount(Decimal::from(100_i32))),
     };
     let written = write_team_update(&store, "team-stale", &data, Some(&current), instant())
         .await

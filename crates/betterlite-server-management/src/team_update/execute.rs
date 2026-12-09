@@ -92,7 +92,7 @@ fn ensure_database(effects: &dyn TeamUpdateEffects) -> Result<(), TeamUpdateErro
     Err(TeamUpdateError::http(500, steps::DB_NOT_CONNECTED_ERROR))
 }
 
-fn clocks_of(settings: &TeamUpdateSettings<'_>) -> ResetClocks<'static> {
+const fn clocks_of(settings: &TeamUpdateSettings<'_>) -> ResetClocks<'static> {
     ResetClocks {
         reset_now: settings.now,
         calendar_now: settings.now,

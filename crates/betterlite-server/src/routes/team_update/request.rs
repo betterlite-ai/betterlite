@@ -76,7 +76,7 @@ fn invalid_json() -> Response {
 
 // The contract rejected a body whose team_id decoded; the field issue FastAPI would name is not known here.
 #[cfg_attr(test, mutants::skip)]
-fn contract_error(error: TeamContractError) -> Response {
+fn contract_error(error: &TeamContractError) -> Response {
     let body = ValidationBody {
         detail: vec![ContractIssue {
             kind: "value_error",
@@ -107,7 +107,7 @@ pub(super) fn decode(body: &[u8]) -> Result<UpdateTeamRequest, Box<Response>> {
             value.clone(),
         ))),
         Some(JsonData::String(_)) => {
-            UpdateTeamRequest::from_value(&value).map_err(|error| Box::new(contract_error(error)))
+            UpdateTeamRequest::from_value(&value).map_err(|error| Box::new(contract_error(&error)))
         }
         Some(
             JsonData::Null
