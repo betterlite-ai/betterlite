@@ -74,13 +74,13 @@ impl RosterWrites<'_> {
         let auth = proxy_admin()?;
         match self.writes.write_member(write, &auth).await {
             Ok(()) => Ok(()),
-            Err(error) => match skip_message(write, &error) {
-                Some(message) => {
+            Err(error) => skip_message(write, &error).map_or_else(
+                || Err(error),
+                |message| {
                     tracing::debug!("{message}");
                     Ok(())
-                }
-                None => Err(error),
-            },
+                },
+            ),
         }
     }
 }
@@ -123,8 +123,8 @@ fn record_failure(
 // LiteLLM's two idempotent cases: the proxy's already-in-team type on an add, and the delete service's absent-user rejection.
 fn skip_message(write: &RosterWrite, error: &RosterWriteError) -> Option<String> {
     match (write, error) {
-        (RosterWrite::Add { user_id, team_id }, RosterWriteError::Add(error))
-            if already_in_team(error) =>
+        (RosterWrite::Add { user_id, team_id }, RosterWriteError::Add(write_error))
+            if already_in_team(write_error) =>
         {
             Some(format!(
                 "User {user_id} is already in team {team_id}, skipping add"

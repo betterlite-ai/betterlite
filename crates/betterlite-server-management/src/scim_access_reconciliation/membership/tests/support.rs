@@ -386,24 +386,21 @@ impl TeamMembershipWrite for RecordingWrites {
         auth: &UserAPIKeyAuth,
     ) -> Result<(), RosterWriteError> {
         let caller = RemovalCaller::from_auth(auth).expect("the principal serializes");
-        let role = match caller.user_role {
-            Some(role) => role.to_string(),
-            None => String::new(),
-        };
+        let role = caller
+            .user_role
+            .map_or_else(String::new, |value| format!("{value}"));
         match write {
             RosterWrite::Add { user_id, team_id } => {
                 self.log.push(format!("add:{user_id}:{team_id}:{role}"));
-                match lock(&self.add_errors).pop_front() {
-                    Some(error) => Err(RosterWriteError::Add(error)),
-                    None => Ok(()),
-                }
+                lock(&self.add_errors)
+                    .pop_front()
+                    .map_or(Ok(()), |error| Err(RosterWriteError::Add(error)))
             }
             RosterWrite::Remove { user_id, team_id } => {
                 self.log.push(format!("remove:{user_id}:{team_id}:{role}"));
-                match lock(&self.remove_errors).pop_front() {
-                    Some(error) => Err(RosterWriteError::Remove(error)),
-                    None => Ok(()),
-                }
+                lock(&self.remove_errors)
+                    .pop_front()
+                    .map_or(Ok(()), |error| Err(RosterWriteError::Remove(error)))
             }
         }
     }

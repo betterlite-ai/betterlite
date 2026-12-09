@@ -25,8 +25,8 @@ pub enum RosterWriteError {
 #[must_use]
 pub fn roster_write_status(error: &RosterWriteError) -> u16 {
     match error {
-        RosterWriteError::Add(error) => error.status(),
-        RosterWriteError::Remove(error) => remove_status(error),
+        RosterWriteError::Add(write) => write.status(),
+        RosterWriteError::Remove(write) => remove_status(write),
         RosterWriteError::Principal(_) => 500,
     }
 }

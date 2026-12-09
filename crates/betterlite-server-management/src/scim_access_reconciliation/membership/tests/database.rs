@@ -16,8 +16,8 @@ use tokio_postgres::{Config, NoTls};
 use tokio_util::task::TaskTracker;
 use tracing::Level;
 
+use super::super::error::ScimRosterSyncError;
 use super::RosterWrites;
-use super::error::ScimRosterSyncError;
 use super::support::{Fixture, capture, fixture};
 use crate::key_archive::clock::SystemArchiveClock;
 use crate::member_identity::tables::PostgresMemberIdentity;
