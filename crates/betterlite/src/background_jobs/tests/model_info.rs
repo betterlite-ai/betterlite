@@ -49,7 +49,7 @@ async fn model_info_refresh_runs_on_a_private_scheduler_without_one() {
             panic!("expected a private scheduler");
         };
         assert_eq!(SchedulerState::Running, private.state());
-        assert!(private.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some())
+        assert!(private.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some());
     };
     handle.shutdown(None).unwrap();
     let ModelInfoRefresh::Private(private) = &handle else {
