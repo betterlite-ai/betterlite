@@ -157,7 +157,7 @@ impl RotationEffects for DbEffects {
         old_hash: &str,
         data: &BTreeMap<String, JsonData>,
     ) -> Result<Option<BTreeMap<String, JsonData>>, RotationError> {
-        self.recorder.record("update_token")?;
+        self.recorder.note("update_token");
         let mut written = data.clone();
         if self.failure == Some(Failure::UpdateColumn) {
             written.insert(

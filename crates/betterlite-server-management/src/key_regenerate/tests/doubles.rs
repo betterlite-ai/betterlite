@@ -81,16 +81,11 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    fn note(&self, name: &'static str) {
+    pub(crate) fn note(&self, name: &'static str) {
         self.names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(name);
-    }
-
-    pub(crate) fn record(&self, name: &'static str) -> Result<(), RotationError> {
-        self.note(name);
-        Ok(())
     }
 
     #[must_use]
@@ -124,7 +119,8 @@ fn echo(data: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
 #[async_trait]
 impl RotationEffects for Recorder {
     async fn organization(&self, _organization_id: &str) -> Result<(), RotationError> {
-        self.record("organization")
+        self.note("organization");
+        Ok(())
     }
 
     async fn output_token_estimates(
@@ -132,7 +128,8 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.record("output_token_estimates")
+        self.note("output_token_estimates");
+        Ok(())
     }
 
     async fn batch_limits(
@@ -140,7 +137,8 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.record("batch_limits")
+        self.note("batch_limits");
+        Ok(())
     }
 
     async fn end_user_budget(
@@ -148,11 +146,13 @@ impl RotationEffects for Recorder {
         _requested: Option<&str>,
         _existing: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.record("end_user_budget")
+        self.note("end_user_budget");
+        Ok(())
     }
 
     async fn update_hook(&self, _request: &UpdateKeyRequest) -> Result<(), RotationError> {
-        self.record("update_hook")
+        self.note("update_hook");
+        Ok(())
     }
 
     async fn prepare(
@@ -161,12 +161,13 @@ impl RotationEffects for Recorder {
         _existing: &LiteLLMVerificationToken,
         _time: &RotationTime<'_>,
     ) -> Result<Row, RotationError> {
-        self.record("prepare")?;
+        self.note("prepare");
         Ok(Row::new())
     }
 
     fn validate_alias(&self, _alias: Option<&str>) -> Result<(), RotationError> {
-        self.record("validate_alias")
+        self.note("validate_alias");
+        Ok(())
     }
 
     async fn unified_policy(
@@ -175,7 +176,8 @@ impl RotationEffects for Recorder {
         _patch: &Row,
         _body: PolicyRequestBody,
     ) -> Result<(), RotationError> {
-        self.record("unified_policy")
+        self.note("unified_policy");
+        Ok(())
     }
 
     async fn object_permission(
@@ -183,12 +185,12 @@ impl RotationEffects for Recorder {
         _patch: &mut Row,
         _existing_id: Option<&str>,
     ) -> Result<Option<String>, RotationError> {
-        self.record("object_permission")?;
+        self.note("object_permission");
         Ok(Some(String::from("perm-new")))
     }
 
     async fn jwt_mapping_keys(&self, _old_hash: &str) -> Result<Vec<String>, RotationError> {
-        self.record("jwt_mapping_keys")?;
+        self.note("jwt_mapping_keys");
         Ok(vec![String::from("jwt-key")])
     }
 
@@ -198,7 +200,8 @@ impl RotationEffects for Recorder {
         _caller: &CallerIdentity,
         _changed_by: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.record("archive")
+        self.note("archive");
+        Ok(())
     }
 
     async fn deprecated(
@@ -207,7 +210,8 @@ impl RotationEffects for Recorder {
         _new_hash: &str,
         _revoke_at: DateTime<Utc>,
     ) -> Result<(), RotationError> {
-        self.record("deprecated")
+        self.note("deprecated");
+        Ok(())
     }
 
     async fn update_token(
@@ -215,7 +219,7 @@ impl RotationEffects for Recorder {
         _old_hash: &str,
         data: &BTreeMap<String, JsonData>,
     ) -> Result<Option<BTreeMap<String, JsonData>>, RotationError> {
-        self.record("update_token")?;
+        self.note("update_token");
         Ok(Some(echo(data)))
     }
 
@@ -238,7 +242,8 @@ impl RotationEffects for Recorder {
         _update: Option<KeyAccessGroupUpdate<'_>>,
         _existing: Option<&[String]>,
     ) -> Result<(), RotationError> {
-        self.record("sync_groups")
+        self.note("sync_groups");
+        Ok(())
     }
 
     fn queue_rotated(

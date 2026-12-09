@@ -5,7 +5,7 @@ pub(crate) mod doubles;
 mod fixtures;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
@@ -14,6 +14,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_rotation_write::Settings as KeyRotationSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::team_rows::team::TeamFields;
@@ -22,7 +23,7 @@ use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use tokio_util::task::TaskTracker;
 
 use super::flow::regenerate_key;
@@ -94,7 +95,7 @@ fn row(user_id: Option<&str>, team_id: Option<&str>) -> LiteLLMVerificationToken
     stored.user_id = user_id.map(str::to_owned);
     stored.team_id = team_id.map(str::to_owned);
     stored.access_group_ids = None;
-    stored.metadata = Default::default();
+    stored.metadata = Payload::default();
     stored
 }
 
@@ -107,9 +108,16 @@ struct RecorderState {
     search_saw_normalized: bool,
 }
 
+impl RecorderState {
+    fn note_lookup(&mut self, hashed: &str) {
+        self.lookups.push(hashed.to_owned());
+        self.reads = self.reads.saturating_add(1);
+    }
+}
+
 struct World {
     row: Option<LiteLLMVerificationToken>,
-    lookup_error: bool,
+    lookup_error: Option<String>,
     master_key: Option<String>,
     has_database: bool,
     changed_by: Option<String>,
@@ -131,7 +139,7 @@ impl World {
     fn new(row: Option<LiteLLMVerificationToken>) -> Self {
         Self {
             row,
-            lookup_error: false,
+            lookup_error: None,
             master_key: None,
             has_database: true,
             changed_by: None,
@@ -155,7 +163,7 @@ impl World {
         self
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, RecorderState> {
+    fn state(&self) -> MutexGuard<'_, RecorderState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -200,14 +208,10 @@ impl World {
 #[async_trait]
 impl KeyRows for World {
     async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError> {
-        {
-            let mut state = self.state();
-            state.lookups.push(hashed.to_owned());
-            state.reads += 1;
-        }
-        if self.lookup_error {
+        self.state().note_lookup(hashed);
+        if let Some(message) = &self.lookup_error {
             return Err(KeyRowError::Read {
-                message: String::from("the row read failed"),
+                message: message.clone(),
             });
         }
         Ok(self.row.clone())
@@ -222,10 +226,9 @@ impl MasterKeyRotation for World {
         _new_master_key: &SecretString,
     ) -> Result<(), CaughtFailure> {
         self.state().master_calls += 1;
-        match &self.master_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
+        self.master_error
+            .as_ref()
+            .map_or(Ok(()), |error| Err(error.clone()))
     }
 }
 
@@ -255,9 +258,8 @@ impl ResourceGrants for World {
             grants.permission,
             Some(JsonData::Object(fields)) if fields.contains_key("mcp_servers")
         );
-        let mut state = self.state();
-        state.grants.push("search");
-        state.search_saw_normalized = saw;
+        self.state().grants.push("search");
+        self.state().search_saw_normalized = saw;
         Ok(())
     }
 
@@ -664,7 +666,7 @@ async fn route_exception_shapes() {
         .expect("the master rotation failure surfaces");
     assert_eq!(http(&error), (418, String::from("teapot")));
     let mut lookup_world = World::new(None);
-    lookup_world.lookup_error = true;
+    lookup_world.lookup_error = Some(String::from("the row read failed"));
     let lookup_error = lookup_world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
@@ -776,7 +778,7 @@ async fn postgres_pinned_rows() {
         .expect("the pinned row is there");
     assert_eq!(found.user_id.as_deref(), Some("user-1"));
     assert_eq!(
-        found.token.as_ref().map(|token| token.expose_secret()),
+        found.token.as_ref().map(ExposeSecret::expose_secret),
         Some("hash-due")
     );
     assert!(
@@ -785,9 +787,15 @@ async fn postgres_pinned_rows() {
             .expect("the miss reads")
             .is_none()
     );
-    let response = regenerate_row(&world, &rows, &world.recorder, Some("hash-due"), None)
-        .await
-        .expect("the pinned row regenerates");
+    let response = Box::pin(regenerate_row(
+        &world,
+        &rows,
+        &world.recorder,
+        Some("hash-due"),
+        None,
+    ))
+    .await
+    .expect("the pinned row regenerates");
     assert!(response.response.token_id.is_some());
     database.close().await;
 }
@@ -814,10 +822,16 @@ async fn postgres_failure_effects() {
     let mut effects = DbEffects::new(store, instant());
     effects.failure = Some(Failure::UpdateColumn);
     let mut data = body(&[]);
-    let error = regenerate_row(&world, &world, &effects, Some("hash-due"), Some(&mut data))
-        .await
-        .err()
-        .expect("the injected write failure surfaces");
+    let error = Box::pin(regenerate_row(
+        &world,
+        &world,
+        &effects,
+        Some("hash-due"),
+        Some(&mut data),
+    ))
+    .await
+    .err()
+    .expect("the injected write failure surfaces");
     assert!(matches!(error, CaughtFailure::Failure { .. }));
     let row = database
         .client()

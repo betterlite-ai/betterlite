@@ -196,7 +196,13 @@ async fn auto_rotate_required() {
 
 #[rstest]
 #[case::equal("row-equal", "token-equal", now(), 0_u64, &["token-equal"])]
-#[case::past("row-past", "token-past", now() - TimeDelta::seconds(1), 1_u64, &[])]
+#[case::past(
+    "row-past",
+    "token-past",
+    now().checked_sub_signed(TimeDelta::seconds(1)).expect("a past instant"),
+    1_u64,
+    &[]
+)]
 #[tokio::test]
 async fn revoke_equality_retained(
     #[case] id: &'static str,
@@ -228,7 +234,7 @@ async fn revoke_equality_retained(
     assert_eq!(tokens.len(), remaining.len());
     let kept = remaining
         .iter()
-        .all(|wanted| tokens.iter().any(|token| token.as_str() == *wanted));
+        .all(|wanted| tokens.iter().any(|stored| stored.as_str() == *wanted));
     assert!(kept, "the remaining deprecated rows are {tokens:?}");
     database.close().await;
 }
@@ -243,7 +249,11 @@ pub(super) async fn postgres_pinned_rows() {
             token: "hash-future",
             interval: Some("30d"),
             count: 0,
-            rotation_at: Some(now() + TimeDelta::days(1)),
+            rotation_at: Some(
+                now()
+                    .checked_add_signed(TimeDelta::days(1))
+                    .expect("a later instant"),
+            ),
             auto_rotate: true,
         },
     )
@@ -252,13 +262,27 @@ pub(super) async fn postgres_pinned_rows() {
     assert_eq!(due, ["hash-due"]);
     let store = database.store();
     PostgresRotationStore { store: &store }
-        .record("hash-due", 5, now(), now() + TimeDelta::days(30))
+        .record(
+            "hash-due",
+            5,
+            now(),
+            now()
+                .checked_add_signed(TimeDelta::days(30))
+                .expect("a later instant"),
+        )
         .await
         .expect("the schedule write lands");
     let (count, last, next) = schedule_row(&database, "hash-due").await;
-    assert_eq!(count, Some(5));
+    assert_eq!(count, Some(5_i32));
     assert_eq!(last, Some(stamp(now())));
-    assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
+    assert_eq!(
+        next,
+        Some(stamp(
+            now()
+                .checked_add_signed(TimeDelta::days(30))
+                .expect("a later instant")
+        ))
+    );
     database.close().await;
 }
 
@@ -280,11 +304,10 @@ pub(super) async fn postgres_failure_effects() {
     let schedule = PostgresRotationStore { store: &store };
     rotation.schedule = &schedule;
     rotation.process_rotations().await;
-    let state = fake.recorded();
-    assert!(state.hooks.is_empty());
-    assert_eq!(state.releases, 1);
+    assert!(fake.recorded().hooks.is_empty());
+    assert_eq!(fake.recorded().releases, 1);
     let (count, last, _next) = schedule_row(&database, "hash-due").await;
-    assert_eq!(count, Some(2));
+    assert_eq!(count, Some(2_i32));
     assert_eq!(last, None);
     database.close().await;
 }
@@ -337,7 +360,7 @@ impl KeyRegenerator for RealRegenerator {
             input: &regeneration,
         };
         match execute_regeneration(&rotation).await {
-            Ok(response) => Ok(Regenerated::Typed(response)),
+            Ok(response) => Ok(Regenerated::Typed(Box::new(response))),
             Err(error) => Err(CaughtFailure::from(error)),
         }
     }
@@ -417,7 +440,7 @@ async fn scheduled_due_key() {
     let active_id = deprecated_active_id(&database).await;
     assert_ne!(active_id, "hash-due");
     let (count, last, next) = schedule_row(&database, &active_id).await;
-    assert_eq!(count, Some(3));
+    assert_eq!(count, Some(3_i32));
     assert_eq!(last, Some(stamp(now())));
     assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
     assert_eq!(fake.recorded().hooks.len(), 1);

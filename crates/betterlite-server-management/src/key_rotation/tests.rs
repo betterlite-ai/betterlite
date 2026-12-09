@@ -5,7 +5,7 @@ mod postgres;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;
@@ -20,7 +20,9 @@ use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use chrono::{DateTime, TimeDelta, Utc};
 use jiff::tz::TimeZoneDatabase;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
+use tokio::task::yield_now;
+use tokio::time::advance;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -76,19 +78,24 @@ struct Recorded {
     hooks: Vec<(RotatedEvent, CreateCaller, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    Due,
+    Cleanup,
+    Schedule,
+    Hook,
+}
+
 struct Fake {
     now: DateTime<Utc>,
     due: Vec<LiteLLMVerificationToken>,
-    due_error: bool,
-    cleanup_error: bool,
+    failures: Vec<Fault>,
     deprecated_rows: u64,
     has_cache: bool,
     acquire_answer: Option<bool>,
     typed: bool,
     token_id: Option<String>,
     fail_on: Option<String>,
-    schedule_error: bool,
-    hook_error: bool,
     state: Mutex<Recorded>,
 }
 
@@ -96,26 +103,23 @@ fn default_fake() -> Fake {
     Fake {
         now: now(),
         due: Vec::new(),
-        due_error: false,
-        cleanup_error: false,
+        failures: Vec::new(),
         deprecated_rows: 0,
         has_cache: true,
         acquire_answer: Some(true),
         typed: true,
         token_id: Some(String::from("new-hash")),
         fail_on: None,
-        schedule_error: false,
-        hook_error: false,
         state: Mutex::new(Recorded::default()),
     }
 }
 
 impl Fake {
-    fn recorded(&self) -> std::sync::MutexGuard<'_, Recorded> {
+    fn recorded(&self) -> MutexGuard<'_, Recorded> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn note(&self, call: &'static str) -> std::sync::MutexGuard<'_, Recorded> {
+    fn note(&self, call: &'static str) -> MutexGuard<'_, Recorded> {
         let mut state = self.recorded();
         state.calls.push(call);
         state
@@ -152,7 +156,7 @@ impl DueKeys for Fake {
         now: DateTime<Utc>,
     ) -> Result<Vec<LiteLLMVerificationToken>, RotationStoreError> {
         self.note("find_due").due_at.push(now);
-        if self.due_error {
+        if self.failures.contains(&Fault::Due) {
             return Err(RotationStoreError::Session(DbError::NoDbConnected));
         }
         Ok(self.due.clone())
@@ -163,7 +167,7 @@ impl DueKeys for Fake {
 impl ExpiredDeprecatedRows for Fake {
     async fn delete_before(&self, now: DateTime<Utc>) -> Result<u64, RotationStoreError> {
         self.note("delete_before").cleanup_at.push(now);
-        if self.cleanup_error {
+        if self.failures.contains(&Fault::Cleanup) {
             return Err(RotationStoreError::Session(DbError::NoDbConnected));
         }
         Ok(self.deprecated_rows)
@@ -180,7 +184,7 @@ impl RotationScheduleWrites for Fake {
         key_rotation_at: DateTime<Utc>,
     ) -> Result<(), RotationStoreError> {
         self.recorded().calls.push("record");
-        if self.schedule_error {
+        if self.failures.contains(&Fault::Schedule) {
             return Err(RotationStoreError::Route {
                 message: String::from("the schedule write failed"),
             });
@@ -235,7 +239,7 @@ impl KeyRegenerator for Fake {
             });
         }
         if self.typed {
-            return Ok(Regenerated::Typed(self.response()));
+            return Ok(Regenerated::Typed(Box::new(self.response())));
         }
         Ok(Regenerated::Untyped)
     }
@@ -252,7 +256,7 @@ impl RotatedHook for Fake {
         self.recorded()
             .hooks
             .push((event, caller.clone(), changed_by.to_owned()));
-        if self.hook_error {
+        if self.failures.contains(&Fault::Hook) {
             return Err(CaughtFailure::Failure {
                 class: "Exception",
                 message: String::from("the hook failed"),
@@ -314,7 +318,7 @@ async fn null_schedule_due() {
         .process_rotations()
         .await;
     assert_eq!(fake.recorded().requests.len(), 1);
-    assert!(fake.recorded().hooks.len() == 1);
+    assert_eq!(fake.recorded().hooks.len(), 1);
 }
 
 #[tokio::test]
@@ -342,7 +346,7 @@ async fn no_redis_runs() {
 async fn lock_denied_skips() {
     let fake = Fake {
         acquire_answer: Some(false),
-        due_error: true,
+        failures: vec![Fault::Due],
         ..default_fake()
     };
     let (settled, reset, database) = (
@@ -392,7 +396,7 @@ async fn empty_cycle_releases() {
 #[tokio::test]
 async fn query_failure_releases() {
     let fake = Fake {
-        due_error: true,
+        failures: vec![Fault::Due],
         ..default_fake()
     };
     let (settled, reset, database) = (
@@ -403,9 +407,8 @@ async fn query_failure_releases() {
     manager(&fake, &settled, &reset, &database)
         .process_rotations()
         .await;
-    let state = fake.recorded();
-    assert_eq!(state.releases, 1);
-    assert!(state.requests.is_empty());
+    assert_eq!(fake.recorded().releases, 1);
+    assert!(fake.recorded().requests.is_empty());
 }
 
 #[tokio::test]
@@ -428,7 +431,7 @@ async fn cleanup_before_select() {
 #[tokio::test]
 async fn cleanup_failure_continues() {
     let fake = Fake {
-        cleanup_error: true,
+        failures: vec![Fault::Cleanup],
         due: vec![rotating("hash-plain", Some("30d"), 0)],
         ..default_fake()
     };
@@ -529,9 +532,8 @@ async fn untyped_response_skips_hook() {
     manager(&fake, &settled, &reset, &database)
         .process_rotations()
         .await;
-    let state = fake.recorded();
-    assert!(state.schedules.is_empty());
-    assert!(state.hooks.is_empty());
+    assert!(fake.recorded().schedules.is_empty());
+    assert!(fake.recorded().hooks.is_empty());
 }
 
 #[tokio::test]
@@ -553,7 +555,7 @@ async fn internal_jobs_principal() {
     assert_eq!(caller.user_id.as_deref(), Some("system"));
     assert_eq!(caller.team_id.as_deref(), Some("system"));
     assert_eq!(
-        caller.api_key.as_ref().map(|key| key.expose_secret()),
+        caller.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some("litellm_internal_jobs")
     );
     assert!(caller.is_proxy_admin());
@@ -707,16 +709,16 @@ async fn shutdown_drains_rotation() {
         &shutdown,
     )
     .expect("a positive interval spawns the job");
-    tokio::time::advance(StdDuration::from_secs(59)).await;
+    advance(StdDuration::from_secs(59)).await;
     assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 0);
-    tokio::time::advance(StdDuration::from_secs(1)).await;
-    tokio::task::yield_now().await;
+    advance(StdDuration::from_secs(1)).await;
+    yield_now().await;
     assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 1);
     shutdown.cancel();
     tasks.close();
     tasks.wait().await;
-    tokio::time::advance(StdDuration::from_secs(600)).await;
-    tokio::task::yield_now().await;
+    advance(StdDuration::from_secs(600)).await;
+    yield_now().await;
     assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 1);
     handle.await.expect("the rotation task ends cleanly");
 }
