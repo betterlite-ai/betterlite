@@ -190,7 +190,7 @@ impl OrganizationMemberAdder for RecordingOrgAdder {
                 organization_id: call.request.organization_id.clone(),
                 member_user_id: member.base.user_id.clone(),
                 member_user_email: member.base.user_email.clone(),
-                role: member.role.clone(),
+                role: member.role,
                 caller: caller_user_id(call.caller),
                 path: call.path.to_owned(),
             });
