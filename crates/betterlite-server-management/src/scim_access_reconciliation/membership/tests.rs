@@ -70,6 +70,21 @@ fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
         "BadRequestError",
         "denied",
     ))));
+    let leading_zero = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
+        "0403",
+        "BadRequestError",
+        "denied",
+    ))));
+    let unicode_digits = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
+        "٤٠٣",
+        "BadRequestError",
+        "denied",
+    ))));
+    let overflow = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
+        "70000",
+        "BadRequestError",
+        "denied",
+    ))));
     let other = RosterWriteError::Add(MemberWriteError::Internal(InternalFailure::TeamRow));
     let missing = RosterWriteError::Remove(MemberDeleteError::Rejection(
         MemberDeleteRejection::UserNotInTeam,
@@ -88,6 +103,9 @@ fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
     assert_eq!(roster_write_status(&http), 404);
     assert_eq!(roster_write_status(&proxy), 403);
     assert_eq!(roster_write_status(&unparsed), 500);
+    assert_eq!(roster_write_status(&leading_zero), 403);
+    assert_eq!(roster_write_status(&unicode_digits), 500);
+    assert_eq!(roster_write_status(&overflow), 500);
     assert_eq!(roster_write_status(&other), 500);
     assert_eq!(roster_write_status(&missing), 400);
     assert_eq!(roster_write_status(&forbidden), 403);

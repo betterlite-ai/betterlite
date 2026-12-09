@@ -1,0 +1,18 @@
+task: B10024
+deviations:
+  - what: >-
+      A ProxyException whose code spells a status with non-ASCII decimal digits resolves to 500 here,
+      where LiteLLM's int(exc.code) answers 403 for code "٤٠٣".
+    why: >-
+      betterlite reads the code with parse::<u16>(), so only ASCII digits become a status; a code
+      that is not an HTTP status is a value of the wrong type, which the compatibility rules turn
+      into an error, and _roster_write_status reports 500 for it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213-L2218
+  - what: >-
+      A ProxyException whose decimal code is above 65535 resolves to 500 here, where LiteLLM's
+      int(exc.code) answers the larger number.
+    why: >-
+      betterlite holds a status as u16, the type an HTTP response status carries, so a code outside
+      that range cannot become one and _roster_write_status reports 500 for it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2213-L2218
+kept_bugs: []
