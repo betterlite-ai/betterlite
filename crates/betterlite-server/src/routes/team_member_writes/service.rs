@@ -9,6 +9,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
+use betterlite_prometheus::no_op_metric::NoOpMetric;
 use betterlite_server_management::member_identity::tables::PostgresMemberIdentity;
 use betterlite_server_management::member_request_contracts::members::{
     TeamMemberAddRequest, TeamMemberUpdateRequest,
@@ -38,7 +39,30 @@ use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
 use super::budget::{SpendBudgetSelection, SpendMemberBudgetWrite};
-use super::engine::Engine;
+use super::engine::{Engine, RouteDeps};
+
+// The three collaborators a call cannot run without; a server missing one answers 500.
+fn route_deps<'engine>(
+    engine: &'engine Engine,
+    route: &str,
+) -> Result<RouteDeps<'engine>, MemberWriteError> {
+    let Some(deps) = engine.deps() else {
+        return Err(MemberWriteError::Internal {
+            message: format!("the team member {route} route is not wired"),
+        });
+    };
+    Ok(deps)
+}
+
+fn membership_eviction<'engine>(
+    engine: &'engine Engine,
+    deps: &RouteDeps<'engine>,
+) -> AuthMembershipEviction<'engine> {
+    AuthMembershipEviction {
+        invalidation: deps.invalidation,
+        inflight: &engine.inflight,
+    }
+}
 
 // B10151's two decisions reach team_info through this policy; B862 supplies the spend-side values.
 struct SpendPolicy;
@@ -70,11 +94,7 @@ pub(super) async fn add(
     request: &TeamMemberAddRequest,
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamAddMemberResponse, MemberWriteError> {
-    let Some(deps) = engine.deps() else {
-        return Err(MemberWriteError::Internal {
-            message: String::from("the team member add route is not wired"),
-        });
-    };
+    let deps = route_deps(engine, "add")?;
     let client = PrismaClient {
         writer: store,
         reader: store,
@@ -97,25 +117,31 @@ pub(super) async fn add(
         TaskTracker::new(),
     );
     let identity = PostgresMemberIdentity { store };
-    let eviction = AuthMembershipEviction {
-        invalidation: deps.invalidation,
-        inflight: &engine.inflight,
-    };
-    let available_teams = match &engine.available_teams {
-        AvailableTeams::Configured(teams) => Some(teams.as_slice()),
-        AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
-    };
+    let eviction = membership_eviction(engine, &deps);
+    add_service(engine, &session, &lookup, &identity, &eviction, deps)
+        .add_members(request, auth)
+        .await
+}
+
+fn add_service<'deps>(
+    engine: &'deps Engine,
+    session: &'deps PostgresMemberAdd<'deps>,
+    lookup: &'deps PostgresMemberResets,
+    identity: &'deps PostgresMemberIdentity<'deps>,
+    eviction: &'deps AuthMembershipEviction<'deps>,
+    deps: RouteDeps<'deps>,
+) -> TeamMemberAdd<'deps, NoOpMetric> {
     TeamMemberAdd {
-        session: Some(&session),
-        identity: &identity,
-        lookup: &lookup,
+        session: Some(session),
+        identity,
+        lookup,
         access: deps.access,
-        available_teams,
+        available_teams: available_teams(engine),
         created_audit: &deps.audit.created,
         membership_audit: &deps.audit.membership,
         team_cache: deps.invalidation,
         user_cache: deps.invalidation,
-        membership_eviction: &eviction,
+        membership_eviction: eviction,
         gauge: Some(&engine.gauge),
         labels: LabelSource::Values {
             settings: &engine.labels,
@@ -124,8 +150,76 @@ pub(super) async fn add(
         reset: &engine.reset,
         database: &engine.database,
     }
-    .add_members(request, auth)
-    .await
+}
+
+fn available_teams(engine: &Engine) -> Option<&[String]> {
+    match &engine.available_teams {
+        AvailableTeams::Configured(teams) => Some(teams.as_slice()),
+        AvailableTeams::Absent | AvailableTeams::Invalid(_) => None,
+    }
+}
+
+// The update's collaborators, built once so the service literal stays short.
+struct UpdateWiring<'deps> {
+    engine: &'deps Engine,
+    deps: RouteDeps<'deps>,
+    info: PostgresTeamInfoStore<'deps>,
+    session: PostgresMemberUpdate<'deps>,
+    budget: SpendMemberBudgetWrite<'deps>,
+    zones: ZoneDurations<'deps>,
+    policy: SpendPolicy,
+    eviction: AuthMembershipEviction<'deps>,
+}
+
+impl<'deps> UpdateWiring<'deps> {
+    fn new(engine: &'deps Engine, store: &'deps PostgresStore) -> Result<Self, MemberWriteError> {
+        let deps = route_deps(engine, "update")?;
+        let info = PostgresTeamInfoStore {
+            store,
+            availability: &engine.availability,
+        };
+        let session = PostgresMemberUpdate {
+            store,
+            timeout: MEMBER_TX_TIMEOUT,
+        };
+        let budget = SpendMemberBudgetWrite {
+            reset: &engine.reset,
+            database: &engine.database,
+        };
+        let zones = ZoneDurations {
+            database: &engine.database,
+        };
+        let eviction = membership_eviction(engine, &deps);
+        Ok(Self {
+            engine,
+            deps,
+            info,
+            session,
+            budget,
+            zones,
+            policy: SpendPolicy,
+            eviction,
+        })
+    }
+
+    fn service(&self) -> TeamMemberUpdate<'_> {
+        TeamMemberUpdate {
+            session: Some(&self.session),
+            info: Some(&self.info),
+            access: self.deps.access,
+            general_settings: &self.engine.general_settings,
+            budget_policy: &self.policy,
+            runtime: BudgetRuntime {
+                durations: &self.zones,
+                now: Utc::now(),
+            },
+            reset: &self.engine.reset,
+            database: &self.engine.database,
+            budget: &self.budget,
+            invalidation: &self.eviction,
+            membership_audit: &self.deps.audit.membership,
+        }
+    }
 }
 
 pub(super) async fn update(
@@ -135,52 +229,11 @@ pub(super) async fn update(
     provided: &BTreeMap<String, JsonData>,
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-    let Some(deps) = engine.deps() else {
-        return Err(MemberWriteError::Internal {
-            message: String::from("the team member update route is not wired"),
-        });
-    };
-    let info = PostgresTeamInfoStore {
-        store,
-        availability: &engine.availability,
-    };
-    let session = PostgresMemberUpdate {
-        store,
-        timeout: MEMBER_TX_TIMEOUT,
-    };
-    let budget = SpendMemberBudgetWrite {
-        reset: &engine.reset,
-        database: &engine.database,
-    };
-    let zones = ZoneDurations {
-        database: &engine.database,
-    };
-    let runtime = BudgetRuntime {
-        durations: &zones,
-        now: Utc::now(),
-    };
-    let policy = SpendPolicy;
-    let eviction = AuthMembershipEviction {
-        invalidation: deps.invalidation,
-        inflight: &engine.inflight,
-    };
-    let service = TeamMemberUpdate {
-        session: Some(&session),
-        info: Some(&info),
-        access: deps.access,
-        general_settings: &engine.general_settings,
-        budget_policy: &policy,
-        runtime,
-        reset: &engine.reset,
-        database: &engine.database,
-        budget: &budget,
-        invalidation: &eviction,
-        membership_audit: &deps.audit.membership,
-    };
+    let wiring = UpdateWiring::new(engine, store)?;
     let input = MemberUpdateInput {
         request,
         team_id: Some(request.base.team_id.as_str()),
         provided,
     };
-    service.update_member(&input, auth).await
+    wiring.service().update_member(&input, auth).await
 }

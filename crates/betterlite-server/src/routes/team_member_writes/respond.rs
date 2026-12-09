@@ -7,11 +7,6 @@ use betterlite_server_management::team_member_writes::error::MemberWriteError;
 use serde::Serialize;
 
 #[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
 }
@@ -39,13 +34,10 @@ struct InternalBody {
 }
 
 pub(super) fn unprocessable(error: &MemberContractError) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
-            detail: error.to_string(),
-        }),
-    )
-        .into_response()
+    respond_error(&MemberWriteError::Text {
+        status: 422_u16,
+        message: error.to_string(),
+    })
 }
 
 pub(super) fn internal_error() -> Response {
@@ -67,21 +59,27 @@ pub(super) fn respond_error(error: &MemberWriteError) -> Response {
             StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             message.clone(),
         ),
-        MemberWriteError::Text { status, message } => (
-            StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(DetailBody {
+        MemberWriteError::Text { status, message } => {
+            let body = Json(DetailBody {
                 detail: message.clone(),
-            }),
-        )
-            .into_response(),
-        MemberWriteError::Proxy(exception) => (
-            StatusCode::from_u16(exception.code.parse::<u16>().unwrap_or(500_u16))
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(ProxyEnvelope {
+            });
+            (
+                StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                body,
+            )
+                .into_response()
+        }
+        MemberWriteError::Proxy(exception) => {
+            let body = Json(ProxyEnvelope {
                 error: exception.to_body(),
-            }),
-        )
-            .into_response(),
+            });
+            (
+                StatusCode::from_u16(exception.code.parse::<u16>().unwrap_or(500_u16))
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                body,
+            )
+                .into_response()
+        }
         MemberWriteError::Internal { message } => {
             tracing::error!(error = %message, "the team member write failed");
             internal_error()
@@ -90,11 +88,8 @@ pub(super) fn respond_error(error: &MemberWriteError) -> Response {
 }
 
 fn detail_error(status: StatusCode, message: String) -> Response {
-    (
-        status,
-        Json(DetailBody {
-            detail: ErrorDetail { error: message },
-        }),
-    )
-        .into_response()
+    let body = Json(DetailBody {
+        detail: ErrorDetail { error: message },
+    });
+    (status, body).into_response()
 }

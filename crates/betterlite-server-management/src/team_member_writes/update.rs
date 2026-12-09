@@ -70,35 +70,18 @@ impl TeamMemberUpdate<'_> {
         input: &MemberUpdateInput<'_>,
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-        let Some(session) = self.session else {
-            return Err(MemberWriteError::Detail {
-                status: 500_u16,
-                message: String::from("No db connected"),
-            });
-        };
-        let Some(team_id) = input.team_id else {
-            return Err(MemberWriteError::Detail {
-                status: 400_u16,
-                message: String::from("No team id passed in"),
-            });
-        };
+        let session = self.session.ok_or_else(missing_database)?;
+        let team_id = input.team_id.ok_or_else(missing_team_id)?;
         let request = input.request;
         self.validate_request(request)?;
-        let Some(team) = session.find_team(team_id).await? else {
-            return Err(MemberWriteError::Detail {
-                status: 400_u16,
-                message: format!("Team id={team_id} does not exist in db"),
-            });
-        };
+        let team = session
+            .find_team(team_id)
+            .await?
+            .ok_or_else(|| missing_team(team_id))?;
         let caller = RemovalCaller::from_auth(auth)?;
         self.check_access(&team, &caller, team_id).await?;
         let info = self.read_team_info(team_id, auth).await?;
-        let Some(user_id) = resolve_user_id(request, &info) else {
-            return Err(MemberWriteError::Detail {
-                status: 400_u16,
-                message: format!("User id doesn't exist in team table. Data={request:?}"),
-            });
-        };
+        let user_id = resolve_user_id(request, &info).ok_or_else(|| missing_user(request))?;
         let update = Update {
             input,
             team_id,
@@ -221,6 +204,35 @@ impl TeamMemberUpdate<'_> {
             .map_err(|source| MemberWriteError::Internal {
                 message: source.to_string(),
             })
+    }
+}
+
+fn missing_database() -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 500_u16,
+        message: String::from("No db connected"),
+    }
+}
+
+fn missing_team_id() -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 400_u16,
+        message: String::from("No team id passed in"),
+    }
+}
+
+fn missing_team(team_id: &str) -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 400_u16,
+        message: format!("Team id={team_id} does not exist in db"),
+    }
+}
+
+// LiteLLM answers 400 when neither the request nor the roster names the member to update.
+fn missing_user(request: &TeamMemberUpdateRequest) -> MemberWriteError {
+    MemberWriteError::Detail {
+        status: 400_u16,
+        message: format!("User id doesn't exist in team table. Data={request:?}"),
     }
 }
 

@@ -141,28 +141,14 @@ impl Harness {
     }
 
     async fn roster_roles(&self, team_id: &str) -> Vec<String> {
-        let JsonData::Array(entries) = self.json(SELECT_ROSTER, &[&team_id]).await else {
-            panic!("the roster is not an array");
-        };
-        entries
-            .iter()
-            .filter_map(|entry| {
-                let JsonData::Object(fields) = entry else {
-                    return None;
-                };
-                match fields.get("role")? {
-                    JsonData::String(role) => Some(role.clone()),
-                    JsonData::Null
-                    | JsonData::Bool(_)
-                    | JsonData::Number(_)
-                    | JsonData::Array(_)
-                    | JsonData::Object(_) => None,
-                }
-            })
-            .collect()
+        self.roster_values(team_id, "role").await
     }
 
     async fn roster_ids(&self, team_id: &str) -> Vec<String> {
+        self.roster_values(team_id, "user_id").await
+    }
+
+    async fn roster_values(&self, team_id: &str, column: &str) -> Vec<String> {
         let JsonData::Array(entries) = self.json(SELECT_ROSTER, &[&team_id]).await else {
             panic!("the roster is not an array");
         };
@@ -172,8 +158,8 @@ impl Harness {
                 let JsonData::Object(fields) = entry else {
                     return None;
                 };
-                match fields.get("user_id")? {
-                    JsonData::String(user_id) => Some(user_id.clone()),
+                match fields.get(column)? {
+                    JsonData::String(value) => Some(value.clone()),
                     JsonData::Null
                     | JsonData::Bool(_)
                     | JsonData::Number(_)

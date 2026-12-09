@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, MatchedPath, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -16,6 +16,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::member_request_contracts::MemberContractError;
@@ -26,6 +27,7 @@ use betterlite_server_management::team_member_writes::error::MemberWriteError;
 use betterlite_server_management::team_member_writes::response::{
     TeamAddMemberResponse, TeamMemberUpdateResponse,
 };
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
@@ -46,13 +48,15 @@ const MEMBER_UPDATE_FUNCTION: &str = "team_member_update";
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
-        .route(MEMBER_ADD_PATH, post(add_member))
-        .route(MEMBER_UPDATE_PATH, post(update_member))
+        .route(MEMBER_ADD_PATH, post(member_write))
+        .route(MEMBER_UPDATE_PATH, post(member_write))
         .with_state(Arc::new(build(state)))
 }
 
-async fn add_member(
+// Both endpoints share a handler and pick their body by the route the router matched.
+async fn member_write(
     State(engine): State<Arc<Engine>>,
+    matched: MatchedPath,
     caller: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,
     body: Bytes,
@@ -60,33 +64,20 @@ async fn add_member(
     let Some(source_key) = source_key_of(caller, token) else {
         return unauthenticated();
     };
-    let request = match decode_add(&body) {
-        Ok(request) => request,
-        Err(response) => return *response,
-    };
-    match call_add(engine, source_key.0, request).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => respond_error(&error),
+    if matched.as_str() == MEMBER_ADD_PATH {
+        let request = match decode_add(&body) {
+            Ok(request) => request,
+            Err(response) => return *response,
+        };
+        let call = MemberWriteCall::Add(request);
+        return respond(call_member_write(engine, source_key.0, call).await);
     }
-}
-
-async fn update_member(
-    State(engine): State<Arc<Engine>>,
-    caller: Option<Extension<AuthContext>>,
-    token: Option<Extension<UserAPIKeyAuth>>,
-    body: Bytes,
-) -> Response {
-    let Some(source_key) = source_key_of(caller, token) else {
-        return unauthenticated();
-    };
     let (request, provided) = match decode_update(&body) {
         Ok(decoded) => decoded,
         Err(response) => return *response,
     };
-    match call_update(engine, source_key.0, request, provided).await {
-        Ok(response) => Json(response).into_response(),
-        Err(error) => respond_error(&error),
-    }
+    let call = MemberWriteCall::Update(request, provided);
+    respond(call_member_write(engine, source_key.0, call).await)
 }
 
 // LiteLLM hands the endpoint the token its auth dependency resolved; the dev-mode token carries no user
@@ -120,29 +111,93 @@ fn decode_update(
     Ok((request, provided))
 }
 
-async fn call_add(
-    engine: Arc<Engine>,
-    source: Option<UserAPIKeyAuth>,
-    request: TeamMemberAddRequest,
-) -> Result<TeamAddMemberResponse, MemberWriteError> {
-    let auth =
-        default_management_auth(source.as_ref()).map_err(|error| MemberWriteError::Internal {
-            message: error.to_string(),
-        })?;
+// The decoded body keeps its route's type until the call, so one wrapper serves both endpoints.
+enum MemberWriteCall {
+    Add(TeamMemberAddRequest),
+    Update(TeamMemberUpdateRequest, BTreeMap<String, JsonData>),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum MemberResponse {
+    Add(TeamAddMemberResponse),
+    Update(TeamMemberUpdateResponse),
+}
+
+// The auth and database the wrapper needs, checked once before either route's call starts.
+struct PreparedWrite {
+    auth: UserAPIKeyAuth,
+    store: Arc<PostgresStore>,
+    settings: RequestBodySettings,
+    limits: ApiLimits,
+    effects: NoEffects,
+}
+
+fn prepare(
+    engine: &Engine,
+    source: Option<&UserAPIKeyAuth>,
+) -> Result<PreparedWrite, MemberWriteError> {
+    let auth = default_management_auth(source).map_err(|error| MemberWriteError::Internal {
+        message: error.to_string(),
+    })?;
     let Some(store) = engine.store.clone() else {
         return Err(MemberWriteError::Detail {
             status: 500_u16,
             message: String::from("No db connected"),
         });
     };
-    let settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&settings, &limits, &effects, &auth);
-    let call = management_call(MEMBER_ADD_FUNCTION, source.as_ref());
-    let call_auth = auth.clone();
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
-        service::add(&engine, &store, &request, &call_auth)
+    Ok(PreparedWrite {
+        auth,
+        store,
+        settings: RequestBodySettings::default(),
+        limits: ApiLimits::default(),
+        effects: NoEffects,
+    })
+}
+
+impl MemberWriteCall {
+    fn function_name(&self) -> &'static str {
+        match self {
+            Self::Add(_) => MEMBER_ADD_FUNCTION,
+            Self::Update(..) => MEMBER_UPDATE_FUNCTION,
+        }
+    }
+
+    async fn execute(
+        self,
+        engine: &Engine,
+        store: &PostgresStore,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<MemberResponse, MemberWriteError> {
+        match self {
+            Self::Add(request) => service::add(engine, store, &request, auth)
+                .await
+                .map(MemberResponse::Add),
+            Self::Update(request, provided) => {
+                service::update(engine, store, &request, &provided, auth)
+                    .await
+                    .map(MemberResponse::Update)
+            }
+        }
+    }
+}
+
+async fn call_member_write(
+    engine: Arc<Engine>,
+    source: Option<UserAPIKeyAuth>,
+    call: MemberWriteCall,
+) -> Result<MemberResponse, MemberWriteError> {
+    let prepared = prepare(&engine, source.as_ref())?;
+    let deps = no_effect_deps(
+        &prepared.settings,
+        &prepared.limits,
+        &prepared.effects,
+        &prepared.auth,
+    );
+    let management = management_call(call.function_name(), source.as_ref());
+    let call_auth = prepared.auth.clone();
+    let wrapped = management_endpoint_wrapper(management, deps, async move {
+        call.execute(&engine, &prepared.store, &call_auth)
             .await
             .map_err(|error| ManagementFailure {
                 exception: error.facts(),
@@ -152,37 +207,11 @@ async fn call_add(
     Box::pin(wrapped).await
 }
 
-async fn call_update(
-    engine: Arc<Engine>,
-    source: Option<UserAPIKeyAuth>,
-    request: TeamMemberUpdateRequest,
-    provided: BTreeMap<String, JsonData>,
-) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-    let auth =
-        default_management_auth(source.as_ref()).map_err(|error| MemberWriteError::Internal {
-            message: error.to_string(),
-        })?;
-    let Some(store) = engine.store.clone() else {
-        return Err(MemberWriteError::Detail {
-            status: 500_u16,
-            message: String::from("No db connected"),
-        });
-    };
-    let settings = RequestBodySettings::default();
-    let limits = ApiLimits::default();
-    let effects = NoEffects;
-    let deps = no_effect_deps(&settings, &limits, &effects, &auth);
-    let call = management_call(MEMBER_UPDATE_FUNCTION, source.as_ref());
-    let call_auth = auth.clone();
-    let wrapped = management_endpoint_wrapper(call, deps, async move {
-        service::update(&engine, &store, &request, &provided, &call_auth)
-            .await
-            .map_err(|error| ManagementFailure {
-                exception: error.facts(),
-                error,
-            })
-    });
-    Box::pin(wrapped).await
+fn respond(result: Result<MemberResponse, MemberWriteError>) -> Response {
+    match result {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => respond_error(&error),
+    }
 }
 
 fn management_call<'call>(

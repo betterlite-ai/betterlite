@@ -35,6 +35,27 @@ pub enum MemberWriteError {
 }
 
 impl MemberWriteError {
+    fn from_status(status: Option<u16>, message: String) -> Self {
+        match status {
+            Some(status) => Self::Text { status, message },
+            None => Self::Internal { message },
+        }
+    }
+
+    fn from_detail(status: u16, detail: Detail, message: String) -> Self {
+        match detail {
+            Detail::Error => Self::Detail { status, message },
+            Detail::Text => Self::Text { status, message },
+        }
+    }
+
+    fn from_detail_status(status: Option<u16>, message: String) -> Self {
+        match status {
+            Some(status) => Self::Detail { status, message },
+            None => Self::Internal { message },
+        }
+    }
+
     // the HTTP status the error answers with, before the body shape is chosen
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -61,19 +82,12 @@ impl MemberWriteError {
 
 impl From<TeamLookupError> for MemberWriteError {
     fn from(error: TeamLookupError) -> Self {
-        match error.http() {
-            Some((status, Detail::Error)) => Self::Detail {
-                status,
+        let Some((status, detail)) = error.http() else {
+            return Self::Internal {
                 message: error.to_string(),
-            },
-            Some((status, Detail::Text)) => Self::Text {
-                status,
-                message: error.to_string(),
-            },
-            None => Self::Internal {
-                message: error.to_string(),
-            },
-        }
+            };
+        };
+        Self::from_detail(status, detail, error.to_string())
     }
 }
 
@@ -82,15 +96,7 @@ impl From<TeamAccessError> for MemberWriteError {
         if let Some(exception) = error.proxy_exception() {
             return Self::Proxy(Box::new(exception));
         }
-        match error.status() {
-            Some(status) => Self::Text {
-                status,
-                message: error.to_string(),
-            },
-            None => Self::Internal {
-                message: error.to_string(),
-            },
-        }
+        Self::from_status(error.status(), error.to_string())
     }
 }
 
@@ -98,26 +104,7 @@ impl From<TeamMemberIdentityError> for MemberWriteError {
     fn from(error: TeamMemberIdentityError) -> Self {
         match error {
             TeamMemberIdentityError::Access(access) => Self::from(access),
-            other => {
-                if let Some(exception) = other.proxy_exception() {
-                    return Self::Proxy(Box::new(exception.clone()));
-                }
-                match other.failure() {
-                    Some(failure) => match failure.detail {
-                        ErrorDetail::Error { error: message } => Self::Detail {
-                            status: failure.status.as_u16(),
-                            message,
-                        },
-                        ErrorDetail::Text(message) => Self::Text {
-                            status: failure.status.as_u16(),
-                            message,
-                        },
-                    },
-                    None => Self::Internal {
-                        message: other.to_string(),
-                    },
-                }
-            }
+            other => from_team_member_identity(other),
         }
     }
 }
@@ -126,19 +113,7 @@ impl From<MemberIdentityError> for MemberWriteError {
     fn from(error: MemberIdentityError) -> Self {
         match error {
             MemberIdentityError::Caller(access) => Self::from(access),
-            MemberIdentityError::MissingIdentity
-            | MemberIdentityError::MultipleUsers { .. }
-            | MemberIdentityError::IdentityMismatch { .. }
-            | MemberIdentityError::ProvisioningForbidden { .. }
-            | MemberIdentityError::AddMember { .. } => Self::Detail {
-                status: error.status(),
-                message: error.to_string(),
-            },
-            MemberIdentityError::Store(_)
-            | MemberIdentityError::UserQuery(_)
-            | MemberIdentityError::UserRead(_) => Self::Internal {
-                message: error.to_string(),
-            },
+            other => from_member_identity(other),
         }
     }
 }
@@ -146,32 +121,16 @@ impl From<MemberIdentityError> for MemberWriteError {
 impl From<MemberAddError> for MemberWriteError {
     fn from(error: MemberAddError) -> Self {
         match error {
-            MemberAddError::TeamDeleted { .. } => Self::Detail {
-                status: 404_u16,
-                message: error.to_string(),
-            },
             MemberAddError::Member(inner) => Self::from(inner),
-            MemberAddError::Database(_)
-            | MemberAddError::Roster(_)
-            | MemberAddError::Payload(_)
-            | MemberAddError::Timeout { .. } => Self::Internal {
-                message: error.to_string(),
-            },
+            other => from_member_add(other),
         }
     }
 }
 
 impl From<ManagementGuardError> for MemberWriteError {
     fn from(error: ManagementGuardError) -> Self {
-        match error.status_code() {
-            Some(status) => Self::Detail {
-                status: status.as_u16(),
-                message: error.to_string(),
-            },
-            None => Self::Internal {
-                message: error.to_string(),
-            },
-        }
+        let status = error.status_code().map(|status| status.as_u16());
+        Self::from_detail_status(status, error.to_string())
     }
 }
 
@@ -219,5 +178,56 @@ impl From<serde_json::Error> for MemberWriteError {
         Self::Internal {
             message: source.to_string(),
         }
+    }
+}
+
+fn from_team_member_identity(error: TeamMemberIdentityError) -> MemberWriteError {
+    if let Some(exception) = error.proxy_exception() {
+        return MemberWriteError::Proxy(Box::new(exception.clone()));
+    }
+    from_failure_facts(&error)
+}
+
+fn from_failure_facts(error: &TeamMemberIdentityError) -> MemberWriteError {
+    let Some(failure) = error.failure() else {
+        return MemberWriteError::Internal {
+            message: error.to_string(),
+        };
+    };
+    from_error_detail(failure.status.as_u16(), failure.detail)
+}
+
+fn from_error_detail(status: u16, detail: ErrorDetail) -> MemberWriteError {
+    match detail {
+        ErrorDetail::Error { error } => MemberWriteError::Detail {
+            status,
+            message: error,
+        },
+        ErrorDetail::Text(message) => MemberWriteError::Text { status, message },
+    }
+}
+
+fn from_member_identity(error: MemberIdentityError) -> MemberWriteError {
+    let internal = error.status() == 500 && !matches!(error, MemberIdentityError::AddMember { .. });
+    if internal {
+        return MemberWriteError::Internal {
+            message: error.to_string(),
+        };
+    }
+    MemberWriteError::Detail {
+        status: error.status(),
+        message: error.to_string(),
+    }
+}
+
+fn from_member_add(error: MemberAddError) -> MemberWriteError {
+    if matches!(error, MemberAddError::TeamDeleted { .. }) {
+        return MemberWriteError::Detail {
+            status: 404_u16,
+            message: error.to_string(),
+        };
+    }
+    MemberWriteError::Internal {
+        message: error.to_string(),
     }
 }

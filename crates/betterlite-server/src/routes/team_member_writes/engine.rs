@@ -93,7 +93,36 @@ pub(super) struct Engine {
 #[must_use]
 pub(super) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
-    let audit = store.as_ref().map(|writer| audit_stack(state, writer));
+    Engine {
+        access: state
+            .auth_key_validation
+            .user_lookup(state, None)
+            .map(TeamAccess::from),
+        invalidation: local_invalidation(state),
+        inflight: MembershipInflight::default(),
+        audit: store.as_ref().map(|writer| audit_stack(state, writer)),
+        gauge: team_members_gauge(),
+        labels: PrometheusLabelSettings::with_defaults(),
+        settings: state.config.sections.member_row_write.clone(),
+        params: state
+            .config
+            .sections
+            .auth_user_lookup
+            .default_internal_user_params
+            .clone(),
+        reset: state.config.sections.budget_reset.clone(),
+        general_settings: GeneralSettingsMap {
+            entries: general_settings_entries(state),
+        },
+        available_teams: state.config.sections.team_state.available_teams.clone(),
+        availability: Availability::default(),
+        database: TimeZoneDatabase::from_env(),
+        deadline_seconds: state.config.sections.database_failures.deadline_seconds,
+        store,
+    }
+}
+
+fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonValue> {
     let mut entries = BTreeMap::new();
     if let Some(value) = state
         .config
@@ -104,34 +133,14 @@ pub(super) fn build(state: &Arc<ServerState>) -> Engine {
     {
         entries.insert(EDITABLE_FIELDS_SETTING.to_owned(), value.clone());
     }
-    Engine {
-        access: state
-            .auth_key_validation
-            .user_lookup(state, None)
-            .map(TeamAccess::from),
-        invalidation: local_invalidation(state),
-        inflight: MembershipInflight::default(),
-        audit,
-        gauge: GaugeField {
-            metric_name: TEAM_MEMBERS_METRIC,
-            supported_labels: vec![String::from("team"), String::from("team_alias")],
-            collector: NoOpMetric,
-        },
-        labels: PrometheusLabelSettings::with_defaults(),
-        settings: state.config.sections.member_row_write.clone(),
-        params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
-        reset: state.config.sections.budget_reset.clone(),
-        general_settings: GeneralSettingsMap { entries },
-        available_teams: state.config.sections.team_state.available_teams.clone(),
-        availability: Availability::default(),
-        database: TimeZoneDatabase::from_env(),
-        deadline_seconds: state.config.sections.database_failures.deadline_seconds,
-        store,
+    entries
+}
+
+fn team_members_gauge() -> GaugeField<NoOpMetric> {
+    GaugeField {
+        metric_name: TEAM_MEMBERS_METRIC,
+        supported_labels: vec![String::from("team"), String::from("team_alias")],
+        collector: NoOpMetric,
     }
 }
 

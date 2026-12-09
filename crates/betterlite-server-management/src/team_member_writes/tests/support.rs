@@ -135,24 +135,28 @@ struct TeamJson<'row> {
     members_with_roles: &'row [Member],
 }
 
-pub(crate) fn team(team_id: &str, members: &[Member]) -> LiteLLMTeamTable {
+fn team_row<'row>(
+    team_id: &'row str,
+    alias: Option<&'row str>,
+    organization_id: Option<&'row str>,
+    metadata: Option<&'row BTreeMap<String, JsonData>>,
+    members: &'row [Member],
+) -> LiteLLMTeamTable {
     from_json(TeamJson {
         team_id,
-        team_alias: None,
-        organization_id: None,
-        metadata: None,
+        team_alias: alias,
+        organization_id,
+        metadata,
         members_with_roles: members,
     })
 }
 
+pub(crate) fn team(team_id: &str, members: &[Member]) -> LiteLLMTeamTable {
+    team_row(team_id, None, None, None, members)
+}
+
 pub(crate) fn team_with_alias(team_id: &str, alias: &str, members: &[Member]) -> LiteLLMTeamTable {
-    from_json(TeamJson {
-        team_id,
-        team_alias: Some(alias),
-        organization_id: None,
-        metadata: None,
-        members_with_roles: members,
-    })
+    team_row(team_id, Some(alias), None, None, members)
 }
 
 pub(crate) fn team_with_organization(
@@ -160,13 +164,7 @@ pub(crate) fn team_with_organization(
     organization_id: &str,
     members: &[Member],
 ) -> LiteLLMTeamTable {
-    from_json(TeamJson {
-        team_id,
-        team_alias: None,
-        organization_id: Some(organization_id),
-        metadata: None,
-        members_with_roles: members,
-    })
+    team_row(team_id, None, Some(organization_id), None, members)
 }
 
 pub(crate) fn team_with_metadata(
@@ -174,13 +172,7 @@ pub(crate) fn team_with_metadata(
     metadata: &BTreeMap<String, JsonData>,
     members: &[Member],
 ) -> LiteLLMTeamTable {
-    from_json(TeamJson {
-        team_id,
-        team_alias: None,
-        organization_id: None,
-        metadata: Some(metadata),
-        members_with_roles: members,
-    })
+    team_row(team_id, None, None, Some(metadata), members)
 }
 
 pub(crate) fn metadata(entries: &[(&str, &str)]) -> BTreeMap<String, JsonData> {
@@ -378,59 +370,48 @@ impl FakeIdentity {
     pub(crate) fn add_user(&self, user: LiteLLMUserTable) {
         lock(&self.users).push(user);
     }
+
+    fn matching(&self, predicate: &dyn Fn(&LiteLLMUserTable) -> bool) -> Vec<LiteLLMUserTable> {
+        lock(&self.users)
+            .clone()
+            .into_iter()
+            .filter(|user| predicate(user))
+            .collect()
+    }
 }
+
+type OneUser = Result<Option<LiteLLMUserTable>, MemberIdentityError>;
+type ManyUsers = Result<Vec<LiteLLMUserTable>, MemberIdentityError>;
 
 #[async_trait]
 impl MemberIdentityTables for FakeIdentity {
-    async fn user_by_id(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
+    async fn user_by_id(&self, user_id: &str) -> OneUser {
         self.log.push(format!("identity-by-id:{user_id}"));
-        Ok(lock(&self.users)
-            .iter()
-            .find(|user| user.user_id == user_id)
-            .cloned())
+        Ok(self
+            .matching(&|user| user.user_id == user_id)
+            .into_iter()
+            .next())
     }
 
-    async fn users_by_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
+    async fn users_by_ids(&self, user_ids: &[String]) -> ManyUsers {
         self.log
             .push(format!("identity-by-ids:{}", user_ids.join(",")));
-        Ok(lock(&self.users)
-            .iter()
-            .filter(|user| user_ids.contains(&user.user_id))
-            .cloned()
-            .collect())
+        Ok(self.matching(&|user| user_ids.contains(&user.user_id)))
     }
 
-    async fn users_by_email(
-        &self,
-        email: &str,
-    ) -> Result<Vec<LiteLLMUserTable>, MemberIdentityError> {
+    async fn users_by_email(&self, email: &str) -> ManyUsers {
         self.log.push(format!("identity-by-email:{email}"));
-        Ok(lock(&self.users)
-            .iter()
-            .filter(|user| user.user_email.as_deref() == Some(email))
-            .cloned()
-            .collect())
+        Ok(self.matching(&|user| user.user_email.as_deref() == Some(email)))
     }
 
-    async fn user_by_email_insensitive(
-        &self,
-        email: &str,
-    ) -> Result<Option<LiteLLMUserTable>, MemberIdentityError> {
+    async fn user_by_email_insensitive(&self, email: &str) -> OneUser {
         self.log.push(format!("identity-insensitive:{email}"));
-        Ok(lock(&self.users)
-            .iter()
-            .find(|user| {
-                user.user_email
-                    .as_deref()
-                    .is_some_and(|stored| stored.eq_ignore_ascii_case(email))
-            })
-            .cloned())
+        let found = self.matching(&|user| {
+            user.user_email
+                .as_deref()
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(email))
+        });
+        Ok(found.into_iter().next())
     }
 }
 
@@ -605,14 +586,7 @@ pub(crate) fn add_fixture() -> AddFixture {
     let log = EventLog::default();
     let (org_admins, access) = org_access();
     AddFixture {
-        session: FakeAddSession {
-            log: log.clone(),
-            roster: Mutex::new(Vec::new()),
-            updated_users: Mutex::new(Vec::new()),
-            memberships: Mutex::new(Vec::new()),
-            request: Mutex::new(None),
-            failure: Mutex::new(None),
-        },
+        session: fake_add_session(&log),
         identity: FakeIdentity {
             log: log.clone(),
             users: Mutex::new(Vec::new()),
@@ -640,6 +614,17 @@ pub(crate) fn add_fixture() -> AddFixture {
         reset: BudgetResetSettings::default(),
         database: TimeZoneDatabase::from_env(),
         log,
+    }
+}
+
+fn fake_add_session(log: &EventLog) -> FakeAddSession {
+    FakeAddSession {
+        log: log.clone(),
+        roster: Mutex::new(Vec::new()),
+        updated_users: Mutex::new(Vec::new()),
+        memberships: Mutex::new(Vec::new()),
+        request: Mutex::new(None),
+        failure: Mutex::new(None),
     }
 }
 
@@ -880,62 +865,90 @@ pub(crate) struct UpdateFixture {
 }
 
 pub(crate) fn update_fixture() -> UpdateFixture {
-    let log = EventLog::default();
-    let (org_admins, access) = org_access();
-    UpdateFixture {
-        session: FakeUpdateSession {
-            log: log.clone(),
-            team: Mutex::new(None),
-            plan: Mutex::new(None),
-            outcome: Mutex::new(MemberUpdateOutcome { role_change: None }),
-            failure: Mutex::new(None),
-        },
-        info: FakeTeamInfoStore {
-            log: log.clone(),
-            team: Mutex::new(None),
-            memberships: Mutex::new(Vec::new()),
-            users: Mutex::new(Vec::new()),
-        },
-        org_admins,
+    UpdateFixture::new()
+}
+
+fn update_runtime<'deps>(durations: &'deps ZoneDurations<'deps>) -> BudgetRuntime<'deps> {
+    BudgetRuntime {
+        durations,
+        now: Utc::now(),
+    }
+}
+
+fn update_service<'deps>(
+    fixture: &'deps UpdateFixture,
+    durations: &'deps ZoneDurations<'deps>,
+    session: Option<&'deps dyn MemberUpdateSession>,
+) -> TeamMemberUpdate<'deps> {
+    let UpdateFixture {
+        info,
         access,
-        general_settings: GeneralSettingsMap {
-            entries: BTreeMap::new(),
-        },
-        policy: FakePolicy,
-        budget: NoopBudget,
-        eviction: FakeMembershipEviction {
-            log: log.clone(),
-            fail: AtomicBool::new(false),
-        },
-        membership_audit: FakeMembershipAudit { log: log.clone() },
-        reset: BudgetResetSettings::default(),
-        database: TimeZoneDatabase::from_env(),
-        log,
+        general_settings,
+        policy,
+        budget,
+        eviction,
+        membership_audit,
+        reset,
+        database,
+        ..
+    } = fixture;
+    TeamMemberUpdate {
+        session,
+        info: Some(info),
+        access,
+        general_settings,
+        budget_policy: policy,
+        runtime: update_runtime(durations),
+        reset,
+        database,
+        budget,
+        invalidation: eviction,
+        membership_audit,
     }
 }
 
 impl UpdateFixture {
+    pub(crate) fn new() -> Self {
+        let log = EventLog::default();
+        let (org_admins, access) = org_access();
+        UpdateFixture {
+            session: FakeUpdateSession {
+                log: log.clone(),
+                team: Mutex::new(None),
+                plan: Mutex::new(None),
+                outcome: Mutex::new(MemberUpdateOutcome { role_change: None }),
+                failure: Mutex::new(None),
+            },
+            info: FakeTeamInfoStore {
+                log: log.clone(),
+                team: Mutex::new(None),
+                memberships: Mutex::new(Vec::new()),
+                users: Mutex::new(Vec::new()),
+            },
+            org_admins,
+            access,
+            general_settings: GeneralSettingsMap {
+                entries: BTreeMap::new(),
+            },
+            policy: FakePolicy,
+            budget: NoopBudget,
+            eviction: FakeMembershipEviction {
+                log: log.clone(),
+                fail: AtomicBool::new(false),
+            },
+            membership_audit: FakeMembershipAudit { log: log.clone() },
+            reset: BudgetResetSettings::default(),
+            database: TimeZoneDatabase::from_env(),
+            log,
+        }
+    }
+
     pub(crate) fn service<'deps>(
         &'deps self,
         durations: &'deps ZoneDurations<'deps>,
         session: Option<&'deps dyn MemberUpdateSession>,
     ) -> TeamMemberUpdate<'deps> {
-        TeamMemberUpdate {
-            session,
-            info: Some(&self.info),
-            access: &self.access,
-            general_settings: &self.general_settings,
-            budget_policy: &self.policy,
-            runtime: BudgetRuntime {
-                durations,
-                now: Utc::now(),
-            },
-            reset: &self.reset,
-            database: &self.database,
-            budget: &self.budget,
-            invalidation: &self.eviction,
-            membership_audit: &self.membership_audit,
-        }
+        update_service(self, durations, session)
     }
 
     pub(crate) fn seed_team(
@@ -952,12 +965,7 @@ impl UpdateFixture {
         input: &MemberUpdateInput<'_>,
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-        let durations = ZoneDurations {
-            database: &self.database,
-        };
-        self.service(&durations, Some(&self.session))
-            .update_member(input, auth)
-            .await
+        self.run_update(input, auth, Some(&self.session)).await
     }
 
     pub(crate) async fn update_without_session(
@@ -965,10 +973,19 @@ impl UpdateFixture {
         input: &MemberUpdateInput<'_>,
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
+        self.run_update(input, auth, None).await
+    }
+
+    async fn run_update(
+        &self,
+        input: &MemberUpdateInput<'_>,
+        auth: &UserAPIKeyAuth,
+        session: Option<&dyn MemberUpdateSession>,
+    ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
         let durations = ZoneDurations {
             database: &self.database,
         };
-        self.service(&durations, None)
+        self.service(&durations, session)
             .update_member(input, auth)
             .await
     }
