@@ -73,7 +73,7 @@ fn top_k_param(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) 
 // The three parameters in signature order, each issue collected the way FastAPI collects all of them.
 pub fn parse_list_query(raw: Option<&str>) -> Result<AgentListQuery, Vec<QueryIssue>> {
     // with no flag names read_query cannot reject a query, so its error reads as no parameters
-    let values = read_query::<0>(raw, []).unwrap_or_default();
+    let (values, _) = read_query::<0>(raw, []).unwrap_or_default();
     let mut issues = Vec::new();
     let health_check = health_check_param(raw, &mut issues);
     let query = query_param(&values, &mut issues);
