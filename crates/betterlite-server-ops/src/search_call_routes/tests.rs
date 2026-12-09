@@ -172,12 +172,20 @@ async fn call_team_denial_keeps_its_status_and_body() {
 }
 
 #[tokio::test]
-async fn call_empty_team_id_skips_the_team_lookup() {
+async fn call_empty_team_id_skips_the_team_lookup_and_still_joins_the_metadata() {
     let harness = Harness::default().with_key(key(Some(""), None));
     let (status, _) = harness.send(Method::POST, "/v1/search/alpha", "{}").await;
     assert_eq!(status, StatusCode::OK);
     assert!(harness.teams.names().is_empty());
     assert!(harness.checks.team_names().is_empty());
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(
+        data.get("metadata"),
+        Some(&Json::Object(object(vec![(
+            "user_api_key_team_id",
+            text("")
+        )])))
+    );
 }
 
 #[tokio::test]
