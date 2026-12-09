@@ -255,7 +255,7 @@ async fn client_secret_route_reaches_the_provider() {
     assert_eq!(text(at(&sent_json, &["session", "type"])), Some("realtime"));
     assert_eq!(
         text(at(&sent_json, &["session", "model"])),
-        Some("openai/gpt-realtime")
+        Some("gpt-realtime")
     );
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
@@ -276,7 +276,9 @@ async fn transcription_route_reaches_the_provider() {
     let route_state = Arc::new(RouteState::new(&server, Arc::new(PassThroughHooks)));
     let mut request = Request::post(TRANSCRIPTION_SESSIONS_PATH)
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"speech-realtime"}"#))
+        .body(Body::from(
+            r#"{"model":"speech-realtime","input_audio_transcription":{"model":"whisper-1","language":"en"}}"#,
+        ))
         .unwrap();
     request.extensions_mut().insert(Arc::clone(&server));
     request.extensions_mut().insert(auth.clone());
@@ -298,10 +300,14 @@ async fn transcription_route_reaches_the_provider() {
         "{head}"
     );
     let sent_json: Json = serde_json::from_str(&sent).unwrap();
-    assert_eq!(text(at(&sent_json, &["model"])), Some("speech-realtime"));
+    assert_eq!(at(&sent_json, &["model"]), &Json::Null);
     assert_eq!(
-        at(&sent_json, &["transcription_session"]),
-        &Json::Object(JsonObject::new())
+        text(at(&sent_json, &["input_audio_transcription", "model"])),
+        Some("gpt-4o-transcribe")
+    );
+    assert_eq!(
+        text(at(&sent_json, &["input_audio_transcription", "language"])),
+        Some("en")
     );
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
@@ -348,9 +354,10 @@ async fn transcription_empty_model_uses_the_default() {
     );
     let (_head, sent) = served.unwrap();
     let sent_json: Json = serde_json::from_str(&sent).unwrap();
+    assert_eq!(at(&sent_json, &["model"]), &Json::Null);
     assert_eq!(
-        text(at(&sent_json, &["model"])),
-        Some(DEFAULT_TRANSCRIPTION_MODEL)
+        text(at(&sent_json, &["input_audio_transcription", "model"])),
+        Some("gpt-4o-transcribe")
     );
     let (status, _body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
