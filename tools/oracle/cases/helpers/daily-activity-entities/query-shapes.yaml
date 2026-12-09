@@ -1,0 +1,39 @@
+kind: helper
+name: daily-activity-entities-query-shapes
+call:
+  b3095:
+    function: parse_tag
+    query: {start_date: "2026-01-01", end_date: "2026-01-31", model: "gpt-4o", api_key: "sk-live", tags: "alpha, beta", timezone: 480}
+calls:
+  - b3095:
+      function: parse_tag
+      query: {start_date: null, end_date: null, model: null, api_key: null, tags: null, timezone: null}
+  - b3095:
+      function: parse_tag
+      query: {start_date: null, end_date: null, model: "", api_key: "", tags: "", timezone: -300}
+  - b3095:
+      function: parse_organization
+      query: {organization_ids: "org-a,org-b", start_date: "2026-02-01", end_date: "2026-02-28", model: "", api_key: "", exclude_organization_ids: "org-x,,org-y", timezone: -60}
+  - b3095:
+      function: parse_organization
+      query: {organization_ids: "", start_date: null, end_date: null, model: null, api_key: null, exclude_organization_ids: "", timezone: 60}
+  - b3095:
+      function: parse_customer
+      query: {end_user_ids: "customer-a,customer-b", start_date: "2026-03-01", end_date: "2026-03-31", model: "gpt-4o-mini", api_key: "sk-1", exclude_end_user_ids: "customer-x", timezone: 0}
+  - b3095:
+      function: parse_customer
+      query: {end_user_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+  - b3095:
+      function: parse_agent
+      query: {agent_ids: "agent-a,agent-b", start_date: "2026-04-01", end_date: "2026-04-30", model: "gpt-4o", api_key: "sk-2", exclude_agent_ids: "agent-x,agent-y", timezone: 120}
+  - b3095:
+      function: parse_agent
+      query: {agent_ids: "", start_date: null, end_date: null, model: null, api_key: null, exclude_agent_ids: "", timezone: null}
+  - b3095:
+      function: parse_user
+      query: {start_date: "2026-05-01", end_date: "2026-05-31", model: "gpt-4o", api_key: "sk-3", user_id: "", timezone: 330, include_current_utc_day: true}
+  - b3095:
+      function: parse_team
+      query: {team_ids: "team-a,team-b", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: "", timezone: null}
+env: {}
+compare: {ignore: []}

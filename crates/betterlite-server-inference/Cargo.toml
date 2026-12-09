@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+testing = ["betterlite-server-management/testing"]
+
 [dependencies]
 async-trait = "0.1.92"
 axum = { workspace = true, features = ["query"] }

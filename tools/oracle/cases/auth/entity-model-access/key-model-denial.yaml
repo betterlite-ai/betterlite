@@ -1,0 +1,34 @@
+# A seeded key's own model allowlist denies a model it does not name.
+name: entity-model-access-key-model-denial
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: key-denied-model
+      litellm_params:
+        model: openai/key-denied-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: entity-model-access-key-model-denial}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-key-token
+  body:
+    model: key-denied-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: key-owner}]
+    keys:
+      - {token: sk-key-token, user_id: key-owner, role: internal_user, models: [key-allowed-model]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

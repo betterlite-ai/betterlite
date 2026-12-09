@@ -13,6 +13,14 @@ pub struct GuardrailRequestSnapshot {
     pub fingerprint: String,
 }
 
+// LiteLLM's kwargs["model_call_details"] and response_obj, apart from LoggerEvent; no Debug, since the details can carry the provider api_key
+#[derive(Clone)]
+pub struct SuccessCall {
+    pub call_details: IndexMap<String, Json>,
+    pub response: Json,
+    pub message_logging_redacted: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LoggerEvent {
     pub payload: Arc<StandardLoggingPayload>,

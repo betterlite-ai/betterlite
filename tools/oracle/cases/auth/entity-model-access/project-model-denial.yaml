@@ -1,0 +1,36 @@
+# A seeded project's model list denies a model it does not name.
+name: entity-model-access-project-model-denial
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: project-denied-model
+      litellm_params:
+        model: openai/project-denied-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: entity-model-access-project-model-denial}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-project-token
+  body:
+    model: project-denied-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: project-owner}]
+    projects:
+      - {project_id: denied-project, models: [project-allowed-model], created_by: project-owner, updated_by: project-owner}
+    keys:
+      - {token: sk-project-token, user_id: project-owner, role: internal_user, project_id: denied-project}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

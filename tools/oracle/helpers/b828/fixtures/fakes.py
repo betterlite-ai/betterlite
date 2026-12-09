@@ -120,7 +120,9 @@ class FakeMembershipTable:
             row.user_id == write.user_id and row.organization_id == write.organization_id
             for row in self.rows
         ):
-            raise ValueError("Unique constraint failed on the fields: (`user_id`,`organization_id`)")
+            raise ValueError(
+                "Unique constraint failed on the fields: (`user_id`,`organization_id`)"
+            )
         row = MembershipRow(
             user_id=write.user_id,
             organization_id=write.organization_id,
