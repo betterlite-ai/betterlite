@@ -224,14 +224,10 @@ fn integer_expiry(value: &DecisionsJson) -> Option<f64> {
 }
 
 fn text_of(value: &DecisionsJson) -> Option<&str> {
-    match value {
-        DecisionsJson::Text(text) => Some(text.as_str()),
-        DecisionsJson::Null
-        | DecisionsJson::Bool(_)
-        | DecisionsJson::Number(_)
-        | DecisionsJson::List(_)
-        | DecisionsJson::Object(_) => None,
+    if let DecisionsJson::Text(text) = value {
+        return Some(text.as_str());
     }
+    None
 }
 
 fn non_empty(text: &str) -> Option<&str> {

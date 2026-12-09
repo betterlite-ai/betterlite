@@ -359,7 +359,7 @@ async fn legacy_token_model_query_rules() {
 }
 
 #[tokio::test]
-async fn unparseable_decrypted_payloads_stay_legacy_keys() {
+async fn unparsable_decrypted_payloads_stay_legacy_keys() {
     let (fake, application, _) = setup();
     let mismatched = r#"{"v":"realtime_v2","ephemeral_key":"nested","model_id":"allowed"}"#;
 
