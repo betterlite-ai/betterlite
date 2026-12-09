@@ -15,8 +15,8 @@ use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookEr
 use rstest::rstest;
 
 use self::support::{
-    AnswerPorts, DECISIONS, Ports, SYSTEMONE, body_json, body_text, data, get, harness,
-    header_value, json, json_map, post,
+    AnswerPorts, DECISIONS, Ports, SYSTEMONE, assert_header, body_json, body_text, data, get,
+    harness, header_value, json, json_map, post,
 };
 use super::error::DecisionsRouteError;
 use super::state::DecisionRoute;
@@ -542,9 +542,8 @@ fn answering(response: Json, answer: AnswerPorts) -> Ports {
     }
 }
 
-#[tokio::test]
-async fn flow_success_sends_the_litellm_headers() {
-    let answer = AnswerPorts {
+fn litellm_header_answer() -> AnswerPorts {
+    AnswerPorts {
         call_id: "call-1".to_owned(),
         key: KeyHeaderView {
             tpm_limit: Some(10),
@@ -567,9 +566,13 @@ async fn flow_success_sends_the_litellm_headers() {
         success_error: None,
         success_data: None,
         response_headers: HeaderMap::new(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn flow_success_sends_the_litellm_headers() {
     let payload = json(r#"{"model":"judge","answers":[]}"#);
-    let (application, _log) = harness(answering(payload.clone(), answer));
+    let (application, _log) = harness(answering(payload.clone(), litellm_header_answer()));
     let response = post(
         &application,
         Some(master_caller()),
@@ -578,42 +581,19 @@ async fn flow_success_sends_the_litellm_headers() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header_value(&response, "x-litellm-call-id").as_deref(),
-        Some("call-1")
+    assert_header(&response, "x-litellm-call-id", "call-1");
+    assert_header(&response, "x-litellm-model-id", "deployment-1");
+    assert_header(&response, "x-litellm-model-name", "judge");
+    assert_header(&response, "x-litellm-cache-key", "cache-1");
+    assert_header(
+        &response,
+        "x-litellm-model-api-base",
+        "https://judge.example",
     );
-    assert_eq!(
-        header_value(&response, "x-litellm-model-id").as_deref(),
-        Some("deployment-1")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-model-name").as_deref(),
-        Some("judge")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-cache-key").as_deref(),
-        Some("cache-1")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-model-api-base").as_deref(),
-        Some("https://judge.example")
-    );
-    assert_eq!(
-        header_value(&response, "x-judge-region").as_deref(),
-        Some("eu")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-response-cost").as_deref(),
-        Some("0.5")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-key-tpm-limit").as_deref(),
-        Some("10")
-    );
-    assert_eq!(
-        header_value(&response, "x-litellm-version").as_deref(),
-        Some("1.105.1")
-    );
+    assert_header(&response, "x-judge-region", "eu");
+    assert_header(&response, "x-litellm-response-cost", "0.5");
+    assert_header(&response, "x-litellm-key-tpm-limit", "10");
+    assert_header(&response, "x-litellm-version", "1.105.1");
     assert_eq!(body_json(response).await, payload);
 }
 
@@ -667,14 +647,8 @@ async fn flow_post_call_hook_replaces_the_answer_and_its_headers_reach_the_clien
     let (application, log) = harness(answering(original.clone(), answer));
     let response = post(&application, Some(master_caller()), "/decisions", DECISIONS).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        header_value(&response, "x-litellm-call-id").as_deref(),
-        Some("call-2")
-    );
-    assert_eq!(
-        header_value(&response, "x-guardrail-ran").as_deref(),
-        Some("yes")
-    );
+    assert_header(&response, "x-litellm-call-id", "call-2");
+    assert_header(&response, "x-guardrail-ran", "yes");
     let rewritten = json(r#"{"model":"judge","answers":[{"name":"spam","probability":0.9}]}"#);
     assert_eq!(body_json(response).await, rewritten);
     let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);

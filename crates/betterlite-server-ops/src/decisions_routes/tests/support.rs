@@ -87,8 +87,8 @@ pub(crate) struct Ports {
 type Reply<T> = Result<T, DecisionsRouteError>;
 
 // the three pre-dispatch stages answer their configured error, else the value they were given
-fn answer_or_fail<T>(error: Option<&ProxyHookError>, answer: T) -> Reply<T> {
-    if let Some(error) = error {
+fn answer_or_fail<T>(failure: Option<&ProxyHookError>, answer: T) -> Reply<T> {
+    if let Some(error) = failure {
         return Err(DecisionsRouteError::Pipeline(error.clone()));
     }
     Ok(answer)
@@ -270,4 +270,12 @@ pub(crate) fn header_value(response: &Response, name: &str) -> Option<String> {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+pub(crate) fn assert_header(response: &Response, name: &str, expected: &str) {
+    assert_eq!(
+        header_value(response, name).as_deref(),
+        Some(expected),
+        "{name}"
+    );
 }
