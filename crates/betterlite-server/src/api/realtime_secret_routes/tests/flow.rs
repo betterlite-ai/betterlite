@@ -57,13 +57,6 @@ fn served_models(port: u16) -> Config {
       model: openai/gpt-4o-transcribe
       api_key: upstream-key
       api_base: http://127.0.0.1:{port}
-"
-    ))
-}
-
-fn whisper_models(port: u16) -> Config {
-    config(&format!(
-        "model_list:
   - model_name: {DEFAULT_TRANSCRIPTION_MODEL}
     litellm_params:
       model: openai/gpt-4o-transcribe
@@ -152,29 +145,30 @@ struct SpyHooks {
 #[async_trait]
 impl RealtimeSecretHooks for SpyHooks {
     async fn pre_call_hook(&self, call: PreCallCall<'_>) -> Result<JsonObject, HookError> {
-        self.pre_calls
-            .lock()
-            .unwrap()
-            .push(call.call_type.to_owned());
-        self.fail_pre_call.as_ref().map_or_else(
-            || Ok(call.data.clone()),
-            |exception| Err(HookError::Proxy(Box::new(exception.clone()))),
-        )
+        {
+            let mut pre_calls = self.pre_calls.lock().unwrap();
+            pre_calls.push(call.call_type.to_owned());
+        }
+        let Some(exception) = self.fail_pre_call.as_ref() else {
+            return Ok(call.data.clone());
+        };
+        Err(HookError::Proxy(Box::new(exception.clone())))
     }
 
     async fn post_call_failure_hook(&self, call: FailureCall<'_>) -> Result<(), HookError> {
-        let failure = RecordedFailure {
+        let model = call
+            .data
+            .get("model")
+            .and_then(text)
+            .unwrap_or_default()
+            .to_owned();
+        let recorded = RecordedFailure {
             message: call.exception.message.clone(),
             status: call.exception.status,
             error_type: call.exception.proxy.map(|proxy| proxy.error_type.clone()),
-            model: call
-                .data
-                .get("model")
-                .and_then(text)
-                .unwrap_or_default()
-                .to_owned(),
+            model,
         };
-        self.failures.lock().unwrap().push(failure);
+        self.failures.lock().unwrap().push(recorded);
         Ok(())
     }
 }
@@ -387,7 +381,7 @@ async fn transcription_route_reaches_the_provider() {
 #[tokio::test]
 async fn transcription_empty_model_uses_the_default() {
     let exchange = exchange(
-        whisper_models,
+        served_models,
         TRANSCRIPTION_SESSIONS_PATH,
         "{}",
         r#"{"input_audio_transcription":{"model":""}}"#,

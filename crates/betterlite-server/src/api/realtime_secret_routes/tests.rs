@@ -202,21 +202,16 @@ fn open_token(cipher: &DbCipher, token: &str) -> Json {
     serde_json::from_str(plain.expose_secret()).unwrap()
 }
 
-fn client_secret_answer(body: &'static [u8]) -> response::UpstreamAnswer {
+fn upstream_answer(
+    body: &'static [u8],
+    model: &str,
+    session_type: RealtimeSessionType,
+) -> response::UpstreamAnswer {
     response::UpstreamAnswer {
         status: 200,
         body: body.to_vec(),
-        model: String::from("gpt-realtime"),
-        session_type: RealtimeSessionType::Realtime,
-    }
-}
-
-fn transcription_answer(body: &'static [u8]) -> response::UpstreamAnswer {
-    response::UpstreamAnswer {
-        status: 200,
-        body: body.to_vec(),
-        model: String::from(DEFAULT_TRANSCRIPTION_MODEL),
-        session_type: RealtimeSessionType::Transcription,
+        model: model.to_owned(),
+        session_type,
     }
 }
 
@@ -342,8 +337,10 @@ async fn client_secret_token_wrapping() {
     let wrapped = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(
+        upstream_answer(
             br#"{"value":"eph_abc","expires_at":1234,"session":{"type":"realtime","client_secret":{"value":"eph_abc","expires_at":1234}}}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
         ),
         Route::ClientSecret,
     )
@@ -374,7 +371,11 @@ async fn client_secret_expiry_coercion() {
     let boolean = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(br#"{"value":"eph_b","expires_at":true}"#),
+        upstream_answer(
+            br#"{"value":"eph_b","expires_at":true}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
+        ),
         Route::ClientSecret,
     )
     .await;
@@ -384,7 +385,11 @@ async fn client_secret_expiry_coercion() {
     let float = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(br#"{"value":"eph_f","expires_at":2.0}"#),
+        upstream_answer(
+            br#"{"value":"eph_f","expires_at":2.0}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
+        ),
         Route::ClientSecret,
     )
     .await;
@@ -402,7 +407,11 @@ async fn client_secret_integer_expiry_forms() {
     let negative = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(br#"{"value":"eph_n","expires_at":-5}"#),
+        upstream_answer(
+            br#"{"value":"eph_n","expires_at":-5}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
+        ),
         Route::ClientSecret,
     )
     .await;
@@ -412,7 +421,11 @@ async fn client_secret_integer_expiry_forms() {
     let absent = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(br#"{"expires_at":"77"}"#),
+        upstream_answer(
+            br#"{"expires_at":"77"}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
+        ),
         Route::ClientSecret,
     )
     .await;
@@ -429,7 +442,11 @@ async fn client_secret_non_text_value_is_sealed() {
     let wrapped = wrapped_answer(
         &state,
         &auth,
-        client_secret_answer(br#"{"value":5}"#),
+        upstream_answer(
+            br#"{"value":5}"#,
+            "gpt-realtime",
+            RealtimeSessionType::Realtime,
+        ),
         Route::ClientSecret,
     )
     .await;
@@ -471,8 +488,10 @@ async fn transcription_token_wrapping() {
     let wrapped = wrapped_answer(
         &state,
         &auth,
-        transcription_answer(
+        upstream_answer(
             br#"{"client_secret":{"value":"eph_tr","expires_at":99},"unknown":"kept"}"#,
+            DEFAULT_TRANSCRIPTION_MODEL,
+            RealtimeSessionType::Transcription,
         ),
         Route::Transcription,
     )
@@ -495,7 +514,11 @@ async fn transcription_token_wrapping() {
     let secretless = wrapped_answer(
         &state,
         &auth,
-        transcription_answer(b"{\"client_secret\":null}"),
+        upstream_answer(
+            b"{\"client_secret\":null}",
+            DEFAULT_TRANSCRIPTION_MODEL,
+            RealtimeSessionType::Transcription,
+        ),
         Route::Transcription,
     )
     .await;
