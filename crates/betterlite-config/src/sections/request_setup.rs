@@ -1,14 +1,10 @@
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::resolve::resolve_string;
 use crate::sections::Section;
 
 #[path = "request_setup/tests.rs"]
 mod tests;
-
-const FORWARDED_FOR_PATH: &str = "general_settings.use_x_forwarded_for";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -16,17 +12,11 @@ pub struct Raw {
     general_settings: RawGeneral,
 }
 
+// the same bool-only declaration the auth-request-policy and trusted-network sections make for this key
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    use_x_forwarded_for: Option<RawFlag>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawFlag {
-    Boolean(bool),
-    Text(String),
-    Other(IgnoredAny),
+    #[serde(default)]
+    use_x_forwarded_for: Option<bool>,
 }
 
 // absent and null both leave the forwarded-for choice unconfigured, which the request stage reads as "no override"
@@ -38,42 +28,12 @@ pub struct Settings {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    fn convert<L>(self, _lookup: &L) -> Result<Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
         Ok(Settings {
-            use_x_forwarded_for: flag(
-                self.general_settings.use_x_forwarded_for,
-                FORWARDED_FOR_PATH,
-                lookup,
-            )?,
+            use_x_forwarded_for: self.general_settings.use_x_forwarded_for,
         })
-    }
-}
-
-// a bool flag accepts a YAML bool or one os.environ reference, and an empty variable counts as unset
-fn flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<Option<bool>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match value {
-        None => Ok(None),
-        Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
-        Some(RawFlag::Text(reference)) => {
-            let Some(variable) = reference.strip_prefix("os.environ/").map(str::to_owned) else {
-                return Err(ConfigError::Environment {
-                    source: betterlite_env::EnvError::Bool {
-                        name: path.to_owned(),
-                    },
-                });
-            };
-            let resolved = resolve_string(reference, path, lookup)?;
-            Ok(betterlite_env::flag(&variable, &resolved)?)
-        }
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
     }
 }

@@ -14,7 +14,6 @@ use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::types::Config;
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::registry::{PolicyRegistry, RawGuardrails, RawPolicy};
@@ -37,7 +36,6 @@ use super::prepare;
 
 const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
 const CHAT: &str = r#"{"model":"g","messages":[]}"#;
-const FORWARDED_FOR_PATH: &str = "general_settings.use_x_forwarded_for";
 
 fn document(extra: &str) -> String {
     format!("{MODEL_LIST}{extra}")
@@ -394,8 +392,7 @@ fn enforced_param_missing_is_a_400() {
 #[derive(Debug)]
 enum Expect {
     Applied(&'static str),
-    InvalidEnvironment(&'static str),
-    InvalidScalar(&'static str),
+    Invalid,
     Unsupported(&'static str),
 }
 
@@ -418,17 +415,7 @@ fn assert_settings_case(
             let (_, result) = prepared(&call, CHAT);
             assert_eq!(text(slot(&result), "requester_ip_address"), Some(want));
         }
-        (Err(ConfigError::Environment { source: failure }), Expect::InvalidEnvironment(want)) => {
-            assert_eq!(
-                failure,
-                EnvError::Bool {
-                    name: want.to_owned()
-                }
-            );
-        }
-        (Err(ConfigError::InvalidScalar { path, .. }), Expect::InvalidScalar(want)) => {
-            assert_eq!(path, want);
-        }
+        (Err(ConfigError::Yaml { .. }), Expect::Invalid) => {}
         (Err(ConfigError::Unsupported { paths }), Expect::Unsupported(want)) => {
             assert_eq!(paths, vec![want.to_owned()]);
         }
@@ -473,19 +460,12 @@ fn assert_settings_case(
     Some("10.0.0.5"),
     Expect::Applied("10.0.0.5")
 )]
-#[case::forwarded_for_env_true(
-    "general_settings:\n  use_x_forwarded_for: os.environ/FORWARDED_FOR_TEST\n",
-    &[("FORWARDED_FOR_TEST", "true")],
+#[case::forwarded_for_ignores_an_unreferenced_variable(
+    "general_settings:\n  use_x_forwarded_for: true\n",
+    &[("FORWARDED_FOR_TEST", "false")],
     Some("203.0.113.7"),
     Some("10.0.0.5"),
     Expect::Applied("203.0.113.7")
-)]
-#[case::forwarded_for_env_empty(
-    "general_settings:\n  use_x_forwarded_for: os.environ/FORWARDED_FOR_TEST\n",
-    &[("FORWARDED_FOR_TEST", "")],
-    Some("203.0.113.7"),
-    Some("10.0.0.5"),
-    Expect::Applied("10.0.0.5")
 )]
 #[case::forwarded_for_no_addresses(
     "general_settings:\n  use_x_forwarded_for: true\n",
@@ -494,26 +474,19 @@ fn assert_settings_case(
     None,
     Expect::Applied("")
 )]
-#[case::forwarded_for_env_invalid(
-    "general_settings:\n  use_x_forwarded_for: os.environ/FORWARDED_FOR_TEST\n",
-    &[("FORWARDED_FOR_TEST", "maybe")],
-    None,
-    None,
-    Expect::InvalidEnvironment("FORWARDED_FOR_TEST")
-)]
-#[case::forwarded_for_text(
-    "general_settings:\n  use_x_forwarded_for: \"true\"\n",
-    &[],
-    None,
-    None,
-    Expect::InvalidEnvironment(FORWARDED_FOR_PATH)
-)]
 #[case::forwarded_for_number(
     "general_settings:\n  use_x_forwarded_for: 1\n",
     &[],
     None,
     None,
-    Expect::InvalidScalar(FORWARDED_FOR_PATH)
+    Expect::Invalid
+)]
+#[case::forwarded_for_list(
+    "general_settings:\n  use_x_forwarded_for: [true]\n",
+    &[],
+    None,
+    None,
+    Expect::Invalid
 )]
 #[case::forwarded_for_with_unknown_sibling(
     "general_settings:\n  use_x_forwarded_for: true\n  use_forwarded_for: true\n",
