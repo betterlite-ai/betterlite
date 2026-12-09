@@ -35,13 +35,18 @@ pub enum MemberWriteError {
 }
 
 impl MemberWriteError {
-    const fn from_status(status: Option<u16>, message: String) -> Self {
-        match status {
-            Some(code) => Self::Text {
+    // Some(status) answers with the HTTPException body `detail` names; None is an unhandled failure.
+    const fn from_status(status: Option<u16>, detail: Detail, message: String) -> Self {
+        match (status, detail) {
+            (Some(code), Detail::Error) => Self::Detail {
                 status: code,
                 message,
             },
-            None => Self::Internal { message },
+            (Some(code), Detail::Text) => Self::Text {
+                status: code,
+                message,
+            },
+            (None, Detail::Error) | (None, Detail::Text) => Self::Internal { message },
         }
     }
 
@@ -49,16 +54,6 @@ impl MemberWriteError {
         match detail {
             Detail::Error => Self::Detail { status, message },
             Detail::Text => Self::Text { status, message },
-        }
-    }
-
-    const fn from_detail_status(status: Option<u16>, message: String) -> Self {
-        match status {
-            Some(code) => Self::Detail {
-                status: code,
-                message,
-            },
-            None => Self::Internal { message },
         }
     }
 
@@ -102,7 +97,7 @@ impl From<TeamAccessError> for MemberWriteError {
         if let Some(exception) = error.proxy_exception() {
             return Self::Proxy(Box::new(exception));
         }
-        Self::from_status(error.status(), error.to_string())
+        Self::from_status(error.status(), Detail::Text, error.to_string())
     }
 }
 
@@ -137,7 +132,7 @@ impl From<MemberAddError> for MemberWriteError {
 impl From<ManagementGuardError> for MemberWriteError {
     fn from(error: ManagementGuardError) -> Self {
         let status = error.status_code().map(|status| status.as_u16());
-        Self::from_detail_status(status, error.to_string())
+        Self::from_status(status, Detail::Error, error.to_string())
     }
 }
 

@@ -746,18 +746,6 @@ pub(crate) struct FakeTeamInfoStore {
     pub(crate) users: Mutex<Vec<UserRow>>,
 }
 
-impl FakeTeamInfoStore {
-    pub(crate) fn set_team(
-        &self,
-        team: &LiteLLMTeamTable,
-        memberships: Vec<LiteLLMTeamMembership>,
-    ) {
-        let value = serde_json::to_value(team).unwrap();
-        *lock(&self.team) = Some(serde_json::from_value(value).unwrap());
-        *lock(&self.memberships) = memberships;
-    }
-}
-
 #[async_trait]
 impl TeamInfoStore for FakeTeamInfoStore {
     async fn team(&self, team_id: &str) -> Result<Option<JsonData>, TeamInfoStoreError> {
@@ -938,7 +926,9 @@ impl UpdateFixture {
         team: LiteLLMTeamTable,
         memberships: Vec<LiteLLMTeamMembership>,
     ) {
-        self.info.set_team(&team, memberships);
+        let value = serde_json::to_value(&team).unwrap();
+        *lock(&self.info.team) = Some(serde_json::from_value(value).unwrap());
+        *lock(&self.info.memberships) = memberships;
         self.session.set_team(team);
     }
 

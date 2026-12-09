@@ -161,7 +161,8 @@ impl MemberWriteCall {
         auth: &UserAPIKeyAuth,
     ) -> Result<MemberResponse, MemberWriteError> {
         match self {
-            Self::Add(request) => service::add(engine, store, &request, auth)
+            Self::Add(request) => service::AddWiring::new(engine, store)?
+                .add(&request, auth)
                 .await
                 .map(MemberResponse::Add),
             Self::Update(request, provided) => {

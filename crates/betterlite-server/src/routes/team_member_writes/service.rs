@@ -89,16 +89,21 @@ impl TeamBudgetPolicy for SpendPolicy {
 }
 
 // The add's long-lived collaborators, built once so the service literal stays short.
-struct AddWiring<'deps> {
+pub(super) struct AddWiring<'deps> {
     engine: &'deps Engine,
+    store: &'deps PostgresStore,
     deps: RouteDeps<'deps>,
     lookup: PostgresMemberResets,
     identity: PostgresMemberIdentity<'deps>,
+    selection: SpendBudgetSelection<'deps>,
     eviction: AuthMembershipEviction<'deps>,
 }
 
 impl<'deps> AddWiring<'deps> {
-    fn new(engine: &'deps Engine, store: &'deps PostgresStore) -> Result<Self, MemberWriteError> {
+    pub(super) fn new(
+        engine: &'deps Engine,
+        store: &'deps PostgresStore,
+    ) -> Result<Self, MemberWriteError> {
         let deps = route_deps(engine, "add")?;
         let lookup = PostgresMemberResets::new(
             Arc::new(store.clone()),
@@ -108,11 +113,35 @@ impl<'deps> AddWiring<'deps> {
         let eviction = membership_eviction(engine, &deps);
         Ok(Self {
             engine,
+            store,
             deps,
             lookup,
             identity: PostgresMemberIdentity { store },
+            selection: SpendBudgetSelection {
+                reset: &engine.reset,
+                database: &engine.database,
+            },
             eviction,
         })
+    }
+
+    pub(super) async fn add(
+        &self,
+        request: &TeamMemberAddRequest,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<TeamAddMemberResponse, MemberWriteError> {
+        let session = PostgresMemberAdd {
+            client: PrismaClient {
+                writer: self.store,
+                reader: self.store,
+                availability: &self.engine.availability,
+            },
+            settings: &self.engine.settings,
+            params: self.engine.params.as_ref(),
+            budget: &self.selection,
+            timeout: MEMBER_ADD_TX_TIMEOUT,
+        };
+        self.service(&session).add_members(request, auth).await
     }
 
     fn service<'service>(
@@ -144,31 +173,6 @@ impl<'deps> AddWiring<'deps> {
     }
 }
 
-pub(super) async fn add(
-    engine: &Engine,
-    store: &PostgresStore,
-    request: &TeamMemberAddRequest,
-    auth: &UserAPIKeyAuth,
-) -> Result<TeamAddMemberResponse, MemberWriteError> {
-    let wiring = AddWiring::new(engine, store)?;
-    let selection = SpendBudgetSelection {
-        reset: &engine.reset,
-        database: &engine.database,
-    };
-    let session = PostgresMemberAdd {
-        client: PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &engine.availability,
-        },
-        settings: &engine.settings,
-        params: engine.params.as_ref(),
-        budget: &selection,
-        timeout: MEMBER_ADD_TX_TIMEOUT,
-    };
-    wiring.service(&session).add_members(request, auth).await
-}
-
 // The update's collaborators, built once so the service literal stays short.
 struct UpdateWiring<'deps> {
     engine: &'deps Engine,
@@ -181,33 +185,7 @@ struct UpdateWiring<'deps> {
     eviction: AuthMembershipEviction<'deps>,
 }
 
-impl<'deps> UpdateWiring<'deps> {
-    fn new(engine: &'deps Engine, store: &'deps PostgresStore) -> Result<Self, MemberWriteError> {
-        let deps = route_deps(engine, "update")?;
-        let eviction = membership_eviction(engine, &deps);
-        Ok(Self {
-            engine,
-            deps,
-            info: PostgresTeamInfoStore {
-                store,
-                availability: &engine.availability,
-            },
-            session: PostgresMemberUpdate {
-                store,
-                timeout: MEMBER_TX_TIMEOUT,
-            },
-            budget: SpendMemberBudgetWrite {
-                reset: &engine.reset,
-                database: &engine.database,
-            },
-            zones: ZoneDurations {
-                database: &engine.database,
-            },
-            policy: SpendPolicy,
-            eviction,
-        })
-    }
-
+impl UpdateWiring<'_> {
     fn service(&self) -> TeamMemberUpdate<'_> {
         TeamMemberUpdate {
             session: Some(&self.session),
@@ -235,7 +213,28 @@ pub(super) async fn update(
     provided: &BTreeMap<String, JsonData>,
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-    let wiring = UpdateWiring::new(engine, store)?;
+    let deps = route_deps(engine, "update")?;
+    let wiring = UpdateWiring {
+        engine,
+        info: PostgresTeamInfoStore {
+            store,
+            availability: &engine.availability,
+        },
+        session: PostgresMemberUpdate {
+            store,
+            timeout: MEMBER_TX_TIMEOUT,
+        },
+        budget: SpendMemberBudgetWrite {
+            reset: &engine.reset,
+            database: &engine.database,
+        },
+        zones: ZoneDurations {
+            database: &engine.database,
+        },
+        policy: SpendPolicy,
+        eviction: membership_eviction(engine, &deps),
+        deps,
+    };
     let input = MemberUpdateInput {
         request,
         team_id: Some(request.base.team_id.as_str()),
