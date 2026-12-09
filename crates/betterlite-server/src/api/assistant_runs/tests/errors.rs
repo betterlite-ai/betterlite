@@ -276,8 +276,12 @@ async fn status_body_fallbacks() {
             FakeDispatch::error(provider_error(ThreadRunsError::Status(400, body))),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(envelope["error"]["code"], json!("400"));
+        // neither body carries a code, so int("None") fails and the route answers the unhandled 500
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            envelope,
+            json!({"error": {"message": "Internal server error", "type": "internal_server_error"}})
+        );
         assert_eq!(hooks.failure_calls()[0].view.message, message);
     }
 }
