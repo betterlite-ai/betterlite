@@ -58,11 +58,9 @@ async fn key_to_object_permission_id(
     {
         return Ok(Some(existing.to_owned()));
     }
-    let created = create_permission(database).await?;
-    if attach(database, TOKEN_ATTACH_SQL, &hashed, &created).await? {
+    if let Some(created) = attach_permission(database, TOKEN_ATTACH_SQL, &hashed).await? {
         return Ok(Some(created));
     }
-    delete_permission(database, &created).await?;
     let reloaded = read_token(database, &hashed).await?;
     Ok(reloaded.and_then(|row| row.object_permission_id))
 }
@@ -85,21 +83,29 @@ async fn team_to_object_permission_id(
     let Some(team) = repository.find_by_id(clean).await.map_err(failure)? else {
         return Ok(None);
     };
-    if let Some(existing) = team
-        .fields
-        .object_permission_id
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        return Ok(Some(existing.to_owned()));
+    let existing = team.fields.object_permission_id.unwrap_or_default();
+    if !existing.is_empty() {
+        return Ok(Some(existing));
     }
+    if let Some(created) = attach_permission(database, TEAM_ATTACH_SQL, clean).await? {
+        return Ok(Some(created));
+    }
+    let reloaded = repository.find_by_id(clean).await.map_err(failure)?;
+    Ok(reloaded.and_then(|row| row.fields.object_permission_id))
+}
+
+// LiteLLM allocates the permission before the conditional attach and deletes the loser.
+async fn attach_permission(
+    database: &PostgresStore,
+    attach_sql: &str,
+    key: &str,
+) -> Result<Option<String>, ToolPolicyError> {
     let created = create_permission(database).await?;
-    if attach(database, TEAM_ATTACH_SQL, clean, &created).await? {
+    if attach(database, attach_sql, key, &created).await? {
         return Ok(Some(created));
     }
     delete_permission(database, &created).await?;
-    let reloaded = repository.find_by_id(clean).await.map_err(failure)?;
-    Ok(reloaded.and_then(|row| row.fields.object_permission_id))
+    Ok(None)
 }
 
 async fn read_token(
