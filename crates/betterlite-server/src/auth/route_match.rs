@@ -178,11 +178,10 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || RESOURCE_ROUTE_PATTERNS
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
-    if recognized {
-        Ok(())
-    } else {
-        Err(RouteMatchError::Unrecognized)
+    if !recognized {
+        return Err(RouteMatchError::Unrecognized);
     }
+    Ok(())
 }
 
 pub(crate) async fn stage(request: Request, next: Next) -> Response {

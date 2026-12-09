@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::fs::read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -486,7 +487,7 @@ async fn composed_paths_are_unique() {
 fn replays_the_tool_policy_request_corpus(
     #[files("fuzz/corpus/tool_policy_request/*")] path: PathBuf,
 ) {
-    let bytes = std::fs::read(path).expect("a corpus file");
+    let bytes = read(path).expect("a corpus file");
     drop(decode_tool_policy(&bytes));
     drop(decode_override_query(&bytes));
 }
