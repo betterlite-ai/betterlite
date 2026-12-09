@@ -1,0 +1,33 @@
+kind: helper
+name: daily-activity-export-cells-seed
+call:
+  b3098:
+    calls:
+      - method: GET
+        path: /user/daily/activity/export
+        query:
+          start_date: '2024-01-01'
+          end_date: '2024-01-02'
+        caller:
+          user_id: admin
+          user_role: proxy_admin
+        rows:
+          - date: '2024-01-01'
+            entity_id: '=1,2'
+            entity_alias: 'a"b'
+            api_key: "a\rb"
+            key_alias: "a\nb"
+            user_id: '@x'
+            user_email: '-x'
+            model: "\tx"
+            spend: 0.5
+            flat_cost: 2.75
+            prompt_tokens: 10
+            completion_tokens: 5
+            api_requests: 1
+            successful_requests: 1
+            failed_requests: 0
+            cache_read_input_tokens: 0
+            cache_creation_input_tokens: 0
+env: {}
+compare: {ignore: []}

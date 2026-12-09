@@ -9,6 +9,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+async-stream = "0.3.6"
 async-trait = "0.1.92"
 axum = { workspace = true, features = ["query", "ws"] }
 betterlite-analytics = { path = "../betterlite-analytics" }
@@ -42,7 +43,7 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-
 mutants = "0.0.4"
 num-traits = "0.2.19"
 percent-encoding.workspace = true
-rust_decimal.workspace = true
+rust_decimal = { workspace = true, features = ["serde-with-float"] }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
