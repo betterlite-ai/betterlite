@@ -3,7 +3,8 @@ name: team-create-no-database
 config: |
   general_settings:
     master_key: oracle-master
-env: {}
+# its own gateway boot: a group with no database fixture cannot share one with the database cases
+env: {ORACLE_CASE_GROUP: team-create-no-database}
 request:
   method: POST
   path: /team/new

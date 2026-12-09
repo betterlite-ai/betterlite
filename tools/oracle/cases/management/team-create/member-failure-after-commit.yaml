@@ -4,7 +4,8 @@ name: team-create-member-failure-after-commit
 config: |
   general_settings:
     master_key: oracle-master
-env: {}
+# its own gateway boot: its fixture seeds the duplicate users the failure needs
+env: {ORACLE_CASE_GROUP: team-create-member-failure-after-commit}
 request:
   method: POST
   path: /team/new

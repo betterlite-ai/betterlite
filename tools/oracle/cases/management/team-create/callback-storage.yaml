@@ -1,10 +1,12 @@
 # With no master key and no LITELLM_SALT_KEY the callback encryption fails, and the source stores
 # the original values: both callback_vars slots and the ordinary metadata come back unchanged.
+# The pinned LiteLLM refuses to boot without a master key, so the case sets the local-development
+# override; the key stays unset, which is what makes the encryption fail.
 name: team-create-callback-storage
 config: |
   general_settings:
     master_key: null
-env: {}
+env: {LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"}
 request:
   method: POST
   path: /team/new

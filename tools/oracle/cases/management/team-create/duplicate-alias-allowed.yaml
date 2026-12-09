@@ -3,7 +3,8 @@ name: team-create-duplicate-alias-allowed
 config: |
   general_settings:
     master_key: oracle-master
-env: {}
+# its own gateway boot: its fixture seeds an existing team the shared group's seed does not have
+env: {ORACLE_CASE_GROUP: team-create-duplicate-alias-allowed}
 request:
   method: POST
   path: /team/new

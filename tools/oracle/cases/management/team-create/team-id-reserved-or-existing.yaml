@@ -3,7 +3,8 @@ name: team-create-team-id-reserved-or-existing
 config: |
   general_settings:
     master_key: oracle-master
-env: {}
+# its own gateway boot: its fixture seeds the existing team the duplicate check needs
+env: {ORACLE_CASE_GROUP: team-create-team-id-reserved-or-existing}
 request:
   method: POST
   path: /team/new

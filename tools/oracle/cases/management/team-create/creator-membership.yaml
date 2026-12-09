@@ -3,7 +3,8 @@ name: team-create-creator-membership
 config: |
   general_settings:
     master_key: oracle-master
-env: {}
+# its own gateway boot: its fixture seeds a second user the shared group's seed does not have
+env: {ORACLE_CASE_GROUP: team-create-creator-membership}
 request:
   method: POST
   path: /team/new
