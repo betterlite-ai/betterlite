@@ -1,12 +1,14 @@
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::team_rows::team::TeamBase;
 use betterlite_models::key_digest::hashing::hash_token;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use secrecy::ExposeSecret as _;
-use serde_json::json;
 
 use super::super::access::check_key_admin_access;
 use super::super::error::{ExceptionClass, KeyBlockError};
@@ -23,6 +25,10 @@ use crate::key_create_caller::CreateCaller;
 const KEY_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 // a well-formed digest no scripted store answers
 const MISSING_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+fn json_value(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("a JSON value")
+}
 
 struct Fixture {
     store: ScriptedStore,
@@ -45,7 +51,7 @@ impl Fixture {
         }
     }
 
-    fn with_teams(mut self, teams: Vec<betterlite_db::team_rows::team::TeamBase<String>>) -> Self {
+    fn with_teams(mut self, teams: Vec<TeamBase<String>>) -> Self {
         self.teams = FakeTeams::new(teams);
         self
     }
@@ -123,32 +129,40 @@ fn assert_proxy(error: &KeyBlockError, code: &str, error_type: &str, param: &str
 
 #[test]
 fn block_key_format_boundaries() {
-    assert!(is_valid_api_key("sk-a"));
-    assert!(is_valid_api_key("sk-A_9-z"));
-    assert!(is_valid_api_key("sk-0123456789_-abcdefghij"));
     let hundred = format!("sk-{}", "a".repeat(97));
-    assert_eq!(hundred.len(), 100);
-    assert!(is_valid_api_key(hundred.as_str()));
     let over = format!("sk-{}", "a".repeat(98));
-    assert_eq!(over.len(), 101);
-    assert!(!is_valid_api_key(over.as_str()));
     let hex64 = "a".repeat(64);
-    assert!(is_valid_api_key(hex64.as_str()));
     let mixed_hex = format!("0123456789ABCDEFabcdef{}", "0".repeat(42));
+    let short_hex = "a".repeat(63);
+    let long_hex = "a".repeat(65);
+    let wrong_hex = "g".repeat(64);
+    assert_eq!(hundred.len(), 100);
+    assert_eq!(over.len(), 101);
     assert_eq!(mixed_hex.len(), 64);
-    assert!(is_valid_api_key(mixed_hex.as_str()));
-    assert!(!is_valid_api_key(""));
-    assert!(!is_valid_api_key("ab"));
-    assert!(!is_valid_api_key("sk-"));
-    assert!(!is_valid_api_key("SK-abc"));
-    assert!(!is_valid_api_key("sk-a.b"));
-    assert!(!is_valid_api_key("sk-a b"));
-    assert!(!is_valid_api_key("sk-a!"));
-    assert!(!is_valid_api_key("sk-a/"));
-    assert!(!is_valid_api_key("a".repeat(63).as_str()));
-    assert!(!is_valid_api_key("a".repeat(65).as_str()));
-    assert!(!is_valid_api_key("g".repeat(64).as_str()));
-    assert!(!is_valid_api_key(format!("sk-{}", "a".repeat(98)).as_str()));
+    let valid = [
+        "sk-a",
+        "sk-A_9-z",
+        "sk-0123456789_-abcdefghij",
+        hundred.as_str(),
+        hex64.as_str(),
+        mixed_hex.as_str(),
+    ];
+    assert!(valid.iter().all(|key| is_valid_api_key(key)));
+    let invalid = [
+        "",
+        "ab",
+        "sk-",
+        "SK-abc",
+        "sk-a.b",
+        "sk-a b",
+        "sk-a!",
+        "sk-a/",
+        over.as_str(),
+        short_hex.as_str(),
+        long_hex.as_str(),
+        wrong_hex.as_str(),
+    ];
+    assert!(!invalid.iter().any(|key| is_valid_api_key(key)));
 }
 
 #[test]
@@ -156,8 +170,10 @@ fn block_request_requires_one_key() {
     let decoded: BlockKeyRequest =
         serde_json::from_str(r#"{"key": "sk-a", "extra": true}"#).expect("a valid body");
     assert_eq!(decoded.key, "sk-a");
-    assert!(serde_json::from_str::<BlockKeyRequest>(r#"{"extra": true}"#).is_err());
-    assert!(serde_json::from_str::<BlockKeyRequest>(r#"{"key": null}"#).is_err());
+    let missing = serde_json::from_str::<BlockKeyRequest>(r#"{"extra": true}"#).unwrap_err();
+    assert!(missing.to_string().contains("missing field `key`"));
+    let null = serde_json::from_str::<BlockKeyRequest>(r#"{"key": null}"#).unwrap_err();
+    assert!(null.to_string().contains("invalid type: null"));
 }
 
 #[tokio::test]
@@ -209,7 +225,7 @@ async fn block_proxy_admin() {
         .expect("the block succeeds");
     assert!(outcome.is_some());
     assert_eq!(fixture.store.update_count(), 1);
-    assert_eq!(fixture.store.updates.lock().expect("a lock")[0].1, true);
+    assert!(fixture.store.updates.lock().expect("a lock")[0].1);
     assert_eq!(fixture.invalidation.call_count(), 1);
     assert_eq!(fixture.teams.load_count(), 0);
 }
@@ -229,10 +245,13 @@ async fn unblock_proxy_admin() {
         .await
         .expect("the unblock succeeds");
     assert!(outcome.is_some());
-    assert_eq!(fixture.store.updates.lock().expect("a lock")[0].1, false);
+    assert!(!fixture.store.updates.lock().expect("a lock")[0].1);
     let records = fixture.audit.records.lock().expect("a lock");
     assert_eq!(records[0].action, AuditAction::Unblocked);
-    assert_eq!(records[0].updated_values, Some(json!({})));
+    assert_eq!(
+        records[0].updated_values,
+        Some(JsonValue::Object(JsonMap::new()))
+    );
 }
 
 #[tokio::test]
@@ -274,7 +293,7 @@ async fn unblock_team_admin() {
         )
         .await
         .expect("a team admin may unblock");
-    assert_eq!(fixture.store.updates.lock().expect("a lock")[0].1, false);
+    assert!(!fixture.store.updates.lock().expect("a lock")[0].1);
 }
 
 #[tokio::test]
@@ -310,7 +329,7 @@ async fn unblock_team_org_admin() {
         )
         .await
         .expect("the team's org admin may unblock");
-    assert_eq!(fixture.store.updates.lock().expect("a lock")[0].1, false);
+    assert!(!fixture.store.updates.lock().expect("a lock")[0].1);
 }
 
 #[tokio::test]
@@ -489,16 +508,18 @@ async fn block_audit_projection() {
     let target = token(KEY_HASH, None);
     let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
     let mut admin = caller("u9", Some("proxy_admin"), "hash-u9");
-    admin.metadata = Some(json!({"allow_litellm_changed_by_header": true}));
+    admin.metadata = Some(json_value(r#"{"allow_litellm_changed_by_header": true}"#));
     let mut block = request(KEY_HASH, "/key/block", true);
     block.litellm_changed_by = Some("delegated");
     fixture
         .set(&block, &admin, &team_caller("u9", Some("proxy_admin")))
         .await
         .expect("the block succeeds");
-    let records = fixture.audit.records.lock().expect("a lock");
-    assert_eq!(records.len(), 1);
-    let record = &records[0];
+    let record = {
+        let records = fixture.audit.records.lock().expect("a lock");
+        assert_eq!(records.len(), 1);
+        records[0].clone()
+    };
     assert_eq!(record.action, AuditAction::Blocked);
     assert_eq!(record.id, "audit-id-1");
     assert_eq!(record.object_id, KEY_HASH);
@@ -511,11 +532,17 @@ async fn block_audit_projection() {
         Some(String::from("hash-u9"))
     );
     assert_eq!(record.table_name.as_str(), "LiteLLM_VerificationToken");
-    assert_eq!(record.updated_values, Some(json!({})));
-    let Some(serde_json::Value::Object(before)) = &record.before_value else {
+    assert_eq!(
+        record.updated_values,
+        Some(JsonValue::Object(JsonMap::new()))
+    );
+    let Some(JsonValue::Object(before)) = &record.before_value else {
         panic!("a row dump");
     };
-    assert_eq!(before.get("user_id"), Some(&json!("owner")));
+    assert_eq!(
+        before.get("user_id"),
+        Some(&JsonValue::String(String::from("owner")))
+    );
 }
 
 #[tokio::test]
@@ -535,7 +562,10 @@ async fn unblock_audit_projection() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].action, AuditAction::Unblocked);
     assert_eq!(records[0].object_id, KEY_HASH);
-    assert_eq!(records[0].updated_values, Some(json!({})));
+    assert_eq!(
+        records[0].updated_values,
+        Some(JsonValue::Object(JsonMap::new()))
+    );
 }
 
 #[tokio::test]

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -104,25 +106,25 @@ pub async fn key_health(
     if log_contents.is_empty() {
         let names: Vec<String> = callbacks.iter().map(json_display).collect();
         let sent_to = names.join(", ");
-        let details = format!(
+        let healthy_details = format!(
             "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [{sent_to}] "
         );
-        let details = redacted_details(&details, logging);
-        return Ok(health_response("healthy", callbacks, details));
+        let shown = redacted_details(&healthy_details, logging);
+        return Ok(health_response("healthy", callbacks, shown));
     }
     let details = format!("Logger exceptions triggered, system is unhealthy: {log_contents}");
-    let details = redacted_details(&details, logging);
-    Ok(health_response("unhealthy", callbacks, details))
+    let shown = redacted_details(&details, logging);
+    Ok(health_response("unhealthy", callbacks, shown))
 }
 
-fn healthy_without_logging() -> KeyHealthResponse {
+const fn healthy_without_logging() -> KeyHealthResponse {
     KeyHealthResponse {
         key: "healthy",
         logging_callbacks: None,
     }
 }
 
-fn health_response(
+const fn health_response(
     verdict: &'static str,
     callbacks: Vec<JsonValue>,
     details: String,
@@ -186,7 +188,7 @@ fn not_iterable(value: &JsonValue) -> String {
 }
 
 fn json_type_name(value: &JsonValue) -> &'static str {
-    if let JsonValue::Null = value {
+    if matches!(value, JsonValue::Null) {
         return "NoneType";
     }
     if let JsonValue::Bool(_) = value {
@@ -237,7 +239,7 @@ fn string_display(text: &str) -> String {
     } else {
         '\''
     };
-    let mut out = String::with_capacity(text.len() + 2);
+    let mut out = String::with_capacity(text.len().saturating_add(2));
     out.push(quote);
     for character in text.chars() {
         match character {
@@ -249,8 +251,8 @@ fn string_display(text: &str) -> String {
                 out.push('\\');
                 out.push(current);
             }
-            current if (current as u32) < 0x20 || current as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", current as u32));
+            current if u32::from(current) < 0x20 || u32::from(current) == 0x7f => {
+                let _ignored = write!(out, "\\x{:02x}", u32::from(current));
             }
             current => out.push(current),
         }

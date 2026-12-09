@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::team::TeamBase;
@@ -29,10 +30,7 @@ pub trait KeyBlockTeams: Send + Sync {
 // _delete_cache_key_object; B734 warns instead of failing, so a cache error never undoes the row
 #[async_trait]
 pub trait KeyCacheInvalidation: Send + Sync {
-    async fn delete_cache_key_object(
-        &self,
-        hashed_token: &str,
-    ) -> Result<(), betterlite_auth::auth_invalidation::error::InvalidationError>;
+    async fn delete_cache_key_object(&self, hashed_token: &str) -> Result<(), InvalidationError>;
 }
 
 // B2304 decrypt_callback_vars, which leaves plaintext and undecryptable values as they are

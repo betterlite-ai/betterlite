@@ -36,10 +36,11 @@ impl PostgresKeyBlock<'_> {
             .await
             .map_err(backend)
             .map_err(KeyBlockError::Database)?;
-        let Some(row) = row else {
+        let Some(found) = row else {
             return Ok(None);
         };
-        row.try_get(0)
+        found
+            .try_get(0)
             .map(Some)
             .map_err(backend)
             .map_err(KeyBlockError::Database)

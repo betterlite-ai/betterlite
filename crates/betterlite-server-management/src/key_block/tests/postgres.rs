@@ -7,7 +7,7 @@ use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::{Config, NoTls};
 
-use super::super::ports::KeyBlockStore;
+use super::super::ports::KeyBlockStore as _;
 use super::super::postgres::PostgresKeyBlock;
 use super::support::now;
 
@@ -83,7 +83,7 @@ impl Harness {
             )
             .await
             .expect("the fixture read");
-        row.map(|row| row.get(0))
+        row.map(|stored| stored.get(0))
     }
 
     async fn close(self) {
@@ -103,10 +103,9 @@ async fn postgres_find_and_update_round_trip() {
         store: &harness.store,
     };
     let found = table.find("hash-round-trip").await.expect("the row reads");
-    let found = found.expect("the row exists");
+    let row = found.expect("the row exists");
     assert_eq!(
-        found
-            .token
+        row.token
             .as_ref()
             .map(|token| token.expose_secret().to_owned()),
         Some(String::from("hash-round-trip"))
@@ -115,8 +114,8 @@ async fn postgres_find_and_update_round_trip() {
         .update_blocked("hash-round-trip", true, now())
         .await
         .expect("the row writes");
-    let updated = updated.expect("the update returns the row");
-    assert_eq!(updated.blocked, Some(PydanticBool(true)));
+    let written = updated.expect("the update returns the row");
+    assert_eq!(written.blocked, Some(PydanticBool(true)));
     assert!(harness.blocked("hash-round-trip").await);
     assert!(harness.settings_stamp("hash-round-trip").await.is_some());
     let unblocked = table

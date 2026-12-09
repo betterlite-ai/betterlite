@@ -7,6 +7,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::team::TeamBase;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::audit_events::callbacks::AuditCallbackConfig;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::AuditSettings;
@@ -16,7 +17,6 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
 use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
 use rust_decimal::Decimal;
-use serde_json::json;
 
 use super::super::error::KeyBlockError;
 use super::super::ports::{KeyBlockStore, KeyBlockTeams, KeyCacheInvalidation};
@@ -28,18 +28,35 @@ pub(super) fn now() -> DateTime<Utc> {
 }
 
 pub(super) fn token(hash: &str, team_id: Option<&str>) -> LiteLLMVerificationToken {
-    serde_json::from_value(json!({"token": hash, "user_id": "owner", "team_id": team_id}))
-        .expect("a key row")
+    let mut row = JsonMap::new();
+    row.insert(String::from("token"), JsonValue::String(hash.to_owned()));
+    row.insert(
+        String::from("user_id"),
+        JsonValue::String(String::from("owner")),
+    );
+    row.insert(
+        String::from("team_id"),
+        team_id.map_or(JsonValue::Null, |id| JsonValue::String(id.to_owned())),
+    );
+    serde_json::from_value(JsonValue::Object(row)).expect("a key row")
 }
 
 pub(super) fn caller(user_id: &str, role: Option<&str>, api_key: &str) -> CreateCaller {
-    let body = json!({
-        "user_id": user_id,
-        "user_role": role,
-        "api_key": api_key,
-        "metadata": {},
-    });
-    serde_json::from_value(body).expect("a caller")
+    let mut body = JsonMap::new();
+    body.insert(
+        String::from("user_id"),
+        JsonValue::String(user_id.to_owned()),
+    );
+    body.insert(
+        String::from("user_role"),
+        role.map_or(JsonValue::Null, |text| JsonValue::String(text.to_owned())),
+    );
+    body.insert(
+        String::from("api_key"),
+        JsonValue::String(api_key.to_owned()),
+    );
+    body.insert(String::from("metadata"), JsonValue::Object(JsonMap::new()));
+    serde_json::from_value(JsonValue::Object(body)).expect("a caller")
 }
 
 pub(super) fn team_caller(user_id: &str, role: Option<&str>) -> TeamCaller {
@@ -58,14 +75,35 @@ pub(super) fn team(
     admin: Option<&str>,
 ) -> TeamBase<String> {
     let members: Vec<JsonValue> = admin
-        .map(|user_id| vec![json!({"user_id": user_id, "role": "admin"})])
+        .map(|user_id| vec![team_admin(user_id)])
         .unwrap_or_default();
-    serde_json::from_value(json!({
-        "team_id": team_id,
-        "organization_id": organization_id,
-        "members_with_roles": members,
-    }))
-    .expect("a team row")
+    let mut row = JsonMap::new();
+    row.insert(
+        String::from("team_id"),
+        JsonValue::String(team_id.to_owned()),
+    );
+    row.insert(
+        String::from("organization_id"),
+        organization_id.map_or(JsonValue::Null, |id| JsonValue::String(id.to_owned())),
+    );
+    row.insert(
+        String::from("members_with_roles"),
+        JsonValue::Array(members),
+    );
+    serde_json::from_value(JsonValue::Object(row)).expect("a team row")
+}
+
+fn team_admin(user_id: &str) -> JsonValue {
+    let mut member = JsonMap::new();
+    member.insert(
+        String::from("user_id"),
+        JsonValue::String(user_id.to_owned()),
+    );
+    member.insert(
+        String::from("role"),
+        JsonValue::String(String::from("admin")),
+    );
+    JsonValue::Object(member)
 }
 
 // VerificationTokenRepository as a scripted sequence: each find pops its scripted answer
@@ -134,7 +172,8 @@ impl KeyBlockStore for ScriptedStore {
             .lock()
             .expect("a lock")
             .push((hash.to_owned(), blocked, now));
-        if let Some(error) = self.update_error.lock().expect("a lock").take() {
+        let scripted_error = self.update_error.lock().expect("a lock").take();
+        if let Some(error) = scripted_error {
             return Err(error);
         }
         Ok(self.updated.lock().expect("a lock").clone())
@@ -240,7 +279,11 @@ pub(super) struct RecordingScheduler {
 
 impl KeyAuditScheduler for RecordingScheduler {
     fn schedule(&self, record: AuditLogRecord) {
-        *self.scheduled.lock().expect("a lock") += 1;
+        {
+            let mut scheduled = self.scheduled.lock().expect("a lock");
+            let next = scheduled.saturating_add(1);
+            *scheduled = next;
+        }
         self.records.lock().expect("a lock").push(record);
     }
 }

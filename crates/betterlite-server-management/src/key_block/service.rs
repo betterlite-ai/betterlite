@@ -58,30 +58,24 @@ pub async fn set_blocked(
         return Err(KeyBlockError::MissingKey);
     };
     if deps.audit.settings.is_audit_logging_enabled(None) {
-        schedule_audit(
-            deps.audit,
-            caller,
-            &hashed_token,
-            &existing,
-            request.blocked,
-            request.litellm_changed_by,
-        )?;
+        schedule_audit(deps.audit, caller, &hashed_token, &existing, request)?;
     }
     let record = store
         .update_blocked(&hashed_token, request.blocked, deps.now)
         .await?;
-    if let Err(error) = deps
-        .invalidation
-        .delete_cache_key_object(&hashed_token)
-        .await
-    {
+    invalidate_cache(deps.invalidation, &hashed_token).await;
+    Ok(record)
+}
+
+// a failed eviction is logged and the block write still answers with its row
+async fn invalidate_cache(invalidation: &dyn KeyCacheInvalidation, hashed_token: &str) {
+    if let Err(error) = invalidation.delete_cache_key_object(hashed_token).await {
         warn!(
-            subject = hashed_token.as_str(),
+            subject = hashed_token,
             error = %error,
             "Failed to invalidate cached key entry after block change: {error}"
         );
     }
-    Ok(record)
 }
 
 // create_audit_log_for_update before the write; the row dump is the source's model_dump_json text
@@ -90,12 +84,11 @@ fn schedule_audit(
     caller: &CreateCaller,
     hashed_token: &str,
     existing: &LiteLLMVerificationToken,
-    blocked: bool,
-    litellm_changed_by: Option<&str>,
+    request: &BlockRequest<'_>,
 ) -> Result<(), KeyBlockError> {
     let identity = caller.identity();
     let before_value = serde_json::to_string(existing).map_err(KeyBlockError::Encode)?;
-    let action = if blocked {
+    let action = if request.blocked {
         AuditAction::Blocked
     } else {
         AuditAction::Unblocked
@@ -106,7 +99,7 @@ fn schedule_audit(
         changed_by_api_key: identity.api_key.as_ref(),
         before_value: Some(JsonValue::String(before_value)),
         updated_values: Some(JsonValue::String(String::from("{}"))),
-        litellm_changed_by,
+        litellm_changed_by: request.litellm_changed_by,
         caller: &identity,
     })?;
     audit.scheduler.schedule(record);

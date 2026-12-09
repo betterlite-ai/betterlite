@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
-use serde_json::json;
 
 use super::super::error::{ExceptionClass, KeyBlockError};
 use super::super::health::{
@@ -33,8 +33,13 @@ impl FakeDecryptor {
 #[async_trait]
 impl CallbackVarDecryptor for FakeDecryptor {
     async fn decrypt(&self, _metadata: &JsonValue) -> JsonValue {
-        *self.calls.lock().expect("a lock") += 1;
-        self.decrypted.clone()
+        let decrypted = self.decrypted.clone();
+        {
+            let mut calls = self.calls.lock().expect("a lock");
+            let next = calls.saturating_add(1);
+            *calls = next;
+        }
+        decrypted
     }
 }
 
@@ -69,13 +74,19 @@ impl HealthCaptureHandle for CaptureHandle {
     }
 
     fn detach(&self) {
-        *self.detached.lock().expect("a lock") += 1;
+        let mut detached = self.detached.lock().expect("a lock");
+        let next = detached.saturating_add(1);
+        *detached = next;
     }
 }
 
 impl HealthCapture for FakeCapture {
     fn begin(&self) -> Box<dyn HealthCaptureHandle> {
-        *self.began.lock().expect("a lock") += 1;
+        {
+            let mut began = self.began.lock().expect("a lock");
+            let next = began.saturating_add(1);
+            *began = next;
+        }
         Box::new(CaptureHandle {
             errors: self.errors.clone(),
             detached: Arc::clone(&self.detached),
@@ -125,12 +136,11 @@ impl HealthProbe for FakeProbe {
             mock_response: request.mock_response.to_owned(),
             logging: request.logging.clone(),
         });
-        match &self.error {
-            Some(message) => Err(HealthProbeError::Failed {
+        self.error.as_ref().map_or(Ok(()), |message| {
+            Err(HealthProbeError::Failed {
                 message: message.clone(),
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 }
 
@@ -188,27 +198,49 @@ impl World {
     }
 }
 
+// the JSON text is the fixture's own content: parsing it keeps every scalar's type explicit
+fn value(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("a JSON value")
+}
+
+fn row(fields: &[(&str, JsonValue)]) -> JsonValue {
+    let mut map = JsonMap::new();
+    for (key, field) in fields {
+        map.insert(String::from(*key), field.clone());
+    }
+    JsonValue::Object(map)
+}
+
+fn named_callback(name: &str) -> JsonValue {
+    row(&[("callback_name", JsonValue::String(name.to_owned()))])
+}
+
 fn logging(names: &[&str]) -> JsonValue {
-    JsonValue::Array(
-        names
-            .iter()
-            .map(|name| json!({"callback_name": name}))
-            .collect(),
-    )
+    let entries: Vec<JsonValue> = names.iter().map(|name| named_callback(*name)).collect();
+    JsonValue::Array(entries)
 }
 
 fn metadata(logging: &JsonValue) -> JsonValue {
-    json!({"logging": logging})
+    row(&[("logging", logging.clone())])
+}
+
+// a callback entry whose callback_vars carry one api_key value
+fn callback_vars(name: &str, api_key: &str) -> JsonValue {
+    let variables = row(&[("api_key", JsonValue::String(api_key.to_owned()))]);
+    row(&[
+        ("callback_name", JsonValue::String(name.to_owned())),
+        ("callback_vars", variables),
+    ])
 }
 
 #[rstest]
-#[case::null_value(json!(null))]
-#[case::empty_object(json!({}))]
-#[case::other_field(json!({"other": 1}))]
+#[case::null_value(JsonValue::Null)]
+#[case::empty_object(value("{}"))]
+#[case::other_field(value(r#"{"other": 1}"#))]
 #[tokio::test]
-async fn health_no_logging(#[case] value: JsonValue) {
+async fn health_no_logging(#[case] input: JsonValue) {
     let world = World::new(metadata(&logging(&["gcs_bucket"])), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("a healthy response");
+    let response = world.run(&input).await.expect("a healthy response");
     assert_eq!(response.key, "healthy");
     assert!(response.logging_callbacks.is_none());
     assert_eq!(world.decryptor.calls(), 0);
@@ -217,14 +249,14 @@ async fn health_no_logging(#[case] value: JsonValue) {
 
 #[tokio::test]
 async fn health_encrypted_and_legacy_metadata() {
-    let encrypted = metadata(&json!([{
-        "callback_name": "gcs_bucket",
-        "callback_vars": {"api_key": "ciphertext-value"},
-    }]));
-    let plain = metadata(&json!([{
-        "callback_name": "gcs_bucket",
-        "callback_vars": {"api_key": "plaintext-value"},
-    }]));
+    let encrypted = metadata(&JsonValue::Array(vec![callback_vars(
+        "gcs_bucket",
+        "ciphertext-value",
+    )]));
+    let plain = metadata(&JsonValue::Array(vec![callback_vars(
+        "gcs_bucket",
+        "plaintext-value",
+    )]));
     let world = World::new(plain.clone(), "", FakeProbe::ok());
     world
         .run(&encrypted)
@@ -243,10 +275,10 @@ async fn health_encrypted_and_legacy_metadata() {
 
 #[tokio::test]
 async fn health_missing_callback_name() {
-    let value = metadata(&json!([{"callback_vars": {"bucket": "b"}}]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
+    let input = metadata(&value(r#"[{"callback_vars": {"bucket": "b"}}]"#));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
     let error = world
-        .run(&value)
+        .run(&input)
         .await
         .expect_err("a missing name is a 500");
     assert_eq!(error.class(), ExceptionClass::Proxy);
@@ -260,7 +292,7 @@ async fn health_missing_callback_name() {
     assert_eq!(exception.code, "500");
     assert!(world.probe.seen().is_none());
 
-    let null_name = metadata(&json!([{"callback_name": null}]));
+    let null_name = metadata(&value(r#"[{"callback_name": null}]"#));
     let null_world = World::new(null_name.clone(), "", FakeProbe::ok());
     let null_error = null_world
         .run(&null_name)
@@ -275,20 +307,20 @@ async fn health_missing_callback_name() {
 
 #[tokio::test]
 async fn health_empty_name() {
-    let value = metadata(&json!([{"callback_name": ""}]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("an empty name is accepted");
+    let input = metadata(&value(r#"[{"callback_name": ""}]"#));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("an empty name is accepted");
     assert_eq!(response.key, "healthy");
     let status = response.logging_callbacks.expect("logging ran");
-    assert_eq!(status.callbacks, vec![json!("")]);
+    assert_eq!(status.callbacks, vec![JsonValue::String(String::new())]);
     assert!(status.details.ends_with("sent to [''] "));
 }
 
 #[tokio::test]
 async fn health_mock_request_literals() {
-    let value = metadata(&json!([{"callback_name": "gcs_bucket"}]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    world.run(&value).await.expect("the health check runs");
+    let input = metadata(&logging(&["gcs_bucket"]));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    world.run(&input).await.expect("the health check runs");
     let seen = world.probe.seen().expect("the probe ran");
     assert_eq!(seen.model, HEALTH_MODEL);
     assert_eq!(seen.model, "openai/litellm-key-health-test");
@@ -299,34 +331,37 @@ async fn health_mock_request_literals() {
     );
     assert_eq!(seen.mock_response, HEALTH_MOCK_RESPONSE);
     assert_eq!(seen.mock_response, "test response");
-    assert_eq!(seen.logging, value["logging"]);
+    assert_eq!(seen.logging, input["logging"]);
 }
 
 #[tokio::test]
 async fn health_completion_failure_200() {
-    let value = metadata(&logging(&["gcs_bucket"]));
+    let input = metadata(&logging(&["gcs_bucket"]));
     let world = World::new(
-        value.clone(),
+        input.clone(),
         "",
         FakeProbe::failing("callback init failed"),
     );
     let response = world
-        .run(&value)
+        .run(&input)
         .await
         .expect("the route still answers 200");
     assert_eq!(response.key, "unhealthy");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(status.status, "unhealthy");
     assert_eq!(status.details, "Logging test failed: callback init failed");
-    assert_eq!(status.callbacks, vec![json!("gcs_bucket")]);
+    assert_eq!(
+        status.callbacks,
+        vec![JsonValue::String(String::from("gcs_bucket"))]
+    );
     assert!(world.timer.waits().is_empty());
 }
 
 #[tokio::test]
 async fn health_error_log_200() {
-    let value = metadata(&logging(&["gcs_bucket"]));
-    let world = World::new(value.clone(), "connection refused\n", FakeProbe::ok());
-    let response = world.run(&value).await.expect("the route answers 200");
+    let input = metadata(&logging(&["gcs_bucket"]));
+    let world = World::new(input.clone(), "connection refused\n", FakeProbe::ok());
+    let response = world.run(&input).await.expect("the route answers 200");
     assert_eq!(response.key, "unhealthy");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(status.status, "unhealthy");
@@ -340,9 +375,9 @@ async fn health_error_log_200() {
 
 #[tokio::test]
 async fn health_no_error_healthy() {
-    let value = metadata(&logging(&["gcs_bucket"]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("the route answers 200");
+    let input = metadata(&logging(&["gcs_bucket"]));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("the route answers 200");
     assert_eq!(response.key, "healthy");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(status.status, "healthy");
@@ -354,46 +389,47 @@ async fn health_no_error_healthy() {
 
 #[tokio::test]
 async fn health_waits_two_seconds() {
-    let value = metadata(&logging(&["gcs_bucket", "s3"]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    world.run(&value).await.expect("the health check runs");
+    let input = metadata(&logging(&["gcs_bucket", "s3"]));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    world.run(&input).await.expect("the health check runs");
     assert_eq!(world.timer.waits(), vec![2]);
 }
 
 #[tokio::test]
 async fn health_capture_cleanup() {
-    let value = metadata(&logging(&["gcs_bucket"]));
-    let world = World::new(value.clone(), "", FakeProbe::failing("boom"));
-    world.run(&value).await.expect("the route answers 200");
+    let input = metadata(&logging(&["gcs_bucket"]));
+    let world = World::new(input.clone(), "", FakeProbe::failing("boom"));
+    world.run(&input).await.expect("the route answers 200");
     assert_eq!(world.capture.detached(), 1);
 }
 
 #[tokio::test]
 async fn health_details_redacted() {
     let secret = "sk-live-super-secret-value";
-    let value = metadata(&json!([{
-        "callback_name": "gcs_bucket",
-        "callback_vars": {"api_key": secret},
-    }]));
+    let input = metadata(&JsonValue::Array(vec![callback_vars("gcs_bucket", secret)]));
     let failure = format!("the credential {secret} was rejected");
-    let world = World::new(value.clone(), "", FakeProbe::failing(failure.as_str()));
-    let response = world.run(&value).await.expect("the route answers 200");
+    let world = World::new(input.clone(), "", FakeProbe::failing(failure.as_str()));
+    let response = world.run(&input).await.expect("the route answers 200");
     let status = response.logging_callbacks.expect("logging ran");
     assert!(!status.details.contains(secret));
     assert!(status.details.contains("REDACTED"));
 
     // a value with no known secret shape proves the callback_vars replacement itself
     let plain = "bucket-passphrase-42";
-    let value = metadata(&json!([{
-        "callback_name": "gcs_bucket",
-        "callback_vars": {"api_key": plain},
-    }]));
-    let failure = format!("the credential {plain} was rejected");
-    let world = World::new(value.clone(), "", FakeProbe::failing(failure.as_str()));
-    let response = world.run(&value).await.expect("the route answers 200");
-    let status = response.logging_callbacks.expect("logging ran");
+    let plain_input = metadata(&JsonValue::Array(vec![callback_vars("gcs_bucket", plain)]));
+    let plain_failure = format!("the credential {plain} was rejected");
+    let plain_world = World::new(
+        plain_input.clone(),
+        "",
+        FakeProbe::failing(plain_failure.as_str()),
+    );
+    let plain_response = plain_world
+        .run(&plain_input)
+        .await
+        .expect("the route answers 200");
+    let plain_status = plain_response.logging_callbacks.expect("logging ran");
     assert_eq!(
-        status.details,
+        plain_status.details,
         "Logging test failed: the credential REDACTED was rejected"
     );
 }
@@ -401,12 +437,11 @@ async fn health_details_redacted() {
 // an empty callback_vars value is skipped, so it never turns the details into REDACTED text
 #[tokio::test]
 async fn health_empty_callback_var_ignored() {
-    let value = metadata(&json!([{
-        "callback_name": "gcs_bucket",
-        "callback_vars": {"empty": "", "bucket": "plain-bucket"},
-    }]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("a healthy response");
+    let input = metadata(&value(
+        r#"[{"callback_name": "gcs_bucket", "callback_vars": {"empty": "", "bucket": "plain-bucket"}}]"#,
+    ));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("a healthy response");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(
         status.details,
@@ -416,16 +451,19 @@ async fn health_empty_callback_var_ignored() {
 
 // `for callback in key_logging` on a value that cannot be iterated, with Python's message
 #[rstest]
-#[case::string(json!("gcs_bucket"), "'str' object has no attribute 'get'")]
-#[case::object(json!({"name": "gcs_bucket"}), "'str' object has no attribute 'get'")]
-#[case::integer(json!(-1), "'int' object is not iterable")]
-#[case::float(json!(1.5), "'float' object is not iterable")]
-#[case::boolean(json!(true), "'bool' object is not iterable")]
-#[case::null_value(json!(null), "'NoneType' object is not iterable")]
+#[case::string(
+    JsonValue::String(String::from("gcs_bucket")),
+    "'str' object has no attribute 'get'"
+)]
+#[case::object(row(&[("name", JsonValue::String(String::from("gcs_bucket")))]), "'str' object has no attribute 'get'")]
+#[case::integer(value("-1"), "'int' object is not iterable")]
+#[case::float(value("1.5"), "'float' object is not iterable")]
+#[case::boolean(JsonValue::Bool(true), "'bool' object is not iterable")]
+#[case::null_value(JsonValue::Null, "'NoneType' object is not iterable")]
 #[tokio::test]
 async fn health_logging_not_a_list(#[case] logging_value: JsonValue, #[case] reason: &str) {
     let input = metadata(&logging(&["gcs_bucket"]));
-    let world = World::new(json!({"logging": logging_value}), "", FakeProbe::ok());
+    let world = World::new(metadata(&logging_value), "", FakeProbe::ok());
     let error = world
         .run(&input)
         .await
@@ -442,13 +480,16 @@ async fn health_logging_not_a_list(#[case] logging_value: JsonValue, #[case] rea
 
 // a list entry without .get: the source's callback.get raises AttributeError by Python type
 #[rstest]
-#[case::string_entry(json!("gcs_bucket"), "'str' object has no attribute 'get'")]
-#[case::number_entry(json!(2), "'int' object has no attribute 'get'")]
-#[case::null_entry(json!(null), "'NoneType' object has no attribute 'get'")]
-#[case::list_entry(json!(["gcs_bucket"]), "'list' object has no attribute 'get'")]
+#[case::string_entry(
+    JsonValue::String(String::from("gcs_bucket")),
+    "'str' object has no attribute 'get'"
+)]
+#[case::number_entry(value("2"), "'int' object has no attribute 'get'")]
+#[case::null_entry(JsonValue::Null, "'NoneType' object has no attribute 'get'")]
+#[case::list_entry(value(r#"["gcs_bucket"]"#), "'list' object has no attribute 'get'")]
 #[tokio::test]
 async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] reason: &str) {
-    let input = metadata(&json!([entry]));
+    let input = metadata(&JsonValue::Array(vec![entry]));
     let world = World::new(input.clone(), "", FakeProbe::ok());
     let error = world
         .run(&input)
@@ -465,17 +506,19 @@ async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] rea
 // duplicates and order survive into both the callbacks list and the details text
 #[tokio::test]
 async fn health_callback_names_keep_order_and_duplicates() {
-    let value = metadata(&json!([
-        {"callback_name": "s3"},
-        {"callback_name": "gcs_bucket"},
-        {"callback_name": "s3"},
-    ]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("a healthy response");
+    let input = metadata(&value(
+        r#"[{"callback_name": "s3"}, {"callback_name": "gcs_bucket"}, {"callback_name": "s3"}]"#,
+    ));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("a healthy response");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(
         status.callbacks,
-        vec![json!("s3"), json!("gcs_bucket"), json!("s3")]
+        vec![
+            JsonValue::String(String::from("s3")),
+            JsonValue::String(String::from("gcs_bucket")),
+            JsonValue::String(String::from("s3")),
+        ]
     );
     assert_eq!(
         status.details,
@@ -486,14 +529,14 @@ async fn health_callback_names_keep_order_and_duplicates() {
 // Python's repr of each callback_name the healthy details interpolate
 #[rstest]
 #[case::quote_inside(r#"a'b"c"#, r#"'a\'b"c'"#)]
-#[case::escapes("a\\b\nc\rd\te", r#"'a\\b\nc\rd\te'"#)]
-#[case::control("\u{1}\u{7f}", r#"'\x01\x7f'"#)]
+#[case::escapes("a\\b\nc\rd\te", r"'a\\b\nc\rd\te'")]
+#[case::control("\u{1}\u{7f}", r"'\x01\x7f'")]
 #[case::space("a b", "'a b'")]
 #[tokio::test]
 async fn health_callback_name_repr(#[case] name: &str, #[case] displayed: &str) {
-    let value = metadata(&json!([{"callback_name": name}]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("a healthy response");
+    let input = metadata(&JsonValue::Array(vec![named_callback(name)]));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("a healthy response");
     let status = response.logging_callbacks.expect("logging ran");
     let expected = format!(
         "No logger exceptions triggered, system is healthy. Manually check if logs were sent to [{displayed}] "
@@ -504,16 +547,11 @@ async fn health_callback_name_repr(#[case] name: &str, #[case] displayed: &str) 
 // the source's f-string writes each Python value of the list, not only strings
 #[tokio::test]
 async fn health_callback_values_render_python_repr() {
-    let value = metadata(&json!([
-        {"callback_name": "gcs_bucket"},
-        {"callback_name": 3},
-        {"callback_name": 1.5},
-        {"callback_name": true},
-        {"callback_name": [1, 2]},
-        {"callback_name": {"a": 1}},
-    ]));
-    let world = World::new(value.clone(), "", FakeProbe::ok());
-    let response = world.run(&value).await.expect("a healthy response");
+    let input = metadata(&value(
+        r#"[{"callback_name": "gcs_bucket"}, {"callback_name": 3}, {"callback_name": 1.5}, {"callback_name": true}, {"callback_name": [1, 2]}, {"callback_name": {"a": 1}}]"#,
+    ));
+    let world = World::new(input.clone(), "", FakeProbe::ok());
+    let response = world.run(&input).await.expect("a healthy response");
     let status = response.logging_callbacks.expect("logging ran");
     assert_eq!(
         status.details,
