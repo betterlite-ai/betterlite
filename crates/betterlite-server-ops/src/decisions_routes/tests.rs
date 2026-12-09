@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 
 use axum::http::StatusCode;
 use betterlite_core::routes::CallType;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use rstest::rstest;
@@ -205,6 +206,16 @@ async fn flow_unparsable_body_answers_invalid_request_before_dispatch(#[case] te
     r#"{"model":"luna","input":"heavy traffic","questions":[]}"#,
     "luna"
 )]
+#[case::decisions_with_number_model(
+    "/decisions",
+    r#"{"model":7,"input":"heavy traffic","questions":[]}"#,
+    "7"
+)]
+#[case::decisions_with_null_model(
+    "/decisions",
+    r#"{"model":null,"input":"heavy traffic","questions":[]}"#,
+    ""
+)]
 #[case::decisions_without_model(
     "/decisions",
     r#"{"state":"heavy","questions":{"q":{"type":"noul","instructions":"Urgent?"}}}"#,
@@ -243,6 +254,39 @@ async fn flow_safety_identifier_is_ignored_by_validation_and_reaches_dispatch() 
         vec![(DecisionRoute::Decisions, data(text))]
     );
     assert!(recorded.failures.is_empty());
+}
+
+#[tokio::test]
+async fn flow_stream_true_is_not_special_cased() {
+    let text = r#"{"model":"judge","input":"heavy traffic","questions":[{"type":"predicate","name":"spam","instructions":"Spam?"}],"stream":true}"#;
+    let (application, log) = harness(Ports::default());
+    let response = post(&application, Some(master_caller()), "/v1/decisions", text).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        recorded.dispatches,
+        vec![(DecisionRoute::Decisions, data(text))]
+    );
+    assert!(recorded.failures.is_empty());
+}
+
+#[tokio::test]
+async fn flow_oversized_body_answers_invalid_request() {
+    let text = "x".repeat(TransportLimits::DEFAULT.body_bytes + 1);
+    let (application, log) = harness(Ports::default());
+    let response = post(&application, Some(master_caller()), "/decisions", &text).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_text(response).await;
+    assert!(body.starts_with("Invalid Decisions request: "));
+    let recorded = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(recorded.prepares.is_empty());
+    assert!(recorded.dispatches.is_empty());
+    assert_eq!(recorded.failures.len(), 1);
+    assert!(recorded.failures[0].0.is_empty());
+    let DecisionsRouteError::InvalidRequest { model, .. } = &recorded.failures[0].1 else {
+        panic!("an oversized body is an invalid request");
+    };
+    assert!(model.is_empty());
 }
 
 #[tokio::test]
@@ -372,7 +416,7 @@ async fn flow_dispatch_failure_runs_the_exception_handler() {
 
 #[tokio::test]
 async fn flow_success_returns_the_pipeline_response_as_json() {
-    let payload = r#"{"model":"judge","answers":[]}"#;
+    let payload = r#"{"model":"judge","score":0.5,"answers":[]}"#;
     let ports = Ports {
         log: Arc::default(),
         prepared: None,

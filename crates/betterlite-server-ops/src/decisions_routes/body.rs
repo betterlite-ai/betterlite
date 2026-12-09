@@ -49,7 +49,7 @@ pub(crate) fn validate(
     })
 }
 
-// str(raw_data.get("model", "")) over the JSON the body carried
+// the body's model as text, empty when absent or another JSON type
 fn model_text(data: &RequestData) -> String {
     match data.get("model") {
         Some(Json::Text(text)) => text.clone(),
