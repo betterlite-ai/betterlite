@@ -119,7 +119,7 @@ async fn finish(
 ) -> Response {
     let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
         Ok(deployment) => deployment,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let calls: Arc<dyn EditPort> = Arc::<ImageCalls>::clone(&state.calls);
     let operation = Operation::ImageEdit(DispatchEditRequest {

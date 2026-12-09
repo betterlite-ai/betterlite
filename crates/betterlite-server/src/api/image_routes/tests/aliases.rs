@@ -52,7 +52,7 @@ async fn image_route_aliases(#[case] prefix: &str) {
         "{generation_path}"
     );
     let alias_body = alias_answered.body.expect("a JSON body");
-    assert_eq!(alias_body["created"], 1, "{generation_path}");
+    assert_eq!(alias_body["created"], 1_i32, "{generation_path}");
     assert_eq!(
         alias_body["data"][0]["b64_json"], "YQ==",
         "{generation_path}"

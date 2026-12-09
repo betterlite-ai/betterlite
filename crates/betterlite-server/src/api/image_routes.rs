@@ -67,8 +67,7 @@ async fn read(
     request: Request,
     limit: usize,
 ) -> Result<Incoming, Box<Response>> {
-    let Some(auth) =
-        caller.and_then(|Extension(context)| context.principal.source_key.0.as_ref().cloned())
+    let Some(auth) = caller.and_then(|Extension(context)| context.principal.source_key.0.clone())
     else {
         return Err(Box::new(missing_key_response()));
     };
@@ -131,10 +130,10 @@ async fn dispatch(
 ) -> Response {
     match operation(request.uri().path()) {
         Some(ImageOperation::Generation(model)) => {
-            generation::handle(&state, caller, tasks, request, model).await
+            Box::pin(generation::handle(&state, caller, tasks, request, model)).await
         }
         Some(ImageOperation::Edit(model)) => {
-            edit::handle(&state, caller, tasks, request, model).await
+            Box::pin(edit::handle(&state, caller, tasks, request, model)).await
         }
         None => detail_response(StatusCode::NOT_FOUND.as_u16(), "Not Found"),
     }

@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -64,7 +65,7 @@ const BOUNDARY: &str = "image-boundary";
 type Records = Arc<Mutex<Vec<RecordedCall>>>;
 type Events = Arc<Mutex<Vec<String>>>;
 
-fn lock<Slot>(slot: &Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
+fn lock<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -77,9 +78,10 @@ fn deployments(base: &str, names: &[&str]) -> String {
         } else {
             "dall-e-2"
         };
-        source.push_str(&format!(
-            "  - model_name: {name}\n    litellm_params:\n      model: openai/{model}\n      api_base: \"{base}/v1\"\n      api_key: sk-upstream\n"
-        ));
+        let _written = writeln!(
+            source,
+            "  - model_name: {name}\n    litellm_params:\n      model: openai/{model}\n      api_base: \"{base}/v1\"\n      api_key: sk-upstream"
+        );
     }
     source
 }
@@ -183,10 +185,12 @@ impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
         &self,
         input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
-        let route = match input.route_type {
-            RouteType::ImageGeneration => "image_generation",
-            RouteType::ImageEdit => "image_edit",
-            _other => "other",
+        let route = if matches!(input.route_type, RouteType::ImageGeneration) {
+            "image_generation"
+        } else if matches!(input.route_type, RouteType::ImageEdit) {
+            "image_edit"
+        } else {
+            "other"
         };
         lock(&self.records).push(RecordedCall {
             data: input.data.clone(),
@@ -275,20 +279,17 @@ impl ImageHooks for RecordingHooks {
         lock(&self.events).push(String::from("success_status"));
     }
 
-    async fn post_success(
-        &self,
-        _data: &JsonMap,
-        response: Json,
-    ) -> Result<Json, ImageRouteFailure> {
+    async fn post_success(&self, _data: &JsonMap, body: Json) -> Result<Json, ImageRouteFailure> {
         lock(&self.events).push(String::from("post_success"));
-        match lock(&self.behavior).clone() {
-            HookBehavior::Keep => Ok(response),
+        let behavior = lock(&self.behavior).clone();
+        match behavior {
+            HookBehavior::Keep => Ok(body),
             HookBehavior::Mutate => {
-                if let Json::Object(mut fields) = response {
+                if let Json::Object(mut fields) = body {
                     fields.insert(String::from("mutated"), Json::Bool(true));
                     return Ok(Json::Object(fields));
                 }
-                Ok(response)
+                Ok(body)
             }
             HookBehavior::FailPostSuccess => Err(ImageRouteFailure::plain(
                 500,
@@ -334,12 +335,11 @@ impl Fixture {
             Arc::<RecordingPreCall>::clone(&generation);
         let pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::<RecordingPreCall>::clone(&edit);
         let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
+        let deployments = executor.deployments.clone();
         let state = Arc::new(ImageState {
-            calls: Arc::new(ImageCalls {
-                executor: Arc::clone(&executor),
-            }),
+            calls: Arc::new(ImageCalls { executor }),
             dispatch: Arc::new(Dispatch::new(
-                executor.deployments.clone(),
+                deployments,
                 Arc::new(NoRules),
                 Arc::new(TracingCallLog),
             )),
@@ -369,7 +369,8 @@ impl Fixture {
 }
 
 fn last_model(records: &[RecordedCall]) -> Option<String> {
-    records.last().and_then(|record| record.model.clone())
+    let record = records.last()?;
+    record.model.clone()
 }
 
 struct Captured {
@@ -517,10 +518,10 @@ fn generation_request_with_id(path: &str, body: &str, call_id: &str) -> Request<
 fn multipart(parts: &[(&str, Option<&str>, &str)]) -> (String, Vec<u8>) {
     let mut body = Vec::new();
     for (name, filename, text) in parts {
-        let disposition = match filename {
-            Some(file) => format!("form-data; name=\"{name}\"; filename=\"{file}\""),
-            None => format!("form-data; name=\"{name}\""),
-        };
+        let disposition = filename.as_ref().map_or_else(
+            || format!("form-data; name=\"{name}\""),
+            |file| format!("form-data; name=\"{name}\"; filename=\"{file}\""),
+        );
         body.extend_from_slice(
             format!("--{BOUNDARY}\r\nContent-Disposition: {disposition}\r\n\r\n{text}\r\n")
                 .as_bytes(),
@@ -533,6 +534,19 @@ fn multipart(parts: &[(&str, Option<&str>, &str)]) -> (String, Vec<u8>) {
 fn edit_request(path: &str, parts: &[(&str, Option<&str>, &str)]) -> Request<Body> {
     let (content_type, body) = multipart(parts);
     with_caller(path, &content_type, body)
+}
+
+async fn exchange(
+    fixture: &Fixture,
+    listener: &TcpListener,
+    request: Request<Body>,
+    reply: (u16, &str),
+) -> (Option<Captured>, Answer) {
+    let (served, response) = tokio::join!(
+        provider(listener, reply),
+        fixture.router.clone().oneshot(request)
+    );
+    (served, answer(response.expect("the route answers")).await)
 }
 
 fn error_field(answer: &Answer, field: &str) -> JsonValue {
@@ -549,11 +563,7 @@ async fn ignored_messages(fixture: &Fixture, listener: &TcpListener, replacement
         "/v1/images/generations",
         r#"{"prompt":"old","model":"image-model"}"#,
     );
-    let (served, response) = tokio::join!(
-        provider(listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
-    );
-    let answered = answer(response.expect("the route answers")).await;
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
     assert_eq!(answered.status, 200);
     let sent = json_of(&served.expect("one provider call"));
     assert_eq!(sent["prompt"], "old");
@@ -567,6 +577,21 @@ async fn image_generation_hooks() {
     let config = load(&config_source(&base));
     let fixture = Fixture::new(&config, executor(&config));
 
+    mutated_generation(&fixture, &listener).await;
+    ignored_messages(&fixture, &listener, JsonValue::Array(Vec::new())).await;
+    ignored_messages(
+        &fixture,
+        &listener,
+        JsonValue::String(String::from("not a list")),
+    )
+    .await;
+
+    missing_prompt_generation(&fixture, &listener).await;
+    null_prompt_generation(&fixture, &listener).await;
+    failed_post_success(&fixture, &listener).await;
+}
+
+async fn mutated_generation(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
         .set_mutation(Mutation::ReplaceContent(String::from("new")));
@@ -576,25 +601,9 @@ async fn image_generation_hooks() {
         r#"{"prompt":"old","model":"image-model","litellm_call_id":"forged"}"#,
         "call_image",
     );
-    let (served, response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
-    );
-    let answered = answer(response.expect("the route answers")).await;
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
     assert_eq!(answered.status, 200);
-    let records = fixture.generation.records();
-    let record = records.last().expect("one pre-call");
-    assert_eq!(record.route, "image_generation");
-    assert_eq!(
-        record
-            .data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str),
-        Some("call_image")
-    );
-    let messages = record.data.get("messages").expect("the synthetic message");
-    assert_eq!(messages[0]["role"], "user");
-    assert_eq!(messages[0]["content"], "old");
+    mutation_reached_pre_call(fixture);
     let sent = json_of(&served.expect("one provider call"));
     assert_eq!(sent["prompt"], "new");
     assert!(sent.get("messages").is_none());
@@ -613,76 +622,80 @@ async fn image_generation_hooks() {
             "response_headers"
         ]
     );
+}
 
-    ignored_messages(&fixture, &listener, JsonValue::Array(Vec::new())).await;
-    ignored_messages(
-        &fixture,
-        &listener,
-        JsonValue::String(String::from("not a list")),
-    )
-    .await;
-
-    fixture.generation.set_mutation(Mutation::Keep);
-    let missing_request =
-        generation_request("/v1/images/generations", r#"{"model":"image-model"}"#);
-    let (missing_served, missing_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(missing_request)
+fn mutation_reached_pre_call(fixture: &Fixture) {
+    let records = fixture.generation.records();
+    let record = records.last().expect("one pre-call");
+    assert_eq!(record.route, "image_generation");
+    assert_eq!(
+        record
+            .data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str),
+        Some("call_image")
     );
-    let missing_answered = answer(missing_response.expect("the route answers")).await;
-    assert_eq!(missing_answered.status, 500);
-    assert!(missing_served.is_none());
-    let missing_records = fixture.generation.records();
-    let missing_record = missing_records.last().expect("one pre-call");
-    assert!(!missing_record.data.contains_key("messages"));
+    let messages = record.data.get("messages").expect("the synthetic message");
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["content"], "old");
+}
 
-    let null_request = generation_request(
+async fn missing_prompt_generation(fixture: &Fixture, listener: &TcpListener) {
+    fixture.generation.set_mutation(Mutation::Keep);
+    let request = generation_request("/v1/images/generations", r#"{"model":"image-model"}"#);
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
+    assert_eq!(answered.status, 500);
+    assert!(served.is_none());
+    let records = fixture.generation.records();
+    assert!(
+        !records
+            .last()
+            .expect("one pre-call")
+            .data
+            .contains_key("messages")
+    );
+}
+
+async fn null_prompt_generation(fixture: &Fixture, listener: &TcpListener) {
+    let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":null,"model":"image-model"}"#,
     );
-    let (null_served, null_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(null_request)
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
+    assert_eq!(answered.status, 200);
+    let sent = json_of(&served.expect("one provider call"));
+    assert!(sent["prompt"].is_null());
+    let records = fixture.generation.records();
+    assert!(
+        !records
+            .last()
+            .expect("one pre-call")
+            .data
+            .contains_key("messages")
     );
-    let null_answered = answer(null_response.expect("the route answers")).await;
-    assert_eq!(null_answered.status, 200);
-    let null_records = fixture.generation.records();
-    let null_record = null_records.last().expect("one pre-call");
-    assert!(!null_record.data.contains_key("messages"));
-    let null_sent = json_of(&null_served.expect("one provider call"));
-    assert!(null_sent["prompt"].is_null());
+}
 
+async fn failed_post_success(fixture: &Fixture, listener: &TcpListener) {
     fixture.generation.set_mutation(Mutation::Keep);
     fixture.hooks.set_behavior(HookBehavior::FailPostSuccess);
-    let failed_request = generation_request(
+    let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"old","model":"image-model"}"#,
     );
-    let (failed_served, failed_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(failed_request)
-    );
-    let failed_answered = answer(failed_response.expect("the route answers")).await;
-    assert!(failed_served.is_some());
-    assert_eq!(failed_answered.status, 500);
-    assert_eq!(
-        error_field(&failed_answered, "type"),
-        "internal_server_error"
-    );
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
+    assert!(served.is_some());
+    assert_eq!(answered.status, 500);
+    assert_eq!(error_field(&answered, "type"), "internal_server_error");
     let events = fixture.events();
     assert_eq!(
-        events[events.len() - 4..],
+        events[events.len().saturating_sub(4)..],
         ["pre_call", "success_status", "post_success", "failure"]
     );
 }
 
 async fn malformed_generation_body(fixture: &Fixture, listener: &TcpListener, body: &str) {
     let request = generation_request_with_id("/v1/images/generations", body, "call_err");
-    let (served, response) = tokio::join!(
-        provider(listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(request)
-    );
-    let answered = answer(response.expect("the route answers")).await;
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
     assert_eq!(answered.status, 500, "{body}");
     assert_eq!(error_field(&answered, "type"), "internal_server_error");
     assert_eq!(error_field(&answered, "param"), JsonValue::Null);
@@ -706,27 +719,31 @@ async fn image_error_envelopes() {
     // a body that is not a JSON object never reaches the pre-call hook
     assert!(fixture.generation.records().is_empty());
 
+    forbidden_pre_call(&fixture, &listener).await;
+    proxy_pre_call(&fixture, &listener).await;
+    provider_limit(&fixture, &listener).await;
+}
+
+async fn forbidden_pre_call(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
         .set_mutation(Mutation::Fail(PreCallFailure::Http {
             status: 403,
             detail: JsonValue::String(String::from("forbidden")),
         }));
-    let forbidden_request = generation_request(
+    let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (forbidden_served, forbidden_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(forbidden_request)
-    );
-    let forbidden_answered = answer(forbidden_response.expect("the route answers")).await;
-    assert_eq!(forbidden_answered.status, 403);
-    assert_eq!(error_field(&forbidden_answered, "type"), "permission_error");
-    assert_eq!(error_field(&forbidden_answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&forbidden_answered, "code"), "403");
-    assert!(forbidden_served.is_none());
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
+    assert_eq!(answered.status, 403);
+    assert_eq!(error_field(&answered, "type"), "permission_error");
+    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&answered, "code"), "403");
+    assert!(served.is_none());
+}
 
+async fn proxy_pre_call(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
         .set_mutation(Mutation::Fail(PreCallFailure::Proxy(Box::new(
@@ -740,40 +757,31 @@ async fn image_error_envelopes() {
                 provider_specific_fields: BTreeMap::new(),
             }),
         ))));
-    let proxy_request = generation_request(
+    let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (proxy_served, proxy_response) = tokio::join!(
-        provider(&listener, (200, ANSWER)),
-        fixture.router.clone().oneshot(proxy_request)
-    );
-    let proxy_answered = answer(proxy_response.expect("the route answers")).await;
-    assert_eq!(proxy_answered.status, 500);
-    assert_eq!(
-        error_field(&proxy_answered, "type"),
-        "internal_server_error"
-    );
-    assert_eq!(error_field(&proxy_answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&proxy_answered, "code"), "500");
-    assert!(proxy_served.is_none());
+    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
+    assert_eq!(answered.status, 500);
+    assert_eq!(error_field(&answered, "type"), "internal_server_error");
+    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&answered, "code"), "500");
+    assert!(served.is_none());
+}
 
+async fn provider_limit(fixture: &Fixture, listener: &TcpListener) {
     fixture.generation.set_mutation(Mutation::Keep);
-    let limited_request = generation_request(
+    let request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (limited_served, limited_response) = tokio::join!(
-        provider(&listener, (429, PROVIDER_LIMIT)),
-        fixture.router.clone().oneshot(limited_request)
-    );
-    let limited_answered = answer(limited_response.expect("the route answers")).await;
-    assert_eq!(limited_answered.status, 429);
+    let (served, answered) = exchange(fixture, listener, request, (429, PROVIDER_LIMIT)).await;
+    assert_eq!(answered.status, 429);
     // litellm.RateLimitError carries its own throttling type and the "429" code
-    assert_eq!(error_field(&limited_answered, "type"), "throttling_error");
-    assert_eq!(error_field(&limited_answered, "param"), JsonValue::Null);
-    assert_eq!(error_field(&limited_answered, "code"), "429");
-    assert!(limited_served.is_some());
+    assert_eq!(error_field(&answered, "type"), "throttling_error");
+    assert_eq!(error_field(&answered, "param"), JsonValue::Null);
+    assert_eq!(error_field(&answered, "code"), "429");
+    assert!(served.is_some());
     assert_eq!(fixture.events().last().map(String::as_str), Some("failure"));
 }
 
@@ -783,7 +791,7 @@ fn replay_corpus(directory: &Path) -> usize {
         let path = entry.expect("a seed").path();
         let bytes = fs::read(&path).expect("the seed bytes");
         drop(decode_image_routes(&bytes, &ApiLimits::default()));
-        replayed += 1;
+        replayed = replayed.saturating_add(1);
     }
     replayed
 }

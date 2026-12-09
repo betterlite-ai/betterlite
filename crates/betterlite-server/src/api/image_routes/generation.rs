@@ -154,7 +154,7 @@ async fn run_pre_call(
 async fn finish(state: &ImageState, data: JsonMap, prompt: Json, incoming: Incoming) -> Response {
     let deployment = match deployment_or_failure(state, &data, &incoming.call_id).await {
         Ok(deployment) => deployment,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let (prompt_text, optional_params) = prompt_parts(&data, prompt);
     let calls: Arc<dyn GenerationPort> = Arc::<ImageCalls>::clone(&state.calls);
@@ -189,14 +189,14 @@ fn prompt_after_messages(data: &mut JsonMap) -> Result<Json, ImageRouteFailure> 
         );
     }
     data.remove("messages");
-    match data.get("prompt") {
-        None => Err(ImageRouteFailure::plain(
+    let Some(value) = data.get("prompt") else {
+        return Err(ImageRouteFailure::plain(
             500,
             Some("internal_server_error"),
             "Router.aimage_generation() missing 1 required positional argument: 'prompt'",
-        )),
-        Some(value) => Ok(serde_json::from_value(value.clone()).unwrap_or(Json::Null)),
-    }
+        ));
+    };
+    Ok(serde_json::from_value(value.clone()).unwrap_or(Json::Null))
 }
 
 // the prompt the SDK call forwards: text as its own field, anything else through optional_params
@@ -205,7 +205,11 @@ fn prompt_parts(data: &JsonMap, prompt: Json) -> (String, IndexMap<String, Json>
     match prompt {
         Json::Text(text) => (text, optional),
         // a null or non-string prompt travels through the SDK's optional params, which override its own field
-        other => {
+        other @ Json::Null
+        | other @ Json::Bool(_)
+        | other @ Json::Number(_)
+        | other @ Json::List(_)
+        | other @ Json::Object(_) => {
             optional.insert(String::from("prompt"), other);
             (String::new(), optional)
         }

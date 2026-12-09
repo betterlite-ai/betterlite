@@ -8,7 +8,7 @@ use tokio_util::task::TaskTracker;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 
 use super::super::error::pre_call_failure;
-use super::super::success::{ImageHooks, PassthroughHooks, now_seconds};
+use super::super::success::{ImageHooks as _, PassthroughHooks, now_seconds};
 use super::super::{ImageOperation, operation};
 
 #[test]

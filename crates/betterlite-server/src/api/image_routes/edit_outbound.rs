@@ -60,7 +60,7 @@ fn edit_request(
         model,
         prompt: prompt.map(str::to_owned),
         image: Some(files.iter().cloned().map(Some).collect()),
-        mask: mask.map(|files| files.iter().cloned().map(Some).collect()),
+        mask: mask.map(|masks| masks.iter().cloned().map(Some).collect()),
         options: options.clone(),
     };
     let form = transform_image_edit_request(family, &request).map_err(|source| {

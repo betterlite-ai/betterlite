@@ -74,7 +74,7 @@ pub(super) async fn execute(
     match executed {
         Ok(reply) => complete(state, answer, reply).await,
         Err(source) => {
-            let failure = error::dispatch_failure(source);
+            let failure = error::dispatch_failure(&source);
             failure_response(state, &answer.data, &failure, answer.call_id).await
         }
     }
@@ -98,16 +98,20 @@ pub(super) async fn deployment_or_failure<'state>(
     state: &'state ImageState,
     data: &JsonMap,
     call_id: &str,
-) -> Result<&'state ChatDeployment, Response> {
+) -> Result<&'state ChatDeployment, Box<Response>> {
     let Some(model) = data.get("model").and_then(JsonValue::as_str) else {
         let failure = error::missing_model();
-        return Err(failure_response(state, data, &failure, call_id).await);
+        return Err(Box::new(
+            failure_response(state, data, &failure, call_id).await,
+        ));
     };
     let selected = pick_deployment(&state.calls.executor, model)
         .map_err(|_reason| error::unknown_model(model));
     match selected {
         Ok(deployment) => Ok(deployment),
-        Err(failure) => Err(failure_response(state, data, &failure, call_id).await),
+        Err(failure) => Err(Box::new(
+            failure_response(state, data, &failure, call_id).await,
+        )),
     }
 }
 

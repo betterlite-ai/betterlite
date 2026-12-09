@@ -159,18 +159,18 @@ pub(super) fn pre_call_failure(error: &PreCallError) -> ImageRouteFailure {
     }
 }
 
-pub(super) fn dispatch_failure(error: DispatchError) -> ImageRouteFailure {
+pub(super) fn dispatch_failure(error: &DispatchError) -> ImageRouteFailure {
     if let DispatchError::Rejected {
         status,
         error_type,
         param,
         code,
         message,
-    } = &error
+    } = error
     {
         return carried_failure(*status, error_type, param.as_deref(), code, message.clone());
     }
-    if let DispatchError::MissingDeployment { model_id } = &error {
+    if let DispatchError::MissingDeployment { model_id } = error {
         return unknown_model(model_id);
     }
     provider_failure(500, error.to_string())
@@ -180,6 +180,11 @@ pub(super) fn edit_message(error: &ImageEditError) -> String {
     match error {
         ImageEditError::OpenAi(openai) => openai.message.clone(),
         ImageEditError::Reply(ImageReplyError::ResponseObject { message, .. }) => message.clone(),
-        other => other.to_string(),
+        other @ ImageEditError::ApiBase(_)
+        | other @ ImageEditError::HeaderName(_)
+        | other @ ImageEditError::HeaderValue(_)
+        | other @ ImageEditError::Authorization(_)
+        | other @ ImageEditError::MultipleImages
+        | other @ ImageEditError::Reply(_) => other.to_string(),
     }
 }
