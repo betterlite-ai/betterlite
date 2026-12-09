@@ -20,6 +20,7 @@ use rust_decimal::Decimal;
 use crate::team_fields::metadata::TeamMetadataValidationPayload;
 use crate::team_fields::python_validator::ValidatorFailure;
 use crate::team_fields::validation::{TeamMetadataValidator, TeamMetadataValidatorRegistry};
+use crate::team_request_contracts::create::NewTeamRequest;
 
 use super::super::error::TeamCreateError;
 use super::super::preflight;
@@ -539,8 +540,19 @@ async fn metadata_validation_rejection() {
 
 #[tokio::test]
 async fn invalid_router_weights() {
+    // the request model refuses this shape first, as LiteLLM's RouterSettingsDict validator does
+    let rejected = NewTeamRequest::from_value(&json(
+        r#"{"router_settings":{"weights":{"gpt-4":{"dep-1":-1}}}}"#,
+    ))
+    .unwrap_err();
+    assert_eq!(rejected.to_string(), "router_settings.weights is invalid");
+    // the preflight checks the weights again before the first row
+    let mut team = request(r#"{"team_alias":"bad-weights"}"#);
+    team.team.router_settings = Some(BTreeMap::from([(
+        "weights".to_owned(),
+        json(r#"{"gpt-4":{"dep-1":-1}}"#),
+    )]));
     let environment = standard();
-    let team = request(r#"{"router_settings":{"weights":{"gpt-4":{"dep-1":-1}}}}"#);
     let error = environment
         .run(&team, &admin(), &principal(true), &super::support::cipher())
         .await
@@ -550,6 +562,14 @@ async fn invalid_router_weights() {
     assert!(
         detail.contains("Invalid router weights. Replace or clear router_settings.weights."),
         "{detail}"
+    );
+    assert!(
+        environment.backend.alias_actors.lock().unwrap().is_empty(),
+        "no alias row"
+    );
+    assert!(
+        environment.backend.inserted.lock().unwrap().is_none(),
+        "no team row"
     );
 }
 
