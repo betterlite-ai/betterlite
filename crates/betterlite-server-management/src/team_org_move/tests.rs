@@ -577,8 +577,10 @@ async fn auto_add_failure_continues() {
     let org = organization("org-1");
     let mut team_row = team("team-a");
     team_row.members = vec![member(Some("u-bad"), None), member(Some("u-good"), None)];
-    let mut add = RecordingMemberAdd::default();
-    add.fail_for = vec!["u-bad".to_owned()];
+    let add = RecordingMemberAdd {
+        fail_for: vec!["u-bad".to_owned()],
+        ..RecordingMemberAdd::default()
+    };
     let row = team_row.build();
     let (result, _) = fetch_with(Some(org.build()), &row, Some(UserRole::ProxyAdmin), &add).await;
     let found = result.expect("a failed auto-add does not reject the move");
@@ -738,9 +740,11 @@ fn string_member_ids() {
 
 #[tokio::test]
 async fn parallel_eviction_error() {
-    let mut eviction = RecordingEviction::default();
-    eviction.fail_for = vec!["u-bad".to_owned()];
-    eviction.slow_for = vec!["u-slow".to_owned()];
+    let eviction = RecordingEviction {
+        fail_for: vec!["u-bad".to_owned()],
+        slow_for: vec!["u-slow".to_owned()],
+        ..RecordingEviction::default()
+    };
     let user_ids = vec!["u-bad".to_owned(), "u-slow".to_owned()];
     let error = evict_created_membership_caches(&user_ids, "team-a", &eviction)
         .await

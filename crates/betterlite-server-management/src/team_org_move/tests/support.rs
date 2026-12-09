@@ -45,6 +45,7 @@ use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Serialize;
+use tokio::task::yield_now;
 
 use crate::audit::service::{AuditService, AuditServiceDeps};
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
@@ -461,7 +462,7 @@ impl MembershipCacheEviction for RecordingEviction {
         team_id: &str,
     ) -> Result<(), InvalidationError> {
         if self.slow_for.iter().any(|slow| slow == user_id) {
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
         self.calls
             .lock()

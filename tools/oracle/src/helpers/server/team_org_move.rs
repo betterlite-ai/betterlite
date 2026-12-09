@@ -25,7 +25,7 @@ pub(crate) struct Input {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "function", rename_all = "snake_case")]
 enum Call {
-    ValidateTeamOrgChange(ValidateCall),
+    ValidateTeamOrgChange(Box<ValidateCall>),
     MemberUserIds(MemberUserIdsCall),
 }
 
@@ -49,8 +49,8 @@ impl Helper for Op {
         let mut answers = Vec::with_capacity(input.calls.len());
         for call in &input.calls {
             answers.push(match call {
-                Call::ValidateTeamOrgChange(call) => validate(call)?,
-                Call::MemberUserIds(call) => member_ids(call),
+                Call::ValidateTeamOrgChange(validate_call) => validate(validate_call)?,
+                Call::MemberUserIds(member_ids_call) => member_ids(member_ids_call),
             });
         }
         Ok(json!({ "calls": answers }))
