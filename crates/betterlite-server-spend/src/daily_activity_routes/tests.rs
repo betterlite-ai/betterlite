@@ -6,6 +6,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_analytics::daily_metrics::KeyMetadata;
 use betterlite_db::daily_activity_contracts::{KeyPage, KeySpendRow};
+use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::team_activity::error::TeamActivityError;
@@ -15,8 +17,8 @@ use tracing::subscriber::set_default;
 
 use self::support::{
     ADMIN, ALICE, Call, DATES, FakeRepository, Fault, SERVICE_ACCOUNT, USER_CACHE_LEAKAGE,
-    USER_KEYS, USER_MODEL_TOP_KEYS, all_resolvers, app, caller, capture_logs, get, metadata_row,
-    reply_of, resolved, spend_row, state_without_database, user_app, window,
+    USER_KEYS, USER_MODEL_TOP_KEYS, all_resolvers, app, built_source, caller, capture_logs, get,
+    metadata_row, reply_of, resolved, spend_row, state_without_database, user_app, window,
 };
 use crate::daily_activity_routes::error::{FailureLine, RouteError};
 use crate::daily_activity_routes::mapping::{key_activity_row, key_activity_rows, key_metadata};
@@ -56,6 +58,64 @@ async fn route_key_page_echoes_offset_and_limit() {
         panic!("the key page call");
     };
     assert_eq!((*offset, *limit), (4, 7));
+}
+
+#[tokio::test]
+async fn route_key_page_accepts_the_maximum_limit() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_KEYS}?{DATES}&limit=100");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("\"limit\":100"));
+    let Call::KeyPage { limit, .. } = &fake.calls()[0] else {
+        panic!("the key page call");
+    };
+    assert_eq!(*limit, 100);
+}
+
+#[tokio::test]
+async fn route_key_page_accepts_a_zero_fraction_integer() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_KEYS}?{DATES}&offset=4.0&limit=7.0");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("\"offset\":4,\"limit\":7"));
+    let Call::KeyPage { offset, limit, .. } = &fake.calls()[0] else {
+        panic!("the key page call");
+    };
+    assert_eq!((*offset, *limit), (4, 7));
+}
+
+#[tokio::test]
+async fn route_key_page_rejects_a_fractional_integer() {
+    let uri = format!("{USER_KEYS}?{DATES}&timezone=1.5");
+    let reply = get(
+        user_app(Arc::new(FakeRepository::default())),
+        Some(&caller(ADMIN)),
+        &uri,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.body,
+        r#"{"detail":[{"type":"int_parsing","loc":["query","timezone"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn route_key_page_rejects_a_malformed_integer_group() {
+    let uri = format!("{USER_KEYS}?{DATES}&limit=1__0");
+    let reply = get(
+        user_app(Arc::new(FakeRepository::default())),
+        Some(&caller(ADMIN)),
+        &uri,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.body,
+        r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer"}]}"#
+    );
 }
 
 #[rstest]
@@ -300,6 +360,18 @@ async fn route_model_top_keys_requires_a_model_group(#[case] extra: &str, #[case
 }
 
 #[tokio::test]
+async fn route_model_top_keys_accepts_the_maximum_limit() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_MODEL_TOP_KEYS}?{DATES}&model_group=gpt-4&limit=100");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let Call::ModelTopKeys { limit, .. } = &fake.calls()[0] else {
+        panic!("the model top keys call");
+    };
+    assert_eq!(*limit, 100);
+}
+
+#[tokio::test]
 async fn route_model_top_keys_rejects_limit_over_max() {
     let uri = format!("{USER_MODEL_TOP_KEYS}?{DATES}&model_group=gpt-4&limit=101");
     let reply = get(
@@ -342,6 +414,34 @@ async fn route_cache_leakage_answers_the_default_page() {
         panic!("the cache leakage call");
     };
     assert_eq!(*limit, 20);
+}
+
+#[tokio::test]
+async fn route_cache_leakage_accepts_the_maximum_limit() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_CACHE_LEAKAGE}?{DATES}&limit=100");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let Call::CacheLeakage { limit, .. } = &fake.calls()[0] else {
+        panic!("the cache leakage call");
+    };
+    assert_eq!(*limit, 100);
+}
+
+#[tokio::test]
+async fn route_cache_leakage_rejects_limit_over_max() {
+    let uri = format!("{USER_CACHE_LEAKAGE}?{DATES}&limit=101");
+    let reply = get(
+        user_app(Arc::new(FakeRepository::default())),
+        Some(&caller(ADMIN)),
+        &uri,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.body,
+        r#"{"detail":[{"type":"less_than_equal","loc":["query","limit"],"msg":"Input should be less than or equal to 100"}]}"#
+    );
 }
 
 #[tokio::test]
@@ -419,6 +519,43 @@ async fn route_organization_admin_denial_maps_to_403_with_detail_error() {
         reply.body,
         r#"{"detail":{"error":"User is not org_admin for Organization= org-1."}}"#
     );
+}
+
+#[tokio::test]
+async fn route_built_repository_answers_no_database_for_every_read() {
+    let source = built_source();
+    let repository = source.repository();
+    let scope = resolved("2026-01-01", "2026-01-03").await;
+    let page = repository.key_page(&scope.scope, 0, 50).await.unwrap_err();
+    assert!(matches!(
+        page,
+        DailyActivityRepositoryError::Database(DbError::NoDbConnected)
+    ));
+    let top_keys = repository
+        .model_top_keys(&scope.scope, "gpt-4", true, 5)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        top_keys,
+        DailyActivityRepositoryError::Database(DbError::NoDbConnected)
+    ));
+    let leakage = repository
+        .cache_leakage_keys(&scope.scope, 20)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        leakage,
+        DailyActivityRepositoryError::Database(DbError::NoDbConnected)
+    ));
+    let keys = BTreeSet::from([String::from("sk-a")]);
+    let metadata = repository
+        .key_metadata(&keys, window("2026-01-01", "2026-01-03"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        metadata,
+        DailyActivityRepositoryError::Database(DbError::NoDbConnected)
+    ));
 }
 
 #[tokio::test]
@@ -594,6 +731,19 @@ fn wire_cache_leakage_response_uses_litellm_field_order() {
         serde_json::to_string(&response).unwrap(),
         r#"{"api_keys":[]}"#
     );
+}
+
+#[test]
+fn failure_status_code_reports_the_http_status_and_500_for_analytics() {
+    let http = RouteError::Http {
+        status: 403,
+        error: String::from("denied"),
+    };
+    let analytics = RouteError::Analytics {
+        message: String::from("boom"),
+    };
+    assert_eq!(http.status_code(), 403);
+    assert_eq!(analytics.status_code(), 500);
 }
 
 #[tokio::test]

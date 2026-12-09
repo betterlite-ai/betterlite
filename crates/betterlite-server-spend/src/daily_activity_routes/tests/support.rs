@@ -18,6 +18,7 @@ use betterlite_db::daily_activity_contracts::{
     SpendLogsWindow,
 };
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
 use rust_decimal::Decimal;
@@ -25,6 +26,7 @@ use tower::ServiceExt as _;
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::daily_activity::recovery::window::spend_logs_window;
+use crate::daily_activity_common::dependencies::daily_activity_dependencies;
 use crate::daily_activity_common::scope::resolved_scope;
 use crate::daily_activity_entities::EntityScopeContext;
 use crate::daily_activity_entities::resolvers::{
@@ -32,7 +34,7 @@ use crate::daily_activity_entities::resolvers::{
 };
 use crate::daily_activity_entities::testing::user_lookup;
 use crate::daily_activity_routes::DailyActivityRouteState;
-use crate::daily_activity_routes::repository::KeyActivityRepository;
+use crate::daily_activity_routes::repository::{KeyActivityRepository, RepositorySource};
 use crate::daily_activity_routes::routes;
 use crate::daily_activity_scopes::build::ResolvedScope;
 use crate::daily_activity_scopes::query::EntityQuery;
@@ -219,6 +221,16 @@ pub(super) fn state(repository: Arc<FakeRepository>) -> DailyActivityRouteState 
 pub(super) fn state_without_database(repository: Arc<FakeRepository>) -> DailyActivityRouteState {
     let users = Arc::new(lookup());
     DailyActivityRouteState::new(None, Some(users)).with_repository(repository)
+}
+
+// the production source with a pool-less store, so every read reaches the database handle and fails there
+pub(super) fn built_source() -> RepositorySource {
+    let store = PostgresStore { pool: None };
+    let database = Arc::new(store.clone());
+    let history = Arc::new(SpendLogHistory::default());
+    let dependencies = daily_activity_dependencies(Some(&database), store, history)
+        .expect("the pool-less dependencies build");
+    RepositorySource::Built(dependencies)
 }
 
 pub(super) fn app(
