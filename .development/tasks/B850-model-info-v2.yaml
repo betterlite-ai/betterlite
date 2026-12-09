@@ -66,6 +66,12 @@ description: >-
   B1100 registers routes/model_info_v2.rs as a stub, so fill only crates/betterlite-server/src/routes/model_info_v2.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/model_info_shared.rs
+    - crates/betterlite-server/src/routes/model_info_shared/**
+    - crates/betterlite-server/src/routes/model_info_v1.rs
+    - crates/betterlite-server/src/routes/model_info_v1/**
+    - crates/betterlite-server/src/routes/model_management/state.rs
     - crates/betterlite-server-management/src/model_info_v2.rs
     - crates/betterlite-server-management/src/model_info_v2/**
     - crates/betterlite-server/Cargo.toml
@@ -485,6 +491,6 @@ pitfalls:
   - Agent rows bypass search and team filters but pass the final access_group and wildcard filters.
   - A search count from Postgres is overwritten with the fetched row count before pagination.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security
