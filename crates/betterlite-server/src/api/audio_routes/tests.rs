@@ -21,7 +21,7 @@ async fn audio_route_aliases() {
 
 #[tokio::test]
 async fn audio_user_model_and_form() {
-    models::run().await;
+    Box::pin(models::run()).await;
 }
 
 #[tokio::test]

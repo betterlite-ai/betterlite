@@ -16,7 +16,7 @@ pub(super) async fn run() {
     unlimited_at_cap().await;
     unlimited_over_cap().await;
     speech_body_over_cap().await;
-    nonpositive_chunk().await;
+    nonpositive_chunk();
 }
 
 async fn upload(config: &Config, model: &str, bytes: &[u8]) -> (StatusCode, JsonValue, usize) {
@@ -133,7 +133,7 @@ async fn speech_body_over_cap() {
     );
 }
 
-async fn nonpositive_chunk() {
+fn nonpositive_chunk() {
     for value in ["0", "-1"] {
         let lookup =
             BTreeMap::from([(String::from("AUDIO_SPEECH_CHUNK_SIZE"), String::from(value))]);

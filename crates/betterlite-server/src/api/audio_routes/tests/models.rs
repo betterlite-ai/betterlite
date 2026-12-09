@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::audio_file_input::{AudioStream, AuthorizedAudioFiles};
+use betterlite_openai::api::audio_file_input::{AudioStream as _, AuthorizedAudioFiles as _};
 
 use crate::api::audio_routes::upload::{NamedUpload, NoFiles};
 use crate::auth::auth_identity::AuthContext;
@@ -19,12 +19,12 @@ use super::support::{
 };
 
 pub(super) async fn run() {
-    user_fill().await;
+    Box::pin(user_fill()).await;
     speech_user_model().await;
     transcription_models().await;
     repeated_model().await;
     granularities().await;
-    call_id_wins().await;
+    Box::pin(call_id_wins()).await;
     upload_closes().await;
     named_upload_stream();
     no_file_reads_fail();
@@ -63,26 +63,26 @@ async fn user_fill() {
             Json::Text(String::new()),
         ),
     ] {
-        let (response, hooks) = posted(
+        let (response, hooks) = Box::pin(posted(
             SPEECH_CONFIG,
             "/v1/audio/speech",
             &[("content-type", "application/json")],
             Some(user_caller("u")),
             Body::from(body),
-        )
+        ))
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(hooks.seen()[0].data.get("user"), Some(&expected));
     }
     for (user, expected) in [(None, "u"), (Some(""), "")] {
         let form = transcription_form_user(user);
-        let (response, hooks) = posted(
+        let (response, hooks) = Box::pin(posted(
             WHISPER_CONFIG,
             "/v1/audio/transcriptions",
             &[("content-type", form.0.as_str())],
             Some(user_caller("u")),
             Body::from(form.1),
-        )
+        ))
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -129,6 +129,8 @@ async fn speech_user_model() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(cli_calls.last_speech().model, "cli");
+    assert_eq!(cli_calls.last_speech().input, "hello");
+    assert_eq!(cli_calls.last_speech().voice, "alloy");
 
     let body_calls = FakeCalls::new();
     let body_config = config_with(SPEECH_CONFIG, &[]);
@@ -167,11 +169,15 @@ async fn transcription_model(source: &str, user_model: Option<&str>) -> String {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let record = calls.last_transcription();
     assert!(
-        calls.last_transcription().data.get("file").is_none(),
+        record.data.get("file").is_none(),
         "the file field belongs to the upload, not the request data"
     );
-    calls.last_transcription().model
+    assert_eq!(record.filename, "a.wav");
+    assert_eq!(record.content_type, "audio/wav");
+    assert_eq!(record.file.as_slice(), b"RIFF-wav".as_slice());
+    record.model
 }
 
 async fn repeated_model() {
@@ -228,7 +234,7 @@ async fn granularities() {
 
 async fn call_id_wins() {
     let body = r#"{"model":"tts","input":"hello","voice":"alloy","litellm_call_id":"forged"}"#;
-    let (response, hooks) = posted(
+    let (response, hooks) = Box::pin(posted(
         SPEECH_CONFIG,
         "/v1/audio/speech",
         &[
@@ -237,7 +243,7 @@ async fn call_id_wins() {
         ],
         None,
         Body::from(body),
-    )
+    ))
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -247,7 +253,7 @@ async fn call_id_wins() {
     assert_call_id(&hooks, "call-audio");
 
     let form = transcription_fields(&[("model", "whisper"), ("litellm_call_id", "forged")]);
-    let (form_response, form_hooks) = posted(
+    let (form_response, form_hooks) = Box::pin(posted(
         WHISPER_CONFIG,
         "/v1/audio/transcriptions",
         &[
@@ -256,7 +262,7 @@ async fn call_id_wins() {
         ],
         None,
         Body::from(form.1),
-    )
+    ))
     .await;
     assert_eq!(form_response.status(), StatusCode::OK);
     assert_call_id(&form_hooks, "call-audio");

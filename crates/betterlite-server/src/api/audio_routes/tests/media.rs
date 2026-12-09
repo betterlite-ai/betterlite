@@ -34,15 +34,13 @@ async fn media_types() {
     assert_eq!(content_type, Some(String::from("audio/wav")));
     assert_eq!(bytes.as_slice(), b"abc".as_slice());
 
-    let (_status, pcm_type, _pcm) =
-        speech_answer(Some("application/octet-stream"), Some("pcm")).await;
+    let (_, pcm_type, _pcm) = speech_answer(Some("application/octet-stream"), Some("pcm")).await;
     assert_eq!(pcm_type, Some(String::from("audio/pcm")));
 
-    let (_status, unknown_type, _unknown) = speech_answer(None, Some("xyz")).await;
+    let (_, unknown_type, _unknown) = speech_answer(None, Some("xyz")).await;
     assert_eq!(unknown_type, Some(String::from("audio/mpeg")));
 
-    let (_status, absent_type, _absent) =
-        speech_answer(Some("application/octet-stream"), None).await;
+    let (_, absent_type, _absent) = speech_answer(Some("application/octet-stream"), None).await;
     assert_eq!(absent_type, Some(String::from("audio/mpeg")));
 }
 
@@ -119,12 +117,14 @@ async fn speech_answer(
 }
 
 fn speech_format_body(requested: Option<&str>) -> String {
-    match requested {
-        Some(format) => format!(
-            r#"{{"model":"tts","input":"hello","voice":"alloy","response_format":"{format}"}}"#
-        ),
-        None => String::from(SPEECH_BODY),
-    }
+    requested.map_or_else(
+        || String::from(SPEECH_BODY),
+        |format| {
+            format!(
+                r#"{{"model":"tts","input":"hello","voice":"alloy","response_format":"{format}"}}"#
+            )
+        },
+    )
 }
 
 async fn three_byte_chunks() {

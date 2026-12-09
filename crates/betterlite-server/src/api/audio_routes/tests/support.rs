@@ -287,14 +287,15 @@ impl AudioCalls for FakeCalls {
         if let Some(failure) = plan.failure.clone() {
             return Err(failure);
         }
-        let body = match plan.streamed.take() {
-            Some(streamed) => streamed,
-            None => {
+        let configured = plan.streamed.take();
+        let body = configured.map_or_else(
+            || {
                 let items: Vec<Result<Vec<u8>, HttpError>> =
                     plan.chunks.iter().cloned().map(Ok).collect();
                 stream::iter(items).boxed()
-            }
-        };
+            },
+            |streamed| streamed,
+        );
         Ok(ServedSpeech {
             content_type: plan.content_type.clone(),
             body,
@@ -391,10 +392,11 @@ impl AudioHooks for FakeHooks {
         call_id: &str,
     ) -> Result<(), AudioFailure> {
         self.record(call_type, call_id.to_owned(), data);
-        match self.pre_call_failure.lock().unwrap().clone() {
-            Some(failure) => Err(failure),
-            None => Ok(()),
-        }
+        self.pre_call_failure
+            .lock()
+            .unwrap()
+            .clone()
+            .map_or_else(|| Ok(()), |failure| Err(failure))
     }
 
     async fn response_headers(
@@ -403,10 +405,11 @@ impl AudioHooks for FakeHooks {
         data: &JsonObject,
     ) -> Result<HeaderMap, AudioFailure> {
         self.record(call_type, String::new(), data);
-        match self.answer.lock().unwrap().clone() {
-            Some(answer) => answer,
-            None => Ok(HeaderMap::new()),
-        }
+        self.answer
+            .lock()
+            .unwrap()
+            .clone()
+            .map_or_else(|| Ok(HeaderMap::new()), |answer| answer)
     }
 }
 
@@ -641,13 +644,13 @@ impl Drop for ReleasingStream {
     }
 }
 
-pub(super) fn releasing_source(
-    items: Vec<Vec<u8>>,
-) -> (
+pub(super) type ReleasingSource = (
     BoxStream<'static, Result<Vec<u8>, HttpError>>,
     Arc<AtomicBool>,
     Arc<AtomicBool>,
-) {
+);
+
+pub(super) fn releasing_source(items: Vec<Vec<u8>>) -> ReleasingSource {
     let released = Arc::new(AtomicBool::new(false));
     let second_seen = Arc::new(AtomicBool::new(false));
     let stream = ReleasingStream::new(items, Arc::clone(&released), Arc::clone(&second_seen));

@@ -20,6 +20,7 @@ pub(super) async fn run() {
     unreadable_form().await;
     http_exceptions().await;
     error_bodies().await;
+    speech_provider_failure().await;
     filename_none().await;
     empty_filename().await;
 }
@@ -203,6 +204,34 @@ async fn assert_proxy_error(call_type: AudioCallType, status: StatusCode, code: 
 async fn assert_generic_error(call_type: AudioCallType) {
     let response = failure_response(call_type, generic_failure("boom")).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/type").and_then(JsonValue::as_str),
+        Some("None")
+    );
+    assert_eq!(
+        body.pointer("/error/param").and_then(JsonValue::as_str),
+        Some("None")
+    );
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("500")
+    );
+}
+
+// a provider failure ends the speech request through the generic branch, after the provider call
+async fn speech_provider_failure() {
+    let calls = FakeCalls::new();
+    calls.speech_failure(generic_failure("boom"));
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let response = post_json(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/speech",
+        SPEECH_BODY,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(calls.speech_count(), 1);
     let body = body_json(response).await;
     assert_eq!(
         body.pointer("/error/type").and_then(JsonValue::as_str),
