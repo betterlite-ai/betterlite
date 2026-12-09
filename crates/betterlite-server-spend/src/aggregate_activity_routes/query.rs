@@ -180,7 +180,7 @@ pub(super) fn search_text(value: Option<&str>) -> Result<String, QueryIssue> {
     match value {
         None => Err(issue("missing", "search", "Field required")),
         Some(text) if text.is_empty() => Err(short_search()),
-        Some(text) => Ok(text.clone()),
+        Some(text) => Ok(text.to_owned()),
     }
 }
 

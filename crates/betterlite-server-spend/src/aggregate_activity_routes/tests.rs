@@ -33,8 +33,8 @@ use support::{
     BROKEN_DATES, Database, FakeReports, KeyRowBody, LONG_RANGE, RANGE, REVERSED_RANGE,
     SEARCH_SEED, SearchBody, TEAM_SEED, a_page, aggregated_replies, aggregated_reply, amount, app,
     app_without_database, caller, capture_logs, daily, database_app, error_message, get,
-    key_metadata, keyless_caller, merged_app, page_of, post, resolved_calls, search_replies,
-    search_reply, unauthenticated_statuses, validation_issues,
+    key_metadata, keyless_caller, merged_app, numbered_metrics, page_of, post, resolved_calls,
+    search_replies, search_reply, unauthenticated_statuses, validation_issues,
 };
 
 include!("tests/routes.rs");

@@ -25,7 +25,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::AuthContext;
 use chrono::NaiveDate;
-use clap::Parser as _;
+use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -439,14 +439,18 @@ pub(super) fn daily(
     }
 }
 
-pub(super) fn a_page() -> DailySpendPage {
+pub(super) fn page_of(results: Vec<DailySpendData>) -> DailySpendPage {
     DailySpendPage {
-        results: vec![daily(
-            "2026-09-01",
-            vec![("sk-a", SpendMetrics::default(), key_metadata("Alpha"))],
-        )],
+        results,
         metadata: DailySpendMetadata::default(),
     }
+}
+
+pub(super) fn a_page() -> DailySpendPage {
+    page_of(vec![daily(
+        "2026-09-01",
+        vec![("sk-a", SpendMetrics::default(), key_metadata("Alpha"))],
+    )])
 }
 
 // what the route read for one user query parameter, or None when it refused the value with a 422

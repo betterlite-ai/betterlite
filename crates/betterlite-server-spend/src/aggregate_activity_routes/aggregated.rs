@@ -101,14 +101,14 @@ async fn report(
     let resolved = resolved_scope(entity, &context, &prepared.query, entity == Entity::User)
         .await
         .map_err(|error| scope_failure(RouteKind::Aggregated, error))?;
-    let resolver = entity_resolver(entity);
+    let descriptor = entity_resolver(entity);
     prepared
         .reports
         .as_reports()
         .aggregated(
             &resolved.scope,
             resolved.entity_metadata.as_ref(),
-            resolver.include_entity_breakdown,
+            descriptor.include_entity_breakdown,
             api_key_limit,
         )
         .await

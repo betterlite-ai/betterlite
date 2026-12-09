@@ -10,7 +10,6 @@ use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 
 use crate::daily_activity::rollups::{EntityMetadata, get_daily_activity_aggregated};
 use crate::daily_activity_common::dependencies::{
