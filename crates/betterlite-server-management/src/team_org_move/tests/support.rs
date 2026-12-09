@@ -234,7 +234,7 @@ const EMPTY_ORGANIZATION: OrgFixture<'static> = OrgFixture {
     teams: Vec::new(),
 };
 
-pub(super) fn organization(organization_id: &str) -> OrgFixture<'_> {
+pub(super) fn organization(organization_id: &'static str) -> OrgFixture<'static> {
     OrgFixture {
         organization_id,
         ..EMPTY_ORGANIZATION
