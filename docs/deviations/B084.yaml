@@ -1,0 +1,32 @@
+task: B084
+deviations:
+  - what: >-
+      SDP request bodies over 16777216 bytes return 413 invalid_request_error with param=body and
+      code=request_too_large before provider I/O.
+    why: >-
+      Retain B1087's bounded-body policy instead of the source's unbounded request.body read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L410-L410
+  - what: >-
+      A body whose stream fails mid-read, such as a client disconnect or a broken chunked upload,
+      answers 400 with the plain-text body "Failed to buffer the request body", where LiteLLM lets
+      the exception from request.body() escape the handler as an unhandled server error.
+    why: >-
+      The route composes B1087's body reader, which reports an unreadable body before the try block;
+      the client that broke the stream is gone anyway, and the proxy should not answer it with a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L411-L411
+  - what: >-
+      A decrypted token payload over 1048576 bytes is not decoded, so it is treated as a legacy raw
+      ephemeral key instead of a versioned payload, where LiteLLM passes any decrypted string to
+      json.loads.
+    why: >-
+      B1012 bounds every payload this route decrypted from the client; a real payload is a handful
+      of short fields. The fallback keeps the request routable through the query model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L412-L412
+kept_bugs:
+  - what: >-
+      Only an integer expires_at is checked (a bool counts as 1 or 0), so a token whose expiry is a
+      string or a float never expires.
+    why: >-
+      The task pins the source's isinstance(expires_at, int) check, and a working setup that writes
+      a non-integer expiry relies on the token staying valid; changing it would revoke those tokens.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L415-L422
