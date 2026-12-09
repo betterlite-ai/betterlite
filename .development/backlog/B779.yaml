@@ -1,7 +1,7 @@
 id: B779
 milestone: M4 keys, spend and management
 title: Regenerate keys and schedule automatic key rotation
-status: todo
+status: done
 depends_on: [B002, B003, B070, B722, B726, B732, B770, B784, B860, B1224, B2314, B001, B052, B069, B2400, B737, B771, B777, B785, B800, B818, B861, B865, B892, B896, B2362, B10218]
 file: tasks/B779-key-rotation.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/proxy/proxy_server.py"
 parent: B055
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3904

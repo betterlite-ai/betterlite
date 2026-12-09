@@ -60,6 +60,7 @@ mod model_create;
 mod model_group_budget;
 mod model_group_read;
 mod model_group_write;
+mod model_info_shared;
 mod model_info_v1;
 mod model_info_v2;
 mod model_management;

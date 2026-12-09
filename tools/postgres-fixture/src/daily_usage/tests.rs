@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::env::split_paths;
 use std::ffi::OsString;
 
@@ -323,8 +324,10 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
             team_alias: None,
             models: Vec::new(),
             access_group_ids: Vec::new(),
+            metadata: BTreeMap::new(),
         }],
         memberships: Vec::new(),
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
         projects: Vec::new(),
         access_groups: Vec::new(),

@@ -114,8 +114,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "search_call_body"
+path = "fuzz_targets/search_call_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "spend_ingress"
 path = "fuzz_targets/spend_ingress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_policy_request"
+path = "fuzz_targets/tool_policy_request.rs"
 test = false
 doc = false
 bench = false

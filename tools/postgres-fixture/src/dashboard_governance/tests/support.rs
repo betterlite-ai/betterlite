@@ -41,6 +41,7 @@ fn key(token: &str, user_id: &str, team_id: Option<&str>) -> KeyRow {
         allowed_routes: Vec::new(),
         access_group_ids: Vec::new(),
         project_id: None,
+        metadata: BTreeMap::new(),
     }
 }
 
@@ -50,6 +51,7 @@ fn team(team_id: &str) -> TeamRow {
         team_alias: None,
         models: Vec::new(),
         access_group_ids: Vec::new(),
+        metadata: BTreeMap::new(),
     }
 }
 
@@ -266,6 +268,7 @@ pub(super) fn seed_with(
             membership("alice", "team-red"),
             membership("alice", "team-blue"),
         ],
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
         projects: Vec::new(),
         access_groups: Vec::new(),

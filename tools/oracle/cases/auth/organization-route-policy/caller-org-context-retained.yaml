@@ -1,0 +1,52 @@
+# The caller's own organization_id survives the team lookup. alice administers the team's
+# org-a but the body names org-b, so both proxies refuse the admin-only route. Reading the
+# team's organization over the body would turn this refusal into an admission, and the
+# missing PATCH handler would then answer 404 instead of LiteLLM's 401.
+name: organization-route-policy-caller-org-context-retained
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-caller-org-context-retained}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: team-owner}
+    keys:
+      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-team-owner, user_id: team-owner, team_id: team-1, role: internal_user}
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+    budgets:
+      - {budget_id: budget-a, user_id: alice}
+      - {budget_id: budget-b, user_id: alice}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: alice, updated_by: alice}
+        - {organization_id: org-b, organization_alias: Org B, budget_id: budget-b, created_by: alice, updated_by: alice}
+      key_metadata:
+        - {token: sk-team-owner, team_organization_id: org-a}
+    organization_memberships:
+      - {user_id: alice, organization_id: org-a, user_role: org_admin}
+      - {user_id: alice, organization_id: org-b, user_role: internal_user}
+steps:
+  - request:
+      method: PATCH
+      path: /team/team-1
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-alice
+      body:
+        organization_id: org-b
+        team_alias: Renamed
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the auth route policy words the admin-only denial itself.
