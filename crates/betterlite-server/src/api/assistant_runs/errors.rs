@@ -1,18 +1,16 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::request_intake::IntakeCaller;
 use crate::error_handlers::request::ErrorRequest;
 use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 use crate::sse_error_frames::{SseFailure, exception_detail_parts};
-use crate::state::ServerState;
 
 pub(crate) mod failures;
 pub(crate) mod inputs;
@@ -193,11 +191,7 @@ impl ExceptionView {
 }
 
 // openai_exception_handler does int(exc.code); a code that cannot be an int reaches the unhandled 500.
-pub(crate) fn route_error(
-    server: &ServerState,
-    caller: &IntakeCaller,
-    view: &ExceptionView,
-) -> Response {
+pub(crate) fn route_error(request: ErrorRequest<'_>, view: &ExceptionView) -> Response {
     let exception = view.to_proxy_exception();
     if exception.code.parse::<i64>().is_ok() {
         // to_dict writes the attributes as getattr found them: the shared type string serves an absent or textual type, and only a present-null type keeps the view's null
@@ -220,34 +214,16 @@ pub(crate) fn route_error(
         let status = status_for_code(&exception.code);
         (status, Json(body)).into_response()
     } else {
-        unhandled_run_error(server, caller, &exception.message)
+        // the route's except for a code int() rejects: the shared unhandled 500 reports the ValueError and its message
+        unhandled_error_response(
+            request,
+            &UnhandledFailure {
+                exception_type: "ValueError",
+                message: &exception.message,
+                cause: None,
+            },
+        )
     }
-}
-
-// the route's except for a code int() rejects: the shared unhandled 500 reports the ValueError and its message
-fn unhandled_run_error(server: &ServerState, caller: &IntakeCaller, message: &str) -> Response {
-    let request = ErrorRequest {
-        method: &Method::POST,
-        path: caller.uri.path(),
-        headers: &caller.headers,
-        span: None,
-        span_logger: None,
-        otel_v2: false,
-        notices: server.proxy_diagnostics.notices.as_ref(),
-        include_call_id_in_error_body: server
-            .config
-            .sections
-            .error_body_call_id
-            .include_call_id_in_error_body,
-    };
-    unhandled_error_response(
-        request,
-        &UnhandledFailure {
-            exception_type: "ValueError",
-            message,
-            cause: None,
-        },
-    )
 }
 
 // error_handlers::handlers::failure_status: the numeric code picks the HTTP status, anything else 500

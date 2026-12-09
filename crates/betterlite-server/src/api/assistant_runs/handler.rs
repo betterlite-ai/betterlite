@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path};
+use axum::http::Method;
 use axum::response::Response;
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -18,6 +19,7 @@ use indexmap::IndexMap;
 use crate::api::assistant_dispatch::body::decode_assistant_body;
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup;
+use crate::error_handlers::request::ErrorRequest;
 use crate::keepalive_interval::{DeploymentLookup, ttft_interval_for};
 use crate::sse_error_frames::SseFailure;
 use crate::state::ServerState;
@@ -104,7 +106,22 @@ impl RunCall<'_> {
                 RunHookError::Http(_http) => {}
             }
         }
-        route_error(self.server, self.caller, &view)
+        let request = ErrorRequest {
+            method: &Method::POST,
+            path: self.caller.uri.path(),
+            headers: &self.caller.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices: self.server.proxy_diagnostics.notices.as_ref(),
+            include_call_id_in_error_body: self
+                .server
+                .config
+                .sections
+                .error_body_call_id
+                .include_call_id_in_error_body,
+        };
+        route_error(request, &view)
     }
 }
 

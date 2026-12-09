@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use betterlite_azure::assistants::error::AssistantsRunError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::assistant_run_sdk::error::AssistantRunError;
@@ -9,6 +9,7 @@ use betterlite_openai::thread_runs::error::ThreadRunsError;
 
 use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
 use crate::api::request_intake::IntakeCaller;
+use crate::error_handlers::request::ErrorRequest;
 use crate::state::ServerState;
 
 use super::super::errors::provider::provider_exception;
@@ -155,7 +156,7 @@ async fn http_exception_keeps_its_status() {
     let server = server_with("");
     let caller = bare_caller(&server);
     let view = ExceptionView::http(String::from("bad request"), 400);
-    let response = route_error(&server, &caller, &view);
+    let response = route_error(error_request(&server, &caller), &view);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(response).await,
@@ -174,7 +175,7 @@ async fn numeric_code_wins_over_status() {
         status: Some(502),
         detail: None,
     };
-    let response = route_error(&server, &caller, &view);
+    let response = route_error(error_request(&server, &caller), &view);
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(
         body_json(response).await,
@@ -324,6 +325,26 @@ async fn failure_hooks_see_the_exception_detail() {
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(hooks.failure_calls()[0].view.detail.as_deref(), expected);
+    }
+}
+
+fn error_request<'request>(
+    server: &'request Arc<ServerState>,
+    caller: &'request IntakeCaller,
+) -> ErrorRequest<'request> {
+    ErrorRequest {
+        method: &Method::POST,
+        path: caller.uri.path(),
+        headers: &caller.headers,
+        span: None,
+        span_logger: None,
+        otel_v2: false,
+        notices: server.proxy_diagnostics.notices.as_ref(),
+        include_call_id_in_error_body: server
+            .config
+            .sections
+            .error_body_call_id
+            .include_call_id_in_error_body,
     }
 }
 
