@@ -8,6 +8,8 @@ mod hooks;
 mod hosted;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -178,12 +180,10 @@ impl RerankRouter for RecordingSdk {
             "arerank-metadata:{}",
             args.kwargs.contains_key("metadata")
         ));
-        let answer = self
-            .answer
+        self.answer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        answer
+            .clone()
     }
 }
 
@@ -291,7 +291,9 @@ pub(super) fn indices(bytes: &[u8]) -> Vec<i64> {
                 Some(Json::Number(number)) => number.as_i64().expect("an index"),
                 _ => panic!("a result carries an index"),
             },
-            _ => panic!("a result is an object"),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+                panic!("a result is an object")
+            }
         })
         .collect()
 }
@@ -346,13 +348,11 @@ pub(super) fn header(headers: &HeaderMap, name: &str) -> Option<String> {
 
 #[tokio::test]
 async fn replays_corpus() {
-    let seeds =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/rerank_route");
-    let replayed = std::fs::read_dir(seeds)
+    let seeds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/rerank_route");
+    let replayed = fs::read_dir(seeds)
         .expect("the corpus directory exists")
         .map(|entry| {
-            let seed =
-                std::fs::read(entry.expect("an entry is readable").path()).expect("a seed reads");
+            let seed = fs::read(entry.expect("an entry is readable").path()).expect("a seed reads");
             let _decoded = decode::decode_rerank_route(&seed, ApiLimits::default());
         })
         .count();

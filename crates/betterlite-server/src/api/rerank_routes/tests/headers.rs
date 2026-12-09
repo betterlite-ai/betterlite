@@ -85,14 +85,15 @@ async fn an_absent_cost_adds_no_header_and_zero_survives() {
     let zero = harness(
         Ok(response(hidden(&[(
             "response_cost",
-            Json::Number(Number::from(0)),
+            Json::Number(Number::from(0_i32)),
         )]))),
         None,
     );
-    let (status, headers, _bytes) = exchange(zero.state, request(PATH, BODY, None)).await;
-    assert_eq!(status, 200);
+    let (zero_status, zero_headers, _zero_bytes) =
+        exchange(zero.state, request(PATH, BODY, None)).await;
+    assert_eq!(zero_status, 200);
     assert_eq!(
-        header(&headers, "x-litellm-response-cost").as_deref(),
+        header(&zero_headers, "x-litellm-response-cost").as_deref(),
         Some("0")
     );
 }
@@ -143,7 +144,7 @@ async fn a_hidden_callback_duration_reaches_the_client() {
     let fixture = harness(
         Ok(response(hidden(&[(
             "callback_duration_ms",
-            Json::Number(Number::from(5)),
+            Json::Number(Number::from(5_i32)),
         )]))),
         None,
     );
