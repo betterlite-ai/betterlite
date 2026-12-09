@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -150,7 +150,12 @@ impl SearchToolSource for FakeSource {
                 message: SOURCE_FAILURE.to_owned(),
             });
         }
-        Ok(Arc::from(self.entries.lock().expect(FAKE_STATE).clone()))
+        Ok(Arc::from(
+            self.entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        ))
     }
 }
 
@@ -162,8 +167,11 @@ struct FakeCheck {
 
 impl FakeCheck {
     fn record_and_answer(&self, name: &str) -> GrantResult {
-        self.names.lock().expect(FAKE_STATE).push(name.to_owned());
-        let denial = self.denial.lock().expect(FAKE_STATE);
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name.to_owned());
+        let denial = self.denial.lock().unwrap_or_else(PoisonError::into_inner);
         match denial.as_ref() {
             Some(exception) => Err(Box::new(exception.clone())),
             None => Ok(()),
@@ -365,11 +373,18 @@ impl FakePipeline {
     }
 
     fn fail_if(&self, stage: Stage) -> Result<(), ProxyHookError> {
-        let configured = *self.fail_stage.lock().expect(FAKE_STATE);
+        let configured = *self
+            .fail_stage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if configured != Some(stage) {
             return Ok(());
         }
-        Err(self.failure.lock().expect(FAKE_STATE).error())
+        Err(self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .error())
     }
 }
 
