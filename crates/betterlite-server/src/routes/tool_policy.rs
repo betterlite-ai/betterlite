@@ -49,3 +49,5 @@ fn statement_canceller(state: &Arc<ServerState>) -> Box<dyn StatementCanceller> 
         }
     }
 }
+
+mod tests;
