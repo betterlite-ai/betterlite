@@ -417,7 +417,7 @@ async fn auto_router_access_behaviors(#[case] scenario: Scenario, #[case] expect
 #[case::request_kwargs_without_metadata(
     {
         let mut scenario = simple_world();
-        scenario.request_kwargs = obj(r#"{}"#);
+        scenario.request_kwargs = obj("{}");
         scenario
     },
     refusal(403, IDENTITY),

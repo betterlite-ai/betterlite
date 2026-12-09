@@ -115,14 +115,10 @@ async fn fixture_organization_fakes_answer() {
         organization_failed: false,
         project_failed: false,
     };
-    assert_eq!(
-        store.find_org("org-1", false).await.unwrap().as_deref(),
-        Some("org-1")
-    );
-    assert_eq!(
-        store.find_project("project-1").await.unwrap().as_deref(),
-        Some("project-1")
-    );
+    let organization = store.find_org("org-1", false).await.unwrap();
+    assert_eq!(organization.as_deref(), Some("org-1"));
+    let project = store.find_project("project-1").await.unwrap();
+    assert_eq!(project.as_deref(), Some("project-1"));
     assert!(store.find_by_alias("alias").await.unwrap().is_empty());
     let absent = OrgStoreFake {
         organization: None,
@@ -131,16 +127,13 @@ async fn fixture_organization_fakes_answer() {
         project_failed: false,
     };
     assert!(absent.find_org("org-1", false).await.unwrap().is_none());
-    let organization_failed = OrgStoreFake {
+    let org_failed = OrgStoreFake {
         organization: None,
         project: None,
         organization_failed: true,
         project_failed: false,
     };
-    let org_error = organization_failed
-        .find_org("org-1", false)
-        .await
-        .unwrap_err();
+    let org_error = org_failed.find_org("org-1", false).await.unwrap_err();
     assert_eq!(org_error.to_string(), NO_DB_CONNECTED);
     let project_failed = OrgStoreFake {
         organization: None,
