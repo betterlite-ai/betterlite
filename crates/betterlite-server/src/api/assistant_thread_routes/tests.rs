@@ -40,6 +40,7 @@ use crate::api::assistant_dispatch::operation::AssistantOperation;
 use crate::api::request_intake::IntakeCaller;
 use crate::state::ServerState;
 
+use super::body::BodyFailure;
 use super::error::CallFailure;
 use super::ports::{
     FailureCall, HttpFailure, PrepareFailure, ThreadCall, ThreadCalls, ThreadHooks, ThreadOutcome,
@@ -957,5 +958,33 @@ async fn thread_route_failure_envelopes() {
     assert_eq!(
         answer,
         r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+}
+
+fn decode_failure(body: &[u8]) -> String {
+    match super::body::decode(body, &ApiLimits::default()) {
+        Err(BodyFailure::Plain(failure)) => failure.message,
+        Err(BodyFailure::Limited(_)) => panic!("a tiny body is under the size limit"),
+        Ok(_) => panic!("the body does not parse"),
+    }
+}
+
+#[test]
+fn malformed_body_text_keeps_orjson_wording() {
+    assert_eq!(
+        decode_failure(b"\"\xff\""),
+        "str is not valid UTF-8: surrogates not allowed: line 1 column 1 (char 0)"
+    );
+    assert!(
+        decode_failure(b"{1:2}").contains("expected a string key"),
+        "the non-string key wording"
+    );
+    assert!(
+        decode_failure(b"{\"role\": user}").contains("expected a JSON value"),
+        "the unknown value wording"
+    );
+    assert!(
+        decode_failure(b"{\"a\" 1}").starts_with("unexpected character: line "),
+        "the generic wording"
     );
 }
