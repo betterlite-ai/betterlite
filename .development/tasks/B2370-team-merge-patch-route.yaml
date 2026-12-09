@@ -25,6 +25,9 @@ description: >-
   Request bytes are decoded by B1231, so this adapter adds no parser. Budget 61 source lines, 95 Rust
   adapter lines, 225 behavior/HTTP fixture lines and 50 registration lines, within 400 changed lines.
   B1100 registers routes/team_merge_patch.rs as a stub, so fill only crates/betterlite-server/src/routes/team_merge_patch.rs and leave routes.rs and state.rs as they are.
+
+
+  B10110 handed over its org-admin case tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml, since betterlite has no PATCH /team/{team_id} handler before this task. An org admin of the team's organization, not a proxy admin, sends PATCH /team/{team_id} without organization_id. LiteLLM fills organization_id from the team's organization and its route checks admit the call. B10110 seeds the organization rows and memberships the case needs.
 scope:
   paths:
     - crates/betterlite-server-management/src/team_merge_patch.rs
@@ -33,6 +36,7 @@ scope:
     - crates/betterlite-server/src/routes/team_merge_patch/**
     - crates/betterlite-server/Cargo.toml
     - tools/oracle/cases/management/team-merge-patch/**
+    - tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml
     - tools/oracle/helpers/b2370.py
     - tools/oracle/helpers/b2370/**
     - tools/oracle/src/helpers/server/b2370.rs
@@ -45,6 +49,8 @@ references:
     why: Error projection called by this route.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/json_merge_patch.py#L10-L38
     why: B8231 owns the merge algorithm and its 64-object-depth rejection.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks_organization.py#L136-L216
+    why: How an org admin's request without organization_id gets the team's organization.
 dod:
   - text: >-
       Cases database_before_id_mismatch, body_id_mismatch, metadata_team_missing, metadata_absent,
@@ -54,6 +60,9 @@ dod:
       HTTP route and stored rows. A missing bearer is tested through B052 authentication separately from
       the route's own errors.
     proof: [behavior-tests, oracle]
+  - text: >-
+      The org-admin case patch-template-enrichment passes against LiteLLM.
+    proof: [oracle]
 checks:
   optional: []
   commands:
@@ -69,6 +78,7 @@ oracle_cases:
   - tools/oracle/cases/management/team-merge-patch/changed-by-and-response.yaml
   - tools/oracle/cases/management/team-merge-patch/executor-permission.yaml
   - tools/oracle/cases/management/team-merge-patch/missing-bearer.yaml
+  - tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml
 deviations: []
 out_of_scope:
   - B806 owns update_team; B1205 owns _set_budget_reset_at and handle_update_object_permission.
