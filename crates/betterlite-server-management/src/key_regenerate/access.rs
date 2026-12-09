@@ -13,13 +13,12 @@ use betterlite_server_base::management_guards::caller::{
     check_guardrail_opt_out, check_passthrough_routes,
 };
 use betterlite_server_base::team_access::key_team::can_execute_key_route;
-use secrecy::ExposeSecret as _;
 
 use crate::key_create_caller::CreateCaller;
 use crate::key_delegation::permissions::check_permissions_access;
 use crate::key_delegation::request::{KeyDelegationRequest, Sent};
 use crate::key_delegation::routes::check_routes_permission;
-use crate::key_delete::caller::INTERNAL_JOBS_API_KEY;
+use crate::key_delete::caller::DeleteCaller;
 use crate::key_management::error::CaughtFailure;
 use crate::key_policy_fields::key_type::handle_key_type;
 
@@ -173,10 +172,11 @@ fn owner_matches(row: &LiteLLMVerificationToken, caller: &CreateCaller) -> bool 
 }
 
 fn is_internal_job(caller: &CreateCaller) -> bool {
-    caller
-        .api_key
-        .as_ref()
-        .is_some_and(|api_key| api_key.expose_secret() == INTERNAL_JOBS_API_KEY)
+    DeleteCaller {
+        api_key: caller.api_key.clone(),
+        ..DeleteCaller::default()
+    }
+    .is_internal_job()
 }
 
 // _object_permission_to_dict: exclude_unset, so only the fields the caller sent

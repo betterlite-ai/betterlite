@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_rotation::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::routing::RouteError;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::{AutoRotateFlag, PydanticBool, ZeroRotationCount};
 use betterlite_db::postgres_store::errors::DbError;
@@ -72,6 +73,8 @@ struct Recorded {
     due_at: Vec<DateTime<Utc>>,
     cleanup_at: Vec<DateTime<Utc>>,
     acquire_ttls: Vec<i64>,
+    acquire_ids: Vec<String>,
+    release_ids: Vec<String>,
     releases: usize,
     requests: Vec<(RegenerateKeyRequest, CreateCaller, String)>,
     schedules: Vec<(String, i64, DateTime<Utc>, DateTime<Utc>)>,
@@ -185,9 +188,9 @@ impl RotationScheduleWrites for Fake {
     ) -> Result<(), RotationStoreError> {
         self.recorded().calls.push("record");
         if self.failures.contains(&Fault::Schedule) {
-            return Err(RotationStoreError::Route {
-                message: String::from("the schedule write failed"),
-            });
+            return Err(RotationStoreError::Route(RouteError::MissingAttribute {
+                name: String::from("auto_rotate"),
+            }));
         }
         self.recorded().schedules.push((
             new_hash.to_owned(),
@@ -205,13 +208,18 @@ impl RotationLock for Fake {
         self.has_cache
     }
 
-    async fn acquire(&self, _cronjob_id: &str, ttl: i64) -> Option<bool> {
-        self.recorded().acquire_ttls.push(ttl);
+    async fn acquire(&self, cronjob_id: &str, ttl: i64) -> Option<bool> {
+        let mut state = self.recorded();
+        state.acquire_ttls.push(ttl);
+        state.acquire_ids.push(cronjob_id.to_owned());
+        drop(state);
         self.acquire_answer
     }
 
-    async fn release(&self, _cronjob_id: &str) {
-        self.recorded().releases += 1;
+    async fn release(&self, cronjob_id: &str) {
+        let mut state = self.recorded();
+        state.releases += 1;
+        state.release_ids.push(cronjob_id.to_owned());
     }
 }
 
@@ -375,6 +383,8 @@ async fn acquired_lock_released() {
         .await;
     let state = fake.recorded();
     assert_eq!(state.acquire_ttls, [600]);
+    assert_eq!(state.acquire_ids, ["litellm_key_rotation_job"]);
+    assert_eq!(state.release_ids, ["litellm_key_rotation_job"]);
     assert_eq!(state.releases, 1);
 }
 

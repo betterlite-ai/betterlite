@@ -5,6 +5,7 @@ pub(crate) mod doubles;
 mod fixtures;
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -17,6 +18,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::TeamFields;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
@@ -117,7 +119,7 @@ impl RecorderState {
 
 struct World {
     row: Option<LiteLLMVerificationToken>,
-    lookup_error: Option<String>,
+    lookup_fails: bool,
     master_key: Option<String>,
     has_database: bool,
     changed_by: Option<String>,
@@ -139,7 +141,7 @@ impl World {
     fn new(row: Option<LiteLLMVerificationToken>) -> Self {
         Self {
             row,
-            lookup_error: None,
+            lookup_fails: false,
             master_key: None,
             has_database: true,
             changed_by: None,
@@ -209,10 +211,8 @@ impl World {
 impl KeyRows for World {
     async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError> {
         self.state().note_lookup(hashed);
-        if let Some(message) = &self.lookup_error {
-            return Err(KeyRowError::Read {
-                message: message.clone(),
-            });
+        if self.lookup_fails {
+            return Err(KeyRowError::Read(DbError::<Infallible>::NoDbConnected));
         }
         Ok(self.row.clone())
     }
@@ -666,7 +666,7 @@ async fn route_exception_shapes() {
         .expect("the master rotation failure surfaces");
     assert_eq!(http(&error), (418, String::from("teapot")));
     let mut lookup_world = World::new(None);
-    lookup_world.lookup_error = Some(String::from("the row read failed"));
+    lookup_world.lookup_fails = true;
     let lookup_error = lookup_world
         .run(&caller("user-1", None), None, Some("hash"))
         .await
@@ -675,7 +675,7 @@ async fn route_exception_shapes() {
     let CaughtFailure::Failure { message, .. } = lookup_error else {
         panic!("a plain exception is a Failure");
     };
-    assert!(message.contains("row read failed"));
+    assert!(message.contains("No DB Connected"));
 }
 
 // The three raw-body guards run before the premium gate, so they answer even without a database.

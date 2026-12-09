@@ -120,8 +120,6 @@ impl RotationScheduleWrites for PostgresRotationStore<'_> {
 fn route_failure(failure: TokenRepositoryError<Infallible>) -> RotationStoreError {
     match failure {
         TokenRepositoryError::Table(error) => RotationStoreError::Update(error),
-        TokenRepositoryError::Route(error) => RotationStoreError::Route {
-            message: error.to_string(),
-        },
+        TokenRepositoryError::Route(error) => RotationStoreError::Route(error),
     }
 }

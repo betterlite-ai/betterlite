@@ -1,10 +1,12 @@
 use std::convert::Infallible;
 
 use async_trait::async_trait;
+use betterlite_db::database_replica::routing::RouteError;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::key_repository::table::TokenTableError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::queues::pod_lock::{PodLockManager, cache::RedisLockCache};
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use chrono::{DateTime, Utc};
 
@@ -25,8 +27,8 @@ pub enum RotationStoreError {
     Update(#[source] TokenTableError),
     #[error("the new key row disappeared before its schedule write")]
     MissingRow,
-    #[error("the key table route failed: {message}")]
-    Route { message: String },
+    #[error("the key table route failed")]
+    Route(#[source] RouteError<Infallible>),
 }
 
 // VerificationTokenRepository.find_many(where={"auto_rotate": True, "OR": [...]})
@@ -62,6 +64,23 @@ pub trait RotationLock: Send + Sync {
     fn has_cache(&self) -> bool;
     async fn acquire(&self, cronjob_id: &str, ttl: i64) -> Option<bool>;
     async fn release(&self, cronjob_id: &str);
+}
+
+// proxy_server reuses the spend writer's pod lock, so the job leases through B070's manager rather than a second one.
+#[async_trait]
+impl RotationLock for PodLockManager<RedisLockCache> {
+    #[cfg_attr(test, mutants::skip)]
+    fn has_cache(&self) -> bool {
+        self.cache.is_some()
+    }
+    #[cfg_attr(test, mutants::skip)]
+    async fn acquire(&self, cronjob_id: &str, ttl: i64) -> Option<bool> {
+        self.acquire_lock(cronjob_id, Some(ttl), true).await
+    }
+    #[cfg_attr(test, mutants::skip)]
+    async fn release(&self, cronjob_id: &str) {
+        self.release_lock(cronjob_id).await;
+    }
 }
 
 // regenerate_key_fn as the scheduled job calls it, with B2314's internal jobs principal as the caller

@@ -18,24 +18,16 @@ pub struct PostgresKeyRows<'deps> {
 #[async_trait]
 impl KeyRows for PostgresKeyRows<'_> {
     async fn find(&self, hashed: &str) -> Result<Option<LiteLLMVerificationToken>, KeyRowError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(|source| KeyRowError::Read {
-                message: source.to_string(),
-            })?;
+        let client = self.store.session().await.map_err(KeyRowError::Read)?;
         let stored = client
             .query_opt(FIND_TOKEN_SQL, &[&hashed])
             .await
-            .map_err(|source| KeyRowError::Read {
-                message: backend::<Infallible>(source).to_string(),
-            })?;
+            .map_err(|source| KeyRowError::Read(backend::<Infallible>(source)))?;
         stored
             .map(|row| {
-                let text: String = row.try_get(0).map_err(|source| KeyRowError::Read {
-                    message: backend::<Infallible>(source).to_string(),
-                })?;
+                let text: String = row
+                    .try_get(0)
+                    .map_err(|source| KeyRowError::Read(backend::<Infallible>(source)))?;
                 decode_token_record(text.as_bytes()).map_err(KeyRowError::Decode)
             })
             .transpose()

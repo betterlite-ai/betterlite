@@ -1,9 +1,12 @@
+use std::convert::Infallible;
+
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::TokenDecodeError;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::TeamFields;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use secrecy::SecretString;
@@ -15,8 +18,8 @@ use crate::key_rotation_write::service::{RotationSettings, RotationTime};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyRowError {
-    #[error("the key row could not be read: {message}")]
-    Read { message: String },
+    #[error("the key row could not be read: {0}")]
+    Read(#[source] DbError<Infallible>),
     #[error("the stored key row is invalid")]
     Decode(#[source] TokenDecodeError),
 }

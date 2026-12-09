@@ -21,7 +21,7 @@ use super::ports::{
 };
 use crate::key_create_caller::CreateCaller;
 use crate::key_events::types::RotatedEvent;
-use crate::key_policy_fields::{KeyClock, shifted_by};
+use crate::key_policy_fields::{ClockError, KeyClock, shifted_by};
 use crate::key_regenerate::ports::Regenerated;
 
 // KeyRotationManager: the prisma client, the pod-lock manager and the clock become ports
@@ -204,9 +204,7 @@ impl KeyRotationManager<'_> {
                 database: self.database,
             },
         )
-        .map_err(|error| RotationKeyError::Clock {
-            message: error.to_string(),
-        })?;
+        .map_err(RotationKeyError::Clock)?;
         let count = key.rotation_count.0.unwrap_or(0).saturating_add(1);
         self.schedule
             .record(token_id, count, now, next)
@@ -240,8 +238,8 @@ pub enum RotationKeyError {
     Identity(#[source] IdentityError),
     #[error("the key could not be regenerated: {message}")]
     Regenerate { message: String },
-    #[error("the next rotation time could not be computed: {message}")]
-    Clock { message: String },
+    #[error("the next rotation time could not be computed")]
+    Clock(#[source] ClockError),
     #[error("the rotation schedule could not be recorded")]
     Schedule(#[source] RotationStoreError),
     #[error("the rotation hook failed: {message}")]
