@@ -1,0 +1,12 @@
+name: team-update-database-required
+config: |
+  general_settings:
+    master_key: oracle-team-update-nodb
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /team/update
+  headers: {authorization: Bearer oracle-team-update-nodb, content-type: application/json}
+  body: {team_id: team-one}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}
