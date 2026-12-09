@@ -38,9 +38,13 @@ pub(super) fn failure(
     match failure {
         AudioFailure::Http(http) => match call_type {
             AudioCallType::Speech => detail_response(&http, call_id),
-            AudioCallType::Transcription => {
-                exception_response(&http_exception(&http, call_id), include_call_id)
-            }
+            AudioCallType::Transcription => exception_response(
+                &with_call_id(
+                    *generic_failure(http.detail.clone(), None, None, Some(http.status), None),
+                    call_id,
+                ),
+                include_call_id,
+            ),
         },
         AudioFailure::Proxy(exception) => match call_type {
             AudioCallType::Speech => {
@@ -54,10 +58,6 @@ pub(super) fn failure(
             exception_response(&with_call_id(*exception, call_id), include_call_id)
         }
     }
-}
-fn http_exception(http: &HttpFailure, call_id: &str) -> ProxyException {
-    let failure = generic_failure(http.detail.clone(), None, None, Some(http.status), None);
-    with_call_id(*failure, call_id)
 }
 fn rewrapped(original: ProxyException, call_id: &str) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
