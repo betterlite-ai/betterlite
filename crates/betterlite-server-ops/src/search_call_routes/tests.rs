@@ -282,7 +282,7 @@ async fn call_matching_tool_with_a_non_object_metadata_is_a_generic_500() {
         .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, INTERNAL);
-    assert_eq!(harness.pipeline.dispatched(), None);
+    assert!(harness.pipeline.stages().is_empty());
 }
 
 #[tokio::test]
