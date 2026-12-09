@@ -266,6 +266,7 @@ pub(super) fn seed_with(
             membership("alice", "team-red"),
             membership("alice", "team-blue"),
         ],
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
         projects: Vec::new(),
         access_groups: Vec::new(),

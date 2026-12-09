@@ -1,0 +1,109 @@
+# A raw sk- key hashes to its stored row, a team id is trimmed for lookup but echoed untrimmed, and empty scopes are refused.
+name: tool-policy-key-hash-and-team-whitespace
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tool-policy-key-hash-and-team-whitespace}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: user-one}
+    teams:
+      - {team_id: team-a}
+    keys:
+      - {token: sk-team-key, user_id: user-one, team_id: team-a}
+steps:
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+        key_hash: sk-team-key
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?key_hash=sk-team-key
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+        team_id: " team-a "
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?team_id=%20team-a%20
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+        team_id: "   "
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+        key_hash: ""
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/tool/get_weather/overrides?key_hash=
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -128,6 +128,7 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
         ],
         teams: Vec::new(),
         memberships: Vec::new(),
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
         projects: Vec::new(),
         access_groups: Vec::new(),

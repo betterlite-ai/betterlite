@@ -1,0 +1,34 @@
+name: no-v1-health-discovery-callback-filter
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: hidden-from-listing
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-hidden, discoverable: false}
+    - model_name: visible
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-visible}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # /v2/model/info has no v1 health-discovery callback, so discoverable stays presentation data
+  - request:
+      method: GET
+      path: /v2/model/info
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?model=hidden-from-listing
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
