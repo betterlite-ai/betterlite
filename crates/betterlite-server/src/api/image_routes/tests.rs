@@ -70,8 +70,14 @@ fn lock<Slot>(slot: &Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
 fn deployments(base: &str, names: &[&str]) -> String {
     let mut source = String::from("model_list:\n");
     for name in names {
+        // the tests cover both edit families: gpt-image-1 keeps its own model, every other group serves DALL-E-2
+        let model = if *name == "gpt-image-1" {
+            "gpt-image-1"
+        } else {
+            "dall-e-2"
+        };
         source.push_str(&format!(
-            "  - model_name: {name}\n    litellm_params:\n      model: openai/dall-e-2\n      api_base: \"{base}/v1\"\n      api_key: sk-upstream\n"
+            "  - model_name: {name}\n    litellm_params:\n      model: openai/{model}\n      api_base: \"{base}/v1\"\n      api_key: sk-upstream\n"
         ));
     }
     source
@@ -733,6 +739,7 @@ async fn image_edit_form() {
     let single_answered = answer(single_response.expect("the route answers")).await;
     assert_eq!(single_answered.status, 200);
     let single_form = form_of(&single_served.expect("one provider call"));
+    assert_eq!(field_text(&single_form, "prompt").as_deref(), Some("paint"));
     assert_eq!(
         uploads_of(&single_form),
         [(
@@ -740,6 +747,39 @@ async fn image_edit_form() {
             String::from("image.png"),
             b"abc".to_vec()
         )]
+    );
+
+    // a plain mask upload without the array spelling is one mask, not a conflict
+    let mask_request = edit_request(
+        "/v1/images/edits",
+        &[
+            ("model", None, "gpt-image-1"),
+            ("prompt", None, "paint"),
+            ("image", Some("a.png"), "abc"),
+            ("mask", Some("m.png"), "ghi"),
+        ],
+    );
+    let (mask_served, mask_response) = tokio::join!(
+        provider(&listener, (200, ANSWER)),
+        fixture.router.clone().oneshot(mask_request)
+    );
+    let mask_answered = answer(mask_response.expect("the route answers")).await;
+    assert_eq!(mask_answered.status, 200);
+    let mask_form = form_of(&mask_served.expect("one provider call"));
+    assert_eq!(
+        uploads_of(&mask_form),
+        [
+            (
+                String::from("image[]"),
+                String::from("image.png"),
+                b"abc".to_vec()
+            ),
+            (
+                String::from("mask"),
+                String::from("mask.png"),
+                b"ghi".to_vec()
+            ),
+        ]
     );
 
     // no route-level 422 for a missing image: litellm.aimage_edit requires one, so its own
@@ -761,6 +801,10 @@ async fn image_edit_form() {
     );
     assert_eq!(error_field(&missing_answered, "param"), JsonValue::Null);
     assert_eq!(error_field(&missing_answered, "code"), "500");
+    assert_eq!(
+        error_field(&missing_answered, "message"),
+        "aimage_edit() missing 1 required positional argument: 'image'"
+    );
     assert!(missing_served.is_none());
     assert_eq!(fixture.edit.records().len(), before + 1);
 }
@@ -863,6 +907,8 @@ async fn image_error_envelopes() {
         );
         assert!(served.is_none());
     }
+    // a body that is not a JSON object never reaches the pre-call hook
+    assert!(fixture.generation.records().is_empty());
 
     fixture
         .generation
