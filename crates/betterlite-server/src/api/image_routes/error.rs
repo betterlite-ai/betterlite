@@ -1,13 +1,12 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::image_routes::ImageRouteBodyError;
 use betterlite_core::api::request_destination::error::RequestDestinationError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::image_generation::ImageRouteFailure;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::image_generation::reply::ImageReplyError;
 

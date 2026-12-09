@@ -9,7 +9,6 @@ use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
-use tower::ServiceExt as _;
 
 use crate::routes::router as application;
 use crate::routes::tests::state_for;

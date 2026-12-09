@@ -22,7 +22,7 @@ use crate::pre_call_step::PreCallInput;
 use crate::request_form::decode_request_form;
 
 use super::success::{Answer, deployment_or_failure, execute, failure_response, optional_fields};
-use super::{ImageState, Incoming, error, read};
+use super::{ImageCalls, ImageState, Incoming, error, read};
 
 const IMAGE_FIELD: &str = "image";
 const IMAGE_ARRAY_FIELD: &str = "image[]";
@@ -79,7 +79,8 @@ async fn decode_form(
         Err(source) => {
             let message = source.to_string();
             let failure = ImageRouteFailure::plain(400, Some("invalid_request_error"), &message);
-            let response = failure_response(state, &JsonMap::new(), &failure, &incoming.call_id);
+            let empty = JsonMap::new();
+            let response = failure_response(state, &empty, &failure, &incoming.call_id);
             Err(Box::new(response.await))
         }
     }
@@ -120,7 +121,7 @@ async fn finish(
         Ok(deployment) => deployment,
         Err(response) => return response,
     };
-    let calls: Arc<dyn EditPort> = Arc::clone(&state.calls);
+    let calls: Arc<dyn EditPort> = Arc::<ImageCalls>::clone(&state.calls);
     let operation = Operation::ImageEdit(DispatchEditRequest {
         call_id: incoming.call_id.clone(),
         model_id: deployment.model_id.clone(),

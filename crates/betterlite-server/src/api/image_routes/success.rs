@@ -59,7 +59,7 @@ pub(super) async fn execute(
 ) -> Response {
     let context = CallContext::start(CallInputs {
         now: SystemTime::now,
-        id: Uuid::new_v4(),
+        id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     });

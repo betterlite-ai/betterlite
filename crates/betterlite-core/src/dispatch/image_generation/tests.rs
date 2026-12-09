@@ -37,7 +37,7 @@ impl FakeGeneration {
 impl ImageGenerationCall for FakeGeneration {
     async fn generate(
         &self,
-        call: ChatDeployment,
+        deployment: ChatDeployment,
         prompt: &str,
         _optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
@@ -45,10 +45,30 @@ impl ImageGenerationCall for FakeGeneration {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("{}:{}", call.litellm_model, prompt));
+            .push(format!("{}:{}", deployment.litellm_model, prompt));
         Ok(ImageGenerationResult {
             reply: reply(),
             body: Json::Null,
+        })
+    }
+}
+
+struct Failing;
+
+#[async_trait]
+impl ImageGenerationCall for Failing {
+    async fn generate(
+        &self,
+        _deployment: ChatDeployment,
+        _prompt: &str,
+        _optional_params: &IndexMap<String, Json>,
+    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
+        Err(ImageRouteFailure {
+            status: 429,
+            error_type: Some(String::from("throttling_error")),
+            param: None,
+            code: Some(String::from("429")),
+            message: String::from("slow down"),
         })
     }
 }
@@ -109,24 +129,6 @@ async fn image_generation_dispatch_tests_behavior() {
 
 #[tokio::test]
 async fn image_generation_dispatch_failure_keeps_its_fields() {
-    struct Failing;
-    #[async_trait]
-    impl ImageGenerationCall for Failing {
-        async fn generate(
-            &self,
-            _call: ChatDeployment,
-            _prompt: &str,
-            _optional_params: &IndexMap<String, Json>,
-        ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-            Err(ImageRouteFailure {
-                status: 429,
-                error_type: Some(String::from("throttling_error")),
-                param: None,
-                code: Some(String::from("429")),
-                message: String::from("slow down"),
-            })
-        }
-    }
     let dispatch = Arc::new(Dispatch::new(
         vec![deployment(MODEL_ID, Duration::from_mins(100))],
         Arc::new(NoRules),

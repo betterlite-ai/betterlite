@@ -74,7 +74,8 @@ async fn payload(
         Ok(payload) => payload,
         Err(source) => {
             let failure = error::body_failure(&source);
-            let response = failure_response(state, &JsonMap::new(), &failure, &incoming.call_id);
+            let empty = JsonMap::new();
+            let response = failure_response(state, &empty, &failure, &incoming.call_id);
             return Err(Box::new(response.await));
         }
     };
@@ -156,7 +157,7 @@ async fn finish(state: &ImageState, data: JsonMap, prompt: Json, incoming: Incom
         Err(response) => return response,
     };
     let (prompt_text, optional_params) = prompt_parts(&data, prompt);
-    let calls: Arc<dyn GenerationPort> = Arc::clone(&state.calls);
+    let calls: Arc<dyn GenerationPort> = Arc::<ImageCalls>::clone(&state.calls);
     let operation = Operation::ImageGeneration(ImageGenerationRequest {
         call_id: incoming.call_id.clone(),
         model_id: deployment.model_id.clone(),

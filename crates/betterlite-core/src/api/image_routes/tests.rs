@@ -79,7 +79,6 @@ fn limits() -> ApiLimits {
 fn small_limits() -> ApiLimits {
     ApiLimits {
         max_json_bytes: 4,
-        max_event_bytes: 1_048_576,
-        max_items: 65_536,
+        ..ApiLimits::default()
     }
 }

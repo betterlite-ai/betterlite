@@ -330,9 +330,10 @@ impl Fixture {
             events: Arc::clone(&events),
             behavior: Mutex::new(HookBehavior::Keep),
         });
-        let pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::clone(&generation);
-        let pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::clone(&edit);
-        let state_hooks: Arc<dyn ImageHooks> = Arc::clone(&hooks);
+        let pre_call_generation: Arc<dyn PreCall<UserAPIKeyAuth>> =
+            Arc::<RecordingPreCall>::clone(&generation);
+        let pre_call_edit: Arc<dyn PreCall<UserAPIKeyAuth>> = Arc::<RecordingPreCall>::clone(&edit);
+        let state_hooks: Arc<dyn ImageHooks> = Arc::<RecordingHooks>::clone(&hooks);
         let state = Arc::new(ImageState {
             calls: Arc::new(ImageCalls {
                 executor: Arc::clone(&executor),
@@ -701,7 +702,7 @@ async fn image_error_envelopes() {
     let fixture = Fixture::new(&config, executor(&config));
 
     malformed_generation_body(&fixture, &listener, r#"{"prompt":"#).await;
-    malformed_generation_body(&fixture, &listener, r#"[1, 2, 3]"#).await;
+    malformed_generation_body(&fixture, &listener, "[1, 2, 3]").await;
     // a body that is not a JSON object never reaches the pre-call hook
     assert!(fixture.generation.records().is_empty());
 
