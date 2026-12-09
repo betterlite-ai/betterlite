@@ -22,6 +22,7 @@ pub const NO_DATABASE: &str = "DB not connected. prisma_client is None";
 pub const NEW_MASTER_REQUIRED: &str = "New master key is required.";
 pub const REDACTED_KEY: &str = "[REDACTED]";
 
+#[must_use]
 pub fn missing_key(key: &str) -> CaughtFailure {
     let shown = if key.contains("sk") {
         REDACTED_KEY
@@ -31,14 +32,16 @@ pub fn missing_key(key: &str) -> CaughtFailure {
     http_error(404, format!("Key {shown} not found."))
 }
 
-pub fn http_error(status: u16, message: String) -> CaughtFailure {
+#[must_use]
+pub const fn http_error(status: u16, message: String) -> CaughtFailure {
     CaughtFailure::Http {
         status,
         detail: DetailValue::Error(message),
     }
 }
 
-pub fn exception(message: String) -> CaughtFailure {
+#[must_use]
+pub const fn exception(message: String) -> CaughtFailure {
     CaughtFailure::Failure {
         class: "Exception",
         message,
@@ -46,6 +49,7 @@ pub fn exception(message: String) -> CaughtFailure {
 }
 
 // get_team_object answers 404 for a missing and for an unreadable team; only a missing database is a plain exception
+#[must_use]
 pub fn team_failure(error: &TeamLookupError) -> CaughtFailure {
     if matches!(
         error,
@@ -57,6 +61,7 @@ pub fn team_failure(error: &TeamLookupError) -> CaughtFailure {
 }
 
 // TeamAccessError keeps its ProxyException for the 401 member checks and its string detail for the 403 gates.
+#[must_use]
 pub fn team_access_failure(error: &TeamAccessError) -> CaughtFailure {
     if let Some(proxy) = error.proxy_exception() {
         return CaughtFailure::Proxy(Box::new(proxy));
@@ -134,7 +139,7 @@ fn shaped(message: &str, response: (Option<u16>, Option<DetailShape>)) -> Caught
 impl From<RotationError> for CaughtFailure {
     fn from(error: RotationError) -> Self {
         match error {
-            RotationError::Ownership(delegation) => CaughtFailure::from(delegation),
+            RotationError::Ownership(delegation) => Self::from(delegation),
             RotationError::Limits(KeyLimitError::Rejected(rejection)) => detail_failure(
                 rejection.status(),
                 rejection_detail(&rejection),
@@ -143,13 +148,13 @@ impl From<RotationError> for CaughtFailure {
             RotationError::Budget(budget) => shaped(&budget.to_string(), budget.response()),
             RotationError::Caller(access) => team_access_failure(&access),
             RotationError::Token(token) => token_failure(&token),
-            RotationError::Hook(hook) => CaughtFailure::from(hook),
-            RotationError::Prepare(patch) => CaughtFailure::from(patch),
-            RotationError::Alias(proxy) => CaughtFailure::Proxy(proxy),
-            RotationError::Permission(permission) => match permission.status_code() {
-                Some(status) => http_error(u16::from(status), permission.to_string()),
-                None => exception(permission.to_string()),
-            },
+            RotationError::Hook(hook) => Self::from(hook),
+            RotationError::Prepare(patch) => Self::from(patch),
+            RotationError::Alias(proxy) => Self::Proxy(proxy),
+            RotationError::Permission(permission) => permission.status_code().map_or_else(
+                || exception(permission.to_string()),
+                |status| http_error(u16::from(status), permission.to_string()),
+            ),
             failure @ RotationError::Estimate(AuthLimitInputsError::LimitOverflow { .. }) => {
                 http_error(500, failure.to_string())
             }

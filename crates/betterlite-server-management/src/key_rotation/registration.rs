@@ -1,7 +1,9 @@
 use std::future::Future;
+use std::pin::pin;
 use std::time::Duration;
 
 use betterlite_config::sections::key_rotation::Settings;
+use futures_util::future::{Either, select};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
@@ -63,14 +65,15 @@ where
         .ok()
         .filter(|seconds| *seconds > 0)?;
     let period = Duration::from_secs(seconds);
+    let start = Instant::now().checked_add(period)?;
     let stopping = shutdown.clone();
     Some(tasks.spawn(async move {
-        let mut ticker = interval_at(Instant::now() + period, period);
+        let mut ticker = interval_at(start, period);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                _ = ticker.tick() => job().await,
-                () = stopping.cancelled() => break,
+            match select(pin!(ticker.tick()), pin!(stopping.cancelled())).await {
+                Either::Left(_) => job().await,
+                Either::Right(_) => break,
             }
         }
     }))

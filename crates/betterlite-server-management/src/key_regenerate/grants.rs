@@ -38,7 +38,14 @@ impl ResourceGrants for ServerResourceGrants<'_> {
         };
         validate_key_servers(permission, team, reads, is_proxy_admin, None)
             .await
-            .map_err(|error| servers_failure(&error))
+            .map_err(|error| match &error {
+                KeyServersError::Denied(denial) => denial_failure(denial),
+                KeyServersError::Requested(_)
+                | KeyServersError::TeamRead(_)
+                | KeyServersError::Resolve(_)
+                | KeyServersError::Cleanup(_)
+                | KeyServersError::Grandfather(_) => exception(error.to_string()),
+            })
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -83,16 +90,6 @@ fn denial_failure(denial: &Denial) -> CaughtFailure {
     CaughtFailure::Http {
         status: Denial::STATUS_CODE,
         detail: DetailValue::Error(denial.detail.clone()),
-    }
-}
-
-fn servers_failure<E>(error: &KeyServersError<E>) -> CaughtFailure
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    match error {
-        KeyServersError::Denied(denial) => denial_failure(denial),
-        other => exception(other.to_string()),
     }
 }
 

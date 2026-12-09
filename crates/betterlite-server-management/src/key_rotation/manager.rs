@@ -45,10 +45,8 @@ impl KeyRotationManager<'_> {
         if let Err(error) = self.run_cycle(&mut lock_acquired).await {
             tracing::error!("Key rotation process failed: {error}");
         }
-        if lock_acquired {
-            if let Some(lock) = self.lock.filter(|lock| lock.has_cache()) {
-                lock.release(ROTATION_JOB_NAME).await;
-            }
+        if lock_acquired && let Some(lock) = self.lock.filter(|lock| lock.has_cache()) {
+            lock.release(ROTATION_JOB_NAME).await;
         }
     }
 
@@ -137,7 +135,7 @@ impl KeyRotationManager<'_> {
         let event = RotatedEvent {
             data: Some(request),
             row: key.clone(),
-            response: typed,
+            response: *typed,
         };
         self.hook
             .rotated(event, &caller, INTERNAL_JOBS_SERVICE_ACCOUNT)

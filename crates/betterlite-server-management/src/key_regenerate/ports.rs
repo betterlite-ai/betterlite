@@ -82,6 +82,6 @@ pub struct DatabaseDeps<'deps, G: ResourceGrants + ?Sized> {
 
 // The typed outcome of one regeneration, so the scheduler can tell a GenerateKeyResponse from anything else.
 pub enum Regenerated {
-    Typed(GenerateKeyResponse),
+    Typed(Box<GenerateKeyResponse>),
     Untyped,
 }

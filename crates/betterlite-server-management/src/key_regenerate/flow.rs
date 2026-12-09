@@ -6,7 +6,7 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use subtle::ConstantTimeEq as _;
 
 use crate::key_management::error::CaughtFailure;
@@ -144,7 +144,7 @@ fn body_key(data: Option<&RegenerateKeyRequest>) -> Option<&str> {
         .key
         .as_ref()?
         .as_ref()
-        .map(|key| key.expose_secret())
+        .map(ExposeSecret::expose_secret)
         .filter(|key| !key.is_empty())
 }
 

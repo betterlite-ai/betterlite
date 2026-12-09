@@ -129,7 +129,7 @@ impl KeyRegenerator for ScheduledRegenerator {
             },
         )
         .await?;
-        Ok(Regenerated::Typed(response))
+        Ok(Regenerated::Typed(Box::new(response)))
     }
 }
 
