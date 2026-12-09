@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -46,7 +46,7 @@ pub(crate) fn answered(
         extra: additional_headers(&hidden),
     };
     let headers = custom_headers(&input, state.detailed_timing);
-    (headers, Json(response)).into_response()
+    (headers, AxumJson(response)).into_response()
 }
 
 // `hidden_params.get(key, None) or ""`: only a truthy string names a header value

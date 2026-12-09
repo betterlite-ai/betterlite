@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
-use betterlite_core::api::rerank_call::RerankException;
+use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
