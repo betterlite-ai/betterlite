@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_analytics::canonical_date::ScopeDenied;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
