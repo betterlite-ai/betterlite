@@ -71,9 +71,9 @@ pub(super) async fn add(
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamAddMemberResponse, MemberWriteError> {
     let Some(deps) = engine.deps() else {
-        return Err(MemberWriteError::internal(String::from(
-            "the team member add route is not wired",
-        )));
+        return Err(MemberWriteError::Internal {
+            message: String::from("the team member add route is not wired"),
+        });
     };
     let client = PrismaClient {
         writer: store,
@@ -136,9 +136,9 @@ pub(super) async fn update(
     auth: &UserAPIKeyAuth,
 ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
     let Some(deps) = engine.deps() else {
-        return Err(MemberWriteError::internal(String::from(
-            "the team member update route is not wired",
-        )));
+        return Err(MemberWriteError::Internal {
+            message: String::from("the team member update route is not wired"),
+        });
     };
     let info = PostgresTeamInfoStore {
         store,

@@ -207,9 +207,9 @@ impl MemberBudgetWrite for FailingBudget {
         _session: &DbSession<'_>,
         _request: &MemberBudgetUpsert<'_>,
     ) -> Result<(), MemberWriteError> {
-        Err(MemberWriteError::internal(String::from(
-            "injected budget failure",
-        )))
+        Err(MemberWriteError::Internal {
+            message: String::from("injected budget failure"),
+        })
     }
 }
 

@@ -25,9 +25,10 @@ use crate::member_identity::provisioning::{
 use crate::member_identity::tables::MemberIdentityTables;
 use crate::member_request_contracts::members::{OneOrMany, TeamMemberAddRequest};
 use crate::team_member_delete::membership::MembershipAudit;
-use crate::team_member_identity::duplicates::team_member_add_duplication_check;
+use crate::team_member_identity::duplicates::team_member_add_duplication_check; // ast-grep-ignore: no-long-names - LiteLLM's name, B807 defines it
 use crate::team_member_identity::permissions::{
-    AddPermissions, validate_team_member_add_permissions,
+    AddPermissions,
+    validate_team_member_add_permissions, // ast-grep-ignore: no-long-names - LiteLLM's name, B807 defines it
 };
 use crate::team_member_identity::validation::team_call_validation_checks;
 use crate::team_member_resets::ports::ResetTeams;
@@ -39,7 +40,10 @@ use crate::team_member_writes::ports::{
 use crate::team_member_writes::response::TeamAddMemberResponse;
 use crate::team_membership_effects::audit::TeamMembershipAudit;
 use crate::team_membership_effects::metric::emit_team_members_metric;
-use crate::team_org_move::eviction::{MembershipCacheEviction, evict_created_membership_caches};
+use crate::team_org_move::eviction::{
+    MembershipCacheEviction,
+    evict_created_membership_caches, // ast-grep-ignore: no-long-names - LiteLLM's name, B805 defines it
+};
 
 // team_member_add's collaborators, every read and side effect behind a port.
 pub struct TeamMemberAdd<'deps, Gauge: Collector> {
@@ -73,6 +77,7 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
     ) -> Result<TeamAddMemberResponse, MemberWriteError> {
         self.validate(request)?;
         let mut team = self.lookup.team(&request.team_id).await?.team;
+        // ast-grep-ignore: no-long-names - LiteLLM's name, B807 defines it
         team_member_add_duplication_check(&request.member, &team.fields.base.members_with_roles)?;
         let caller = RemovalCaller::from_auth(auth)?;
         self.check_permissions(request, &team, &caller).await?;
@@ -131,6 +136,7 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
         caller: &RemovalCaller,
     ) -> Result<(), MemberWriteError> {
         let team_caller = caller.team_caller();
+        // ast-grep-ignore: no-long-names - LiteLLM's name, B807 defines it
         validate_team_member_add_permissions(
             self.access,
             &AddPermissions {
@@ -173,10 +179,10 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
         auth: &UserAPIKeyAuth,
     ) -> Result<MemberAdditionResult, MemberWriteError> {
         let Some(session) = self.session else {
-            return Err(MemberWriteError::detail(
-                500,
-                String::from("No db connected"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 500_u16,
+                message: String::from("No db connected"),
+            });
         };
         session.add(request, team, auth).await
     }
@@ -202,6 +208,7 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
             .iter()
             .map(|membership| membership.user_id.clone())
             .collect();
+        // ast-grep-ignore: no-long-names - LiteLLM's name, B805 defines it
         evict_created_membership_caches(&membership_ids, team_id, self.membership_eviction)
             .await
             .map_err(MemberWriteError::from)
@@ -232,7 +239,9 @@ impl<Gauge: Collector> TeamMemberAdd<'_, Gauge> {
                 caller,
                 litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
             })
-            .map_err(|source| MemberWriteError::internal(source.to_string()))
+            .map_err(|source| MemberWriteError::Internal {
+                message: source.to_string(),
+            })
     }
 }
 

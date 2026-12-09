@@ -125,10 +125,15 @@ async fn call_add(
     source: Option<UserAPIKeyAuth>,
     request: TeamMemberAddRequest,
 ) -> Result<TeamAddMemberResponse, MemberWriteError> {
-    let auth = default_management_auth(source.as_ref())
-        .map_err(|error| MemberWriteError::internal(error.to_string()))?;
+    let auth =
+        default_management_auth(source.as_ref()).map_err(|error| MemberWriteError::Internal {
+            message: error.to_string(),
+        })?;
     let Some(store) = engine.store.clone() else {
-        return Err(no_database_error());
+        return Err(MemberWriteError::Detail {
+            status: 500_u16,
+            message: String::from("No db connected"),
+        });
     };
     let settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
@@ -153,10 +158,15 @@ async fn call_update(
     request: TeamMemberUpdateRequest,
     provided: BTreeMap<String, JsonData>,
 ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
-    let auth = default_management_auth(source.as_ref())
-        .map_err(|error| MemberWriteError::internal(error.to_string()))?;
+    let auth =
+        default_management_auth(source.as_ref()).map_err(|error| MemberWriteError::Internal {
+            message: error.to_string(),
+        })?;
     let Some(store) = engine.store.clone() else {
-        return Err(no_database_error());
+        return Err(MemberWriteError::Detail {
+            status: 500_u16,
+            message: String::from("No db connected"),
+        });
     };
     let settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
@@ -173,11 +183,6 @@ async fn call_update(
             })
     });
     Box::pin(wrapped).await
-}
-
-// team_member_update's first check, and team_member_add's team_call_validation_checks: no handle, no read.
-fn no_database_error() -> MemberWriteError {
-    MemberWriteError::detail(500_u16, String::from("No db connected"))
 }
 
 fn management_call<'call>(

@@ -36,8 +36,9 @@ impl CreatedUserAudit for SinkCreatedUserAudit {
             return Ok(());
         }
         // LiteLLM evaluates safe_dumps before create_task, so a failure reaches the route
-        let after_value =
-            user_row_dump(user).map_err(|source| MemberWriteError::internal(source.to_string()))?;
+        let after_value = user_row_dump(user).map_err(|source| MemberWriteError::Internal {
+            message: source.to_string(),
+        })?;
         let sink = Arc::clone(&self.sink);
         let caller = caller.clone();
         let object_id = user.user_id.clone();

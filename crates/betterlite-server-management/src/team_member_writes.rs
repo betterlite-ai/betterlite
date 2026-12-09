@@ -7,5 +7,4 @@ pub mod postgres;
 pub mod response;
 pub mod update;
 
-#[cfg(test)]
 mod tests;

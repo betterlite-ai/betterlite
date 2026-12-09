@@ -71,33 +71,33 @@ impl TeamMemberUpdate<'_> {
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamMemberUpdateResponse, MemberWriteError> {
         let Some(session) = self.session else {
-            return Err(MemberWriteError::detail(
-                500,
-                String::from("No db connected"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 500_u16,
+                message: String::from("No db connected"),
+            });
         };
         let Some(team_id) = input.team_id else {
-            return Err(MemberWriteError::detail(
-                400,
-                String::from("No team id passed in"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 400_u16,
+                message: String::from("No team id passed in"),
+            });
         };
         let request = input.request;
         self.validate_request(request)?;
         let Some(team) = session.find_team(team_id).await? else {
-            return Err(MemberWriteError::detail(
-                400,
-                format!("Team id={team_id} does not exist in db"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 400_u16,
+                message: format!("Team id={team_id} does not exist in db"),
+            });
         };
         let caller = RemovalCaller::from_auth(auth)?;
         self.check_access(&team, &caller, team_id).await?;
         let info = self.read_team_info(team_id, auth).await?;
         let Some(user_id) = resolve_user_id(request, &info) else {
-            return Err(MemberWriteError::detail(
-                400,
-                format!("User id doesn't exist in team table. Data={request:?}"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 400_u16,
+                message: format!("User id doesn't exist in team table. Data={request:?}"),
+            });
         };
         let update = Update {
             input,
@@ -113,10 +113,10 @@ impl TeamMemberUpdate<'_> {
 
     fn validate_request(&self, request: &TeamMemberUpdateRequest) -> Result<(), MemberWriteError> {
         if request.base.user_id.is_none() && request.base.user_email.is_none() {
-            return Err(MemberWriteError::detail(
-                400,
-                String::from("Either user_id or user_email needs to be passed in"),
-            ));
+            return Err(MemberWriteError::Detail {
+                status: 400_u16,
+                message: String::from("Either user_id or user_email needs to be passed in"),
+            });
         }
         let now = Utc::now();
         validate_budget_duration(
@@ -147,12 +147,12 @@ impl TeamMemberUpdate<'_> {
         {
             return Ok(());
         }
-        Err(MemberWriteError::detail(
-            403,
-            format!(
+        Err(MemberWriteError::Detail {
+            status: 403_u16,
+            message: format!(
                 "Call not allowed. User not proxy admin OR team admin. route=/team/member_delete, team_id={team_id}"
             ),
-        ))
+        })
     }
 
     async fn read_team_info(
@@ -218,7 +218,9 @@ impl TeamMemberUpdate<'_> {
                 caller: &update.caller.identity(),
                 litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
             })
-            .map_err(|source| MemberWriteError::internal(source.to_string()))
+            .map_err(|source| MemberWriteError::Internal {
+                message: source.to_string(),
+            })
     }
 }
 

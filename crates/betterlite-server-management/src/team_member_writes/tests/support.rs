@@ -483,9 +483,9 @@ impl MemberAddSession for FakeAddSession {
         if let Some(failure) = lock(&self.failure).clone() {
             return Err(match failure {
                 SessionFailure::Detail(status, message) => {
-                    MemberWriteError::detail(status, message)
+                    MemberWriteError::Detail { status, message }
                 }
-                SessionFailure::Internal(message) => MemberWriteError::internal(message),
+                SessionFailure::Internal(message) => MemberWriteError::Internal { message },
             });
         }
         team.fields.base.members_with_roles = lock(&self.roster).clone();
@@ -750,9 +750,9 @@ impl MemberUpdateSession for FakeUpdateSession {
         if let Some(failure) = lock(&self.failure).clone() {
             return Err(match failure {
                 SessionFailure::Detail(status, message) => {
-                    MemberWriteError::detail(status, message)
+                    MemberWriteError::Detail { status, message }
                 }
-                SessionFailure::Internal(message) => MemberWriteError::internal(message),
+                SessionFailure::Internal(message) => MemberWriteError::Internal { message },
             });
         }
         Ok(lock(&self.outcome).clone())

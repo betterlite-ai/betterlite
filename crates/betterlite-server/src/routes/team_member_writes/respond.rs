@@ -63,18 +63,20 @@ pub(super) fn internal_error() -> Response {
 
 pub(super) fn respond_error(error: &MemberWriteError) -> Response {
     match error {
-        MemberWriteError::Detail { status, message } => {
-            detail_error(status_of(*status), message.clone())
-        }
+        MemberWriteError::Detail { status, message } => detail_error(
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            message.clone(),
+        ),
         MemberWriteError::Text { status, message } => (
-            status_of(*status),
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(DetailBody {
                 detail: message.clone(),
             }),
         )
             .into_response(),
         MemberWriteError::Proxy(exception) => (
-            status_of(exception.code.parse::<u16>().unwrap_or(500_u16)),
+            StatusCode::from_u16(exception.code.parse::<u16>().unwrap_or(500_u16))
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(ProxyEnvelope {
                 error: exception.to_body(),
             }),
@@ -95,8 +97,4 @@ fn detail_error(status: StatusCode, message: String) -> Response {
         }),
     )
         .into_response()
-}
-
-fn status_of(status: u16) -> StatusCode {
-    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }

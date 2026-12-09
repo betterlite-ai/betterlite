@@ -35,21 +35,6 @@ pub enum MemberWriteError {
 }
 
 impl MemberWriteError {
-    #[must_use]
-    pub fn detail(status: u16, message: String) -> Self {
-        Self::Detail { status, message }
-    }
-
-    #[must_use]
-    pub fn text(status: u16, message: String) -> Self {
-        Self::Text { status, message }
-    }
-
-    #[must_use]
-    pub fn internal(message: String) -> Self {
-        Self::Internal { message }
-    }
-
     // the HTTP status the error answers with, before the body shape is chosen
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -77,9 +62,17 @@ impl MemberWriteError {
 impl From<TeamLookupError> for MemberWriteError {
     fn from(error: TeamLookupError) -> Self {
         match error.http() {
-            Some((status, Detail::Error)) => Self::detail(status, error.to_string()),
-            Some((status, Detail::Text)) => Self::text(status, error.to_string()),
-            None => Self::internal(error.to_string()),
+            Some((status, Detail::Error)) => Self::Detail {
+                status,
+                message: error.to_string(),
+            },
+            Some((status, Detail::Text)) => Self::Text {
+                status,
+                message: error.to_string(),
+            },
+            None => Self::Internal {
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -90,8 +83,13 @@ impl From<TeamAccessError> for MemberWriteError {
             return Self::Proxy(Box::new(exception));
         }
         match error.status() {
-            Some(status) => Self::text(status, error.to_string()),
-            None => Self::internal(error.to_string()),
+            Some(status) => Self::Text {
+                status,
+                message: error.to_string(),
+            },
+            None => Self::Internal {
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -106,12 +104,18 @@ impl From<TeamMemberIdentityError> for MemberWriteError {
                 }
                 match other.failure() {
                     Some(failure) => match failure.detail {
-                        ErrorDetail::Error { error: message } => {
-                            Self::detail(failure.status.as_u16(), message)
-                        }
-                        ErrorDetail::Text(message) => Self::text(failure.status.as_u16(), message),
+                        ErrorDetail::Error { error: message } => Self::Detail {
+                            status: failure.status.as_u16(),
+                            message,
+                        },
+                        ErrorDetail::Text(message) => Self::Text {
+                            status: failure.status.as_u16(),
+                            message,
+                        },
                     },
-                    None => Self::internal(other.to_string()),
+                    None => Self::Internal {
+                        message: other.to_string(),
+                    },
                 }
             }
         }
@@ -126,12 +130,15 @@ impl From<MemberIdentityError> for MemberWriteError {
             | MemberIdentityError::MultipleUsers { .. }
             | MemberIdentityError::IdentityMismatch { .. }
             | MemberIdentityError::ProvisioningForbidden { .. }
-            | MemberIdentityError::AddMember { .. } => {
-                Self::detail(error.status(), error.to_string())
-            }
+            | MemberIdentityError::AddMember { .. } => Self::Detail {
+                status: error.status(),
+                message: error.to_string(),
+            },
             MemberIdentityError::Store(_)
             | MemberIdentityError::UserQuery(_)
-            | MemberIdentityError::UserRead(_) => Self::internal(error.to_string()),
+            | MemberIdentityError::UserRead(_) => Self::Internal {
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -139,12 +146,17 @@ impl From<MemberIdentityError> for MemberWriteError {
 impl From<MemberAddError> for MemberWriteError {
     fn from(error: MemberAddError) -> Self {
         match error {
-            MemberAddError::TeamDeleted { .. } => Self::detail(404, error.to_string()),
+            MemberAddError::TeamDeleted { .. } => Self::Detail {
+                status: 404_u16,
+                message: error.to_string(),
+            },
             MemberAddError::Member(inner) => Self::from(inner),
             MemberAddError::Database(_)
             | MemberAddError::Roster(_)
             | MemberAddError::Payload(_)
-            | MemberAddError::Timeout { .. } => Self::internal(error.to_string()),
+            | MemberAddError::Timeout { .. } => Self::Internal {
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -152,8 +164,13 @@ impl From<MemberAddError> for MemberWriteError {
 impl From<ManagementGuardError> for MemberWriteError {
     fn from(error: ManagementGuardError) -> Self {
         match error.status_code() {
-            Some(status) => Self::detail(status.as_u16(), error.to_string()),
-            None => Self::internal(error.to_string()),
+            Some(status) => Self::Detail {
+                status: status.as_u16(),
+                message: error.to_string(),
+            },
+            None => Self::Internal {
+                message: error.to_string(),
+            },
         }
     }
 }
@@ -167,30 +184,40 @@ impl From<TeamInfoError<Infallible>> for MemberWriteError {
 
 impl From<DbError> for MemberWriteError {
     fn from(source: DbError) -> Self {
-        Self::internal(source.to_string())
+        Self::Internal {
+            message: source.to_string(),
+        }
     }
 }
 
 impl From<TeamQueryError> for MemberWriteError {
     fn from(source: TeamQueryError) -> Self {
-        Self::internal(source.to_string())
+        Self::Internal {
+            message: source.to_string(),
+        }
     }
 }
 
 impl From<InvalidationError> for MemberWriteError {
     fn from(source: InvalidationError) -> Self {
-        Self::internal(source.to_string())
+        Self::Internal {
+            message: source.to_string(),
+        }
     }
 }
 
 impl From<BulkRemovalError> for MemberWriteError {
     fn from(source: BulkRemovalError) -> Self {
-        Self::internal(source.to_string())
+        Self::Internal {
+            message: source.to_string(),
+        }
     }
 }
 
 impl From<serde_json::Error> for MemberWriteError {
     fn from(source: serde_json::Error) -> Self {
-        Self::internal(source.to_string())
+        Self::Internal {
+            message: source.to_string(),
+        }
     }
 }

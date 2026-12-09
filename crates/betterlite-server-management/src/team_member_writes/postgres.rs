@@ -58,9 +58,9 @@ impl MemberAddSession for PostgresMemberAdd<'_> {
         let mut record = addition.team;
         fill_prisma_team_lists(&mut record);
         let Some(decoded) = decode_team_record(Some(&record)).map_err(TeamQueryError::from)? else {
-            return Err(MemberWriteError::internal(String::from(
-                "the updated team row cannot be decoded",
-            )));
+            return Err(MemberWriteError::Internal {
+                message: String::from("the updated team row cannot be decoded"),
+            });
         };
         Ok(MemberAdditionResult {
             team: decoded,
@@ -98,10 +98,9 @@ impl MemberUpdateSession for PostgresMemberUpdate<'_> {
         let role_change = match timeout(self.timeout, write).await {
             Ok(role_change) => role_change?,
             Err(_) => {
-                return Err(MemberWriteError::internal(format!(
-                    "member update timed out after {}s",
-                    self.timeout.as_secs()
-                )));
+                return Err(MemberWriteError::Internal {
+                    message: format!("member update timed out after {}s", self.timeout.as_secs()),
+                });
             }
         };
         transaction.commit().await.map_err(backend::<Infallible>)?;

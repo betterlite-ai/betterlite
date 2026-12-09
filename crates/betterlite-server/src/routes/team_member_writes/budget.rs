@@ -200,8 +200,11 @@ impl MemberBudgetWrite for SpendMemberBudgetWrite<'_> {
         session: &DbSession<'_>,
         request: &MemberBudgetUpsert<'_>,
     ) -> Result<(), MemberWriteError> {
-        let source = MemberBudgetPatchSource::from_provided(request.provided)
-            .map_err(|error| MemberWriteError::internal(error.to_string()))?;
+        let source = MemberBudgetPatchSource::from_provided(request.provided).map_err(|error| {
+            MemberWriteError::Internal {
+                message: error.to_string(),
+            }
+        })?;
         let patch = member_budget_patch(&source);
         let clock = BudgetResetClock {
             now: Utc::now(),
@@ -220,7 +223,9 @@ impl MemberBudgetWrite for SpendMemberBudgetWrite<'_> {
         let transaction = TransactionBudgets { session };
         upsert_budget_and_membership(&transaction, &target, request.actor, &patch, &clock)
             .await
-            .map_err(|error| MemberWriteError::internal(error.to_string()))
+            .map_err(|error| MemberWriteError::Internal {
+                message: error.to_string(),
+            })
     }
 }
 
