@@ -511,6 +511,26 @@ async fn block_audit_projection() {
 }
 
 #[tokio::test]
+async fn unblock_audit_projection() {
+    let target = token("hash-key", None);
+    let fixture = Fixture::new(vec![Some(target)]).with_audit(audit_harness(true));
+    let admin = caller("admin", Some("proxy_admin"), "hash-admin");
+    fixture
+        .set(
+            &request("hash-key", "/key/unblock", false),
+            &admin,
+            &team_caller("admin", Some("proxy_admin")),
+        )
+        .await
+        .expect("the unblock succeeds");
+    let records = fixture.audit.records.lock().expect("a lock");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].action, AuditAction::Unblocked);
+    assert_eq!(records[0].object_id, "hash-key");
+    assert_eq!(records[0].updated_values, Some(json!({})));
+}
+
+#[tokio::test]
 async fn block_audit_before_write() {
     let target = token("hash-key", None);
     let harness = audit_harness(true);

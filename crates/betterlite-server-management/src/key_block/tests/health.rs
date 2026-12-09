@@ -447,6 +447,27 @@ async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] rea
     assert!(world.probe.seen().is_none());
 }
 
+// duplicates and order survive into both the callbacks list and the details text
+#[tokio::test]
+async fn health_callback_names_keep_order_and_duplicates() {
+    let value = metadata(&json!([
+        {"callback_name": "s3"},
+        {"callback_name": "gcs_bucket"},
+        {"callback_name": "s3"},
+    ]));
+    let world = World::new(value.clone(), "", FakeProbe::ok());
+    let response = world.run(&value).await.expect("a healthy response");
+    let status = response.logging_callbacks.expect("logging ran");
+    assert_eq!(
+        status.callbacks,
+        vec![json!("s3"), json!("gcs_bucket"), json!("s3")]
+    );
+    assert_eq!(
+        status.details,
+        "No logger exceptions triggered, system is healthy. Manually check if logs were sent to ['s3', 'gcs_bucket', 's3'] "
+    );
+}
+
 // Python's repr of each callback_name the healthy details interpolate
 #[rstest]
 #[case::quote_inside(r#"a'b"c"#, r#"'a\'b"c'"#)]
