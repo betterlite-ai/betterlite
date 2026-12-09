@@ -2,11 +2,18 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::key_repository::decode::decode_token_record;
+use betterlite_db::key_hash::KeyHash;
+use betterlite_db::key_repository::VerificationTokenRepository;
+use betterlite_db::key_repository::decode::{
+    TokenDecodeError, decode_mapping, decode_token_record,
+};
+use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_user_writes::json_text::{SerdeJsonEncoder, jsonify_object};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_server_base::key_fields::shared::with_settings_updated_at;
 use chrono::{DateTime, Utc};
 
@@ -15,45 +22,34 @@ use super::ports::KeyBlockStore;
 use crate::key_patch_fields::transaction::update_statement;
 use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 
-// Prisma's find_unique(where={"token": ...}) returns the whole row as JSON
-const FIND_TOKEN_SQL: &str =
-    "SELECT row_to_json(r)::text FROM \"LiteLLM_VerificationToken\" r WHERE r.\"token\" = $1";
-
 // The source's update returns the row, and None when no row matched the filter.
 pub struct PostgresKeyBlock<'deps> {
     pub store: &'deps PostgresStore,
 }
 
-impl PostgresKeyBlock<'_> {
-    async fn find_text(&self, hash: &str) -> Result<Option<String>, KeyBlockError> {
-        let client = self
-            .store
-            .session()
-            .await
-            .map_err(KeyBlockError::Database)?;
-        let row = client
-            .query_opt(FIND_TOKEN_SQL, &[&hash])
-            .await
-            .map_err(backend)
-            .map_err(KeyBlockError::Database)?;
-        let Some(found) = row else {
-            return Ok(None);
-        };
-        found
-            .try_get(0)
-            .map(Some)
-            .map_err(backend)
-            .map_err(KeyBlockError::Database)
-    }
-}
-
 #[async_trait]
 impl KeyBlockStore for PostgresKeyBlock<'_> {
+    // Prisma's find_unique(where={"token": ...}), through the shared VerificationTokenRepository
     async fn find(&self, hash: &str) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
-        let Some(text) = self.find_text(hash).await? else {
+        let client = StoreTableClient {
+            store: self.store,
+            attributes: &[TOKEN_TABLE_ATTRIBUTE],
+        };
+        let repository = VerificationTokenRepository {
+            database: Some(WriterPinnedClient::Writer(&client)),
+        };
+        let table = repository.table().map_err(KeyBlockError::Table)?;
+        let found = table
+            .find_unique(&KeyHash::from(hash))
+            .await
+            .map_err(KeyBlockError::Keys)?;
+        let Some(row) = found else {
             return Ok(None);
         };
-        decode_token_record(text.as_bytes())
+        let JsonData::Object(fields) = row.0 else {
+            return Err(KeyBlockError::Decode(TokenDecodeError::NotAnObject));
+        };
+        decode_mapping(fields)
             .map(Some)
             .map_err(KeyBlockError::Decode)
     }

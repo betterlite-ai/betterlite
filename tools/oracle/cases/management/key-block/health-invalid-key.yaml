@@ -42,7 +42,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   - request:
       method: POST
       path: /key/health
@@ -52,7 +53,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   - request:
       method: POST
       path: /key/health
@@ -62,4 +64,5 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

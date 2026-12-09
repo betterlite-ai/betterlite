@@ -225,7 +225,7 @@ async fn run_block(change: &Change<'_>) -> Result<Option<LiteLLMVerificationToke
         table.as_ref().map(|block| -> &dyn KeyBlockStore { block });
     let team_caller = change.caller.team_caller();
     let request = BlockRequest {
-        key: change.incoming.request.key.as_str(),
+        key: &change.incoming.request.key,
         route: change.route,
         litellm_changed_by: change.changed_by,
         blocked: change.blocked,

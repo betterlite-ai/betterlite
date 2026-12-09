@@ -281,7 +281,7 @@ async fn health_missing_callback_name() {
     let exception = error.proxy_exception().expect("a proxy exception");
     assert_eq!(
         exception.message,
-        "Key health check failed: callback_name is required in key_logging"
+        "the key health check failed: a key logging entry has no callback_name"
     );
     assert_eq!(exception.error_type, "internal_server_error");
     assert_eq!(exception.param.as_deref(), Some("None"));
@@ -297,7 +297,7 @@ async fn health_missing_callback_name() {
     assert!(
         null_error
             .to_string()
-            .contains("callback_name is required in key_logging")
+            .contains("a key logging entry has no callback_name")
     );
 }
 
@@ -445,19 +445,16 @@ async fn health_empty_callback_var_ignored() {
     );
 }
 
-// `for callback in key_logging` on a value that cannot be iterated, with Python's message
+// `for callback in key_logging` on a value that is not a list stops with betterlite's own message
 #[rstest]
-#[case::string(
-    JsonValue::String(String::from("gcs_bucket")),
-    "'str' object has no attribute 'get'"
-)]
-#[case::object(row(&[("name", JsonValue::String(String::from("gcs_bucket")))]), "'str' object has no attribute 'get'")]
-#[case::integer(value("-1"), "'int' object is not iterable")]
-#[case::float(value("1.5"), "'float' object is not iterable")]
-#[case::boolean(JsonValue::Bool(true), "'bool' object is not iterable")]
-#[case::null_value(JsonValue::Null, "'NoneType' object is not iterable")]
+#[case::string(JsonValue::String(String::from("gcs_bucket")))]
+#[case::object(row(&[("name", JsonValue::String(String::from("gcs_bucket")))]))]
+#[case::integer(value("-1"))]
+#[case::float(value("1.5"))]
+#[case::boolean(JsonValue::Bool(true))]
+#[case::null_value(JsonValue::Null)]
 #[tokio::test]
-async fn health_logging_not_a_list(#[case] logging_value: JsonValue, #[case] reason: &str) {
+async fn health_logging_not_a_list(#[case] logging_value: JsonValue) {
     let input = metadata(&logging(&["gcs_bucket"]));
     let world = World::new(metadata(&logging_value), "", FakeProbe::ok());
     let error = world
@@ -467,24 +464,21 @@ async fn health_logging_not_a_list(#[case] logging_value: JsonValue, #[case] rea
     let exception = error.proxy_exception().expect("a proxy exception");
     assert_eq!(
         exception.message,
-        format!("Key health check failed: {reason}")
+        "the key health check failed: the key's logging metadata is not a list of callback entries"
     );
     assert_eq!(exception.param.as_deref(), Some("None"));
     assert_eq!(exception.code, "500");
     assert!(world.probe.seen().is_none());
 }
 
-// a list entry without .get: the source's callback.get raises AttributeError by Python type
+// a list entry that is not an object stops before .get, with betterlite's own message
 #[rstest]
-#[case::string_entry(
-    JsonValue::String(String::from("gcs_bucket")),
-    "'str' object has no attribute 'get'"
-)]
-#[case::number_entry(value("2"), "'int' object has no attribute 'get'")]
-#[case::null_entry(JsonValue::Null, "'NoneType' object has no attribute 'get'")]
-#[case::list_entry(value(r#"["gcs_bucket"]"#), "'list' object has no attribute 'get'")]
+#[case::string_entry(JsonValue::String(String::from("gcs_bucket")))]
+#[case::number_entry(value("2"))]
+#[case::null_entry(JsonValue::Null)]
+#[case::list_entry(value(r#"["gcs_bucket"]"#))]
 #[tokio::test]
-async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] reason: &str) {
+async fn health_callback_entry_without_get(#[case] entry: JsonValue) {
     let input = metadata(&JsonValue::Array(vec![entry]));
     let world = World::new(input.clone(), "", FakeProbe::ok());
     let error = world
@@ -494,7 +488,7 @@ async fn health_callback_entry_without_get(#[case] entry: JsonValue, #[case] rea
     let exception = error.proxy_exception().expect("a proxy exception");
     assert_eq!(
         exception.message,
-        format!("Key health check failed: {reason}")
+        "the key health check failed: a key logging entry is not an object"
     );
     assert!(world.probe.seen().is_none());
 }

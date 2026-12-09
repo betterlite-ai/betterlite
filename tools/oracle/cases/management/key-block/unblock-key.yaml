@@ -73,4 +73,5 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}

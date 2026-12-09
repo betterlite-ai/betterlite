@@ -8,7 +8,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::caller::TeamCaller;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::access::check_key_admin_access;
 use super::super::error::{ExceptionClass, KeyBlockError};
@@ -83,7 +83,7 @@ impl Fixture {
 
     async fn set(
         &self,
-        request: &BlockRequest<'_>,
+        request: &TestRequest,
         caller: &CreateCaller,
         team_caller: &TeamCaller,
     ) -> Result<Option<LiteLLMVerificationToken>, KeyBlockError> {
@@ -96,7 +96,13 @@ impl Fixture {
             invalidation: &self.invalidation,
             now: now(),
         };
-        set_blocked(request, caller, team_caller, &deps).await
+        let block = BlockRequest {
+            key: &request.key,
+            route: request.route,
+            litellm_changed_by: request.litellm_changed_by.as_deref(),
+            blocked: request.blocked,
+        };
+        set_blocked(&block, caller, team_caller, &deps).await
     }
 }
 
@@ -104,13 +110,17 @@ fn org_roles(admins: Vec<(String, String)>) -> Arc<dyn OrgRoles> {
     Arc::new(FakeOrgRoles { admins })
 }
 
-fn request<'request>(
-    key: &'request str,
-    route: &'request str,
+// the test's owned form of the borrow-only BlockRequest, so each key stays a secret value
+struct TestRequest {
+    key: SecretString,
+    route: &'static str,
+    litellm_changed_by: Option<String>,
     blocked: bool,
-) -> BlockRequest<'request> {
-    BlockRequest {
-        key,
+}
+
+fn request(key: &str, route: &'static str, blocked: bool) -> TestRequest {
+    TestRequest {
+        key: SecretString::from(key),
         route,
         litellm_changed_by: None,
         blocked,
@@ -169,7 +179,8 @@ fn block_key_format_boundaries() {
 fn block_request_requires_one_key() {
     let decoded: BlockKeyRequest =
         serde_json::from_str(r#"{"key": "sk-a", "extra": true}"#).expect("a valid body");
-    assert_eq!(decoded.key, "sk-a");
+    assert_eq!(decoded.key.expose_secret(), "sk-a");
+    assert!(!format!("{decoded:?}").contains("sk-a"));
     let missing = serde_json::from_str::<BlockKeyRequest>(r#"{"extra": true}"#).unwrap_err();
     assert!(missing.to_string().contains("missing field `key`"));
     let null = serde_json::from_str::<BlockKeyRequest>(r#"{"key": null}"#).unwrap_err();
@@ -348,7 +359,7 @@ async fn block_personal_owner_denied() {
     assert_eq!(error.http(), Some((403, true)));
     assert_eq!(
         error.to_string(),
-        "Only proxy admins, team admins, or org admins can call /key/block. user_role=internal_user, user_id=owner"
+        "calling /key/block needs a proxy admin, a team admin, or an org admin; user_role=internal_user, user_id=owner"
     );
     assert_eq!(fixture.store.update_count(), 0);
 }
@@ -415,7 +426,7 @@ async fn block_missing_admin_vs_member() {
     assert_eq!(member_error.http(), Some((404, true)));
     assert_eq!(
         member_error.to_string(),
-        format!("Key not found: {MISSING_HASH}")
+        format!("no key matches {MISSING_HASH}")
     );
 
     let admin_fixture = Fixture::new(vec![None]);
@@ -433,7 +444,7 @@ async fn block_missing_admin_vs_member() {
         "404",
         "not_found_error",
         "key",
-        "Key not found.",
+        "the key does not exist",
     );
 }
 
@@ -451,7 +462,13 @@ async fn block_target_removed_between_reads() {
         )
         .await
         .expect_err("the second read misses the target");
-    assert_proxy(&error, "404", "not_found_error", "key", "Key not found.");
+    assert_proxy(
+        &error,
+        "404",
+        "not_found_error",
+        "key",
+        "the key does not exist",
+    );
     assert_eq!(fixture.store.find_count(), 2);
 }
 
@@ -510,7 +527,7 @@ async fn block_audit_projection() {
     let mut admin = caller("u9", Some("proxy_admin"), "hash-u9");
     admin.metadata = Some(json_value(r#"{"allow_litellm_changed_by_header": true}"#));
     let mut block = request(KEY_HASH, "/key/block", true);
-    block.litellm_changed_by = Some("delegated");
+    block.litellm_changed_by = Some(String::from("delegated"));
     fixture
         .set(&block, &admin, &team_caller("u9", Some("proxy_admin")))
         .await
@@ -662,7 +679,7 @@ async fn unblock_key_format_boundaries() {
         "400",
         "bad_request_error",
         "key",
-        "Invalid key format.",
+        "the key is not a valid API key",
     );
     assert_eq!(fixture.store.find_count(), 0);
 }

@@ -63,7 +63,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # the sk- prefix needs at least one allowed character after it
   - request:
       method: POST
@@ -74,7 +75,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # a character outside A-Za-z0-9_- after sk-
   - request:
       method: POST
@@ -85,7 +87,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # 63 hex characters: neither an sk- key nor a 64-hex hash
   - request:
       method: POST
@@ -96,7 +99,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # 101 characters: past the length ceiling
   - request:
       method: POST
@@ -107,7 +111,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # 4 characters: the shortest valid sk- key, which the invalid-format gate must let through
   - request:
       method: POST
@@ -118,7 +123,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # exactly 100 characters: the longest valid sk- key
   - request:
       method: POST
@@ -129,7 +135,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # the uppercase hash of sk-matrix-target-admin is accepted as a hash and kept as given,
   # so no row matches and the proxy admin sees the handler's own 404
   - request:
@@ -141,7 +148,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
   # a proxy admin blocks a personal key
   - request:
       method: POST
@@ -180,7 +188,8 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}
   # the organization's admin blocks a key of the organization's team
   - request:
       method: POST
@@ -205,4 +214,5 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}

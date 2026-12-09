@@ -1,9 +1,11 @@
+use betterlite_models::key_digest::is_valid_sha256_hash;
+use secrecy::SecretString;
 use serde::Deserialize;
 
 // _types.py BlockKeyRequest: the single required key, and FastAPI ignores any extra field
 #[derive(Debug, Clone, Deserialize)]
 pub struct BlockKeyRequest {
-    pub key: String,
+    pub key: SecretString,
 }
 
 // utils.py is_valid_api_key: an sk- key or a 64-character hex digest, 3 to 100 characters total
@@ -18,5 +20,5 @@ pub fn is_valid_api_key(key: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
     }
-    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+    is_valid_sha256_hash(key)
 }

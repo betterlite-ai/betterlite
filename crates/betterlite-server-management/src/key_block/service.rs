@@ -7,6 +7,7 @@ use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::{DateTime, Utc};
+use secrecy::{ExposeSecret as _, SecretString};
 use tracing::warn;
 
 use super::access::{AccessDependencies, check_key_admin_access};
@@ -28,7 +29,7 @@ pub struct BlockDependencies<'deps> {
 }
 
 pub struct BlockRequest<'request> {
-    pub key: &'request str,
+    pub key: &'request SecretString,
     pub route: &'request str,
     pub litellm_changed_by: Option<&'request str>,
     pub blocked: bool,
@@ -44,10 +45,11 @@ pub async fn set_blocked(
     let Some(store) = deps.store else {
         return Err(KeyBlockError::NoDatabase(String::from(DATABASE_MESSAGE)));
     };
-    if !is_valid_api_key(request.key) {
+    let plaintext = request.key.expose_secret();
+    if !is_valid_api_key(plaintext) {
         return Err(KeyBlockError::InvalidKeyFormat);
     }
-    let hashed_token = hash_token_if_needed(request.key);
+    let hashed_token = hash_token_if_needed(plaintext);
     let access = AccessDependencies {
         store,
         teams: deps.teams,

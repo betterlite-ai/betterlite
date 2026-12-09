@@ -85,7 +85,7 @@ pub async fn key_health(
     let decrypted = deps.decryptor.decrypt(metadata).await;
     let Some(logging) = decrypted.get("logging") else {
         return Err(KeyBlockError::HealthFailed {
-            message: String::from("'logging'"),
+            message: String::from("the decrypted key metadata has no logging entry"),
         });
     };
     let callbacks = callback_names(logging)?;
@@ -159,7 +159,9 @@ fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, KeyBlockError> 
             Ok(Vec::new())
         } else {
             Err(KeyBlockError::HealthFailed {
-                message: not_iterable(logging),
+                message: String::from(
+                    "the key's logging metadata is not a list of callback entries",
+                ),
             })
         };
     };
@@ -167,13 +169,13 @@ fn callback_names(logging: &JsonValue) -> Result<Vec<JsonValue>, KeyBlockError> 
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
             return Err(KeyBlockError::HealthFailed {
-                message: format!("'{}' object has no attribute 'get'", json_type_name(entry)),
+                message: String::from("a key logging entry is not an object"),
             });
         };
         match fields.get("callback_name") {
             Some(JsonValue::Null) | None => {
                 return Err(KeyBlockError::HealthFailed {
-                    message: String::from("callback_name is required in key_logging"),
+                    message: String::from("a key logging entry has no callback_name"),
                 });
             }
             Some(name) => names.push(name.clone()),
@@ -189,40 +191,6 @@ fn iterates_nothing(logging: &JsonValue) -> bool {
         JsonValue::String(text) => text.is_empty(),
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => false,
     }
-}
-
-fn not_iterable(value: &JsonValue) -> String {
-    match value {
-        JsonValue::Object(_) | JsonValue::String(_) => {
-            String::from("'str' object has no attribute 'get'")
-        }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
-            format!("'{}' object is not iterable", json_type_name(value))
-        }
-    }
-}
-
-fn json_type_name(value: &JsonValue) -> &'static str {
-    if matches!(value, JsonValue::Null) {
-        return "NoneType";
-    }
-    if let JsonValue::Bool(_) = value {
-        return "bool";
-    }
-    if let JsonValue::Number(number) = value {
-        return if number.is_i64() || number.is_u64() {
-            "int"
-        } else {
-            "float"
-        };
-    }
-    if let JsonValue::String(_) = value {
-        return "str";
-    }
-    if let JsonValue::Array(_) = value {
-        return "list";
-    }
-    "dict"
 }
 
 // the list text the source's f-string interpolates into the details
