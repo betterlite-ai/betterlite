@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::decode::to_object;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
-use betterlite_server_base::management_admins::scope::{AdminCaller, is_team_admin};
 use betterlite_server_base::management_guards::caller::{
     check_guardrail_opt_out, check_passthrough_routes,
 };
@@ -18,7 +20,7 @@ use crate::key_create_caller::CreateCaller;
 use crate::key_delegation::permissions::check_permissions_access;
 use crate::key_delegation::request::{KeyDelegationRequest, Sent};
 use crate::key_delegation::routes::check_routes_permission;
-use crate::key_delete::caller::DeleteCaller;
+use crate::key_delete::service::{ModifyTeamLookup, can_modify_verification_token};
 use crate::key_management::error::CaughtFailure;
 use crate::key_policy_fields::key_type::handle_key_type;
 
@@ -136,51 +138,36 @@ pub(super) async fn authorize(
     Err(http_error(403, NOT_AUTHORIZED.to_owned()))
 }
 
-async fn can_modify(
-    row: &LiteLLMVerificationToken,
-    caller: &CreateCaller,
-    teams: &TeamLookup,
-) -> Result<bool, CaughtFailure> {
-    if caller.is_proxy_admin() || is_internal_job(caller) {
-        return Ok(true);
-    }
-    if let Some(team_id) = row.team_id.as_deref() {
+#[async_trait]
+impl ModifyTeamLookup for TeamLookup {
+    type Error = TeamLookupError;
+
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamLookupError> {
         let request = TeamRequest {
             team_id,
             source: TeamSource::Writer,
             team_id_upsert: false,
         };
-        let team = get_team_object(teams, request)
+        get_team_object(self, request)
             .await
-            .map_err(|error| team_failure(&error))?;
-        let admin = AdminCaller {
-            user_id: caller.user_id.as_deref(),
-            proxy_admin: false,
-        };
-        if is_team_admin(&admin, &team.team) {
-            return Ok(true);
-        }
-    }
-    Ok(owner_matches(row, caller))
-}
-
-fn owner_matches(row: &LiteLLMVerificationToken, caller: &CreateCaller) -> bool {
-    match (row.user_id.as_deref(), caller.user_id.as_deref()) {
-        (Some(owner), Some(user)) => owner == user,
-        (Some(_), None) | (None, _) => false,
+            .map(|team| Some(team.team))
     }
 }
 
-fn is_internal_job(caller: &CreateCaller) -> bool {
-    DeleteCaller {
-        user_id: None,
-        user_role: None,
-        token: None,
-        api_key: caller.api_key.clone(),
-        metadata: None,
-        team_metadata: None,
-    }
-    .is_internal_job()
+async fn can_modify(
+    row: &LiteLLMVerificationToken,
+    caller: &CreateCaller,
+    teams: &TeamLookup,
+) -> Result<bool, CaughtFailure> {
+    can_modify_verification_token(
+        caller.user_id.as_deref(),
+        caller.user_role,
+        caller.api_key.as_ref(),
+        row,
+        teams,
+    )
+    .await
+    .map_err(|error| team_failure(&error))
 }
 
 // _object_permission_to_dict: exclude_unset, so only the fields the caller sent
