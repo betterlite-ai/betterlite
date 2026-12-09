@@ -1,4 +1,5 @@
 mod call;
+pub mod decode;
 mod errors;
 mod list;
 pub mod ports;

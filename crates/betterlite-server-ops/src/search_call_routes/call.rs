@@ -15,13 +15,13 @@ use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookEr
 use betterlite_server_management::management_effects::wrapper::default_management_auth;
 use serde::Deserialize;
 
+use super::decode::{SEARCH_TOOL_NAME, decode_body, query_tool_name};
 use super::errors::{
     CallerFieldsError, SearchAuthError, exception_from_hook, exception_with, unhandled_internal,
 };
 use super::ports::{DispatchCall, PreCallCall, PrepareCall, SearchCallState};
 
 const REQUEST_BODY_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
-const SEARCH_TOOL_NAME: &str = "search_tool_name";
 const MODEL: &str = "model";
 const METADATA: &str = "metadata";
 const MODEL_GROUP: &str = "model_group";
@@ -33,7 +33,7 @@ const TOOLS_PATH_NAME: &str = "tools";
 const TOOLS_PATH_SUFFIX: &str = "/tools";
 const ROUTE_TYPE: CallType = CallType::Asearch;
 
-// every POST path, all one handler: the tool name comes from the path only where the route has one
+// every POST path, all one handler: a path placeholder names the tool first, then the tools path, then the query parameter
 pub(super) async fn search(
     State(state): State<SearchCallState>,
     search_tool_name: Option<Path<String>>,
@@ -42,7 +42,8 @@ pub(super) async fn search(
 ) -> Response {
     let path_name = search_tool_name
         .map(|Path(name)| name)
-        .or_else(|| tools_path_name(request.uri().path()));
+        .or_else(|| tools_path_name(request.uri().path()))
+        .or_else(|| query_tool_name(request.uri().query().unwrap_or_default().as_bytes()));
     Box::pin(search_with(state, caller, request, path_name)).await
 }
 
@@ -95,7 +96,7 @@ async fn search_request(
             return unhandled_internal();
         }
     };
-    let Some(mut data) = parse_body(body) else {
+    let Some(mut data) = decode_body(body) else {
         return unhandled_internal();
     };
     if let Err(response) = edit_body(state, &key, &fields, path_name, &mut data).await {
@@ -268,14 +269,6 @@ async fn failure_answer(
         None => exception_from_hook(error),
     };
     denial_response(&exception)
-}
-
-fn parse_body(body: &[u8]) -> Option<JsonObject> {
-    match serde_json::from_slice::<Json>(body) {
-        Ok(Json::Object(data)) => Some(data),
-        Ok(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-        | Err(_) => None,
-    }
 }
 
 // the UserAPIKeyAuth fields this route reads; LiteLLM reads team_id and team_metadata off the token object

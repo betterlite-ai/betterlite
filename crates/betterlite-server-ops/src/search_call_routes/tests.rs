@@ -1,11 +1,16 @@
 #![cfg(test)]
 
+use std::fs::read;
+use std::path::PathBuf;
+
 use axum::http::{Method, StatusCode};
 use betterlite_core::routes::CallType;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::HttpException;
 use rstest::rstest;
+
+use crate::search_call_routes::decode::{decode_body, query_tool_name};
 
 mod support;
 
@@ -131,6 +136,73 @@ async fn call_body_name_is_used_without_a_path_name() {
     let data = harness.pipeline.dispatched().expect("the dispatch ran");
     assert_eq!(data.get("model"), Some(&text("body-name")));
     assert_eq!(harness.checks.key_names(), vec!["body-name".to_owned()]);
+}
+
+#[rstest]
+#[case::v1("/v1/search?search_tool_name=alpha")]
+#[case::plain("/search?search_tool_name=alpha")]
+#[case::percent_encoded("/v1/search?search_tool_name=al%70ha")]
+#[tokio::test]
+async fn call_query_name_overrides_the_body_name(#[case] path: &str) {
+    let harness = Harness::default();
+    let body = r#"{"search_tool_name": "body-name"}"#;
+    let (status, _) = harness.send(Method::POST, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("search_tool_name"), Some(&text("alpha")), "{path}");
+    assert_eq!(data.get("model"), Some(&text("alpha")), "{path}");
+    assert_eq!(
+        harness.checks.key_names(),
+        vec!["alpha".to_owned()],
+        "{path}"
+    );
+}
+
+#[tokio::test]
+async fn call_query_name_uses_the_last_value() {
+    let harness = Harness::default();
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            "/v1/search?search_tool_name=first&search_tool_name=last&other=beta",
+            "{}",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("model"), Some(&text("last")));
+    assert_eq!(harness.checks.key_names(), vec!["last".to_owned()]);
+}
+
+#[tokio::test]
+async fn call_empty_query_name_overrides_the_body_and_counts_as_no_name() {
+    let harness = Harness::default();
+    let body = r#"{"search_tool_name": "body-name"}"#;
+    let (status, _) = harness
+        .send(Method::POST, "/v1/search?search_tool_name=", body)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("search_tool_name"), Some(&text("")));
+    assert_eq!(data.get("model"), None);
+    assert!(harness.checks.key_names().is_empty());
+}
+
+#[rstest]
+#[case::path("/v1/search/path-name?search_tool_name=query-name", "path-name")]
+#[case::tools("/v1/search/tools?search_tool_name=query-name", "tools")]
+#[tokio::test]
+async fn call_path_name_wins_over_the_query_name(#[case] path: &str, #[case] expected: &str) {
+    let harness = Harness::default();
+    let (status, _) = harness.send(Method::POST, path, "{}").await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    let data = harness.pipeline.dispatched().expect("the dispatch ran");
+    assert_eq!(data.get("model"), Some(&text(expected)), "{path}");
+    assert_eq!(
+        harness.checks.key_names(),
+        vec![expected.to_owned()],
+        "{path}"
+    );
 }
 
 #[rstest]
@@ -560,6 +632,15 @@ async fn call_body_over_the_transport_limit_is_a_generic_500() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, INTERNAL);
     assert!(harness.pipeline.stages().is_empty());
+}
+
+#[rstest]
+fn call_replays_the_search_call_body_corpus(
+    #[files("fuzz/corpus/search_call_body/*")] path: PathBuf,
+) {
+    let body = read(path).expect("a corpus seed");
+    drop(decode_body(&body));
+    drop(query_tool_name(&body));
 }
 
 #[tokio::test]
