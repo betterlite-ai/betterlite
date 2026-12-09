@@ -51,7 +51,10 @@ async fn run_thread(
         caller: &caller,
         run: &run,
     };
-    let key = key_of(&caller);
+    let key = caller
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.principal.source_key.0.clone());
     let mut data = match decoded_data(&body) {
         Ok(data) => data,
         Err(view) => return call.fail(key.as_ref(), &JsonMap::new(), view).await,
@@ -111,10 +114,6 @@ struct RunRequest {
     data: BTreeMap<String, Json>,
     hook_data: JsonMap,
     key: Option<UserAPIKeyAuth>,
-}
-
-fn key_of(caller: &IntakeCaller) -> Option<UserAPIKeyAuth> {
-    caller.auth.as_ref()?.principal.source_key.0.clone()
 }
 
 // orjson.loads, then add_litellm_data_to_request's data.pop: a non-object body is pop's AttributeError.
