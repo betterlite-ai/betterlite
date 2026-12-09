@@ -116,11 +116,22 @@ fn echo(data: &BTreeMap<String, JsonData>) -> BTreeMap<String, JsonData> {
     row
 }
 
+// RotationEffects fixes each effect's return type; clippy's unnecessary_wraps exempts trait impls.
+trait RecordEffect {
+    fn record(&self, effect: &'static str) -> Result<(), RotationError>;
+}
+
+impl RecordEffect for Recorder {
+    fn record(&self, effect: &'static str) -> Result<(), RotationError> {
+        self.note(effect);
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl RotationEffects for Recorder {
     async fn organization(&self, _organization_id: &str) -> Result<(), RotationError> {
-        self.note("organization");
-        Ok(())
+        self.record("organization")
     }
 
     async fn output_token_estimates(
@@ -128,8 +139,7 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.note("output_token_estimates");
-        Ok(())
+        self.record("output_token_estimates")
     }
 
     async fn batch_limits(
@@ -137,8 +147,7 @@ impl RotationEffects for Recorder {
         _data: &RegenerateKeyRequest,
         _existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.note("batch_limits");
-        Ok(())
+        self.record("batch_limits")
     }
 
     async fn end_user_budget(
@@ -146,13 +155,11 @@ impl RotationEffects for Recorder {
         _requested: Option<&str>,
         _existing: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.note("end_user_budget");
-        Ok(())
+        self.record("end_user_budget")
     }
 
     async fn update_hook(&self, _request: &UpdateKeyRequest) -> Result<(), RotationError> {
-        self.note("update_hook");
-        Ok(())
+        self.record("update_hook")
     }
 
     async fn prepare(
@@ -166,8 +173,7 @@ impl RotationEffects for Recorder {
     }
 
     fn validate_alias(&self, _alias: Option<&str>) -> Result<(), RotationError> {
-        self.note("validate_alias");
-        Ok(())
+        self.record("validate_alias")
     }
 
     async fn unified_policy(
@@ -176,8 +182,7 @@ impl RotationEffects for Recorder {
         _patch: &Row,
         _body: PolicyRequestBody,
     ) -> Result<(), RotationError> {
-        self.note("unified_policy");
-        Ok(())
+        self.record("unified_policy")
     }
 
     async fn object_permission(
@@ -200,8 +205,7 @@ impl RotationEffects for Recorder {
         _caller: &CallerIdentity,
         _changed_by: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.note("archive");
-        Ok(())
+        self.record("archive")
     }
 
     async fn deprecated(
@@ -210,8 +214,7 @@ impl RotationEffects for Recorder {
         _new_hash: &str,
         _revoke_at: DateTime<Utc>,
     ) -> Result<(), RotationError> {
-        self.note("deprecated");
-        Ok(())
+        self.record("deprecated")
     }
 
     async fn update_token(
@@ -242,8 +245,7 @@ impl RotationEffects for Recorder {
         _update: Option<KeyAccessGroupUpdate<'_>>,
         _existing: Option<&[String]>,
     ) -> Result<(), RotationError> {
-        self.note("sync_groups");
-        Ok(())
+        self.record("sync_groups")
     }
 
     fn queue_rotated(
