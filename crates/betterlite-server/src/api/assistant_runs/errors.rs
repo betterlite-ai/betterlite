@@ -200,12 +200,21 @@ pub(crate) fn route_error(
 ) -> Response {
     let exception = view.to_proxy_exception();
     if exception.code.parse::<i64>().is_ok() {
-        // to_dict writes the attributes as getattr found them: a present-null type stays null, an absent one keeps "None"
+        // to_dict writes the attributes as getattr found them: the shared type string serves an absent or
+        // textual type, and only a present-null type keeps the view's null
         let body = ErrorResponse {
             error: ErrorObject {
-                message: view.message.clone(),
-                error_type: view.error_type.clone(),
-                param: view.param.clone(),
+                message: exception.message.clone(),
+                error_type: match &view.error_type {
+                    WireField::Null => WireField::Null,
+                    WireField::Missing(_) | WireField::Text(_) => {
+                        WireField::Text(exception.error_type.clone())
+                    }
+                },
+                param: exception
+                    .param
+                    .clone()
+                    .map_or(WireField::Null, WireField::Text),
                 code: WireField::Text(exception.code.clone()),
             },
         };
