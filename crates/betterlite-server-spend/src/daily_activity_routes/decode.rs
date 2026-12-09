@@ -1,0 +1,176 @@
+use std::collections::BTreeMap;
+
+use betterlite_db::daily_activity_repository::{
+    USAGE_CACHE_LEAKAGE_KEYS_MAX, USAGE_MODEL_TOP_KEYS_MAX,
+};
+use betterlite_db::daily_activity_sql::USAGE_KEY_PAGE_MAX;
+use betterlite_server_management::user_activity::query::QueryIssue;
+
+use crate::daily_activity_routes::entity_query::entity_query;
+use crate::daily_activity_routes::pydantic::{flag, integer, issue};
+use crate::daily_activity_scopes::query::EntityQuery;
+use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
+
+const KEY_PAGE_DEFAULT: i64 = 50;
+const MODEL_TOP_KEYS_DEFAULT: i64 = 5;
+const CACHE_LEAKAGE_DEFAULT: i64 = 20;
+
+const REQUIRED_MESSAGE: &str = "Field required";
+const SHORT_MESSAGE: &str = "String should have at least 1 character";
+
+const OFFSET_BOUNDS: Bounds = Bounds {
+    minimum: 0,
+    maximum: i64::MAX,
+};
+
+const KEY_PAGE_BOUNDS: Bounds = Bounds {
+    minimum: 1,
+    maximum: USAGE_KEY_PAGE_MAX,
+};
+
+const MODEL_TOP_KEYS_BOUNDS: Bounds = Bounds {
+    minimum: 1,
+    maximum: USAGE_MODEL_TOP_KEYS_MAX,
+};
+
+const CACHE_LEAKAGE_BOUNDS: Bounds = Bounds {
+    minimum: 1,
+    maximum: USAGE_CACHE_LEAKAGE_KEYS_MAX,
+};
+
+struct Bounds {
+    minimum: i64,
+    maximum: i64,
+}
+
+pub(crate) struct KeyPageQuery {
+    pub(crate) query: EntityQuery,
+    pub(crate) offset: i64,
+    pub(crate) limit: i64,
+    pub(crate) issues: Vec<QueryIssue>,
+}
+
+pub(crate) struct ModelTopKeysQuery {
+    pub(crate) query: EntityQuery,
+    pub(crate) model_group: String,
+    pub(crate) by_model_group: bool,
+    pub(crate) limit: i64,
+    pub(crate) issues: Vec<QueryIssue>,
+}
+
+pub(crate) struct CacheLeakageQuery {
+    pub(crate) query: EntityQuery,
+    pub(crate) limit: i64,
+    pub(crate) issues: Vec<QueryIssue>,
+}
+
+pub(crate) fn decode_key_page(resolver: &EntityScopeResolver, raw: Option<&str>) -> KeyPageQuery {
+    let values = raw_values(raw);
+    let mut issues = Vec::new();
+    let query = entity_query(resolver.entity, &values, &mut issues);
+    let offset = bounded_integer(&values, "offset", 0, OFFSET_BOUNDS, &mut issues);
+    let limit = bounded_integer(
+        &values,
+        "limit",
+        KEY_PAGE_DEFAULT,
+        KEY_PAGE_BOUNDS,
+        &mut issues,
+    );
+    KeyPageQuery {
+        query,
+        offset,
+        limit,
+        issues,
+    }
+}
+
+pub(crate) fn decode_model_top_keys(
+    resolver: &EntityScopeResolver,
+    raw: Option<&str>,
+) -> ModelTopKeysQuery {
+    let values = raw_values(raw);
+    let mut issues = Vec::new();
+    let query = entity_query(resolver.entity, &values, &mut issues);
+    let model_group = read_model_group(&values, &mut issues);
+    let by_model_group = flag(&values, "by_model_group", true, &mut issues);
+    let limit = bounded_integer(
+        &values,
+        "limit",
+        MODEL_TOP_KEYS_DEFAULT,
+        MODEL_TOP_KEYS_BOUNDS,
+        &mut issues,
+    );
+    ModelTopKeysQuery {
+        query,
+        model_group,
+        by_model_group,
+        limit,
+        issues,
+    }
+}
+
+pub(crate) fn decode_cache_leakage(
+    resolver: &EntityScopeResolver,
+    raw: Option<&str>,
+) -> CacheLeakageQuery {
+    let values = raw_values(raw);
+    let mut issues = Vec::new();
+    let query = entity_query(resolver.entity, &values, &mut issues);
+    let limit = bounded_integer(
+        &values,
+        "limit",
+        CACHE_LEAKAGE_DEFAULT,
+        CACHE_LEAKAGE_BOUNDS,
+        &mut issues,
+    );
+    CacheLeakageQuery {
+        query,
+        limit,
+        issues,
+    }
+}
+
+fn raw_values(raw: Option<&str>) -> BTreeMap<String, String> {
+    // Starlette's QueryParams keeps the last value of a repeated parameter, so only that one is validated
+    let encoded = raw.unwrap_or_default();
+    let pairs = form_urlencoded::parse(encoded.as_bytes());
+    pairs.into_owned().collect()
+}
+
+fn read_model_group(values: &BTreeMap<String, String>, issues: &mut Vec<QueryIssue>) -> String {
+    let Some(requested) = values.get("model_group") else {
+        issues.push(issue("missing", "model_group", REQUIRED_MESSAGE));
+        return String::new();
+    };
+    if requested.is_empty() {
+        issues.push(issue("string_too_short", "model_group", SHORT_MESSAGE));
+    }
+    requested.clone()
+}
+
+fn bounded_integer(
+    values: &BTreeMap<String, String>,
+    name: &'static str,
+    default: i64,
+    bounds: Bounds,
+    issues: &mut Vec<QueryIssue>,
+) -> i64 {
+    let value = integer(values, name, issues).unwrap_or(default);
+    if value < bounds.minimum {
+        let minimum = bounds.minimum;
+        issues.push(issue(
+            "greater_than_equal",
+            name,
+            &format!("Input should be greater than or equal to {minimum}"),
+        ));
+    }
+    if value > bounds.maximum {
+        let maximum = bounds.maximum;
+        issues.push(issue(
+            "less_than_equal",
+            name,
+            &format!("Input should be less than or equal to {maximum}"),
+        ));
+    }
+    value
+}
