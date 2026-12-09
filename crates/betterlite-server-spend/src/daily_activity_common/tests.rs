@@ -320,7 +320,7 @@ fn lookup_with_a_handle_returns_the_factory_repository() {
     let handle = Arc::new(PostgresStore { pool: None });
     let history = Arc::new(SpendLogHistory::default());
     let dependencies = daily_activity_dependencies(
-        Some(Arc::clone(&handle)),
+        Some(&handle),
         PostgresStore { pool: None },
         Arc::clone(&history),
     )

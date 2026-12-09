@@ -36,14 +36,11 @@ pub struct StoreActivityDatabase {
 
 // get_daily_activity_prisma_client and get_daily_activity_repository: the handle is only checked for presence, the factory builds the repository over it
 pub fn daily_activity_dependencies(
-    database: Option<Arc<PostgresStore>>,
+    database: Option<&Arc<PostgresStore>>,
     store: PostgresStore,
     history: Arc<SpendLogHistory>,
 ) -> Result<DailyActivityDependencies, ProxyCheckError> {
-    let client = prisma_client_or_throw(
-        database.as_ref(),
-        CommonProxyErrors::DbNotConnectedError.as_str(),
-    )?;
+    let client = prisma_client_or_throw(database, CommonProxyErrors::DbNotConnectedError.as_str())?;
     let session_store = store.clone();
     Ok(DailyActivityDependencies {
         database: Arc::clone(client),
