@@ -1,0 +1,75 @@
+# A comma-separated tag list is split without trimming, and a request tagged twice counts once per tag.
+name: tag-reads-multi-tag-attribution
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tag-reads-multi-tag-attribution}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: tag-admin}
+    keys:
+      - {token: sk-tag-admin, user_id: tag-admin, role: proxy_admin}
+    daily_usage:
+      - {table: tag, id: spend-red, entity_id: red, model: gpt-4o, date: "2024-07-01", key_index: 0, spend: 1.5, prompt_tokens: 10, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-blue, entity_id: blue, model: gpt-4o, date: "2024-07-01", key_index: 0, spend: 2.5, prompt_tokens: 20, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-green, entity_id: green, model: gpt-4o, date: "2024-07-01", key_index: 0, spend: 9.0, prompt_tokens: 30, api_requests: 1, successful_requests: 1}
+steps:
+  # the same request carries both tags, so both rows count
+  - request:
+      method: GET
+      path: "/tag/daily/activity?tags=red,blue&start_date=2024-07-01&end_date=2024-07-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            LiteLLM's get_tag_daily_activity passes entity_id_field tag
+            (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
+  # the second segment keeps its leading space, so only red matches
+  - request:
+      method: GET
+      path: "/tag/daily/activity?tags=red,%20blue&start_date=2024-07-01&end_date=2024-07-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            LiteLLM's get_tag_daily_activity passes entity_id_field tag
+            (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference
+  # an empty tags value is falsy, so every tag in the window is counted
+  - request:
+      method: GET
+      path: "/tag/daily/activity?tags=&start_date=2024-07-01&end_date=2024-07-01"
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/breakdown/entities
+          why: >-
+            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
+            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
+            LiteLLM's get_tag_daily_activity passes entity_id_field tag
+            (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
+            docs/deviations/B3091.yaml records the difference

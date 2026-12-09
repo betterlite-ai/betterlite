@@ -19,6 +19,7 @@ use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
+use crate::routes::organization_members::{MEMBER_ADD, MEMBER_DELETE, MEMBER_UPDATE};
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 
@@ -70,8 +71,8 @@ const BUDGET_ROUTES: [&str; 6] = [
     "/budget/list",
 ];
 
-// tag_management_endpoints registers the three writes; LiteLLM's route tables carry no tag write
-const TAG_WRITE_ROUTES: [&str; 3] = ["/tag/new", "/tag/update", "/tag/delete"];
+// tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
+const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
 const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
@@ -136,13 +137,14 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || [MEMBER_ADD, MEMBER_UPDATE, MEMBER_DELETE].contains(&route)
         || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || BUDGET_ROUTES.contains(&route)
-        || TAG_WRITE_ROUTES.contains(&route)
+        || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
@@ -155,8 +157,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || MODEL_DEPRECATION_ROUTES.contains(&route)
         || route == ORGANIZATION_ACTIVITY_PATH
         || route == CALLBACK_LOGS_PATH
-        || route == ADD_PATH
-        || route == DELETE_PATH
+        || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
