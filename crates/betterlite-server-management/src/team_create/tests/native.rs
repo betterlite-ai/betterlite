@@ -3,7 +3,7 @@ use super::support::{Environment, FakeBackend, admin, cipher, principal, request
 // The source counts teams and refuses beyond the paid license's cap; betterlite has no cap (docs/deviations/B804.yaml).
 #[tokio::test]
 async fn native_team_creation_has_no_license_cap() {
-    let environment = Environment::new(FakeBackend::with_database());
+    let environment = Environment::new(FakeBackend::default().with_database());
     Box::pin(created(&environment, "team-0")).await;
     Box::pin(created(&environment, "team-1")).await;
     Box::pin(created(&environment, "team-2")).await;

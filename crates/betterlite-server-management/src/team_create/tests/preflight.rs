@@ -41,7 +41,7 @@ fn http_failure(error: &TeamCreateError) -> (u16, String) {
 }
 
 fn standard() -> Environment {
-    Environment::new(FakeBackend::with_database())
+    Environment::new(FakeBackend::default().with_database())
 }
 
 fn duration_default(duration: Option<&str>, max_budget: Option<Decimal>) -> DefaultTeamParams {
