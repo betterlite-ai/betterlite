@@ -1,0 +1,33 @@
+# A seeded internal user's key stops at the organization role check on POST /organization/new.
+# The key is granted the route, so the organization check answers before the route policy can
+# refuse the call. LiteLLM answers the non-admin with its auth_error, and so does betterlite.
+name: organization-route-policy-organization-create-role-error
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-organization-create-role-error}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+    keys:
+      - {token: sk-alice, user_id: alice, role: internal_user, allowed_routes: [/organization/new]}
+request:
+  method: POST
+  path: /organization/new
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-alice
+  body:
+    organization_alias: acme
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message.
