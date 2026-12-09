@@ -78,10 +78,10 @@ pub(super) fn budget_write_error(error: BudgetApiError) -> TeamMemberBudgetError
         | BudgetApiError::Store(_)
         | BudgetApiError::Reset(_) => None,
     };
-    match detail {
-        Some(detail) => TeamMemberBudgetError::Budget(BudgetWriteError::Rejected { detail }),
-        None => TeamMemberBudgetError::Budget(BudgetWriteError::Failed(Box::new(error))),
-    }
+    detail.map_or_else(
+        || TeamMemberBudgetError::Budget(BudgetWriteError::Failed(Box::new(error))),
+        |refusal| TeamMemberBudgetError::Budget(BudgetWriteError::Rejected { detail: refusal }),
+    )
 }
 
 #[async_trait]
