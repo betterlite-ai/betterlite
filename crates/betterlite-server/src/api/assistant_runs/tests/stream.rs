@@ -11,6 +11,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::thread_runs::records::RunEvent;
 use futures_util::StreamExt as _;
+use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 use tracing::Level;
 use tracing::subscriber::set_default;
@@ -23,9 +24,9 @@ use super::super::generator::{PlainSteps, assistant_stream};
 use super::super::hooks::{HttpExceptionView, RunStreamFailure};
 use super::support::{
     FailureMode, FakeDispatch, FakeHooks, FakeSteps, StreamingMode, body_json, delayed_events,
-    events, failing, frame_json, frames, guarded_after, guarded_pending, json, keepalive_server,
-    named, next_frame, ok_events, panicking_events, post, preopened, read_frames, run_reply,
-    run_state, send, server_with,
+    events, failing, frame_json, frames, gated_events, guarded_after, guarded_pending, json,
+    keepalive_server, named, next_frame, ok_events, panicking_events, post, preopened, read_frames,
+    run_reply, run_state, send, server_with,
 };
 
 const STREAM_URI: &str = "/v1/threads/thread_a/runs";
@@ -567,7 +568,8 @@ fn late_failure_carries_the_exception_attributes() {
 }
 
 async fn keepalive_ping_precedes_the_first_event() {
-    let entry = preopened(delayed_events(created_event(), Duration::from_millis(100)));
+    let gate = Arc::new(Notify::new());
+    let entry = preopened(gated_events(created_event(), &gate));
     let run = run_state(
         Some(Arc::new(FakeDispatch::streaming(entry))),
         Arc::new(FakeHooks::new()),
@@ -583,11 +585,16 @@ async fn keepalive_ping_precedes_the_first_event() {
         response.headers().get("x-accel-buffering"),
         Some(&HeaderValue::from_static("no"))
     );
-    let frames = read_frames(response).await;
-    assert_eq!(frames.len(), 3);
-    assert_eq!(frames[0], ": ping\n\n");
-    assert_eq!(frame_json(&frames[1])["event"], json!("thread.run.created"));
-    assert_eq!(frames[2], "data: [DONE]\n\n");
+    let mut reader = frames(response);
+    assert_eq!(next_frame(&mut reader).await.as_deref(), Some(": ping\n\n"));
+    gate.notify_one();
+    let event = next_frame(&mut reader).await.expect("the first event");
+    assert_eq!(frame_json(&event)["event"], json!("thread.run.created"));
+    assert_eq!(
+        next_frame(&mut reader).await.as_deref(),
+        Some("data: [DONE]\n\n")
+    );
+    assert_eq!(next_frame(&mut reader).await, None);
 }
 
 async fn no_interval_means_no_ping() {
@@ -618,7 +625,8 @@ async fn client_keepalive_cannot_enable_pings() {
 }
 
 async fn late_failure_is_sanitized_under_200() {
-    let dispatch = FakeDispatch::failing_after("dispatch broke", Duration::from_millis(100));
+    let gate = Arc::new(Notify::new());
+    let dispatch = FakeDispatch::failing_on_signal("dispatch broke", &gate);
     let hooks = Arc::new(FakeHooks::new());
     let run = run_state(
         Some(Arc::new(dispatch)),
@@ -627,14 +635,19 @@ async fn late_failure_is_sanitized_under_200() {
     );
     let response = send(keepalive_server("0.02"), run, post(STREAM_URI, STREAM_BODY)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let frames = read_frames(response).await;
-    assert_eq!(frames.len(), 3);
-    assert_eq!(frames[0], ": ping\n\n");
+    let mut reader = frames(response);
+    assert_eq!(next_frame(&mut reader).await.as_deref(), Some(": ping\n\n"));
+    gate.notify_one();
+    let error = next_frame(&mut reader).await.expect("the failure frame");
     assert_eq!(
-        frame_json(&frames[1])["error"],
+        frame_json(&error)["error"],
         json!({"message": "dispatch broke", "type": "internal_server_error", "param": null, "code": "500"})
     );
-    assert_eq!(frames[2], "data: [DONE]\n\n");
+    assert_eq!(
+        next_frame(&mut reader).await.as_deref(),
+        Some("data: [DONE]\n\n")
+    );
+    assert_eq!(next_frame(&mut reader).await, None);
     assert_eq!(hooks.failure_calls().len(), 1);
 }
 
@@ -651,7 +664,8 @@ async fn late_failure_hook_replaces_the_frame() {
             "dispatch broke",
         ),
     ] {
-        let dispatch = FakeDispatch::failing_after("dispatch broke", Duration::from_millis(100));
+        let gate = Arc::new(Notify::new());
+        let dispatch = FakeDispatch::failing_on_signal("dispatch broke", &gate);
         let hooks = Arc::new(FakeHooks::with_failure(mode));
         let run = run_state(
             Some(Arc::new(dispatch)),
@@ -660,13 +674,19 @@ async fn late_failure_hook_replaces_the_frame() {
         );
         let response = send(keepalive_server("0.02"), run, post(STREAM_URI, STREAM_BODY)).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let frames = read_frames(response).await;
-        assert_eq!(frames.len(), 3);
+        let mut reader = frames(response);
+        assert_eq!(next_frame(&mut reader).await.as_deref(), Some(": ping\n\n"));
+        gate.notify_one();
+        let error = next_frame(&mut reader).await.expect("the failure frame");
         assert_eq!(
-            frame_json(&frames[1])["error"]["message"],
+            frame_json(&error)["error"]["message"],
             JsonValue::String(message.to_owned())
         );
-        assert_eq!(frames[2], "data: [DONE]\n\n");
+        assert_eq!(
+            next_frame(&mut reader).await.as_deref(),
+            Some("data: [DONE]\n\n")
+        );
+        assert_eq!(next_frame(&mut reader).await, None);
         assert_eq!(hooks.failure_calls().len(), 1);
     }
 }

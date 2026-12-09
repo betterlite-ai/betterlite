@@ -27,6 +27,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::sync::Notify;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -273,6 +274,16 @@ pub(crate) fn delayed_events(event: RunEvent, delay: Duration) -> RunEventSource
     .boxed()
 }
 
+// A stream that yields one event only once the test signals, so a keepalive always precedes the event.
+pub(crate) fn gated_events(event: RunEvent, gate: &Arc<Notify>) -> RunEventSource {
+    let gate = Arc::clone(gate);
+    stream::once(async move {
+        gate.notified().await;
+        Ok(event)
+    })
+    .boxed()
+}
+
 // A stream that panics if anything polls it, for the "hook replaces before the first poll" test.
 pub(crate) fn panicking_events(message: &str) -> RunEventSource {
     let text = message.to_owned();
@@ -327,7 +338,7 @@ enum Script {
     Polled(Box<RunReply>),
     Streaming(Option<RunEntry>),
     Error(String),
-    ErrorAfter(String, Duration),
+    ErrorOnSignal(String, Arc<Notify>),
     Dispatch(Option<Box<AssistantDispatchError>>),
 }
 
@@ -364,8 +375,9 @@ impl FakeDispatch {
         Self::new(Script::Error(message.to_owned()))
     }
 
-    pub(crate) fn failing_after(message: &str, delay: Duration) -> Self {
-        Self::new(Script::ErrorAfter(message.to_owned(), delay))
+    // A dispatch that fails only once the test signals, so a keepalive always precedes the answer.
+    pub(crate) fn failing_on_signal(message: &str, gate: &Arc<Notify>) -> Self {
+        Self::new(Script::ErrorOnSignal(message.to_owned(), Arc::clone(gate)))
     }
 
     pub(crate) fn error(error: AssistantDispatchError) -> Self {
@@ -388,22 +400,22 @@ impl RunDispatch for FakeDispatch {
         thread_id: &str,
         data: &BTreeMap<String, Json>,
     ) -> Result<RunDispatched, AssistantDispatchError> {
-        let delayed = {
+        let gated = {
             let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             state.calls.push(DispatchCall {
                 thread_id: thread_id.to_owned(),
                 data: data.clone(),
             });
             match &state.script {
-                Script::ErrorAfter(message, delay) => Some((message.clone(), *delay)),
+                Script::ErrorOnSignal(message, gate) => Some((message.clone(), Arc::clone(gate))),
                 Script::Polled(_)
                 | Script::Streaming(_)
                 | Script::Error(_)
                 | Script::Dispatch(_) => None,
             }
         };
-        if let Some((message, delay)) = delayed {
-            sleep(delay).await;
+        if let Some((message, gate)) = gated {
+            gate.notified().await;
             return Err(AssistantDispatchError::Exception { message });
         }
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -423,7 +435,7 @@ fn respond(script: &mut Script) -> Result<RunDispatched, AssistantDispatchError>
         Script::Error(message) => Err(AssistantDispatchError::Exception {
             message: message.clone(),
         }),
-        Script::ErrorAfter(message, _delay) => Err(AssistantDispatchError::Exception {
+        Script::ErrorOnSignal(message, _gate) => Err(AssistantDispatchError::Exception {
             message: message.clone(),
         }),
         Script::Dispatch(error) => error
