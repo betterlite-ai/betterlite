@@ -147,7 +147,7 @@ impl RealtimeSecretHooks for SpyHooks {
     async fn pre_call_hook(&self, call: PreCallCall<'_>) -> Result<JsonObject, HookError> {
         {
             let mut pre_calls = self.pre_calls.lock().unwrap();
-            pre_calls.push(call.call_type.to_owned())
+            pre_calls.push(call.call_type.to_owned());
         };
         let Some(exception) = self.fail_pre_call.as_ref() else {
             return Ok(call.data.clone());
