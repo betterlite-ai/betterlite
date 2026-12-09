@@ -178,15 +178,15 @@ pub async fn list(
             .await?;
     }
     models = sorted(models, query, effects)?;
-    models = effects.agent_rows(models, request.caller).await;
     models = effects.info_filters(
-        models,
+        effects.agent_rows(models, request.caller).await,
         &InfoFilters {
             exclude_auto_routers: query.exclude_auto_routers,
             access_group: query.access_group.as_deref(),
             wildcard_only: query.wildcard_only,
         },
     );
+    // Every earlier count is overwritten by the materialized length after the filters, as LiteLLM does after the agent rows.
     let translated = models.iter().map(translate_for_response).collect();
     let call = PageCall {
         page: query.page,
