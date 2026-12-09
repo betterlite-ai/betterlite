@@ -5,7 +5,6 @@ mod error;
 mod handler;
 mod hook_error;
 mod ports;
-#[cfg(test)]
 mod tests;
 
 pub(crate) use error::RealtimeFailure;

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod body;
 mod dispatch_errors;
 mod support;
