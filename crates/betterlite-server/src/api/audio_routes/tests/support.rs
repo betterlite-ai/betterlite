@@ -396,7 +396,7 @@ impl AudioHooks for FakeHooks {
             .lock()
             .unwrap()
             .clone()
-            .map_or_else(|| Ok(()), |failure| Err(failure))
+            .map_or_else(|| Ok(()), Err)
     }
 
     async fn response_headers(
@@ -409,7 +409,7 @@ impl AudioHooks for FakeHooks {
             .lock()
             .unwrap()
             .clone()
-            .map_or_else(|| Ok(HeaderMap::new()), |answer| answer)
+            .unwrap_or_else(|| Ok(HeaderMap::new()))
     }
 }
 
