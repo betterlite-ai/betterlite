@@ -35,23 +35,21 @@ fn stamp(instant: DateTime<Utc>) -> NaiveDateTime {
     instant.naive_utc()
 }
 
-// The schedule columns one seeded key row carries; the other token columns take the table's defaults.
-struct RotatingKey<'seed> {
-    token: &'seed str,
-    interval: Option<&'seed str>,
+fn next_day() -> DateTime<Utc> {
+    now()
+        .checked_add_signed(TimeDelta::days(1))
+        .expect("a later instant")
+}
+
+// The schedule columns the seeded rows vary; the other token columns take the table's defaults.
+async fn seed_key(
+    database: &TestDatabase,
+    token: &str,
     count: i32,
     rotation_at: Option<DateTime<Utc>>,
     auto_rotate: bool,
-}
-
-async fn seed_rotating(database: &TestDatabase, key: RotatingKey<'_>) {
-    let RotatingKey {
-        token,
-        interval,
-        count,
-        rotation_at,
-        auto_rotate,
-    } = key;
+) {
+    let interval: Option<&str> = Some("30d");
     let parameters: [&(dyn ToSql + Sync); 10] = [
         &token,
         &None::<String>,
@@ -86,38 +84,6 @@ async fn find_due(database: &TestDatabase, at: DateTime<Utc>) -> Vec<String> {
                 .unwrap_or_default()
         })
         .collect()
-}
-
-async fn seed_standard_due(database: &TestDatabase, token: &str, count: i32) {
-    seed_rotating(
-        database,
-        RotatingKey {
-            token,
-            interval: Some("30d"),
-            count,
-            rotation_at: None,
-            auto_rotate: true,
-        },
-    )
-    .await;
-}
-
-async fn seed_not_due(database: &TestDatabase, token: &str) {
-    seed_rotating(
-        database,
-        RotatingKey {
-            token,
-            interval: Some("30d"),
-            count: 0,
-            rotation_at: Some(
-                now()
-                    .checked_add_signed(TimeDelta::days(1))
-                    .expect("a later instant"),
-            ),
-            auto_rotate: true,
-        },
-    )
-    .await;
 }
 
 async fn first_due(database: &TestDatabase) -> LiteLLMVerificationToken {
@@ -161,7 +127,7 @@ async fn deprecated_active_id(database: &TestDatabase) -> String {
 #[tokio::test]
 async fn rotation_not_due() {
     let database = TestDatabase::start().await;
-    seed_not_due(&database, "hash-future").await;
+    seed_key(&database, "hash-future", 0, Some(next_day()), true).await;
     assert!(find_due(&database, now()).await.is_empty());
     database.close().await;
 }
@@ -169,17 +135,7 @@ async fn rotation_not_due() {
 #[tokio::test]
 async fn equality_is_due() {
     let database = TestDatabase::start().await;
-    seed_rotating(
-        &database,
-        RotatingKey {
-            token: "hash-equal",
-            interval: Some("30d"),
-            count: 0,
-            rotation_at: Some(now()),
-            auto_rotate: true,
-        },
-    )
-    .await;
+    seed_key(&database, "hash-equal", 0, Some(now()), true).await;
     assert_eq!(find_due(&database, now()).await, ["hash-equal"]);
     database.close().await;
 }
@@ -187,15 +143,12 @@ async fn equality_is_due() {
 #[tokio::test]
 async fn auto_rotate_required() {
     let database = TestDatabase::start().await;
-    seed_rotating(
+    seed_key(
         &database,
-        RotatingKey {
-            token: "hash-manual",
-            interval: Some("30d"),
-            count: 0,
-            rotation_at: Some(now() - TimeDelta::hours(1)),
-            auto_rotate: false,
-        },
+        "hash-manual",
+        0,
+        Some(now() - TimeDelta::hours(1)),
+        false,
     )
     .await;
     assert!(find_due(&database, now()).await.is_empty());
@@ -250,8 +203,8 @@ async fn revoke_equality_retained(
 // the #[tokio::test] wrapper lives in tests.rs so its nextest name is key_rotation::tests::postgres_pinned_rows
 pub(super) async fn postgres_pinned_rows() {
     let database = TestDatabase::start().await;
-    seed_standard_due(&database, "hash-due", 4).await;
-    seed_not_due(&database, "hash-future").await;
+    seed_key(&database, "hash-due", 4, None, true).await;
+    seed_key(&database, "hash-future", 0, Some(next_day()), true).await;
     let due = find_due(&database, now()).await;
     assert_eq!(due, ["hash-due"]);
     let store = database.store();
@@ -283,7 +236,7 @@ pub(super) async fn postgres_pinned_rows() {
 // the #[tokio::test] wrapper lives in tests.rs so its nextest name is key_rotation::tests::postgres_failure_effects
 pub(super) async fn postgres_failure_effects() {
     let database = TestDatabase::start().await;
-    seed_standard_due(&database, "hash-due", 2).await;
+    seed_key(&database, "hash-due", 2, None, true).await;
     let key = first_due(&database).await;
     let fake = Fake {
         due: vec![key],
@@ -403,7 +356,7 @@ async fn read_row(database: &TestDatabase, token: &str) -> LiteLLMVerificationTo
 #[tokio::test]
 async fn scheduled_due_key() {
     let database = TestDatabase::start().await;
-    seed_standard_due(&database, "hash-due", 2).await;
+    seed_key(&database, "hash-due", 2, None, true).await;
     let existing = read_row(&database, "hash-due").await;
     let store = database.store();
     let fake = Fake {
