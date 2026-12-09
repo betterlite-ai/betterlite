@@ -1,0 +1,74 @@
+# The list reads every policy filter and attaches the owner of the key that discovered a tool; the invalid filter is validated before any database read.
+name: tool-reports-list-filter-and-owner
+config: |
+  general_settings:
+    master_key: oracle-b1607-list
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    keys:
+      - {token: sk-b1607-owner, user_id: owner1}
+    dashboard: {logs: []}
+    dashboard_governance:
+      tools:
+        - {tool_id: tool-a, tool_name: alpha_tool, input_policy: trusted, output_policy: trusted, call_count: 3, key_index: 0, last_used_at: "2026-01-04T11:00:01.000"}
+        - {tool_id: tool-b, tool_name: beta_tool, input_policy: blocked, output_policy: untrusted}
+        - {tool_id: tool-c, tool_name: gamma_tool}
+steps:
+  - request:
+      method: GET
+      path: /v1/tool/list
+      headers: {authorization: Bearer oracle-b1607-list}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list?input_policy=trusted
+      headers: {authorization: Bearer oracle-b1607-list}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list?input_policy=blocked
+      headers: {authorization: Bearer oracle-b1607-list}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list?input_policy=untrusted
+      headers: {authorization: Bearer oracle-b1607-list}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list?input_policy=bogus
+      headers: {authorization: Bearer oracle-b1607-list}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
