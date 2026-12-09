@@ -8,6 +8,7 @@ use std::sync::PoisonError;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use betterlite_core::routes::CallType;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;

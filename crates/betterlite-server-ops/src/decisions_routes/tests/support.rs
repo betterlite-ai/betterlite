@@ -86,17 +86,17 @@ pub(crate) struct Ports {
 
 type Reply<T> = Result<T, DecisionsRouteError>;
 
+// the three pre-dispatch stages answer their configured error, else the value they were given
+fn answer_or_fail<T>(error: Option<&ProxyHookError>, answer: T) -> Reply<T> {
+    if let Some(error) = error {
+        return Err(DecisionsRouteError::Pipeline(error.clone()));
+    }
+    Ok(answer)
+}
+
 impl Ports {
     fn lock(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    // the three pre-dispatch stages answer their configured error, else the value they were given
-    fn answer_or_fail<T>(&self, error: Option<&ProxyHookError>, answer: T) -> Reply<T> {
-        if let Some(error) = error {
-            return Err(DecisionsRouteError::Pipeline(error.clone()));
-        }
-        Ok(answer)
     }
 }
 
@@ -111,13 +111,13 @@ impl DecisionPreparation for Ports {
             logging: self.answer.logging.clone(),
             version: self.answer.version.clone(),
         };
-        self.answer_or_fail(self.prepare_error.as_ref(), decision)
+        answer_or_fail(self.prepare_error.as_ref(), decision)
     }
 
     async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Reply<RequestData> {
         self.lock().record_hook(input.route, input.data);
         let data = self.hooked.clone().unwrap_or_else(|| input.data.clone());
-        self.answer_or_fail(self.hook_error.as_ref(), data)
+        answer_or_fail(self.hook_error.as_ref(), data)
     }
 }
 
@@ -125,7 +125,7 @@ impl DecisionPreparation for Ports {
 impl DecisionDispatch for Ports {
     async fn dispatch(&self, input: DispatchInput<'_>) -> Reply<DispatchAnswer> {
         self.lock().record_dispatch(input.route, input.data);
-        self.answer_or_fail(
+        answer_or_fail(
             self.dispatch_error.as_ref(),
             DispatchAnswer {
                 response: self.response.clone().unwrap_or(Json::Null),
