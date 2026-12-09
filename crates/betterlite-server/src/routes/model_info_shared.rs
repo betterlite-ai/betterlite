@@ -7,6 +7,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
@@ -130,6 +131,17 @@ pub(crate) fn spec_of_row(row: &JsonObject) -> Result<DeploymentSpec, SpecOfRowE
         spec.model_info.entry(key.clone()).or_insert(Json::Null);
     }
     Ok(spec)
+}
+
+// load_config's Router.set_model_list: each management deployment as a row, with an id and without its api key.
+pub(crate) fn prepare_management(_config: &Config, entries: &mut [ModelEntry]) {
+    for entry in entries {
+        if !entry.model_info.contains_key("id") {
+            let id = generate_model_id(&entry.model_name, &entry.litellm_params);
+            entry.model_info.insert("id".to_owned(), Json::Text(id));
+        }
+        entry.litellm_params.shift_remove("api_key");
+    }
 }
 
 mod tests;
