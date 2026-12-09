@@ -7,14 +7,15 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 
 use super::support::{
-    FakeCalls, LIMITED_CONFIG, Part, WHISPER_CONFIG, audio_state, body_json, config_with,
-    multipart, post,
+    FakeCalls, LIMITED_CONFIG, Part, SPEECH_CONFIG, WHISPER_CONFIG, audio_state, body_json,
+    config_with, multipart, post,
 };
 
 pub(super) async fn run() {
     configured_limit().await;
     unlimited_at_cap().await;
     unlimited_over_cap().await;
+    speech_body_over_cap().await;
     nonpositive_chunk().await;
 }
 
@@ -95,6 +96,36 @@ async fn unlimited_over_cap() {
     assert_eq!(
         body.pointer("/error/param").and_then(JsonValue::as_str),
         Some("file")
+    );
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("request_too_large")
+    );
+}
+
+async fn speech_body_over_cap() {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let over_cap = vec![b' '; 16_777_217];
+    let response = post(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/speech",
+        &[("content-type", "application/json")],
+        None,
+        Body::from(over_cap),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.speech_count(), 0);
+    assert_eq!(
+        body.pointer("/error/type").and_then(JsonValue::as_str),
+        Some("invalid_request_error")
+    );
+    assert_eq!(
+        body.pointer("/error/param").and_then(JsonValue::as_str),
+        Some("body")
     );
     assert_eq!(
         body.pointer("/error/code").and_then(JsonValue::as_str),
