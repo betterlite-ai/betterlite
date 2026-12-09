@@ -62,8 +62,7 @@ impl Section for Raw {
 }
 
 impl Settings {
-    // _update_internal_new_user_params' two default blocks: configured params for every non-proxy-admin
-    // role, then the internal-user globals, with the globals applied after the params.
+    // _update_internal_new_user_params: configured params for every non-proxy-admin role, then the internal-user globals
     pub fn apply_new_user_defaults(
         &self,
         data: &mut BTreeMap<String, JsonData>,
@@ -80,12 +79,12 @@ impl Settings {
 
     fn apply_internal_user_budget(&self, data: &mut BTreeMap<String, JsonData>) {
         if let Some(amount) = &self.max_internal_user_budget
-            && is_absent_or_null(data.get("max_budget"))
+            && matches!(data.get("max_budget"), None | Some(JsonData::Null))
         {
             data.insert("max_budget".to_owned(), JsonData::Number(amount.clone()));
         }
         if let Some(duration) = &self.internal_user_budget_duration
-            && is_absent_or_null(data.get("budget_duration"))
+            && matches!(data.get("budget_duration"), None | Some(JsonData::Null))
         {
             data.insert(
                 "budget_duration".to_owned(),
@@ -110,14 +109,10 @@ fn apply_configured_defaults(
         let current = data.get(key);
         let empty_models = key == MODELS_KEY
             && matches!(current, Some(JsonData::Array(items)) if items.is_empty());
-        if is_absent_or_null(current) || empty_models {
+        if matches!(current, None | Some(JsonData::Null)) || empty_models {
             data.insert(key.clone(), value.clone());
         }
     }
-}
-
-const fn is_absent_or_null(value: Option<&JsonData>) -> bool {
-    matches!(value, None | Some(JsonData::Null))
 }
 
 // the same JSON number the config wrote, so an integer 0 and a float 0.5 both reach the user row as written
