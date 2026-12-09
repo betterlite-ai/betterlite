@@ -226,7 +226,13 @@ async fn bulk_first_match_and_null_rows() {
         Some(&JsonData::String(String::from("second@example.com")))
     );
     assert!(results[1].updated_team_membership.is_none());
-    assert!(results[2].updated_user.is_none());
+    assert_eq!(
+        results[2]
+            .updated_user
+            .as_ref()
+            .and_then(|user| user.get("user_email")),
+        Some(&JsonData::String(String::from("first@example.com")))
+    );
     assert!(results[3].updated_user.is_none());
     assert!(results.iter().all(|result| result.success));
     assert!(results.iter().all(|result| result.error.is_none()));
