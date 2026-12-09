@@ -23,11 +23,11 @@ pub fn input_snippet_for_tool_log(
             }
             Err(_) => return snippet_str(source),
         },
-        other @ JsonData::Null
-        | other @ JsonData::Bool(_)
-        | other @ JsonData::Number(_)
-        | other @ JsonData::Array(_)
-        | other @ JsonData::Object(_) => other,
+        JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_) => source,
     };
     if let JsonData::Object(fields) = value
         && let Some(messages_value) = request_messages(fields)
@@ -56,8 +56,8 @@ fn snippet_str(value: &JsonData) -> Option<String> {
         JsonData::Null => return None,
         JsonData::String(text) => text.clone(),
         JsonData::Array(items) => snippet_parts(items),
-        other @ JsonData::Bool(_) | other @ JsonData::Number(_) | other @ JsonData::Object(_) => {
-            serde_json::to_string(other).unwrap_or_default()
+        JsonData::Bool(_) | JsonData::Number(_) | JsonData::Object(_) => {
+            serde_json::to_string(value).unwrap_or_default()
         }
     };
     if text.is_empty() || text == "{}" {
@@ -79,11 +79,11 @@ fn snippet_parts(items: &[JsonData]) -> String {
                 Some(content) => serde_json::to_string(content).unwrap_or_default(),
                 None => serde_json::to_string(item).unwrap_or_default(),
             },
-            other @ JsonData::Null
-            | other @ JsonData::Bool(_)
-            | other @ JsonData::Number(_)
-            | other @ JsonData::String(_)
-            | other @ JsonData::Array(_) => serde_json::to_string(other).unwrap_or_default(),
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::String(_)
+            | JsonData::Array(_) => serde_json::to_string(item).unwrap_or_default(),
         };
         parts.push(part);
     }
