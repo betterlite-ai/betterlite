@@ -1,0 +1,229 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::registry::MembershipInflight;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::team_rows::member::Member;
+use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
+use betterlite_secrets::secret_codec::CipherSettings;
+use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
+use betterlite_server_base::audit_events::sink::AuditEventSink;
+use betterlite_server_base::team_access::access::{TeamAccess, TeamRole};
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::team_limits::guard::MaxBudgetGuard;
+use betterlite_server_management::team_member_budgets::input::MemberBudgetLimits;
+use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
+use betterlite_server_management::team_update::effects::{
+    MetadataValidation, TeamUpdateAudit, TeamUpdateEffects,
+};
+use betterlite_server_management::team_update::error::TeamUpdateError;
+use betterlite_server_spend::budget_api::caller::Caller as BudgetCaller;
+use betterlite_server_spend::budget_api::store::BudgetStore;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
+
+mod db;
+mod membership;
+mod org;
+mod persist;
+
+// The collaborators every effect reads, all borrowed from the booted server for one request.
+pub(super) struct UpdateEffects<'a> {
+    pub(super) store: Option<&'a Arc<PostgresStore>>,
+    pub(super) access: Option<&'a TeamAccess>,
+    pub(super) invalidation: Option<&'a AuthInvalidation>,
+    pub(super) inflight: &'a MembershipInflight<()>,
+    pub(super) audit: Option<&'a Arc<AuditEventSink>>,
+    pub(super) audit_spawner: &'a Arc<dyn AuditTaskSpawner>,
+    pub(super) cipher: &'a CipherSettings,
+    pub(super) budget: Option<&'a dyn BudgetStore>,
+    pub(super) budget_caller: &'a BudgetCaller,
+    pub(super) reset: &'a BudgetResetSettings,
+    pub(super) zones: &'a TimeZoneDatabase,
+    pub(super) user_id: Option<&'a str>,
+}
+
+impl<'a> UpdateEffects<'a> {
+    fn budget_writes(&self) -> persist::BudgetWrites<'a> {
+        persist::BudgetWrites {
+            store: self.budget,
+            caller: self.budget_caller,
+            reset: self.reset,
+            zones: self.zones,
+        }
+    }
+}
+
+#[async_trait]
+impl TeamUpdateEffects for UpdateEffects<'_> {
+    fn database_connected(&self) -> bool {
+        self.store.is_some()
+    }
+
+    async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
+        db::find_team(self.store, team_id).await
+    }
+
+    async fn strongest_role(
+        &self,
+        caller: &TeamCaller,
+        team: &TeamBase<String>,
+    ) -> Result<Option<TeamRole>, TeamUpdateError> {
+        db::strongest_role(self.access, caller, team).await
+    }
+
+    async fn validate_router_weights(
+        &self,
+        router_settings: &BTreeMap<String, JsonData>,
+        team_id: &str,
+    ) -> Result<(), TeamUpdateError> {
+        db::validate_router_weights(self.store, team_id, router_settings, self.cipher).await
+    }
+
+    async fn validate_metadata(
+        &self,
+        request: MetadataValidation<'_>,
+    ) -> Result<(), TeamUpdateError> {
+        db::validate_metadata(request).await
+    }
+
+    async fn destination_org_admin(
+        &self,
+        user_id: &str,
+        organization_id: &str,
+    ) -> Result<bool, TeamUpdateError> {
+        db::destination_org_admin(self.access, user_id, organization_id).await
+    }
+
+    async fn validate_organization_move(
+        &self,
+        organization_id: &str,
+        existing: &LiteLLMTeamTable,
+        user_role: Option<UserRole>,
+    ) -> Result<(), TeamUpdateError> {
+        org::validate_organization_move(organization_id, existing, user_role, self.store).await
+    }
+
+    async fn check_org_limits(
+        &self,
+        organization_id: &str,
+        request: &UpdateTeamRequest,
+    ) -> Result<(), TeamUpdateError> {
+        org::check_org_limits(organization_id, request, self.store).await
+    }
+
+    async fn validate_model_budget_authority(
+        &self,
+        request: &UpdateTeamRequest,
+        existing_model_max_budget: Option<&BTreeMap<String, JsonData>>,
+        caller: &TeamCaller,
+    ) -> Result<(), TeamUpdateError> {
+        org::validate_model_budget_authority(request, existing_model_max_budget, caller, self.zones)
+            .await
+    }
+
+    async fn upsert_member_budget(
+        &self,
+        updated_kv: &mut BTreeMap<String, JsonData>,
+        existing: &LiteLLMTeamTable,
+        limits: &MemberBudgetLimits,
+        supplied: &BTreeSet<String>,
+    ) -> Result<(), TeamUpdateError> {
+        persist::upsert_member_budget(
+            updated_kv,
+            existing,
+            limits,
+            supplied,
+            &self.budget_writes(),
+        )
+        .await
+    }
+
+    async fn clear_member_budget(
+        &self,
+        updated_kv: &mut BTreeMap<String, JsonData>,
+        existing: &LiteLLMTeamTable,
+        supplied: &BTreeSet<String>,
+    ) -> Result<(), TeamUpdateError> {
+        persist::clear_member_budget(updated_kv, existing, supplied, &self.budget_writes()).await
+    }
+
+    async fn backfill_member_budgets(
+        &self,
+        team_id: &str,
+        roster: &[Member],
+        budget_id: &str,
+    ) -> Result<(), TeamUpdateError> {
+        membership::backfill_member_budgets(team_id, roster, budget_id, self.store).await
+    }
+
+    async fn evict_member_caches(
+        &self,
+        team_id: &str,
+        user_ids: &[String],
+    ) -> Result<(), TeamUpdateError> {
+        org::evict_member_caches(team_id, user_ids, self.invalidation, self.inflight).await
+    }
+
+    async fn guard_mcp_grant(
+        &self,
+        requested_mcp_servers: Option<&[String]>,
+        existing_object_permission_id: Option<&str>,
+        is_proxy_admin: bool,
+    ) -> Result<(), TeamUpdateError> {
+        org::guard_mcp_grant(
+            requested_mcp_servers,
+            existing_object_permission_id,
+            is_proxy_admin,
+            self.store,
+        )
+        .await
+    }
+
+    async fn update_object_permission(
+        &self,
+        updated_kv: &mut BTreeMap<String, JsonData>,
+        existing_object_permission_id: Option<&str>,
+    ) -> Result<(), TeamUpdateError> {
+        org::update_object_permission(updated_kv, existing_object_permission_id, self.store).await
+    }
+
+    fn encrypt_callback_vars(&self, metadata: &mut JsonData) -> Result<(), TeamUpdateError> {
+        db::encrypt_callback_vars(self.cipher, metadata)
+    }
+
+    async fn update_model_aliases(
+        &self,
+        aliases: Option<&BTreeMap<String, JsonData>>,
+        model_id: Option<i64>,
+    ) -> Result<Option<i64>, TeamUpdateError> {
+        persist::update_model_aliases(aliases, model_id, self.user_id, self.store).await
+    }
+
+    async fn write_team(
+        &self,
+        team_id: &str,
+        data: &BTreeMap<String, JsonData>,
+        guard: Option<MaxBudgetGuard>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<LiteLLMTeamTable>, TeamUpdateError> {
+        persist::write_team(team_id, data, guard, now, self.store).await
+    }
+
+    async fn sync_access_groups(&self, team_id: &str) -> Result<(), TeamUpdateError> {
+        persist::sync_access_groups(team_id, self.store, self.invalidation).await
+    }
+
+    async fn refresh_cache(&self, team: &LiteLLMTeamTable) -> Result<(), TeamUpdateError> {
+        org::refresh_cache(team, self.invalidation).await
+    }
+
+    fn schedule_audit(&self, entry: &TeamUpdateAudit<'_>) {
+        persist::schedule_audit(entry, self.audit, self.audit_spawner);
+    }
+}
