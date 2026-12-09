@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::db_settings_reload::ports::NoReconnect;
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
-use crate::tool_policy_routes::error::{ToolPolicyError, failure};
+use crate::tool_policy_routes::error::ToolPolicyError;
 use crate::tool_policy_routes::resolve::{Scoped, object_permission_id};
 use crate::tool_policy_routes::state::ToolPolicyState;
 
@@ -55,7 +55,7 @@ async fn update_scoped(
     } else {
         BlockedChange::Remove
     };
-    let client = database.session().await.map_err(failure)?;
+    let client = database.session().await?;
     let changed = change_blocked_tools(
         Some(client),
         state.bounds(),
@@ -90,7 +90,7 @@ async fn update_global(
     let updated_by = caller
         .and_then(|context| context.principal.user.as_ref())
         .map(|user| user.id.clone());
-    let client = database.session().await.map_err(failure)?;
+    let client = database.session().await?;
     let update = ToolPolicyUpdate {
         tool_name: &request.tool_name,
         updated_by: updated_by.as_deref(),
@@ -142,7 +142,7 @@ pub(crate) async fn delete_override(
     let Some(permission_id) = object_permission_id(database, scope).await? else {
         return Err(ToolPolicyError::scope_not_found());
     };
-    let client = database.session().await.map_err(failure)?;
+    let client = database.session().await?;
     let removed = change_blocked_tools(
         Some(client),
         state.bounds(),
@@ -178,7 +178,6 @@ async fn refresh_if_initialized(
         registry: state.registry.as_ref(),
         bounds: state.bounds(),
     };
-    sync_tool_policy_from_db(&store, None::<&mut NoReconnect>)
-        .await
-        .map_err(failure)
+    sync_tool_policy_from_db(&store, None::<&mut NoReconnect>).await?;
+    Ok(())
 }
