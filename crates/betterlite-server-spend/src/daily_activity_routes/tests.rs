@@ -327,6 +327,19 @@ async fn route_model_top_keys_answers_the_default_page() {
     assert_eq!((*by_model_group, *limit), (true, 5));
 }
 
+#[tokio::test]
+async fn route_model_top_keys_echoes_the_model_group_not_the_model_filter() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_MODEL_TOP_KEYS}?{DATES}&model=claude&model_group=gpt-4");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("\"model\":\"gpt-4\""));
+    let Call::ModelTopKeys { model_group, .. } = &fake.calls()[0] else {
+        panic!("the model top keys call");
+    };
+    assert_eq!(model_group.as_str(), "gpt-4");
+}
+
 #[rstest]
 #[case::false_word("false", false)]
 #[case::zero("0", false)]
