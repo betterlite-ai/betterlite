@@ -61,6 +61,18 @@ async fn route_key_page_echoes_offset_and_limit() {
 }
 
 #[tokio::test]
+async fn route_key_page_reads_the_last_repeated_parameter() {
+    let fake = Arc::new(FakeRepository::default());
+    let uri = format!("{USER_KEYS}?{DATES}&offset=1&offset=4&limit=7");
+    let reply = get(user_app(Arc::clone(&fake)), Some(&caller(ADMIN)), &uri).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let Call::KeyPage { offset, limit, .. } = &fake.calls()[0] else {
+        panic!("the key page call");
+    };
+    assert_eq!((*offset, *limit), (4, 7));
+}
+
+#[tokio::test]
 async fn route_key_page_accepts_the_maximum_limit() {
     let fake = Arc::new(FakeRepository::default());
     let uri = format!("{USER_KEYS}?{DATES}&limit=100");
