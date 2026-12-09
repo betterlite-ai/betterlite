@@ -67,8 +67,8 @@ async fn read(
     request: Request,
     limit: usize,
 ) -> Result<Incoming, Box<Response>> {
-    let Some(auth) = caller.and_then(|Extension(context)| context.principal.source_key.0.clone())
-    else {
+    let source_key = caller.and_then(|Extension(context)| context.principal.source_key.0);
+    let Some(auth) = source_key else {
         return Err(Box::new(missing_key_response()));
     };
     let (parts, body) = request.into_parts();

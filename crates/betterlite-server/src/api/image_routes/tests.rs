@@ -654,13 +654,13 @@ async fn promptless_generation(fixture: &Fixture, listener: &TcpListener) {
     assert!(served.is_none());
     prompt_message_absent(fixture);
 
-    let request = generation_request(
+    let null_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":null,"model":"image-model"}"#,
     );
-    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
-    assert_eq!(answered.status, 200);
-    let sent = json_of(&served.expect("one provider call"));
+    let (null_reply, null_status) = exchange(fixture, listener, null_request, (200, ANSWER)).await;
+    assert_eq!(null_status.status, 200);
+    let sent = json_of(&null_reply.expect("one provider call"));
     assert!(sent["prompt"].is_null());
     prompt_message_absent(fixture);
 }
@@ -742,13 +742,14 @@ async fn refused_pre_calls(fixture: &Fixture, listener: &TcpListener) {
     fixture
         .generation
         .set_mutation(Mutation::Fail(proxy_failure()));
-    let request = generation_request(
+    let proxy_request = generation_request(
         "/v1/images/generations",
         r#"{"prompt":"cat","model":"image-model"}"#,
     );
-    let (served, answered) = exchange(fixture, listener, request, (200, ANSWER)).await;
-    assert_envelope(&answered, (500, "internal_server_error"));
-    assert!(served.is_none());
+    let (proxy_reply, proxy_status) =
+        exchange(fixture, listener, proxy_request, (200, ANSWER)).await;
+    assert_envelope(&proxy_status, (500, "internal_server_error"));
+    assert!(proxy_reply.is_none());
 }
 
 fn proxy_failure() -> PreCallFailure {
