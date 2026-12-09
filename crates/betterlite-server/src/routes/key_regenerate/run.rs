@@ -127,26 +127,14 @@ async fn with_database(
     cipher: &Arc<DbCipher>,
     call: Call<'_>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
-    let Call {
-        tasks,
-        auth,
-        key,
-        data,
-        changed_by,
-        ..
-    } = call;
     let state = collabs.server.as_ref();
-    let sections = &state.config.sections;
     let availability = Availability::default();
     let prisma = prisma_client(store, &availability);
     let rows = PostgresKeyRows { store };
-    let teams = team_lookup(
-        store,
-        sections.database_failures.deadline_seconds,
-        tasks.clone(),
-    );
-    let parts = row_parts(state, collabs, store, auth, prisma);
-    let runtime = row_runtime(state, store, tasks, &collabs.cache, prisma);
+    let deadline = state.config.sections.database_failures.deadline_seconds;
+    let teams = team_lookup(store, deadline, call.tasks.clone());
+    let parts = row_parts(state, collabs, store, call.auth, prisma);
+    let runtime = row_runtime(state, store, call.tasks, &collabs.cache, prisma);
     let effects = row_effects(&parts, &runtime, cipher);
     let randomness = SystemRandom;
     let settings = rotation_settings(state, &randomness);
@@ -164,9 +152,9 @@ async fn with_database(
         effects: &effects,
         settings: &settings,
         time: &time,
-        changed_by,
+        changed_by: call.changed_by,
     };
-    regenerate_key(early, Some(&database), key, data).await
+    regenerate_key(early, Some(&database), call.key, call.data).await
 }
 
 #[cfg_attr(test, mutants::skip)]

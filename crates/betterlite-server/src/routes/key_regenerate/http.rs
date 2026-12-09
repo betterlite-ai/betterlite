@@ -130,12 +130,10 @@ async fn respond(
         .headers
         .get(CHANGED_BY_HEADER)
         .and_then(|value| value.to_str().ok());
-    let wrapper_call = management_call(&auth);
     // B865's wrapper runs the alert, span and cache effects; a regeneration carries no cacheable object, so data is None
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let deps = management_deps(state, &auth, &body_settings, &limits);
-    let server = state.collabs.server.as_ref();
     let run_call = run::Call {
         tasks: call.tasks,
         auth: &auth,
@@ -144,7 +142,7 @@ async fn respond(
         data: data.as_mut(),
         changed_by,
     };
-    let handler = regenerate_handler(&state.collabs, server, run_call);
+    let handler = regenerate_handler(&state.collabs, state.collabs.server.as_ref(), run_call);
     match Box::pin(management_endpoint_wrapper::<
         JsonData,
         Response,
@@ -152,7 +150,7 @@ async fn respond(
         NoEffects,
         NoEffects,
         KeyCache,
-    >(wrapper_call, deps, handler))
+    >(management_call(&auth), deps, handler))
     .await
     {
         Ok(json) => Json(json).into_response(),
