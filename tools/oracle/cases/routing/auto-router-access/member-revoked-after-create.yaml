@@ -25,4 +25,4 @@ probes:
 compare:
   ignore:
     - pointer: /output/auto_router_access/error/message
-      why: FastAPI's str(HTTPException) prefixes the status ("403: ..."); betterlite carries the detail alone
+      why: 'FastAPI''s str(HTTPException) prefixes the status ("403: ..."); betterlite carries the detail alone'
