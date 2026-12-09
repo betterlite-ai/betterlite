@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.daily_activity_routes import (
-    get_daily_activity_prisma_client,
+    get_daily_activity_prisma_client as prisma_dependency,
     get_daily_activity_repository,
     router,
 )
@@ -85,6 +85,10 @@ class FakeRepository:
             yield row
 
 
+class PrismaStub:
+    ...
+
+
 def caller_of(call: Call) -> UserAPIKeyAuth | None:
     caller = call.get("caller")
     if caller is None:
@@ -109,11 +113,14 @@ class App(FastAPI):
     def __init__(self, call: Call) -> None:
         super().__init__()
         self.caller = caller_of(call)
-        self.repository = FakeRepository([ExportRow(**row) for row in call.get("rows", [])])
+        rows = call.get("rows")
+        self.repository = FakeRepository(
+            [ExportRow(**row) for row in rows] if rows is not None else []
+        )
         overrides: dict[Dependency, Dependency] = {}
-        if call.get("connected", True):
+        if call.get("connected") is not False:
             overrides[get_daily_activity_repository] = self.repository_answer
-            overrides[get_daily_activity_prisma_client] = self.prisma_answer
+            overrides[prisma_dependency] = self.prisma_answer
         if self.caller is not None:
             overrides[user_api_key_auth] = self.caller_answer
         self.dependency_overrides = overrides
@@ -130,8 +137,8 @@ class App(FastAPI):
     def repository_answer(self) -> FakeRepository:
         return self.repository
 
-    def prisma_answer(self) -> object:
-        return object()
+    def prisma_answer(self) -> PrismaStub:
+        return PrismaStub()
 
     def caller_answer(self) -> UserAPIKeyAuth | None:
         return self.caller
