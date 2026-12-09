@@ -30,7 +30,7 @@ pub async fn check_key_admin_access(
             hash: hashed_token.to_owned(),
         });
     };
-    if let Some(team_id) = target.team_id.as_deref() {
+    if let Some(team_id) = target.team_id.as_deref().filter(|value| !value.is_empty()) {
         let team = deps.teams.load(team_id).await?;
         let access = TeamAccess {
             org_roles: Arc::clone(&deps.org_roles),
