@@ -75,6 +75,11 @@ fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
         "BadRequestError",
         "denied",
     ))));
+    let plus_sign = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
+        "+403",
+        "BadRequestError",
+        "denied",
+    ))));
     let unicode_digits = RosterWriteError::Add(MemberWriteError::Proxy(Box::new(proxy_exception(
         "٤٠٣",
         "BadRequestError",
@@ -104,6 +109,7 @@ fn status_reads_an_http_error_its_proxy_code_or_five_hundred() {
     assert_eq!(roster_write_status(&proxy), 403);
     assert_eq!(roster_write_status(&unparsed), 500);
     assert_eq!(roster_write_status(&leading_zero), 403);
+    assert_eq!(roster_write_status(&plus_sign), 403);
     assert_eq!(roster_write_status(&unicode_digits), 500);
     assert_eq!(roster_write_status(&overflow), 500);
     assert_eq!(roster_write_status(&other), 500);
