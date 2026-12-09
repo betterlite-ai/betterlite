@@ -1,0 +1,31 @@
+#![cfg(test)]
+
+mod support;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use betterlite_analytics::canonical_date::{PublicError, PublicErrorDetail};
+use betterlite_analytics::daily_metrics::SpendMetrics;
+use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
+use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::decisions::Json;
+use rust_decimal::Decimal;
+use tracing::subscriber::set_default;
+
+use crate::aggregate_activity_routes::fold::{MetricsError, search_rows, sum_metrics};
+use crate::daily_activity_scopes::resolvers::Entity;
+
+use support::{
+    BROKEN_DATES, Database, FakeReports, KeyRowBody, LONG_RANGE, RANGE, REVERSED_RANGE, SearchBody,
+    TEAM_SEED, a_page, aggregated_replies, aggregated_reply, amount, app, app_without_database,
+    caller, capture_logs, daily, database_app, error_message, get, key_metadata, keyless_caller,
+    merged_app, page_of, post, resolved_calls, search_replies, search_reply,
+    unauthenticated_statuses, validation_issues,
+};
+
+include!("tests/routes.rs");
+include!("tests/search.rs");
+include!("tests/sum.rs");
+include!("tests/failure.rs");
