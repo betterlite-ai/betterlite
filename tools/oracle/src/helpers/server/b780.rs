@@ -67,7 +67,7 @@ impl Fakes {
             team: input.team.as_ref().map(team_object).transpose()?,
             log: Arc::clone(&log),
         };
-        let invalidation = Self::invalidation(&log, input, clock);
+        let invalidation = Self::build_invalidation(&log, input, clock);
         Ok(Self {
             log,
             rows,
@@ -78,7 +78,11 @@ impl Fakes {
         })
     }
 
-    fn invalidation(log: &Arc<EventLog>, input: &Input, clock: FixedClock) -> AuthInvalidation {
+    fn build_invalidation(
+        log: &Arc<EventLog>,
+        input: &Input,
+        clock: FixedClock,
+    ) -> AuthInvalidation {
         AuthInvalidation {
             auth: Arc::new(RecordingAuth {
                 log: Arc::clone(log),
