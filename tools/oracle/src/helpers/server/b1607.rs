@@ -180,19 +180,16 @@ fn logs_answer(raw: &Value) -> HelperResult {
         if seed.tool_name != scenario.tool_name {
             continue;
         }
-        let start_time = match seed.start_time.parse::<NaiveDateTime>() {
-            Ok(start_time) => start_time,
-            Err(error) => return Err(failure(error)),
-        };
-        if start.is_some_and(|bound| start_time < bound) {
+        let logged_at = seed.start_time.parse::<NaiveDateTime>().map_err(failure)?;
+        if start.is_some_and(|bound| logged_at < bound) {
             continue;
         }
-        if end.is_some_and(|bound| start_time > bound) {
+        if end.is_some_and(|bound| logged_at > bound) {
             continue;
         }
         rows.push(IndexRow {
             request_id: seed.request_id.clone(),
-            start_time,
+            start_time: logged_at,
         });
     }
     rows.sort_by(|left, right| {
