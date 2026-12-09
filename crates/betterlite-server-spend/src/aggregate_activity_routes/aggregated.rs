@@ -18,7 +18,7 @@ use super::error::{
     RouteError, RouteKind, finish, management_failure, missing_caller, public_failure, render,
     scope_failure,
 };
-use super::query::{api_key_limit, validation};
+use super::query::{API_KEY_LIMIT, limit_value, validation};
 use super::request::{Prepared, prepare};
 use super::state::AggregateActivityState;
 use crate::daily_activity_common::scope::resolved_scope;
@@ -41,7 +41,7 @@ pub(super) async fn aggregated(
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
-    let limit = api_key_limit(&mut prepared.issues, &prepared.values);
+    let limit = limit_value(&mut prepared.issues, &prepared.values, API_KEY_LIMIT);
     if !prepared.issues.is_empty() {
         return validation(std::mem::take(&mut prepared.issues));
     }

@@ -7,7 +7,6 @@ mod query;
 mod request;
 mod search;
 
-#[cfg(test)]
 mod tests;
 
 use axum::Router;

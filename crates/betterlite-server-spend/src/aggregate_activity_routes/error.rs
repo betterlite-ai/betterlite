@@ -77,21 +77,17 @@ fn resolver_failure(kind: RouteKind, error: EntityScopeError) -> RouteError {
         EntityScopeError::Scopes(ScopesError::Caller(caller)) => caller_failure(kind, caller),
         EntityScopeError::Scopes(ScopesError::Team(team)) => team_failure(kind, team),
         EntityScopeError::Scopes(ScopesError::Scope(scope)) => internal_failure(kind, &scope),
-        EntityScopeError::Scopes(ScopesError::Denied(denied)) => denied_failure(denied),
+        EntityScopeError::Scopes(ScopesError::Denied(denied)) => {
+            public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
+        }
         EntityScopeError::Organization(organization) => organization_failure(kind, organization),
-        EntityScopeError::Denied(denied) => denied_failure(denied),
+        EntityScopeError::Denied(denied) => {
+            public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
+        }
         raw @ (EntityScopeError::Tag(_)
         | EntityScopeError::Customer(_)
         | EntityScopeError::NotBuilt { .. }) => internal_failure(kind, &raw),
     }
-}
-
-fn denied_failure(denied: ScopeDenied) -> RouteError {
-    public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
-}
-
-fn http_failure(status: StatusCode, message: String) -> RouteError {
-    RouteError { status, message }
 }
 
 // the guard errors that carry a status are the HTTPException LiteLLM raises; the rest reach the route raw
@@ -99,7 +95,10 @@ fn caller_failure(kind: RouteKind, error: ManagementGuardError) -> RouteError {
     let Some(status) = error.status_code() else {
         return internal_failure(kind, &error);
     };
-    http_failure(status, error.to_string())
+    RouteError {
+        status,
+        message: error.to_string(),
+    }
 }
 
 // the user 404s are _daily_activity_error HTTPExceptions; a failed read is raw
@@ -107,13 +106,19 @@ fn team_failure(kind: RouteKind, error: TeamActivityError) -> RouteError {
     if let TeamActivityError::Internal { .. } = error {
         return internal_failure(kind, &error);
     }
-    http_failure(error.status_code(), error.to_string())
+    RouteError {
+        status: error.status_code(),
+        message: error.to_string(),
+    }
 }
 
 // resolve_organization_daily_activity_scope raises the 403 itself; every other failure is a raw read error
 fn organization_failure(kind: RouteKind, error: OrganizationActivityError) -> RouteError {
     if let OrganizationActivityError::Forbidden { .. } = error {
-        return http_failure(StatusCode::FORBIDDEN, error.to_string());
+        return RouteError {
+            status: StatusCode::FORBIDDEN,
+            message: error.to_string(),
+        };
     }
     internal_failure(kind, &error)
 }

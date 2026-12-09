@@ -134,7 +134,7 @@ pub(super) struct LimitSpec {
     maximum: i64,
 }
 
-const API_KEY_LIMIT: LimitSpec = LimitSpec {
+pub(super) const API_KEY_LIMIT: LimitSpec = LimitSpec {
     name: "api_key_limit",
     default: USAGE_TOP_API_KEYS_DEFAULT,
     maximum: USAGE_TOP_API_KEYS_MAX,
@@ -170,13 +170,6 @@ pub(super) fn limit_value(
     limit
 }
 
-pub(super) fn api_key_limit(
-    issues: &mut Vec<QueryIssue>,
-    values: &BTreeMap<String, String>,
-) -> i64 {
-    limit_value(issues, values, API_KEY_LIMIT)
-}
-
 pub(super) struct SearchBounds {
     pub(super) search: String,
     pub(super) limit: i64,
@@ -185,14 +178,10 @@ pub(super) struct SearchBounds {
 // the search route's fragment: pydantic reports a missing one before an empty one
 pub(super) fn search_text(value: Option<&str>) -> Result<String, QueryIssue> {
     match value {
-        None => Err(missing_search()),
+        None => Err(issue("missing", "search", "Field required")),
         Some(text) if text.is_empty() => Err(short_search()),
         Some(text) => Ok(text.clone()),
     }
-}
-
-fn missing_search() -> QueryIssue {
-    issue("missing", "search", "Field required")
 }
 
 fn short_search() -> QueryIssue {
