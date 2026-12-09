@@ -20,7 +20,6 @@ use rstest::rstest;
 use serde_json::Number;
 use tower::ServiceExt as _;
 
-use super::effects::spec_of_row;
 use super::ports::RouterPorts;
 use super::routes;
 use super::world::World;
@@ -33,6 +32,7 @@ use crate::guardrails::callback_caps::traits::{
     StreamingHooks,
 };
 use crate::model_info_search::enrich::RouterSource as _;
+use crate::routes::model_info_shared::spec_of_row;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
