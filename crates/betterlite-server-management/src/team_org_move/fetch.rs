@@ -3,9 +3,9 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
 use crate::organization_read::read::OrganizationReadStore;
-use crate::team_org_move::auto_add::{
-    OrganizationMemberAdd, auto_add_team_members_to_organization,
-};
+use crate::team_org_move::auto_add::OrganizationMemberAdd;
+// ast-grep-ignore: no-long-names - LiteLLM's function name, so the update route reads the same as its Python
+use crate::team_org_move::auto_add::auto_add_team_members_to_organization;
 use crate::team_org_move::error::TeamOrgMoveError;
 use crate::team_org_move::validate::{TeamOrgMoveRouter, validate_team_org_change};
 

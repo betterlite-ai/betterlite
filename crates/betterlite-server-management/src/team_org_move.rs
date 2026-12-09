@@ -7,5 +7,4 @@ pub mod fixtures;
 pub mod model_table;
 pub mod validate;
 
-#[cfg(test)]
 mod tests;

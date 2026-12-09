@@ -63,33 +63,20 @@ impl TeamOrgMoveError {
     // the {"error": detail} body of a local HTTPException; a delegated exception answers with its own fields instead
     #[must_use]
     pub fn detail(&self) -> Option<String> {
-        match self {
-            Self::ModelAccess(_) | Self::OrganizationRead(_) => None,
-            Self::NoLlmRouter
-            | Self::OrganizationNotFound(_)
-            | Self::AllProxyModelsDenied
-            | Self::MaxBudgetExceeded { .. }
-            | Self::MembersNotInOrganization(_)
-            | Self::TpmLimitExceeded { .. }
-            | Self::RpmLimitExceeded { .. } => Some(self.to_string()),
+        if let Self::ModelAccess(_) | Self::OrganizationRead(_) = self {
+            return None;
         }
+        Some(self.to_string())
     }
 
     // can_org_access_model's ModelAccessDeniedProxyException, for the route to answer in the proxy's error envelope
     #[must_use]
     pub fn proxy_exception(&self) -> Option<&ProxyException> {
-        match self {
-            Self::ModelAccess(error) => error
-                .denial()
-                .map(ModelAccessDeniedProxyException::as_proxy_exception),
-            Self::NoLlmRouter
-            | Self::OrganizationNotFound(_)
-            | Self::AllProxyModelsDenied
-            | Self::MaxBudgetExceeded { .. }
-            | Self::MembersNotInOrganization(_)
-            | Self::TpmLimitExceeded { .. }
-            | Self::RpmLimitExceeded { .. }
-            | Self::OrganizationRead(_) => None,
-        }
+        let Self::ModelAccess(error) = self else {
+            return None;
+        };
+        error
+            .denial()
+            .map(ModelAccessDeniedProxyException::as_proxy_exception)
     }
 }

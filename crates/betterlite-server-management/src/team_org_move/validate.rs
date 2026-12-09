@@ -52,15 +52,32 @@ pub fn validate_team_org_change(
         check_org_membership(&team.fields.base.members_with_roles, &organization.members)?;
     }
     let budget = organization.table.litellm_budget_table.as_ref();
-    check_tpm(
+    if let Some((team_tpm, organization_tpm)) = nonzero_pair(
         team.fields.base.tpm_limit,
         budget.and_then(|table| table.tpm_limit),
-    )?;
-    check_rpm(
+    ) && team_tpm > organization_tpm
+    {
+        return Err(TeamOrgMoveError::TpmLimitExceeded {
+            team: team_tpm,
+            organization: organization_tpm,
+        });
+    }
+    if let Some((team_rpm, organization_rpm)) = nonzero_pair(
         team.fields.base.rpm_limit,
         budget.and_then(|table| table.rpm_limit),
-    )?;
+    ) && team_rpm > organization_rpm
+    {
+        return Err(TeamOrgMoveError::RpmLimitExceeded {
+            team: team_rpm,
+            organization: organization_rpm,
+        });
+    }
     Ok(true)
+}
+
+fn nonzero_pair(team: Option<i64>, organization: Option<i64>) -> Option<(i64, i64)> {
+    team.filter(|limit| *limit != 0)
+        .zip(organization.filter(|limit| *limit != 0))
 }
 
 fn check_org_models(
@@ -142,42 +159,4 @@ fn check_org_membership(
         return Ok(());
     }
     Err(TeamOrgMoveError::MembersNotInOrganization(missing))
-}
-
-fn check_tpm(
-    team_limit: Option<i64>,
-    organization_limit: Option<i64>,
-) -> Result<(), TeamOrgMoveError> {
-    let Some(team_tpm) = team_limit.filter(|limit| *limit != 0) else {
-        return Ok(());
-    };
-    let Some(organization_tpm) = organization_limit.filter(|limit| *limit != 0) else {
-        return Ok(());
-    };
-    if team_tpm > organization_tpm {
-        return Err(TeamOrgMoveError::TpmLimitExceeded {
-            team: team_tpm,
-            organization: organization_tpm,
-        });
-    }
-    Ok(())
-}
-
-fn check_rpm(
-    team_limit: Option<i64>,
-    organization_limit: Option<i64>,
-) -> Result<(), TeamOrgMoveError> {
-    let Some(team_rpm) = team_limit.filter(|limit| *limit != 0) else {
-        return Ok(());
-    };
-    let Some(organization_rpm) = organization_limit.filter(|limit| *limit != 0) else {
-        return Ok(());
-    };
-    if team_rpm > organization_rpm {
-        return Err(TeamOrgMoveError::RpmLimitExceeded {
-            team: team_rpm,
-            organization: organization_rpm,
-        });
-    }
-    Ok(())
 }

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
-use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelTableError {
@@ -65,33 +65,33 @@ const CREATE_SQL: &str = r#"INSERT INTO "LiteLLM_ModelTable" ("aliases", "create
 const UPSERT_SQL: &str = r#"INSERT INTO "LiteLLM_ModelTable" ("id", "aliases", "created_by", "updated_by") VALUES ($1, to_jsonb($2::text), $3, $4) ON CONFLICT ("id") DO UPDATE SET "aliases" = EXCLUDED."aliases", "created_by" = EXCLUDED."created_by", "updated_by" = EXCLUDED."updated_by", "updated_at" = CURRENT_TIMESTAMP RETURNING "id"::bigint"#;
 
 pub struct PostgresModelAliasRows<'store> {
-    store: &'store PostgresStore,
+    pub store: &'store PostgresStore,
 }
 
 impl<'store> PostgresModelAliasRows<'store> {
-    #[must_use]
-    pub const fn new(store: &'store PostgresStore) -> Self {
-        Self { store }
+    async fn query_stored_id(
+        &self,
+        statement: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<i64, ModelTableError> {
+        let client = self.store.session().await?;
+        let row = client
+            .query_one(statement, params)
+            .await
+            .map_err(|driver| ModelTableError::Storage(backend::<Infallible>(driver)))?;
+        row.try_get(0)
+            .map_err(|driver| ModelTableError::Storage(backend::<Infallible>(driver)))
     }
-}
-
-fn stored_id(row: &Row) -> Result<i64, ModelTableError> {
-    row.try_get(0)
-        .map_err(|driver| ModelTableError::Storage(backend::<Infallible>(driver)))
 }
 
 #[async_trait]
 impl ModelAliasRows for PostgresModelAliasRows<'_> {
     async fn create_model_alias(&self, write: &ModelAliasWrite) -> Result<i64, ModelTableError> {
-        let client = self.store.session().await?;
-        let row = client
-            .query_one(
-                CREATE_SQL,
-                &[&write.aliases, &write.created_by, &write.updated_by],
-            )
-            .await
-            .map_err(|driver| ModelTableError::Storage(backend::<Infallible>(driver)))?;
-        stored_id(&row)
+        self.query_stored_id(
+            CREATE_SQL,
+            &[&write.aliases, &write.created_by, &write.updated_by],
+        )
+        .await
     }
 
     async fn upsert_model_alias(
@@ -99,19 +99,15 @@ impl ModelAliasRows for PostgresModelAliasRows<'_> {
         model_id: i64,
         write: &ModelAliasWrite,
     ) -> Result<i64, ModelTableError> {
-        let client = self.store.session().await?;
-        let row = client
-            .query_one(
-                UPSERT_SQL,
-                &[
-                    &model_id,
-                    &write.aliases,
-                    &write.created_by,
-                    &write.updated_by,
-                ],
-            )
-            .await
-            .map_err(|driver| ModelTableError::Storage(backend::<Infallible>(driver)))?;
-        stored_id(&row)
+        self.query_stored_id(
+            UPSERT_SQL,
+            &[
+                &model_id,
+                &write.aliases,
+                &write.created_by,
+                &write.updated_by,
+            ],
+        )
+        .await
     }
 }

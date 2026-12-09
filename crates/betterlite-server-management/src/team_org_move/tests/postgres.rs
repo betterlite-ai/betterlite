@@ -238,7 +238,9 @@ pub(super) async fn pinned_rows() {
             .await,
         0
     );
-    let rows = PostgresModelAliasRows::new(database.store.as_ref());
+    let rows = PostgresModelAliasRows {
+        store: database.store.as_ref(),
+    };
     let mut aliases: BTreeMap<String, JsonData> = BTreeMap::new();
     aliases.insert(
         "gpt-4".to_owned(),
@@ -318,7 +320,9 @@ pub(super) async fn failure_effects() {
             .await,
         0
     );
-    let rows = PostgresModelAliasRows::new(database.store.as_ref());
+    let rows = PostgresModelAliasRows {
+        store: database.store.as_ref(),
+    };
     let mut aliases: BTreeMap<String, JsonData> = BTreeMap::new();
     aliases.insert("gpt-4".to_owned(), JsonData::String("start".to_owned()));
     let stored = update_model_table(Some(&aliases), None, Some("seed-user"), ADMIN, &rows)
