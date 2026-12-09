@@ -106,7 +106,7 @@ class IndexRow(NamedTuple):
 class SpendLogRow:
     def __init__(self, seed: LogSeed) -> None:
         self.request_id = seed["request_id"]
-        self.startTime = datetime.fromisoformat(seed["start_time"])
+        self.startTime = datetime.fromisoformat(seed["start_time"]).replace(tzinfo=UTC)
         self.model: str | None = seed.get("model")
         self.spend = seed["spend"]
         self.total_tokens = seed["total_tokens"]
