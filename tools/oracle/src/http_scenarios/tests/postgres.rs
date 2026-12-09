@@ -88,6 +88,7 @@ fn seeded_setup() -> ScenarioSetup {
             allowed_routes: Vec::new(),
             access_group_ids: Vec::new(),
             project_id: None,
+            metadata: None,
         }],
         managed_files,
         managed_objects,
@@ -108,6 +109,7 @@ fn seeded_principals() -> (Vec<UserRow>, Vec<TeamRow>, Vec<Membership>) {
             team_alias: None,
             models: Vec::new(),
             access_group_ids: Vec::new(),
+            metadata: None,
         }],
         vec![Membership {
             user_id: "user-a".to_owned(),
