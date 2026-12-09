@@ -1,0 +1,18 @@
+task: B083
+deviations:
+  - what: Native model upload limits apply without the premium tier; an oversized model upload returns 400 bad_request/file/code="400" while MIT LiteLLM's premium helper is rewrapped by this route to 500 bad_request/file/code="500". With no model limit configured, a speech or transcription body over 16 MiB is refused with 413 invalid_request_error/file/request_too_large before provider I/O.
+    why: Preserve the current B1101 native upload policy and the architect's removal of paid-tier restrictions; bounded-inputs supplies the finite default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12699-L12803
+  - what: AUDIO_SPEECH_CHUNK_SIZE=0 or a negative integer stops native startup with a configuration error naming the setting; LiteLLM accepts the integer and leaves iteration behavior to its binary response class.
+    why: A positive finite chunk size is required by bounded-inputs and avoids an unbounded or invalid chunk iterator.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L557-L559
+  - what: The speech route forwards only a response_format it can map to the OpenAI speech formats. Values LiteLLM accepts as response strings but OpenAI does not define for speech (mpa, mpga) and unknown strings are dropped from the provider request, and a known format is sent in its lowercase wire spelling where LiteLLM forwards the caller's string as received. The client media type agrees because LiteLLM resolves the requested format case-insensitively and falls back to audio/mpeg.
+    why: betterlite types the speech request through SpeechFormat, so only formats with a wire name reach the provider; sending an unmappable string would make the typed request impossible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8272-L8273
+  - what: A transcription answer leaves out a nullable response field the provider omitted, where LiteLLM's TranscriptionResponse serializes it as null. A verbose_json provider answer with only text becomes a body holding just text here, and a body where language, task, duration, words, segments and usage are each null there; the json format likewise keeps usage null there and omits it here.
+    why: betterlite's TranscriptionResponse declares absent fields as absent, not as null (B004 owns that response type); docs/compatibility.md makes output standard JSON and does not copy pydantic's null serialization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2744-L2760
+kept_bugs:
+  - what: A ProxyException from the transcription route's own checks, such as the missing-filename bad_request, loses its 400 status and is answered as 500 because the generic branch falls back to 500 when status_code is absent.
+    why: The source route wraps these exceptions this way and the task requires keeping that distinction; no working setup can observe a filename of None over HTTP, since FastAPI answers the ordinary multipart case with 422 first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12803

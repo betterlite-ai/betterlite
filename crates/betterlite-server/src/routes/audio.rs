@@ -1,9 +1,9 @@
+use crate::api::audio_routes;
 use crate::state::ServerState;
 use axum::Router;
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+// B083 owns the four speech and transcription aliases; the route body lives with the audio API
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    audio_routes::routes(state)
 }
