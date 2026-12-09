@@ -12,7 +12,7 @@ use betterlite_core::api::request_intake::input::{
 };
 use betterlite_core::api::request_intake::pipeline::RequestIntake;
 use betterlite_core::api::request_intake::settings::{
-    IntakeClock, IntakeSettings, NoopObserver, PlaintextDecryption,
+    IntakeClock, NoopObserver, PlaintextDecryption,
 };
 use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
 use betterlite_core::api::request_setup::finish::RequestSetup;
@@ -124,7 +124,7 @@ fn run_intake(
     call: &Call,
     principal: IntakePrincipal,
 ) -> Result<RequestIntakeResult, RequestIntakeError> {
-    let settings: IntakeSettings = setup::intake_settings(call);
+    let settings = setup::intake_settings(call);
     let pipeline = RequestIntake {
         settings: &settings,
         request_headers: &HeadersSettings::default(),
