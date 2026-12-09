@@ -194,6 +194,10 @@ impl Reply {
             .expect("a detail body")
             .detail
     }
+
+    fn body_text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
 }
 
 #[derive(Deserialize)]
@@ -260,7 +264,12 @@ async fn attach_race_cleans_orphan() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     assert_eq!(
         harness.permissions().await,
         vec![(String::from("winner"), vec![String::from("get_weather")],)]
@@ -287,7 +296,12 @@ async fn delete_allocates_permission() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        reply.status,
+        StatusCode::NOT_FOUND,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     assert_eq!(
         reply.detail(),
         "No override found for tool 'get_weather' with the given scope"
@@ -318,7 +332,12 @@ async fn key_scope_resolves_a_raw_sk_key() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     let attached = harness
         .scope_permission(TOKEN_PERMISSION_SQL, &hashed)
         .await
@@ -358,7 +377,12 @@ async fn key_reuses_existing_permission() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.status,
+        StatusCode::OK,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     assert_eq!(
         harness.permissions().await,
         vec![(
@@ -390,7 +414,12 @@ async fn refresh_failure_keeps_write() {
         Some(&context),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     let client = harness.pool.get().await.expect("a fixture connection");
     let row = client
         .query_one(TOOL_ROW_SQL, &[&"get_weather"])
@@ -417,7 +446,12 @@ async fn empty_tool_name_allocates_then_fails() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     assert_eq!(
         reply.detail(),
         "Failed to update policy override for tool ''"
@@ -446,7 +480,12 @@ async fn global_write_failure_answers_500() {
         None,
     )
     .await;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "betterlite answered {}",
+        reply.body_text()
+    );
     assert_eq!(
         reply.detail(),
         "Failed to update policy for tool 'get_weather'"

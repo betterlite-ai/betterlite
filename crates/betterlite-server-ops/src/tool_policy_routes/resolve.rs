@@ -3,21 +3,21 @@ use std::collections::BTreeMap;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::database_replica::pinned::WriterPinnedClient;
-use betterlite_db::key_hash::KeyHash;
-use betterlite_db::key_repository::VerificationTokenRepository;
-use betterlite_db::key_repository::table::{RawTokenRow, TOKEN_TABLE_ATTRIBUTE};
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::resource_repository::permission::ObjectPermissionRepository;
 use betterlite_db::resource_repository::table::RowWrite;
-use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use uuid::Uuid;
 
 use crate::tool_policy_routes::error::ToolPolicyError;
 
+// LiteLLM's resolvers read object_permission_id off the owner row and nothing else, so each lookup projects that column.
+const TOKEN_PERMISSION_SQL: &str =
+    r#"SELECT "object_permission_id" FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
+const TEAM_PERMISSION_SQL: &str =
+    r#"SELECT "object_permission_id" FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
 const TOKEN_ATTACH_SQL: &str = r#"UPDATE "LiteLLM_VerificationToken" SET object_permission_id = $2 WHERE token = $1 AND object_permission_id IS NULL"#;
 const TEAM_ATTACH_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET object_permission_id = $2 WHERE team_id = $1 AND object_permission_id IS NULL"#;
 
@@ -50,17 +50,17 @@ async fn key_to_object_permission_id(
     if hashed.is_empty() {
         return Ok(None);
     }
-    let Some(token) = find_token(database, &hashed).await? else {
+    let Some(stored) = find_permission(database, TOKEN_PERMISSION_SQL, &hashed).await? else {
         return Ok(None);
     };
-    if let Some(existing) = permission_field(&token).filter(|text| !text.is_empty()) {
+    if let Some(existing) = stored.filter(|text| !text.is_empty()) {
         return Ok(Some(existing));
     }
     if let Some(created) = attach_permission(database, TOKEN_ATTACH_SQL, &hashed).await? {
         return Ok(Some(created));
     }
-    let reloaded = find_token(database, &hashed).await?;
-    Ok(reloaded.and_then(|row| permission_field(&row)))
+    let reloaded = find_permission(database, TOKEN_PERMISSION_SQL, &hashed).await?;
+    Ok(reloaded.flatten())
 }
 
 async fn team_to_object_permission_id(
@@ -71,26 +71,17 @@ async fn team_to_object_permission_id(
     if clean.is_empty() {
         return Ok(None);
     }
-    let repository = TeamRepository {
-        database: TeamDatabase {
-            db: database,
-            writer_db: database,
-        },
-        use_writer: true,
-    };
-    let table = repository.table();
-    let Some(team) = table.find_unique(clean).await? else {
+    let Some(stored) = find_permission(database, TEAM_PERMISSION_SQL, clean).await? else {
         return Ok(None);
     };
-    let existing = stored_text(team.fields.get("object_permission_id")).unwrap_or_default();
-    if !existing.is_empty() {
+    if let Some(existing) = stored.filter(|text| !text.is_empty()) {
         return Ok(Some(existing));
     }
     if let Some(created) = attach_permission(database, TEAM_ATTACH_SQL, clean).await? {
         return Ok(Some(created));
     }
-    let reloaded = table.find_unique(clean).await?;
-    Ok(reloaded.and_then(|row| stored_text(row.fields.get("object_permission_id"))))
+    let reloaded = find_permission(database, TEAM_PERMISSION_SQL, clean).await?;
+    Ok(reloaded.flatten())
 }
 
 // LiteLLM allocates the permission before the conditional attach and deletes the loser.
@@ -107,34 +98,24 @@ async fn attach_permission(
     Ok(None)
 }
 
-// B722's token repository owns the token read; its raw record keeps a NULL list column out of the model decode.
-async fn find_token(
+// A scope row is either absent, present without a permission, or present with the stored id.
+async fn find_permission(
     database: &PostgresStore,
-    hashed: &str,
-) -> Result<Option<RawTokenRow>, ToolPolicyError> {
-    let client = StoreTableClient {
-        store: database,
-        attributes: &[TOKEN_TABLE_ATTRIBUTE],
+    statement: &str,
+    key: &str,
+) -> Result<Option<Option<String>>, ToolPolicyError> {
+    let client = database.session().await?;
+    let Some(found) = client
+        .query_opt(statement, &[&key])
+        .await
+        .map_err(backend)?
+    else {
+        return Ok(None);
     };
-    let repository = VerificationTokenRepository {
-        database: Some(WriterPinnedClient::Writer(&client)),
-    };
-    let table = repository.table()?;
-    Ok(table.find_unique(&KeyHash::from(hashed)).await?)
-}
-
-fn permission_field(row: &RawTokenRow) -> Option<String> {
-    let RawTokenRow(JsonData::Object(fields)) = row else {
-        return None;
-    };
-    stored_text(fields.get("object_permission_id"))
-}
-
-fn stored_text(value: Option<&JsonData>) -> Option<String> {
-    match value {
-        Some(JsonData::String(text)) => Some(text.clone()),
-        _ => None,
-    }
+    let stored = found
+        .try_get::<_, Option<String>>(0_usize)
+        .map_err(backend)?;
+    Ok(Some(stored))
 }
 
 async fn create_permission(database: &PostgresStore) -> Result<String, ToolPolicyError> {

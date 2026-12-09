@@ -1,13 +1,10 @@
-use std::convert::Infallible;
+use std::error::Error as StdError;
 
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::key_repository::TokenRepositoryError;
-use betterlite_db::key_repository::table::TokenTableError;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::tool_policy_store::errors::ToolPolicyStoreError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::json_body::BodyError;
@@ -26,26 +23,11 @@ pub enum ToolPolicyError {
     NotFound { detail: String },
     #[error("{detail}")]
     Failed { detail: String },
-    // Store failures carry their typed source; the 500 body renders it at response time.
+    // Store failures keep their typed source; the 500 body names the whole cause chain.
     #[error("the database handle could not be used")]
     Database {
         #[from]
         source: DbError,
-    },
-    #[error("the verification token lookup failed")]
-    TokenLookup {
-        #[from]
-        source: TokenRepositoryError<Infallible>,
-    },
-    #[error("the verification token row could not be read")]
-    TokenRow {
-        #[from]
-        source: TokenTableError,
-    },
-    #[error("the team lookup failed")]
-    TeamLookup {
-        #[from]
-        source: TeamQueryError,
     },
     #[error("the object permission write failed")]
     PermissionWrite {
@@ -136,13 +118,10 @@ impl IntoResponse for ToolPolicyError {
                 (StatusCode::NOT_FOUND, Json(DetailBody { detail })).into_response()
             }
             Self::Failed { detail } => internal(detail),
-            Self::Database { source } => internal(source.to_string()),
-            Self::TokenLookup { source } => internal(source.to_string()),
-            Self::TokenRow { source } => internal(source.to_string()),
-            Self::TeamLookup { source } => internal(source.to_string()),
-            Self::PermissionWrite { source } => internal(source.to_string()),
-            Self::Attach { source } => internal(source.to_string()),
-            Self::Refresh { source } => internal(source.to_string()),
+            Self::Database { source } => internal(describe(&source)),
+            Self::PermissionWrite { source } => internal(describe(&source)),
+            Self::Attach { source } => internal(describe(&source)),
+            Self::Refresh { source } => internal(describe(&source)),
         }
     }
 }
@@ -153,4 +132,16 @@ fn internal(detail: String) -> Response {
         Json(DetailBody { detail }),
     )
         .into_response()
+}
+
+// DriverError ends the chain at SQLSTATE and constraint names, so no parameter or row value reaches the body.
+fn describe(source: &(dyn StdError + 'static)) -> String {
+    let mut text = source.to_string();
+    let mut current = source.source();
+    while let Some(cause) = current {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        current = cause.source();
+    }
+    text
 }
