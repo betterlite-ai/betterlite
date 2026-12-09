@@ -447,7 +447,9 @@ struct Environment {
 
 fn pooled_writes(pool: &Pool) -> ServerWrites {
     ServerWrites {
-        members: Arc::new(RecordingMembers::new(Arc::new(Mutex::new(Vec::new())))),
+        members: Arc::new(RecordingMembers {
+            writes: Arc::new(Mutex::new(Vec::new())),
+        }),
         store: Arc::new(PostgresStore {
             pool: Some(pool.clone()),
         }),
@@ -456,7 +458,9 @@ fn pooled_writes(pool: &Pool) -> ServerWrites {
 
 fn unpooled_writes(events: &Arc<Mutex<Vec<String>>>) -> ServerWrites {
     ServerWrites {
-        members: Arc::new(RecordingMembers::new(Arc::clone(events))),
+        members: Arc::new(RecordingMembers {
+            writes: Arc::clone(events),
+        }),
         store: Arc::new(PostgresStore { pool: None }),
     }
 }
@@ -472,12 +476,6 @@ fn service_principal() -> UserAPIKeyAuth {
 
 struct RecordingMembers {
     writes: Arc<Mutex<Vec<String>>>,
-}
-
-impl RecordingMembers {
-    fn new(writes: Arc<Mutex<Vec<String>>>) -> Self {
-        Self { writes }
-    }
 }
 
 #[async_trait]
