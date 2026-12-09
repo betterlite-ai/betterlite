@@ -437,6 +437,25 @@ async fn block_missing_admin_vs_member() {
     );
 }
 
+// the source's `if target_key_row.team_id:` is truthiness; betterlite uses an explicit "" as given
+#[tokio::test]
+async fn block_empty_team_id_is_looked_up() {
+    let target = token(KEY_HASH, Some(""));
+    let fixture = Fixture::new(vec![Some(target)]);
+    let member = caller("member", Some("internal_user"), "hash-member");
+    let error = fixture
+        .set(
+            &request(KEY_HASH, "/key/block", true),
+            &member,
+            &team_caller("member", None),
+        )
+        .await
+        .expect_err("the empty team id is looked up and missing");
+    assert_eq!(error.class(), ExceptionClass::Http);
+    assert_eq!(error.http(), Some((404, true)));
+    assert_eq!(fixture.teams.load_count(), 1);
+}
+
 #[tokio::test]
 async fn block_target_removed_between_reads() {
     let target = token(KEY_HASH, Some("t1"));
