@@ -37,13 +37,10 @@ pub(super) struct Audits {
 pub(super) struct Users(Arc<AuditEventSink>);
 
 pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
+    let audit = backend.server.config.sections.audit_events.clone();
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
-        config: backend.server.config.sections.audit_events.clone(),
-        callbacks: backend
-            .server
-            .config
-            .sections
-            .audit_events
+        config: audit.clone(),
+        callbacks: audit
             .audit_log_callbacks
             .iter()
             .cloned()

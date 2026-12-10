@@ -83,7 +83,7 @@ async fn verify_rows(client: &Client) {
     let organization = client.query_one(r#"SELECT user_id FROM "LiteLLM_OrganizationMembership" WHERE user_id='created' AND organization_id='org'"#, &[]).await.unwrap();
     assert_eq!(organization.get::<_, String>(0), "created");
     let budget = client.query_one(r#"SELECT b.max_budget FROM "LiteLLM_TeamMembership" m JOIN "LiteLLM_BudgetTable" b ON m.budget_id=b.budget_id WHERE m.user_id='created'"#, &[]).await.unwrap();
-    assert!((budget.get::<_, f64>(0) - 12.0_f64).abs() < f64::EPSILON);
+    assert_eq!(budget.get::<_, f64>(0).to_bits(), 12.0_f64.to_bits());
     let shared = client
         .query_one(
             r#"SELECT budget_id FROM "LiteLLM_TeamMembership" WHERE user_id='no-key'"#,
