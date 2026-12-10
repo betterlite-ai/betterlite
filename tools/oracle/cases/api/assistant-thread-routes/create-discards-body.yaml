@@ -1,0 +1,49 @@
+kind: http_scenario
+name: assistant-create-thread-discards-body
+config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: create-thread-ignores-a-rich-body
+    request:
+      method: POST
+      path: /v1/threads
+      headers:
+        authorization: Bearer sk-test
+      body:
+        messages:
+          - role: user
+            content: ignored
+        metadata:
+          tag: ignored
+        tool_resources:
+          code_interpreter:
+            file_ids: [file-a]
+        custom_llm_provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: thread-x
+          object: thread
+          created_at: 1
+          metadata: {}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]

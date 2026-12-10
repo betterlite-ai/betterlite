@@ -1,0 +1,49 @@
+name: webrtc-token-routing-empty-model-query
+config: |
+  model_list:
+    - model_name: gpt-4o-realtime-preview
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/v1/models"
+        api_key: sk-realtime-default
+    - model_name: allowed
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/v1/models"
+        api_key: sk-realtime-allowed
+    - model_name: other
+      litellm_params:
+        model: openai/gpt-4o-realtime-preview
+        api_base: "{{upstream}}/v1"
+        api_key: sk-realtime-other
+    - model_name: transcribed
+      litellm_params:
+        model: openai/gpt-realtime-whisper
+        api_base: "{{upstream}}/v1/models"
+        api_key: sk-realtime-transcribed
+  general_settings:
+    master_key: oracle-master
+    public_routes:
+      - /v1/realtime/calls
+      - /realtime/calls
+      - /openai/v1/realtime/calls
+env:
+  LITELLM_SALT_KEY: b084-oracle-salt
+request:
+  method: POST
+  path: /v1/realtime/calls?model=other
+  headers:
+    authorization: "Bearer v2:gcm:SnYzekxPxP8-LG95OK6UmgUwXtXHlVkBkPkiChVTNCcDMtHBGNOKjkup1tXI7J7ocH__310L0tOSnbPxIRIFF5r3FZhAvjspKpHSqYpjegId0meylKYNiwAcjl3qJzMm35VeMhFLHV-ZKUnKmcFLD89T-0okm7f4OBjocEPnkxwNpjenAhfRKe3ByiisRKSnHLhd4clmAXQbMu-Sdb8="
+  body: "v=0\r\n"
+upstream:
+  - status: 201
+    headers:
+      content-type: "application/sdp"
+    body: "answer"
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /upstream/0/body
+      why: "Python serializes the multipart session part with json.dumps spacing while Rust serializes it compactly; the provider path and headers carry the routing proof"

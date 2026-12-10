@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::repository::TeamQueryError;
@@ -40,9 +42,11 @@ pub enum MembershipDatabaseError {
     Decode(#[from] serde_json::Error),
 }
 
-// B829 answers through its own route errors; the wiring adapter keeps the answer as a message
+// B829's 4xx refusals cross as their detail; every other failure crosses as the typed source it raised
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetWriteError {
     #[error("{detail}")]
     Rejected { detail: String },
+    #[error("{0}")]
+    Failed(#[source] Box<dyn Error + Send + Sync>),
 }

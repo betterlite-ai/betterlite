@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -10,6 +11,9 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::model_info_v2::overlay::ConfigOverlayPort;
+use betterlite_server_mcp::agent_endpoints::agent_models::{
+    AgentModelRows, json_row, model_info, model_rows,
+};
 use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
@@ -94,8 +98,27 @@ impl World {
     }
 }
 
-// One request's view of the shared world: the server tracker its secret reads register with, so shutdown drains them.
+// One request's view of the shared world: its task tracker and the agent services /v2/model/info appends rows from.
 pub(super) struct RequestWorld {
     pub(super) world: Arc<World>,
     pub(super) tasks: TaskTracker,
+    pub(super) agents: Option<AgentModelRows>,
+}
+
+impl RequestWorld {
+    // append_agents_to_model_info over the caller's agents, run after the sort and before the filters.
+    pub(super) async fn append_agents(
+        &self,
+        mut rows: Vec<JsonObject>,
+        auth: &UserAPIKeyAuth,
+    ) -> Vec<JsonObject> {
+        let Some(agents) = self.agents.as_ref() else {
+            return rows;
+        };
+        let access = agents.access.as_ref();
+        let registry = agents.registry.as_ref();
+        let infos = model_rows(access, registry, auth, "v2/model/info", model_info).await;
+        rows.extend(infos.into_iter().map(json_row));
+        rows
+    }
 }

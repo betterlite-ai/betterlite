@@ -1,0 +1,41 @@
+# store_audit_logs is explicitly on, but the MIT build writes no audit row; the create still succeeds,
+# so only the route's success contract is comparable here.
+name: team-create-audit-enabled-mit-no-storage
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    store_audit_logs: true
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: audited-team
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+  ignore:
+    - pointer: /team_id
+      why: both sides mint a fresh uuid for the created team
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
