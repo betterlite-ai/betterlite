@@ -66,7 +66,7 @@ impl From<LifespanError> for RunError {
 }
 
 impl RunError {
-    pub(crate) const fn exit_code(&self) -> u8 {
+    pub(crate) fn exit_code(&self) -> u8 {
         match self {
             Self::Reported { exit_code } => *exit_code,
             Self::Usage { .. } => 2,

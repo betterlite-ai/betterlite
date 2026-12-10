@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::Settings as ConfiguredCallbacks;
@@ -214,6 +214,27 @@ impl Launch<'_> {
         for warning in &warnings {
             let line = color(YELLOW, warning, supports_color(self.environment));
             writeln!(output, "{line}")?;
+        }
+        self.environment
+            .insert("HOST".to_owned(), settings.host.clone());
+        self.environment
+            .insert("PORT".to_owned(), settings.port.to_string());
+        for (name, value) in [
+            ("KEEPALIVE_TIMEOUT", settings.timeout_keep_alive),
+            (
+                "TIMEOUT_WORKER_HEALTHCHECK",
+                settings.timeout_worker_healthcheck,
+            ),
+            ("MAX_REQUESTS_BEFORE_RESTART", settings.limit_max_requests),
+            (
+                "MAX_REQUESTS_BEFORE_RESTART_JITTER",
+                settings.limit_max_requests_jitter,
+            ),
+        ] {
+            self.environment.insert(
+                name.to_owned(),
+                value.map_or_else(String::new, |value| value.to_string()),
+            );
         }
         config.sections.worker_options_reload.worker_options = settings;
         Ok(())

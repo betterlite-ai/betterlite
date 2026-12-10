@@ -213,7 +213,7 @@ where
         return Ok(None);
     };
     match betterlite_env::number::<T>(name, text) {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => Ok(value),
         Err(_source) => Err(RunError::Usage {
             message: format!("environment variable {name} is not a valid value"),
         }),

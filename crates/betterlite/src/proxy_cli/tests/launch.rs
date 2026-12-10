@@ -312,6 +312,42 @@ fn worker_options_come_from_flags() {
     assert!(entry.contains("healthcheck=Some(7)"), "{entry}");
     assert!(entry.contains("requests=Some(10)"), "{entry}");
     assert!(entry.contains("jitter=Some(2)"), "{entry}");
+    assert_eq!(
+        outcome.environment.get("HOST").map(String::as_str),
+        Some("0.0.0.0")
+    );
+    assert_eq!(
+        outcome.environment.get("PORT").map(String::as_str),
+        Some("4000")
+    );
+    assert_eq!(
+        outcome
+            .environment
+            .get("KEEPALIVE_TIMEOUT")
+            .map(String::as_str),
+        Some("5")
+    );
+    assert_eq!(
+        outcome
+            .environment
+            .get("TIMEOUT_WORKER_HEALTHCHECK")
+            .map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(
+        outcome
+            .environment
+            .get("MAX_REQUESTS_BEFORE_RESTART")
+            .map(String::as_str),
+        Some("10")
+    );
+    assert_eq!(
+        outcome
+            .environment
+            .get("MAX_REQUESTS_BEFORE_RESTART_JITTER")
+            .map(String::as_str),
+        Some("2")
+    );
     assert!(
         outcome
             .output
@@ -338,6 +374,13 @@ fn worker_options_fall_back_to_the_environment() {
     assert!(entry.contains("healthcheck=Some(4)"), "{entry}");
     assert!(entry.contains("requests=None"), "{entry}");
     assert!(entry.contains("jitter=None"), "{entry}");
+    assert_eq!(
+        outcome
+            .environment
+            .get("MAX_REQUESTS_BEFORE_RESTART")
+            .map(String::as_str),
+        Some("")
+    );
     assert!(outcome.output.contains(
         "--max_requests_before_restart_jitter has no effect without --max_requests_before_restart"
     ));

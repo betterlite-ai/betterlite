@@ -18,4 +18,7 @@ deviations:
   - what: "`--run_gunicorn`, `--run_hypercorn` and `--run_granian` fail with WorkerLaunchError::UnsupportedRuntime when `--num_workers` is above 1."
     why: "LiteLLM starts gunicorn with num_workers workers. The native runtime does not fork worker processes yet, and failing loudly beats serving one worker under a flag that promised several."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1549-L1556
+  - what: "When `--config` or `CONFIG_FILE_PATH` names a file, `--reload` sets `LITELLM_DEV_ENV_HOT_RELOAD` but reload directories and includes configured in memory are lost when B8374 reloads the worker-options section from the environment."
+    why: "The reload section has no environment keys for these fields, and the CLI-to-lifespan source reload replaces the in-memory values. Supporting reload with a named config requires a channel that survives that reload."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_cli.py#L1540-L1545
 kept_bugs: []
