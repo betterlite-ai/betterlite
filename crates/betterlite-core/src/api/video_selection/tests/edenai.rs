@@ -2,20 +2,17 @@
 
 use betterlite_models::identity::provider_id::ProviderId;
 
-use super::error::VideoSelectionError;
-use super::get_provider_video_config;
+use super::{VideoConfigTag, get_provider_video_config};
 
 #[test]
-fn edenai_reports_its_missing_video_config() {
-    let error = get_provider_video_config(None, ProviderId::Edenai).unwrap_err();
+fn edenai_selects_its_video_config() {
     assert_eq!(
-        error,
-        VideoSelectionError::Unavailable {
-            provider: "edenai".to_owned()
-        }
+        get_provider_video_config(None, ProviderId::Edenai).unwrap(),
+        Some(VideoConfigTag::EdenAi)
     );
     assert_eq!(
-        error.to_string(),
-        "no video config is installed for 'edenai'"
+        get_provider_video_config(Some("sora-2"), ProviderId::Edenai).unwrap(),
+        Some(VideoConfigTag::EdenAi)
     );
+    assert_eq!(VideoConfigTag::EdenAi.class_name(), "EdenAIVideoConfig");
 }

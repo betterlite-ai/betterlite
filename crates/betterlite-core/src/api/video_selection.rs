@@ -14,6 +14,7 @@ pub enum VideoConfigTag {
     RunwayMl,
     FalAi,
     HostedVllm(Option<String>),
+    EdenAi,
 }
 
 impl VideoConfigTag {
@@ -27,6 +28,7 @@ impl VideoConfigTag {
             Self::RunwayMl => "RunwayMLVideoConfig",
             Self::FalAi => "FalAIVideoConfig",
             Self::HostedVllm(_) => "HostedVLLMVideoConfig",
+            Self::EdenAi => "EdenAIVideoConfig",
         }
     }
 }
@@ -50,11 +52,9 @@ pub fn get_provider_video_config(
     if provider == ProviderId::HostedVllm {
         return Ok(Some(VideoConfigTag::HostedVllm(model.map(str::to_owned))));
     }
-    // B5838 installs the Eden AI config; until then a provider that has one in LiteLLM never falls through to None
+    // B5838 installs the Eden AI config; LiteLLM builds it with no argument, like the table above
     if provider == ProviderId::Edenai {
-        return Err(VideoSelectionError::Unavailable {
-            provider: "edenai".to_owned(),
-        });
+        return Ok(Some(VideoConfigTag::EdenAi));
     }
     Ok(PROVIDER_TAGS
         .iter()
