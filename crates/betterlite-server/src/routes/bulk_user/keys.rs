@@ -16,8 +16,8 @@ use betterlite_server_management::user_bulk_create::key::KeyInput;
 use betterlite_server_management::user_bulk_create::ports::KeyResponse;
 use rust_decimal::Decimal;
 
-use super::collaborators::Creation;
 use super::error::CollaboratorError;
+use super::{backend::JitterFactory as _, collaborators::Creation};
 use crate::key_persistence::generation::generate_key_helper_fn;
 use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, TableName};
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
