@@ -12,6 +12,7 @@ use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 use crate::key_access::error::DetailShape;
+use crate::key_delegation::error::{DelegationDetail, DelegationError};
 use crate::key_patch_fields::error::KeyPatchError;
 use crate::object_permissions::error::ObjectPermissionError;
 use crate::password_policy::error::PasswordError;
@@ -63,6 +64,8 @@ pub enum UserUpdateError {
     ObjectPermission(#[source] Arc<ObjectPermissionError>),
     #[error("{0}")]
     KeyPatch(#[source] Arc<KeyPatchError>),
+    #[error("{0}")]
+    Delegation(#[source] Arc<DelegationError>),
     #[error("{0}")]
     Database(#[source] Arc<DbError>),
     #[error("{0}")]
@@ -121,6 +124,7 @@ impl UserUpdateError {
             Self::Guard(error) => guard_exception(error),
             Self::ObjectPermission(error) => object_permission_exception(error),
             Self::KeyPatch(error) => key_patch_exception(error),
+            Self::Delegation(error) => delegation_exception(error),
             Self::Database(error) => plain_exception(&error.to_string()),
             Self::UserRead(error) => plain_exception(&error.to_string()),
             Self::UserWrite(error) => plain_exception(&error.to_string()),
@@ -163,6 +167,15 @@ fn key_patch_exception(error: &KeyPatchError) -> ProxyException {
         }
         (None, _) => plain_exception(&error.to_string()),
     }
+}
+
+// The delegation refusal keeps its own status and detail shape, rendered only here.
+fn delegation_exception(error: &DelegationError) -> ProxyException {
+    let detail = match error.detail() {
+        DelegationDetail::Message(text) => UpdateDetail::Text(text),
+        DelegationDetail::Error(text) => UpdateDetail::Error(text),
+    };
+    detail_exception(error.status_code().as_u16(), &detail)
 }
 
 // The one body FastAPI's HTTPException and the route's own plain failures share.

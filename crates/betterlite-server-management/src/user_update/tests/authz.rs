@@ -1,6 +1,7 @@
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
+use crate::key_delegation::error::DelegationError;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
 use crate::user_update::tests::fixtures::Scripted;
 
@@ -24,11 +25,15 @@ async fn permission_before_password() {
     .await
     .expect_err("a non-admin cannot set permissions");
 
-    let (status, detail) = http_failure(failure);
-    assert_eq!(status, 403);
+    let UserUpdateError::Delegation(error) = &failure else {
+        panic!("expected a delegation failure, found {failure:?}");
+    };
+    assert_eq!(error.as_ref(), &DelegationError::Permissions);
+    let exception = failure.route_exception();
+    assert_eq!(exception.code, "403");
     assert_eq!(
-        detail,
-        UpdateDetail::Error(String::from("Only proxy admins can set `permissions`."))
+        exception.message,
+        "{'error': 'Only proxy admins can set `permissions`.'}"
     );
     assert!(effects.order().is_empty());
 }

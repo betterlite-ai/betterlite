@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
@@ -34,7 +36,7 @@ pub fn check_caller_permissions(
         is_ui_session_team_key: false,
     };
     check_permissions_access(&permissions, delegation)
-        .map_err(|error| UserUpdateError::http_error(403, &error.to_string()))
+        .map_err(|error| UserUpdateError::Delegation(Arc::new(error)))
 }
 
 // _check_user_update_authz: role changes, other-user edits and silent creation are proxy-admin only.
