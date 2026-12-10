@@ -117,7 +117,10 @@ impl ProvisioningWrites for ServerWrites {
             .patch_team_membership(user_id, teams_to_add, teams_to_remove, false)
             .await
         {
-            tracing::error!(%error, "the JWT roster patch reported failures with suppression off");
+            tracing::error!(
+                ?error,
+                "the JWT roster patch reported failures with suppression off"
+            );
         }
     }
 }

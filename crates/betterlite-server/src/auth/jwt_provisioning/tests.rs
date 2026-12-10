@@ -111,7 +111,7 @@ struct ProbedIdentity {
 
 #[async_trait]
 impl IdentityReader for ProbedIdentity {
-    async fn resolve_identity(
+    async fn read_identity(
         &self,
         query: &UserQuery,
         _team_id: Option<&str>,
@@ -130,7 +130,7 @@ struct ReachedIdentity;
 
 #[async_trait]
 impl IdentityReader for ReachedIdentity {
-    async fn resolve_identity(
+    async fn read_identity(
         &self,
         _query: &UserQuery,
         _team_id: Option<&str>,

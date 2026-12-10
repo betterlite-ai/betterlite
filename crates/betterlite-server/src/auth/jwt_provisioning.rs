@@ -19,7 +19,6 @@ use crate::auth::jwt_provisioning::rule::{
 };
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
-use crate::state::jwt_provisioning::Services;
 
 pub mod rule;
 mod tests;
@@ -76,16 +75,15 @@ impl CredentialStep for JwtProvisioningStep {
 
     // Provisioning writes the user, organization, membership and end-user rows; the caller's principal is unchanged.
     fn run_stage(input: &Self::Input) -> Result<AuthContext, StageFailure> {
-        match input.objects {
-            Some(_) => Ok(input.context.clone()),
-            None => Err(StageFailure::Unhandled),
+        if input.objects.is_none() {
+            return Err(StageFailure::Unhandled);
         }
+        Ok(input.context.clone())
     }
 }
 
 // authorize_jwt's provisioning half, ahead of dispatch because the writes hold no request borrow.
 async fn prefetch(input: &mut JwtProvisioningStageInput) -> Result<(), StageFailure> {
-    let services: &Services = &input.services;
     let claims = JwtClaims {
         claims: input.claims.clone(),
         settings: &input.claims_settings,
@@ -94,13 +92,13 @@ async fn prefetch(input: &mut JwtProvisioningStageInput) -> Result<(), StageFail
     let deps = ProvisioningDeps {
         settings: &input.settings,
         reads: ObjectReads {
-            orgs: services.orgs.as_ref(),
-            identity: services.identity.as_ref(),
-            end_users: services.end_users.as_ref(),
+            orgs: input.services.orgs.as_ref(),
+            identity: input.services.identity.as_ref(),
+            end_users: input.services.end_users.as_ref(),
         },
-        writes: services.writes.as_ref(),
-        cache: services.cache.as_ref(),
-        database_connected: services.database_connected,
+        writes: input.services.writes.as_ref(),
+        cache: input.services.cache.as_ref(),
+        database_connected: input.services.database_connected,
     };
     input.objects = Some(
         provision(&claims, &input.request, deps)
