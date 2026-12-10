@@ -211,3 +211,6 @@ fn scalar_json(value: &Scalar) -> Option<Json> {
         Scalar::Array(_) | Scalar::Object(_) => None,
     }
 }
+
+#[cfg(test)]
+mod tests;
