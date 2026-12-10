@@ -4,6 +4,6 @@ mod warnings;
 pub mod world;
 mod writes;
 
-mod database;
+pub mod database;
 
 mod context;

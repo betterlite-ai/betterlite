@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::PoisonError;
 
 use crate::user_bulk_create::ports::AuditRow;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::decode::to_object;
 use secrecy::SecretString;
@@ -13,8 +15,8 @@ use crate::member_request_contracts::members::OneOrMany;
 use crate::user_bulk_create::key::KeyInput;
 use crate::user_bulk_create::ports::{Collaborators, Identity, KeyResponse, OrganizationCall};
 
-use super::database::{audit_rows, identities, permission};
-use super::types::{FixtureError, Step};
+use super::database::{AUDIT_ROWS, identities, permission, query_rows};
+use super::types::{FixtureError, Step, StoredUser};
 use super::world::World;
 
 #[async_trait]
@@ -51,19 +53,7 @@ impl Collaborators for World {
 
     async fn users_by_ids(&self, ids: &[String]) -> Result<Vec<Identity>, Self::Error> {
         self.record(format!("ids:{}", ids.join(",")), Step::Ids, "")?;
-        if let Some(database) = &self.database {
-            return identities(database, ids, false).await;
-        }
-        Ok(self
-            .input
-            .stored
-            .iter()
-            .filter(|row| ids.contains(&row.user_id))
-            .map(|row| Identity {
-                user_id: row.user_id.clone(),
-                user_email: row.user_email.clone(),
-            })
-            .collect())
+        self.find_users(ids, Lookup::Id).await
     }
 
     async fn users_by_emails(&self, emails: &[String]) -> Result<Vec<Identity>, Self::Error> {
@@ -72,25 +62,7 @@ impl Collaborators for World {
             Step::Emails,
             "",
         )?;
-        if let Some(database) = &self.database {
-            return identities(database, emails, true).await;
-        }
-        Ok(self
-            .input
-            .stored
-            .iter()
-            .filter(|row| {
-                row.user_email.as_ref().is_some_and(|email| {
-                    emails
-                        .iter()
-                        .any(|wanted| wanted.to_lowercase() == email.to_lowercase())
-                })
-            })
-            .map(|row| Identity {
-                user_id: row.user_id.clone(),
-                user_email: row.user_email.clone(),
-            })
-            .collect())
+        self.find_users(emails, Lookup::Email).await
     }
 
     async fn teams(&self, ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, Self::Error> {
@@ -179,7 +151,11 @@ impl Collaborators for World {
     async fn audit_rows(&self, ids: &[String]) -> Result<Vec<AuditRow>, Self::Error> {
         self.record(format!("audit-read:{}", ids.join(",")), Step::AuditRead, "")?;
         if let Some(database) = &self.database {
-            return audit_rows(database, ids).await;
+            return query_rows(database, AUDIT_ROWS, ids, |row| {
+                let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
+                serde_json::from_str(&text).map_err(FixtureError::Json)
+            })
+            .await;
         }
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
@@ -191,5 +167,46 @@ impl Collaborators for World {
                 serde_json::from_value(document).map_err(FixtureError::Json)
             })
             .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Lookup {
+    Id,
+    Email,
+}
+
+impl Lookup {
+    fn matches(self, row: &StoredUser, wanted: &[String]) -> bool {
+        match self {
+            Self::Id => wanted.contains(&row.user_id),
+            Self::Email => row.user_email.as_ref().is_some_and(|email| {
+                wanted
+                    .iter()
+                    .any(|value| value.to_lowercase() == email.to_lowercase())
+            }),
+        }
+    }
+}
+
+impl World {
+    async fn find_users(
+        &self,
+        wanted: &[String],
+        lookup: Lookup,
+    ) -> Result<Vec<Identity>, FixtureError> {
+        if let Some(database) = &self.database {
+            return identities(database, wanted, matches!(lookup, Lookup::Email)).await;
+        }
+        let mut found = Vec::new();
+        for row in &self.input.stored {
+            if lookup.matches(row, wanted) {
+                found.push(Identity {
+                    user_id: row.user_id.clone(),
+                    user_email: row.user_email.clone(),
+                });
+            }
+        }
+        Ok(found)
     }
 }

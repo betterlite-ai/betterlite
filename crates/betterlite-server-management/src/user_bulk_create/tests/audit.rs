@@ -77,7 +77,9 @@ fn audit_service(repository: Arc<AuditRecorder>) -> AuditService {
         settings: Settings {
             config: AuditSettings {
                 store_audit_logs: Some(true),
-                ..AuditSettings::default()
+                store_audit_logs_env: None,
+                audit_log_callbacks: Vec::new(),
+                s3_audit_callback_params: None,
             },
             audit_log_callbacks_present: false,
         },
