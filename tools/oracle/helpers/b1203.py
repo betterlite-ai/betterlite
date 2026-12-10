@@ -1,10 +1,11 @@
 import asyncio
 import json
 import sys
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from types import ModuleType
-from typing import Final, Literal, NotRequired, TypeAlias, TypeVar, TypedDict, overload
+from typing import Final, Literal, NotRequired, TypeAlias, TypedDict, TypeVar, overload
 
 import httpx
 from fastapi import FastAPI, Request
@@ -65,14 +66,22 @@ class Input(TypedDict):
     steps: list[Step]
 
 
-class FakeCache:
-    def __init__(self, settings: dict[str, JsonValue]) -> None:
-        self.entries: dict[str, object] = {UI_SETTINGS_CACHE_KEY: settings}
+class CacheApi(ABC):
+    @abstractmethod
+    async def async_get_cache(self, key: str, **_kwargs: JsonValue) -> JsonValue:
+        raise NotImplementedError(key)
 
-    async def async_get_cache(self, key: str, **_kwargs: object) -> object:
+
+class FakeCache(CacheApi):
+    def __init__(self, settings: dict[str, JsonValue]) -> None:
+        self.entries: dict[str, JsonValue] = {UI_SETTINGS_CACHE_KEY: settings}
+
+    async def async_get_cache(self, key: str, **_kwargs: JsonValue) -> JsonValue:
         return self.entries.get(key)
 
-    async def async_set_cache(self, key: str | None, value: object, **_kwargs: object) -> None:
+    async def async_set_cache(
+        self, key: str | None, value: JsonValue, **_kwargs: JsonValue
+    ) -> None:
         if key is not None:
             self.entries[key] = value
 
@@ -140,9 +149,6 @@ class FakeTeamTable:
 
 
 class FakeDb:
-    litellm_usertable: FakeUserTable
-    litellm_teamtable: FakeTeamTable
-
     def __init__(self, users: FakeUserTable, teams: FakeTeamTable) -> None:
         self.litellm_usertable = users
         self.litellm_teamtable = teams
@@ -194,9 +200,9 @@ class App(FastAPI):
 
 
 class FakeServiceLogger:
-    async def async_service_success_hook(self, **_kwargs: object) -> None: ...
+    async def async_service_success_hook(self, **_kwargs: JsonValue) -> None: ...
 
-    async def async_service_failure_hook(self, **_kwargs: object) -> None: ...
+    async def async_service_failure_hook(self, **_kwargs: JsonValue) -> None: ...
 
 
 class FakeInternalUsageCache:
@@ -241,10 +247,6 @@ def query_params(params: Params) -> dict[str, str | int]:
 
 
 class World:
-    app: App
-    module: ProxyServer
-    client: httpx.AsyncClient
-
     def __init__(self, app: App, module: ProxyServer, client: httpx.AsyncClient) -> None:
         self.app = app
         self.module = module
@@ -262,7 +264,9 @@ class World:
             team_id=caller.get("team_id"),
             user_role=None if role is None else LitellmUserRoles(role),
         )
-        response = await self.client.get("/user/filter/ui", params=query_params(step["params"]))
+        response = await self.client.request(
+            "GET", "/user/filter/ui", params=query_params(step["params"])
+        )
         await asyncio.sleep(0.01)
         outcome: dict[str, JsonValue] = {
             "status": response.status_code,
@@ -291,4 +295,5 @@ async def scenario(input_value: Input) -> list[JsonValue]:
 
 
 def run(input_value: Input) -> JsonValue:
-    return JSON.validate_python(asyncio.run(scenario(input_value)))
+    steps = asyncio.run(scenario(input_value))
+    return JSON.validate_python(steps)

@@ -155,10 +155,15 @@ fn run_step(step: &Step, runtime: &Runtime) -> Result<StepResult, Box<HelperErro
         search: &search,
     };
     let response: SearchResponse = answer(runtime.block_on(ui_search(&deps, &principal, &params)));
+    let recorded = search
+        .query
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     Ok(StepResult {
         status: response.status,
         body: serde_json::to_value(response.body)?,
-        query: search.recorded().map(QueryOut::from_query),
+        query: recorded.map(QueryOut::from_query),
     })
 }
 
@@ -244,11 +249,6 @@ impl CaseSearch {
                 .collect(),
             query: Mutex::new(None),
         }
-    }
-
-    fn recorded(&self) -> Option<UserQuery> {
-        let guard = self.query.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.clone()
     }
 }
 
