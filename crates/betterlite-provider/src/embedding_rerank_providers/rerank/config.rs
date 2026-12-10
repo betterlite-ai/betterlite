@@ -23,7 +23,10 @@ const V2_PARAMS: &str = "query documents top_n max_tokens_per_doc rank_fields re
 const JINA_PARAMS: &str = "query top_n documents return_documents";
 const VOYAGE_PARAMS: &str = "query documents top_n return_documents";
 
-fn map_family_params(config: RerankConfig, request: &MapCohereRerankParams<'_>) -> Params {
+pub(super) fn map_family_params(
+    config: RerankConfig,
+    request: &MapCohereRerankParams<'_>,
+) -> Params {
     let options: &Params = request.non_default_params;
     match config {
         RerankConfig::Cohere => {
@@ -206,47 +209,5 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
             message,
             headers,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use betterlite_openai::api::rerank_contracts::records::RerankDocument;
-
-    #[test]
-    fn deepinfra_maps_queries_and_supported_overlays() {
-        let mut options = Params::from([
-            (
-                String::from("instruction"),
-                Json::Text(String::from("rank")),
-            ),
-            (
-                String::from("webhook"),
-                Json::Text(String::from("https://hook")),
-            ),
-        ]);
-        let documents = [RerankDocument::Text(String::from("one"))];
-        let request = MapCohereRerankParams {
-            non_default_params: &mut options,
-            model: "deepinfra/model",
-            drop_params: false,
-            query: "find it",
-            documents: &documents,
-            custom_llm_provider: Some("deepinfra"),
-            top_n: None,
-            rank_fields: None,
-            return_documents: None,
-            max_chunks_per_doc: None,
-            max_tokens_per_doc: None,
-            instruction: None,
-        };
-        let mapped = map_family_params(RerankConfig::Deepinfra, &request);
-        assert_eq!(
-            mapped.get("queries"),
-            Some(&Json::List(vec![Json::Text(String::from("find it"))]))
-        );
-        assert_eq!(mapped.get("instruction"), options.get("instruction"));
-        assert_eq!(mapped.get("webhook"), options.get("webhook"));
     }
 }

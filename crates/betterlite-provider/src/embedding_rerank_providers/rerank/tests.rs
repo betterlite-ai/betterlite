@@ -1,14 +1,19 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::error::Error as _;
 
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::deepinfra::rerank::RerankError;
 
+use super::config::map_family_params;
 use super::{FamilyRerankConfig, deepinfra_failure, deepinfra_response};
-use crate::api::rerank_contracts::{BaseRerankConfig, EnvironmentRequest, HeaderMap, Params};
+use crate::api::rerank_contracts::{
+    BaseRerankConfig, EnvironmentRequest, HeaderMap, MapCohereRerankParams, Params,
+};
 use crate::embedding_rerank_providers::error::FamilyError;
 
 #[test]
@@ -147,4 +152,32 @@ fn deepinfra_family_prepare_and_decode_use_leaf_shapes() {
     assert_eq!(prepared.0.body, serde_json::to_vec(&body).unwrap());
     let decoded = super::decode(RerankConfig::Deepinfra, 200, br#"{"scores":[0.8]}"#).unwrap();
     assert_eq!(decoded.results.as_ref().map(Vec::len), Some(1));
+}
+
+#[test]
+fn deepinfra_maps_queries_and_supported_overlays() {
+    let mut options: Params =
+        serde_json::from_str(r#"{"instruction":"rank","webhook":"https://hook"}"#).unwrap();
+    let documents = [RerankDocument::Text(String::from("one"))];
+    let request = MapCohereRerankParams {
+        non_default_params: &mut options,
+        model: "deepinfra/model",
+        drop_params: false,
+        query: "find it",
+        documents: &documents,
+        custom_llm_provider: Some("deepinfra"),
+        top_n: None,
+        rank_fields: None,
+        return_documents: None,
+        max_chunks_per_doc: None,
+        max_tokens_per_doc: None,
+        instruction: None,
+    };
+    let mapped = map_family_params(RerankConfig::Deepinfra, &request);
+    assert_eq!(
+        mapped.get("queries"),
+        Some(&Json::List(vec![Json::Text(String::from("find it"))]))
+    );
+    assert_eq!(mapped.get("instruction"), options.get("instruction"));
+    assert_eq!(mapped.get("webhook"), options.get("webhook"));
 }
