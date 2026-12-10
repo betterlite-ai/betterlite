@@ -118,7 +118,12 @@ async fn user_info(
         request: &request,
         availability: Availability::default(),
     };
-    let handler = support::projection_outcome(&outcome, projection);
+    // The mapping stays in the handler: an async block carries the large ManagementFailure, not a fn signature.
+    let handler = async {
+        support::projection_outcome(&outcome, projection)
+            .await
+            .map_err(|error| support::failure(outcome.server, &error))
+    };
     match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
         Ok(response) => Json(response).into_response(),
         Err(response) => response,

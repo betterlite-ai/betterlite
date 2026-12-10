@@ -108,7 +108,7 @@ impl Outcome<'_> {
 pub(super) async fn projection_outcome(
     outcome: &Outcome<'_>,
     projection: Projection,
-) -> Result<RouteResponse, ManagementFailure<Response>> {
+) -> Result<RouteResponse, UserInfoError> {
     let store = outcome.database.map(|database| PostgresUserInfoStore {
         store: database.as_ref(),
     });
@@ -119,8 +119,7 @@ pub(super) async fn projection_outcome(
         durations: &durations,
         now: Utc::now(),
     };
-    let spend = spend_cache(outcome.database, outcome.tasks)
-        .map_err(|error| failure(outcome.server, &error))?;
+    let spend = spend_cache(outcome.database, outcome.tasks)?;
     let response = match projection {
         Projection::V1 => RouteResponse::V1(
             v1::user_info(
@@ -130,13 +129,10 @@ pub(super) async fn projection_outcome(
                 runtime,
                 outcome.request,
             )
-            .await
-            .map_err(|error| failure(outcome.server, &error))?,
+            .await?,
         ),
         Projection::V2 => RouteResponse::V2(Box::new(
-            v2::user_info_v2(store.as_ref(), spend.as_ref(), runtime, outcome.request)
-                .await
-                .map_err(|error| failure(outcome.server, &error))?,
+            v2::user_info_v2(store.as_ref(), spend.as_ref(), runtime, outcome.request).await?,
         )),
     };
     Ok(response)
@@ -163,20 +159,25 @@ fn spend_cache(
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn failure(server: &ServerState, error: &UserInfoError) -> ManagementFailure<Response> {
     let message = error.to_string();
-    let caught = match error.http_status() {
-        Some(status_code) => CaughtException::Http(HttpFailure {
-            status_code,
-            detail: message.clone(),
-        }),
-        None => CaughtException::Failure(FailureFacts {
-            message: &message,
-            exception_type: "internal_server_error",
-            status_code: None,
-            param: None,
-            database_error: None,
-            location: Location::caller(),
-        }),
-    };
+    let location = Location::caller();
+    let caught = error.http_status().map_or_else(
+        || {
+            CaughtException::Failure(FailureFacts {
+                message: &message,
+                exception_type: "internal_server_error",
+                status_code: None,
+                param: None,
+                database_error: None,
+                location,
+            })
+        },
+        |status_code| {
+            CaughtException::Http(HttpFailure {
+                status_code,
+                detail: message.clone(),
+            })
+        },
+    );
     let exception =
         handle_exception_on_proxy(caught, None, &*server.proxy_diagnostics.notices, None);
     let facts = failure_facts("Exception", message, None);
