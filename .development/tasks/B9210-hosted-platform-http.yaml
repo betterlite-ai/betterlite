@@ -1,6 +1,9 @@
 id: B9210
 title: Together and Fireworks text completions, hosted rerank and Groq transcription through the gateway
 description: >-
+  B038 handed over Inception FIM over HTTP: route_for also answers CompletionRoute::Text for an inception/ deployment, with the provider id passed through as for together_ai and fireworks_ai, so B038 Inception text config is the selected slot. Its case tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml sends FIM requests through the four completion aliases, streaming and not, with LiteLLM on the other side.
+
+
   B9210 was planned as booted fixtures over routes that were assumed to reach the hosted platforms; they do not.
   B10240 now routes chat, embeddings and the chat-bridge text completions for fireworks_ai, together_ai, groq,
   cloudflare, perplexity and nvidia_nim. This task is the last part and routes the three things left: the text
@@ -109,6 +112,7 @@ scope:
   - crates/betterlite-server/src/routes/completions/tests/hosted.rs
   - tools/oracle/cases/http/hosted-platform-remainder/**
   - tools/oracle/fixtures/multipart-oracle/hosted-platform-remainder/**
+  - tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12166
@@ -193,6 +197,7 @@ checks:
       that covers them.
     run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::tests::hosted::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::/) | test(/^text_completion_transport::/) | test(/^fireworks_ai_text_completion::/) | test(/^together_ai_completion::/) | test(/^groq_stt::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::transcription_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/)'
 oracle_cases:
+- tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml
 - tools/oracle/cases/http/hosted-platform-remainder/together-completion.yaml
 - tools/oracle/cases/http/hosted-platform-remainder/fireworks-completion.yaml
 - tools/oracle/cases/http/hosted-platform-remainder/together-rerank.yaml
