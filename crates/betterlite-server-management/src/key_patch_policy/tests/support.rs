@@ -164,7 +164,11 @@ impl PatchPolicyChecks for Script {
         _caller: &TeamCaller,
         key_team_id: Option<&str>,
     ) -> Result<(), CaughtFailure> {
-        self.note("team_route", key_team_id.unwrap_or(""));
+        if let Some(team_id) = key_team_id {
+            self.note("team_route", team_id);
+        } else {
+            self.note("team_route", "");
+        }
         Ok(())
     }
 
@@ -194,9 +198,10 @@ impl PatchPolicyChecks for Script {
     async fn project_key_limits(
         &self,
         project_id: &str,
-        _request: &KeyLimitRequest,
+        request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        self.note("project_key_limits", project_id);
+        let budget_supplied = request.max_budget.is_some();
+        self.record(format!("project_key_limits:{project_id}:{budget_supplied}"));
         Ok(())
     }
 
@@ -205,10 +210,11 @@ impl PatchPolicyChecks for Script {
         organization: &OrganizationTable,
         _request: &KeyLimitRequest,
     ) -> Result<(), CaughtFailure> {
-        self.note(
-            "org_key_limits",
-            organization.organization_id.as_deref().unwrap_or(""),
-        );
+        let organization_id = organization.organization_id.as_deref().unwrap_or("");
+        if organization_id.is_empty() {
+            return Err(http_error(400, String::from("the org fixture has no id")));
+        }
+        self.note("org_key_limits", organization_id);
         Ok(())
     }
 
@@ -285,21 +291,31 @@ impl PermissionGrants for Script {
 
     async fn search_tools(
         &self,
-        _permission: Option<&JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
+        permission: Option<&JsonData>,
+        team: Option<&TeamFields>,
+        is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        self.note("search_tools", "");
+        let permission_present = permission.is_some();
+        let team_present = team.is_some();
+        self.record(format!(
+            "search_tools:{permission_present}:{team_present}:{is_proxy_admin}"
+        ));
         Ok(())
     }
 
     async fn vector_stores(
         &self,
-        _permission: Option<&JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
+        permission: Option<&JsonData>,
+        _scope: Option<&TeamFields>,
+        _admin: bool,
     ) -> Result<(), CaughtFailure> {
-        self.note("vector_stores", "");
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(JsonData::Object(fields)) = permission {
+            for (name, _) in fields {
+                names.push(name.as_str());
+            }
+        }
+        self.record(format!("vector_stores:{}", names.len()));
         Ok(())
     }
 }
