@@ -4,10 +4,9 @@ use std::fmt::Display;
 
 use betterlite_auth::identity_grants::resolver::GrantResolver;
 use betterlite_auth::jwt_claims::claims::JwtClaims;
+use betterlite_auth::jwt_provisioning::error::ProvisioningError;
 use betterlite_auth::jwt_provisioning::objects::{ObjectReads, Objects};
-use betterlite_auth::jwt_provisioning::{
-    ProvisioningDeps, ProvisioningError, ProvisioningRequest, provision,
-};
+use betterlite_auth::jwt_provisioning::{ProvisioningDeps, ProvisioningRequest, provision};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::proxy_exception::ProxyException;
