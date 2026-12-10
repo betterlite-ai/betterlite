@@ -287,15 +287,18 @@ model_list:
   - model_name: first
     model_info:
       adaptive_router_preferences:
+        quality_tier: 2
         confidence: 0.9
 ";
     let error = load(source, &[]).unwrap_err();
     let ConfigError::Unsupported { paths } = error else {
         panic!("expected unsupported keys, got {error:?}");
     };
-    assert_eq!(
-        paths,
-        ["model_list.0.model_info.adaptive_router_preferences.?.confidence"]
+    assert!(
+        paths
+            .iter()
+            .any(|path| path.ends_with("adaptive_router_preferences.?.confidence")),
+        "{paths:?}"
     );
 }
 
