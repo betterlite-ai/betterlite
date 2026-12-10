@@ -496,6 +496,22 @@ fn a_mock_timeout_flag_reaches_its_deployment_model_id() {
     assert!(!chat.mock.responses.contains_key(&plain.model_id));
 }
 
+// LiteLLM hashes every litellm_params key into the model id; betterlite's fixed list leaves mock_timeout out (deviation)
+#[test]
+fn a_mock_timeout_flag_leaves_the_deployment_model_id_alone() {
+    let yaml = "model_list:\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_response: hi\n      mock_timeout: true\n  - model_name: mock\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_response: hi\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [timed, plain] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert_eq!(timed.model_id, plain.model_id);
+}
+
 #[test]
 fn a_deployment_drop_policy_reaches_its_chat_deployment() {
     let yaml = "model_list:\n  - model_name: first\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n  - model_name: second\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n      drop_params: true\n      additional_drop_params:\n        - temperature\n";
