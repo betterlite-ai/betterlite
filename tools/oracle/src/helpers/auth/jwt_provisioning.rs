@@ -2,6 +2,7 @@ mod fixtures;
 
 use std::fmt::Display;
 
+use betterlite_auth::identity_grants::resolver::GrantResolver;
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_provisioning::objects::{ObjectReads, Objects};
 use betterlite_auth::jwt_provisioning::{ProvisioningDeps, ProvisioningRequest, provision};
@@ -34,6 +35,12 @@ impl Helper for Op {
 // authorize_jwt's provisioning half over scripted reads and writes, answered as the events and objects it produced.
 async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let script = Script::new(scenario)?;
+    // B871's resolver, over the same script, is the identity read get_objects performs.
+    let identity = GrantResolver {
+        users: &script,
+        teams: &script,
+        memberships: &script,
+    };
     let claims_settings = scenario.fields.auth_settings();
     let settings = scenario.fields.settings();
     let claims = JwtClaims {
@@ -52,7 +59,7 @@ async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
         settings: &settings,
         reads: ObjectReads {
             orgs: &script,
-            identity: &script,
+            identity: &identity,
             end_users: &script,
         },
         writes: &script,

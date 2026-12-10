@@ -3,15 +3,21 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_end_users::object::{EndUserObjectError, EndUserRequest};
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_team_lookup::lookup::TeamRequest;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
-use betterlite_auth::identity_grants::records::{IdentityLoadError, ResolvedIdentity, UserQuery};
+use betterlite_auth::auth_user_lookup::error::UserLookupError;
+use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
+use betterlite_auth::identity_grants::loaders::{MembershipLoader, TeamLoader, UserLoader};
 use betterlite_auth::jwt_provisioning::error::ProvisioningError;
-use betterlite_auth::jwt_provisioning::objects::{IdentityReader, OrgReader};
+use betterlite_auth::jwt_provisioning::objects::OrgReader;
 use betterlite_auth::jwt_provisioning::ports::{EndUserRead, ProvisioningWrites};
+use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::resource_rows::organization::OrganizationTable;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -93,42 +99,44 @@ impl OrgReader for Script {
     }
 }
 
-// B2318's identity read over scripted rows: the loader call, the canonical id, then the membership call.
+// B871's readers over the scripted rows, so the fixture runs the production resolver rather than a copy of it.
 #[async_trait]
-impl IdentityReader for Script {
-    async fn read_identity(
+impl UserLoader for Script {
+    async fn load_user(
         &self,
-        query: &UserQuery,
-        team_id: Option<&str>,
-    ) -> Result<ResolvedIdentity, IdentityLoadError> {
-        let lookup_user = query
-            .user_id
-            .as_deref()
-            .filter(|user_id| !user_id.is_empty());
-        if lookup_user.is_some() {
-            self.record(format!(
-                "user:{}:{}:{}:{}",
-                query.user_id.as_deref().unwrap_or("None"),
-                query.user_email.as_deref().unwrap_or("None"),
-                query.sso_user_id.as_deref().unwrap_or("None"),
-                query.upsert,
-            ));
-        }
-        let user = lookup_user.and_then(|_| self.user.clone());
-        let effective_user_id = canonical(user.as_ref(), query.user_id.as_deref());
-        let lookup_membership = effective_user_id
-            .as_deref()
-            .filter(|user_id| !user_id.is_empty())
-            .zip(team_id.filter(|candidate| !candidate.is_empty()));
-        if let Some((member, team)) = lookup_membership {
-            self.record(format!("membership:{member}:{team}"));
-        }
-        let membership = lookup_membership.and_then(|_| self.membership.clone());
-        Ok(ResolvedIdentity {
-            user,
-            membership,
-            effective_user_id,
-        })
+        request: UserLookupRequest<'_>,
+    ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
+        self.record(format!(
+            "user:{}:{}:{}:{}",
+            request.user_id.unwrap_or("None"),
+            request.user_email.unwrap_or("None"),
+            request.sso_user_id.unwrap_or("None"),
+            request.user_id_upsert,
+        ));
+        Ok(self.user.clone())
+    }
+}
+
+// resolve_identity never reads a team, so this read answers an error it never returns.
+#[async_trait]
+impl TeamLoader for Script {
+    async fn load_team(
+        &self,
+        _request: TeamRequest<'_>,
+    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
+        Err(TeamLookupError::NoDatabase)
+    }
+}
+
+#[async_trait]
+impl MembershipLoader for Script {
+    async fn load_membership(
+        &self,
+        user_id: &str,
+        team_id: &str,
+    ) -> Result<Option<LiteLLMTeamMembership>, MembershipLoadError> {
+        self.record(format!("membership:{user_id}:{team_id}"));
+        Ok(self.membership.clone())
     }
 }
 
@@ -208,14 +216,6 @@ impl UserCache for Script {
     fn management_ttl(&self) -> f64 {
         self.cache_ttl
     }
-}
-
-// canonical_user_id: the matched row's id when it is truthy, and the credential's own id otherwise.
-fn canonical(user: Option<&LiteLLMUserTable>, fallback: Option<&str>) -> Option<String> {
-    user.map(|row| row.user_id.as_str())
-        .filter(|user_id| !user_id.is_empty())
-        .map(str::to_owned)
-        .or_else(|| fallback.map(str::to_owned))
 }
 
 // Set-derived team lists are recorded in sorted order: CPython's set iteration order is arbitrary.
