@@ -65,10 +65,10 @@ def synchronous_response(kwargs: dict[str, HandlerArgument]) -> TranscriptionRes
 class CapturingHandler(LiteLLMHandler):
     async def dispatch(
         self,
-        asynchronous: bool,
+        mode: Literal["sync", "async"],
         arguments: dict[str, HandlerArgument],
     ) -> TranscriptionResponse:
-        if asynchronous:
+        if mode == "async":
             result = await self._async_audio_transcriptions(**arguments)
         else:
             result = self._sync_audio_transcriptions(**arguments)
@@ -129,7 +129,10 @@ def run(input_value: Input) -> Output:
         "client": client,
         "headers": headers,
     }
-    result = asyncio.run(handler.dispatch(input_value["asynchronous"], arguments))
+    mode: Literal["sync", "async"] = (
+        "async" if input_value["asynchronous"] else "sync"
+    )
+    result = asyncio.run(handler.dispatch(mode, arguments))
 
     if result.text is None:
         raise RuntimeError("Soniox dispatch did not return captured pipeline values")
