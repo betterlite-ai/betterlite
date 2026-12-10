@@ -1,0 +1,8 @@
+# Past 64 nested patch objects the merge raises a ValueError the endpoint answers as the 500 internal_server_error envelope, and a case file cannot nest a request body that deep, so the helper builds the patch from these depths.
+kind: helper
+name: team-merge-patch-depth-error
+call:
+  b2370:
+    depths: [64, 65]
+env: {}
+compare: {ignore: []}

@@ -5,6 +5,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
 use super::error::CheckRefusal;
+use crate::model_team_assignment::types::{StoredDeployment, UpdateDeployment};
 use crate::model_write_fields::fields::ModelPatch;
 use crate::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 
@@ -28,6 +29,27 @@ impl MemberRouterWrite for NoMemberRouter {
     type Refusal = MemberRouterDisabled;
 
     // the route passes None, so an unregistered policy refuses through ModelWriteError before this runs
+    #[cfg_attr(test, mutants::skip)]
+    async fn authorize(
+        &self,
+        _caller: &TeamCaller,
+        _team: &LiteLLMTeamTable,
+        _write: MemberWrite<'_, Self::Patch, Self::Stored>,
+    ) -> Result<Self::Grant, Self::Refusal> {
+        Err(MemberRouterDisabled)
+    }
+}
+
+// The PATCH route's slot: B378 registers no update policy yet, so a member write is refused before the row is touched.
+pub struct NoPatchRouter;
+
+#[async_trait]
+impl MemberRouterWrite for NoPatchRouter {
+    type Patch = UpdateDeployment;
+    type Stored = StoredDeployment;
+    type Grant = ();
+    type Refusal = MemberRouterDisabled;
+
     #[cfg_attr(test, mutants::skip)]
     async fn authorize(
         &self,

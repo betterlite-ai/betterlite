@@ -1,0 +1,39 @@
+# With the flag on and no memberships and no team, the caller gets the only-admins 403; a user lookup
+# miss for the caller is not an error, and a member of the team who is not its admin is refused.
+kind: helper
+name: user-search-scope-unauthorized-search
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams: []
+        rows: []
+        params: {page: 1, page_size: 50}
+      - caller: {}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams: []
+        rows: []
+        params: {search: x, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        user_missing: true
+        teams: []
+        rows: []
+        params: {page: 1, page_size: 50}
+      - caller: {user_id: mallory, team_id: team-a}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-a
+            organization_id: org-a
+            members_with_roles:
+              - {user_id: alice, role: admin}
+              - {user_id: mallory, role: user}
+        rows: []
+        params: {page: 1, page_size: 50}
+env: {}
+compare: {ignore: []}

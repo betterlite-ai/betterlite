@@ -1,0 +1,12 @@
+task: B765
+deviations:
+  - what: The ten provisioning oracle cases run as helper cases against the production provisioning functions instead of B001 HTTP requests to a protected route.
+    why: betterlite has no JWT authentication chain yet. The provisioning stage is registered with the real auth constructor and covered by stage-wiring tests, but no route can reach it with a verified claim document until the chain lands, so the oracle compares the same production functions on both sides.
+    link: ""
+  - what: Team lists derived from a Python set are compared sorted, where LiteLLM stores and caches them in set iteration order.
+    why: Python's set iteration order changes between processes, so the order LiteLLM writes into user_object.teams and the management cache cannot be reproduced. betterlite keeps the claim order, and the oracle sorts the derived lists on both sides; the claim-order behavior itself is pinned by the Rust tests singular_claim_fallback and plural_claim_removes_team.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2103-L2130
+kept_bugs:
+  - what: A roster write the SCIM handler cannot land is not reported, so the user row and its cache entry carry the claim teams while the team rosters keep the old ones.
+    why: LiteLLM's patch_team_membership with raise_on_error=False attempts every team and returns True without reporting failures, and sync_user_role_and_teams writes the claim set into the cached row regardless. A working setup relies on a failing SCIM write not failing authentication, so betterlite copies the suppression.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2288-L2322

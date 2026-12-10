@@ -1,0 +1,32 @@
+kind: helper
+name: key-patch-policy-zero-database-writes
+call:
+  key_patch_policy:
+    entry: validate
+    request:
+      key: hashed
+      max_budget: 100
+      tpm_limit: 10
+      access_group_ids: [ag-1]
+      object_permission:
+        mcp_servers: [server-a, server-b]
+    existing:
+      token: hashed
+      user_id: member-1
+      created_by: member-1
+      team_id: team-1
+      project_id: project-1
+      object_permission:
+        object_permission_id: op-1
+        mcp_servers: [server-a]
+    caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+    settings: null
+    teams:
+      - {team_id: team-1}
+    orgs: []
+    router: null
+    database: null
+    denies: []
+    normalize_mcp: null
+env: {}
+compare: {ignore: []}
