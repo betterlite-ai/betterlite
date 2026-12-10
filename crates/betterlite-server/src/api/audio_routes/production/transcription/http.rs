@@ -1,0 +1,133 @@
+use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
+};
+use betterlite_core::api::transcription_call::target::{
+    InjectedTranscription, OpenAiTranscription, TranscriptionInput,
+};
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::decisions::Json;
+use betterlite_openai::api::transcription_contract::AudioFile as ProviderAudioFile;
+use betterlite_provider::api::transcription_http::config::{
+    Headers as HttpHeaders, TranscriptionHttpConfig,
+};
+use betterlite_provider::api::transcription_http::reply::TranscriptionReply as HttpReply;
+use betterlite_provider::api::transcription_http::{
+    TranscriptionCall as HttpCall, TranscriptionDeps, audio_transcriptions,
+};
+use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
+use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
+use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
+use secrecy::ExposeSecret as _;
+
+use super::super::support::{object, pre_post_env};
+use super::ServerTranscription;
+use super::error::{DispatchFailure, dispatch_encode, http_failure};
+
+// hosted_vllm is the only OpenAI-compatible native provider this composition answers.
+pub(super) async fn openai(
+    server: &ServerTranscription<'_>,
+    operation: OpenAiTranscription<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    if !server.model.starts_with("hosted_vllm/") {
+        return Err(DispatchFailure::Unsupported);
+    }
+    let config = HostedVllmTranscription {
+        api_key: server.providers.hosted_vllm_api_key.clone(),
+    };
+    post(server, &config, &operation.input, "hosted_vllm").await
+}
+
+// The selected native configs: ElevenLabs and Deepgram post through the generic HTTP contract.
+pub(super) async fn native(
+    server: &ServerTranscription<'_>,
+    operation: InjectedTranscription<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    match operation.config {
+        Some(AudioTranscriptionConfigTag::ElevenLabs) => {
+            let config = ElevenLabsTranscription {
+                api_key: server.providers.elevenlabs_api_key.clone(),
+                api_base: server.providers.elevenlabs_api_base.clone(),
+            };
+            post(server, &config, &operation.input, "elevenlabs").await
+        }
+        Some(AudioTranscriptionConfigTag::Deepgram) => {
+            let config = DeepgramTranscription {
+                settings: server.providers.deepgram.clone(),
+            };
+            post(server, &config, &operation.input, "deepgram").await
+        }
+        Some(
+            AudioTranscriptionConfigTag::AzureSpeech
+            | AudioTranscriptionConfigTag::XAI
+            | AudioTranscriptionConfigTag::OpenAIGPT
+            | AudioTranscriptionConfigTag::OpenAIWhisper
+            | AudioTranscriptionConfigTag::HostedVLLM
+            | AudioTranscriptionConfigTag::IBMWatsonX
+            | AudioTranscriptionConfigTag::OVHCloud
+            | AudioTranscriptionConfigTag::Scaleway
+            | AudioTranscriptionConfigTag::Mistral
+            | AudioTranscriptionConfigTag::NvidiaRiva
+            | AudioTranscriptionConfigTag::Soniox
+            | AudioTranscriptionConfigTag::VertexGemini
+            | AudioTranscriptionConfigTag::VertexAI
+            | AudioTranscriptionConfigTag::Gemini
+            | AudioTranscriptionConfigTag::EdenAI,
+        )
+        | None => Err(DispatchFailure::Unsupported),
+    }
+}
+
+// llm_http_handler.py's audio_transcriptions over the config the provider owner built.
+async fn post<C: TranscriptionHttpConfig>(
+    server: &ServerTranscription<'_>,
+    config: &C,
+    input: &TranscriptionInput<'_>,
+    provider: &str,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let optional = object(&input.optional_params).map_err(dispatch_encode)?;
+    let litellm = object(&input.litellm_params).map_err(dispatch_encode)?;
+    let headers = HttpHeaders::new();
+    let audio = ProviderAudioFile {
+        filename: &input.file.filename,
+        content: &input.file.file_content,
+        content_type: &input.file.content_type,
+    };
+    let call = HttpCall {
+        model: input.model,
+        audio_file: audio,
+        optional_params: &optional,
+        litellm_params: &litellm,
+        api_key: input.api_key.map(|key| key.expose_secret().as_str()),
+        api_base: input.api_base,
+        custom_llm_provider: provider,
+        headers: Some(&headers),
+        atranscription: Json::Bool(input.atranscription),
+        timeout: Some(input.timeout),
+        max_retries: input.max_retries,
+        shared_session: input.shared_session,
+    };
+    let deps = TranscriptionDeps {
+        config: Some(config),
+        source: server,
+        supplied: None,
+    };
+    let mut logging = super::logging(server, input.model)?;
+    let env = pre_post_env(server.state);
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    audio_transcriptions(&deps, &call, &mut log)
+        .await
+        .map_err(http_failure)
+        .map(reply_answer)
+}
+
+fn reply_answer(reply: HttpReply) -> TranscriptionAnswer {
+    let reply = TranscriptionProviderReply {
+        response: reply.response,
+        provider_headers: reply.provider_headers,
+    };
+    TranscriptionAnswer::Reply(Box::new(reply))
+}

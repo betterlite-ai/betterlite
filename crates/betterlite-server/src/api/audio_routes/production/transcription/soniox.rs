@@ -1,0 +1,75 @@
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::soniox::pipeline::job::ProcessedTarget;
+use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
+use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
+use betterlite_core::api::soniox::remote::transport::TokioSleeper;
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
+};
+use betterlite_core::api::transcription_call::target::InjectedTranscription;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
+use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use secrecy::ExposeSecret as _;
+use uuid::Uuid;
+
+use super::super::support::{object, pre_post_env};
+use super::ServerTranscription;
+use super::error::{DispatchFailure, dispatch_encode, soniox_failure};
+use crate::api::audio_routes::upload::NoFiles;
+
+// The Soniox job starts from the audio the seam already read, then uploads, polls and fetches.
+pub(super) async fn soniox(
+    server: &ServerTranscription<'_>,
+    operation: InjectedTranscription<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let input = &operation.input;
+    let optional = object(&input.optional_params).map_err(dispatch_encode)?;
+    let call = PipelineCall {
+        model: input.model,
+        optional_params: &optional,
+        headers: operation.headers.cloned().unwrap_or_default(),
+        api_key: input.api_key.map(|key| key.expose_secret().as_str()),
+        api_base: input.api_base,
+        environment: server.environment,
+        timeout: input.timeout,
+        atranscription: input.atranscription,
+    };
+    let sleeper = TokioSleeper;
+    let pipeline = SonioxPipeline {
+        provider: &server.state.shared.client,
+        sleeper: &sleeper,
+        audio_files: &NoFiles,
+        limits: ApiLimits::default(),
+        boundaries: || Uuid::new_v4().simple().to_string(),
+    };
+    let mut logging = super::logging(server, input.model)?;
+    let env = pre_post_env(server.state);
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    let mut response = SonioxTranscriptionResponse::default();
+    let target = ProcessedTarget {
+        processed: Some(input.file.clone()),
+        logged_audio: Some(input.input.to_owned()),
+        response: &mut response,
+        logger: &mut log,
+    };
+    pipeline
+        .transcribe::<ProxiedClient, _>(&call, target, None)
+        .await
+        .map_err(soniox_failure)?;
+    Ok(TranscriptionAnswer::Reply(Box::new(reply(response))))
+}
+
+fn reply(response: SonioxTranscriptionResponse) -> TranscriptionProviderReply {
+    TranscriptionProviderReply {
+        response: TranscriptionResponse {
+            text: response.text,
+            extra: response.extra,
+        },
+        provider_headers: ProviderHeaderProjection::default(),
+    }
+}
