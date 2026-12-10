@@ -136,7 +136,10 @@ pub async fn storage_enabled(configured: bool, reader: Option<&dyn GeneralSettin
 fn database_flag(value: Option<&JsonData>) -> bool {
     match value {
         Some(JsonData::Bool(flag)) => *flag,
-        Some(JsonData::String(text)) => text.eq_ignore_ascii_case("true"),
+        Some(JsonData::String(text)) => {
+            // ast-grep-ignore: no-python-habits - LiteLLM's DB override is _db_val.lower() == "true", and betterlite_env::flag would also take 1, yes and on
+            text.eq_ignore_ascii_case("true")
+        }
         Some(JsonData::Null | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_))
         | None => false,
     }

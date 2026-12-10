@@ -159,24 +159,22 @@ pub(crate) struct Recorded {
 }
 
 impl FakePatchStore {
-    pub(crate) fn with_row(row: StoredRow) -> Self {
+    fn empty(row: Option<StoredRow>) -> Self {
         Self {
             connected: true,
-            row: Mutex::new(Some(row)),
+            row: Mutex::new(row),
             writes: Mutex::new(Vec::new()),
             read_failure: false,
             missing_after_write: false,
         }
     }
 
+    pub(crate) fn with_row(row: StoredRow) -> Self {
+        Self::empty(Some(row))
+    }
+
     pub(crate) fn without_row() -> Self {
-        Self {
-            connected: true,
-            row: Mutex::new(None),
-            writes: Mutex::new(Vec::new()),
-            read_failure: false,
-            missing_after_write: false,
-        }
+        Self::empty(None)
     }
 
     pub(crate) fn writes(&self) -> Vec<Recorded> {
@@ -263,12 +261,7 @@ impl PatchPolicy for FakePolicy {
         _incoming: Option<&JsonObject>,
         _existing: Option<&JsonObject>,
     ) -> Result<(), ModelFieldError> {
-        match &self.credential {
-            Some(CredentialRefusal::NotFound(name)) => Err(ModelFieldError::CredentialNotFound {
-                credential_name: name.clone(),
-            }),
-            None => Ok(()),
-        }
+        self.credential.as_ref().map_or(Ok(()), credential_refusal)
     }
 
     fn check_strategy(
@@ -277,12 +270,7 @@ impl PatchPolicy for FakePolicy {
         _existing: Option<&JsonObject>,
     ) -> Result<(), ModelFieldError> {
         if self.strategy {
-            return Err(ModelFieldError::RouterModel(
-                StrategyRouterWriteError::UnexpectedSettings {
-                    model: String::from("gpt-4o"),
-                    settings: String::from("complexity_router_config"),
-                },
-            ));
+            return Err(strategy_refusal());
         }
         Ok(())
     }
@@ -298,6 +286,21 @@ impl PatchPolicy for FakePolicy {
         }
         self.marker
     }
+}
+
+fn credential_refusal(refusal: &CredentialRefusal) -> Result<(), ModelFieldError> {
+    match refusal {
+        CredentialRefusal::NotFound(name) => Err(ModelFieldError::CredentialNotFound {
+            credential_name: name.clone(),
+        }),
+    }
+}
+
+fn strategy_refusal() -> ModelFieldError {
+    ModelFieldError::RouterModel(StrategyRouterWriteError::UnexpectedSettings {
+        model: String::from("gpt-4o"),
+        settings: String::from("complexity_router_config"),
+    })
 }
 
 #[derive(Default)]
@@ -364,10 +367,11 @@ pub(crate) struct FakeReload {
 
 impl FakeReload {
     pub(crate) fn live(ids: &[&str]) -> Self {
+        let live_after = Some(ids.iter().map(|id| (*id).to_owned()).collect());
         Self {
             outcome: ReconcileOutcome {
                 still_desired: None,
-                live_after: Some(ids.iter().map(|id| (*id).to_owned()).collect()),
+                live_after,
             },
             calls: 0,
         }
@@ -450,33 +454,20 @@ impl GeneralSettingsReader for SettingsReader {
     }
 }
 
-pub(crate) struct GrantingRouter;
-
-#[async_trait]
-impl MemberRouterWrite for GrantingRouter {
-    type Patch = UpdateDeployment;
-    type Stored = StoredDeployment;
-    type Grant = ();
-    type Refusal = Infallible;
-
-    async fn authorize(
-        &self,
-        _caller: &TeamCaller,
-        _team: &LiteLLMTeamTable,
-        _write: MemberWrite<'_, Self::Patch, Self::Stored>,
-    ) -> Result<Self::Grant, Self::Refusal> {
-        Ok(())
-    }
+pub(crate) struct TestRouter {
+    pub(crate) refusal: Option<String>,
 }
 
-pub(crate) struct RefusingRouter;
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct MemberRefusal(String);
 
 #[async_trait]
-impl MemberRouterWrite for RefusingRouter {
+impl MemberRouterWrite for TestRouter {
     type Patch = UpdateDeployment;
     type Stored = StoredDeployment;
     type Grant = ();
-    type Refusal = String;
+    type Refusal = MemberRefusal;
 
     async fn authorize(
         &self,
@@ -484,7 +475,10 @@ impl MemberRouterWrite for RefusingRouter {
         _team: &LiteLLMTeamTable,
         _write: MemberWrite<'_, Self::Patch, Self::Stored>,
     ) -> Result<Self::Grant, Self::Refusal> {
-        Err(String::from("the member policy refused"))
+        if let Some(message) = &self.refusal {
+            return Err(MemberRefusal(message.clone()));
+        }
+        Ok(())
     }
 }
 
@@ -498,22 +492,23 @@ impl FakeTeamRows {
     }
 
     pub(crate) fn with_teams(team_ids: &[&str]) -> Self {
-        let mut teams = BTreeMap::new();
-        for team_id in team_ids {
-            teams.insert(
-                (*team_id).to_owned(),
-                LiteLLMTeamTable {
-                    fields: TeamFields {
-                        base: TeamBase {
-                            team_id: (*team_id).to_owned(),
-                            ..serde_json::from_str("{}").expect("the empty team base decodes")
-                        },
-                        ..serde_json::from_str("{}").expect("the empty team fields decode")
-                    },
-                },
-            );
-        }
+        let teams = team_ids
+            .iter()
+            .map(|team_id| ((*team_id).to_owned(), team_table(team_id)))
+            .collect();
         Self { teams }
+    }
+}
+
+fn team_table(team_id: &str) -> LiteLLMTeamTable {
+    LiteLLMTeamTable {
+        fields: TeamFields {
+            base: TeamBase {
+                team_id: team_id.to_owned(),
+                ..serde_json::from_str("{}").expect("the empty team base decodes")
+            },
+            ..serde_json::from_str("{}").expect("the empty team fields decode")
+        },
     }
 }
 

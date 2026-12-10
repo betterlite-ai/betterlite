@@ -8,7 +8,7 @@ use crate::model_team_assignment::types::{
     PatchSources, StoredDeployment, TeamAssignment, UpdateDeployment,
 };
 use crate::model_write_fields::access::ModelWriteAccess;
-use crate::model_write_fields::member::{MemberRouterWrite, ModelWriteGrant};
+use crate::model_write_fields::member::MemberRouterWrite;
 use crate::team_models::store::TeamModelStore;
 
 use super::effective::effective_patch;
@@ -18,11 +18,10 @@ use super::ports::{MemberGrant, PatchAudit, PatchPolicy, RenameSync};
 use super::request::PatchRequest;
 use super::store::{PatchStore, StoredRow};
 
-// Everything patch_model reads besides the request and caller: the row store, the storage flag, the config deployments,
-// B836's write service, B832's policy hook, the rename and audit effects, and the reload verdict's inputs.
+// Everything patch_model reads besides the request and caller: the store, the flag, B836's writer, B832's policy, the rename and audit effects, and the reload inputs.
 pub struct Dependencies<
     'deps,
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 > {
     pub store: &'deps dyn PatchStore,
     pub store_model_in_db: bool,
@@ -48,7 +47,7 @@ pub async fn patch_stored_model<H>(
     reload: &mut dyn WriteReload,
 ) -> Result<StoredRow, PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
     let outcome = run_patch(model_id, request, caller, dependencies, reload).await;
     if let Err(failure) = &outcome {
@@ -57,8 +56,7 @@ where
     outcome
 }
 
-// LiteLLM's order: gates, the stored deployment, authorization, the effective patch, blocked, the field checks, the
-// write, the rename pair, then the reload verdict after the audit event is queued.
+// LiteLLM's order: gates, the row, authorization, the effective patch, blocked, the field checks, the write, the rename pair, then the reload verdict.
 async fn run_patch<H>(
     model_id: &str,
     request: &PatchRequest,
@@ -67,13 +65,20 @@ async fn run_patch<H>(
     reload: &mut dyn WriteReload,
 ) -> Result<StoredRow, PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
     phases::check_gates(dependencies)?;
-    let existing = phases::locate(model_id, dependencies).await?;
+    let existing =
+        phases::locate(model_id, dependencies.store, dependencies.config_model_ids).await?;
     let stored_fields = phases::stored_write_fields(&existing.deployment.litellm_params)?;
-    let grant = phases::authorize(&existing, request, caller, dependencies).await?;
-    let member = matches!(grant, ModelWriteGrant::MemberRouter(_));
+    let member = phases::authorize(
+        &existing,
+        request,
+        caller,
+        dependencies.model_write,
+        dependencies.member_router,
+    )
+    .await?;
     let kind = if member {
         MemberGrant::MemberAutoRouter
     } else {
@@ -99,9 +104,18 @@ where
         request.patch.model_name.as_deref(),
         &existing,
         &written,
-        dependencies,
+        dependencies.rename,
     )
     .await?;
-    phases::judge_reload(&existing, &written, caller, dependencies, reload).await?;
+    phases::judge_reload(
+        &existing,
+        &written,
+        caller,
+        dependencies.audit,
+        dependencies.catalog,
+        dependencies.environment,
+        reload,
+    )
+    .await?;
     Ok(written)
 }

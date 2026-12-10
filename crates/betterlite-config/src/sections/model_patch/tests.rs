@@ -19,6 +19,11 @@ fn load(source: &str) -> Result<Settings, ConfigError> {
     load_from(source, &[])
 }
 
+fn resolved(source: &str, environment: &[(&str, &str)]) -> bool {
+    let settings = load_from(source, environment).expect("the config loads");
+    settings.store_model_in_db
+}
+
 #[rstest]
 #[case::absent("general_settings:\n  database_url: postgres://db\n", false)]
 #[case::null_value("general_settings:\n  store_model_in_db: null\n", false)]
@@ -51,10 +56,7 @@ fn storage_env_enables(
     #[case] environment: &[(&str, &str)],
     #[case] expected: bool,
 ) {
-    assert_eq!(
-        load_from(source, environment).unwrap().store_model_in_db,
-        expected
-    );
+    assert_eq!(resolved(source, environment), expected);
 }
 
 #[rstest]
@@ -83,10 +85,7 @@ fn storage_env_false_preserves_yaml(
     #[case] environment: &[(&str, &str)],
     #[case] expected: bool,
 ) {
-    assert_eq!(
-        load_from(source, environment).unwrap().store_model_in_db,
-        expected
-    );
+    assert_eq!(resolved(source, environment), expected);
 }
 
 #[test]

@@ -8,8 +8,7 @@ use crate::model_team_assignment::types::{StoredDeployment, UpdateDeployment};
 
 use super::ports::{MemberGrant, MemberMarker, PatchPolicy};
 
-// patch_model after the member check: a marker the policy answers with replaces model_info, and a member write also
-// drops the requested model_name and starts its model_info from the stored id alone.
+// patch_model after the member check: a policy marker replaces model_info, and a member write also drops model_name and starts model_info from the stored id.
 pub fn effective_patch(
     patch: &UpdateDeployment,
     existing: &StoredDeployment,
@@ -40,12 +39,13 @@ pub fn effective_patch(
 
 // ModelInfo(id=db_model.model_info.id) for a member write, and the patch's own model_info for anyone else.
 fn marker_info(patch: &UpdateDeployment, existing: &StoredDeployment, member: bool) -> JsonObject {
-    if !member {
-        if let Some(info) = &patch.model_info {
-            return info.clone();
-        }
+    if member {
+        return stored_marker_info(existing);
     }
-    stored_marker_info(existing)
+    let Some(info) = &patch.model_info else {
+        return stored_marker_info(existing);
+    };
+    info.clone()
 }
 
 // ModelInfo() over the stored id: its defaults are id, db_model false and member_auto_router false.

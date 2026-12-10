@@ -5,6 +5,9 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use chrono::{DateTime, Utc};
+
+use betterlite_router::catalog_updates::catalog::CatalogHandle;
 
 use crate::model_block::reload::WriteReload;
 use crate::model_reload::live_ids::live_model_ids_snapshot;
@@ -14,6 +17,7 @@ use crate::model_reload::verdict::{ReloadState, WrittenModel};
 use crate::model_team_assignment::json::text_field;
 use crate::model_team_assignment::team_update::update_team_model_in_db;
 use crate::model_team_assignment::types::{StoredDeployment, TeamUpdateContext, UpdateDeployment};
+use crate::model_write_fields::access::ModelWriteAccess;
 use crate::model_write_fields::error::MemberCallError;
 use crate::model_write_fields::fields::{ModelPatch, can_attach_credential, can_set_session_tags};
 use crate::model_write_fields::member::{MemberRouterWrite, MemberWrite, ModelWriteGrant};
@@ -23,15 +27,15 @@ use super::error::{
     MISSING_ROW, PatchFailure, blocked_admin_only, config_model, db_not_connected, from_field,
     from_team_assignment, from_write, member_refused, storage_disabled, unexpected, unknown_model,
 };
-use super::ports::{PatchAuditEntry, RenameRequest};
+use super::ports::{PatchAudit, PatchAuditEntry, RenameRequest, RenameSync};
 use super::request::PatchRequest;
 use super::service::Dependencies;
-use super::store::{StampedTable, StoredRow};
+use super::store::{PatchStore, StampedTable, StoredRow};
 
 // The database client and the storage flag, before any read.
 pub(super) fn check_gates<H>(dependencies: &Dependencies<'_, H>) -> Result<(), PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
     if !dependencies.store.connected() {
         return Err(db_not_connected());
@@ -43,30 +47,27 @@ where
 }
 
 // get_db_model plus the two refusals for a model no row holds: a configured deployment, then not_found_error.
-pub(super) async fn locate<H>(
+pub(super) async fn locate(
     model_id: &str,
-    dependencies: &Dependencies<'_, H>,
-) -> Result<StoredRow, PatchFailure>
-where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
-{
-    let found = dependencies
-        .store
+    store: &dyn PatchStore,
+    config_model_ids: &[String],
+) -> Result<StoredRow, PatchFailure> {
+    let found = store
         .read(model_id)
         .await
         .map_err(|error| from_team_assignment(error, model_id))?;
     let Some(row) = found else {
-        let configured = dependencies
-            .config_model_ids
-            .iter()
-            .any(|model| model == model_id);
-        return Err(if configured {
-            config_model()
-        } else {
-            unknown_model(model_id)
-        });
+        return Err(absent_model(model_id, config_model_ids));
     };
     Ok(row)
+}
+
+// A model no row holds: a configured deployment gets the config-only refusal, anything else the 404.
+fn absent_model(model_id: &str, config_model_ids: &[String]) -> PatchFailure {
+    if config_model_ids.iter().any(|model| model == model_id) {
+        return config_model();
+    }
+    unknown_model(model_id)
 }
 
 // Deployment's LiteLLM_Params for the stored row, the shape B832 reads the existing credential from.
@@ -81,26 +82,22 @@ pub(super) async fn authorize<H>(
     existing: &StoredRow,
     request: &PatchRequest,
     caller: &TeamCaller,
-    dependencies: &Dependencies<'_, H>,
-) -> Result<ModelWriteGrant<H::Grant>, PatchFailure>
+    model_write: &ModelWriteAccess<'_>,
+    member_router: Option<&H>,
+) -> Result<bool, PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
     let team_id = text_field(&existing.deployment.model_info, "team_id").map(str::to_owned);
     let write = MemberWrite::Update {
         patch: &request.patch,
         existing: &existing.deployment,
     };
-    dependencies
-        .model_write
-        .can_make_member_write(
-            caller,
-            team_id.as_deref(),
-            dependencies.member_router,
-            write,
-        )
+    let grant = model_write
+        .can_make_member_write(caller, team_id.as_deref(), member_router, write)
         .await
-        .map_err(member_failure)
+        .map_err(member_failure)?;
+    Ok(matches!(grant, ModelWriteGrant::MemberRouter(_)))
 }
 
 fn member_failure<Refusal: Display>(error: MemberCallError<Refusal>) -> PatchFailure {
@@ -130,7 +127,7 @@ pub(super) async fn check_fields<H>(
     dependencies: &Dependencies<'_, H>,
 ) -> Result<(), PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
     can_attach_credential(
         request.fields.as_ref(),
@@ -154,8 +151,7 @@ where
         .map_err(from_field)
 }
 
-// _update_team_model_in_db over this pod's stamped row table: updated_by is the caller or the proxy admin name, and
-// updated_at is the clock's UTC value written with the millisecond column's precision.
+// _update_team_model_in_db over this pod's stamped row table: updated_by is the caller or the admin name, updated_at the clock at millisecond precision.
 pub(super) async fn write<H>(
     effective: &UpdateDeployment,
     existing: &StoredRow,
@@ -163,19 +159,10 @@ pub(super) async fn write<H>(
     dependencies: &Dependencies<'_, H>,
 ) -> Result<StoredRow, PatchFailure>
 where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
 {
-    let updated_by = caller
-        .user_id
-        .as_deref()
-        .filter(|user_id| !user_id.is_empty())
-        .unwrap_or(LITELLM_PROXY_ADMIN_NAME);
-    let updated_at = dependencies
-        .now
-        .naive_utc()
-        .format("%Y-%m-%dT%H:%M:%S%.3f")
-        .to_string();
-    let writer = StampedTable::new(dependencies.store, updated_by.to_owned(), updated_at);
+    let (updated_by, updated_at) = write_stamp(caller, dependencies.now);
+    let writer = StampedTable::new(dependencies.store, updated_by, updated_at);
     let context = TeamUpdateContext {
         writer: &writer,
         model_write: dependencies.model_write,
@@ -192,23 +179,30 @@ where
     writer.into_row().ok_or_else(|| unexpected(&MISSING_ROW))
 }
 
-// The three-part condition before the rename pair: a stored name that equals the requested one and differs from the
-// old one. A team-internal rewritten name never equals the requested one.
-pub(super) async fn sync_rename<H>(
+// write_row's two stamped columns: the caller or the proxy admin name, and the clock at the millisecond column's precision.
+fn write_stamp(caller: &TeamCaller, now: DateTime<Utc>) -> (String, String) {
+    let updated_by = caller
+        .user_id
+        .as_deref()
+        .filter(|user_id| !user_id.is_empty())
+        .unwrap_or(LITELLM_PROXY_ADMIN_NAME)
+        .to_owned();
+    let updated_at = now.naive_utc().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
+    (updated_by, updated_at)
+}
+
+// The rename pair runs only when the stored name equals the requested one and differs from the old one; a rewritten team name never equals the request.
+pub(super) async fn sync_rename(
     requested: Option<&str>,
     existing: &StoredRow,
     written: &StoredRow,
-    dependencies: &Dependencies<'_, H>,
-) -> Result<(), PatchFailure>
-where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
-{
+    rename: &dyn RenameSync,
+) -> Result<(), PatchFailure> {
     let new_name = written.deployment.model_name.as_str();
     if requested != Some(new_name) || new_name == existing.deployment.model_name.as_str() {
         return Ok(());
     }
-    dependencies
-        .rename
+    rename
         .renamed(&RenameRequest {
             model_id: &written.deployment.model_id,
             old_name: &existing.deployment.model_name,
@@ -219,20 +213,19 @@ where
 }
 
 // live_model_ids_snapshot, clear_cache, the audit event, then raise_if_reload_degraded_serving.
-pub(super) async fn judge_reload<H>(
+pub(super) async fn judge_reload(
     existing: &StoredRow,
     written: &StoredRow,
     caller: &TeamCaller,
-    dependencies: &Dependencies<'_, H>,
+    audit: &dyn PatchAudit,
+    catalog: Option<&CatalogHandle>,
+    environment: Option<&str>,
     reload: &mut dyn WriteReload,
-) -> Result<(), PatchFailure>
-where
-    H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
-{
-    let live_before = live_model_ids_snapshot(dependencies.catalog);
+) -> Result<(), PatchFailure> {
+    let live_before = live_model_ids_snapshot(catalog);
     let outcome = reload.reload_after_write().await;
     let (before_value, after_value) = values(existing, written)?;
-    dependencies.audit.schedule(PatchAuditEntry {
+    audit.schedule(PatchAuditEntry {
         model_id: written.deployment.model_id.clone(),
         before_value,
         after_value,
@@ -251,8 +244,8 @@ where
         written: &models,
         still_desired: outcome.still_desired.as_ref(),
         live_after: outcome.live_after.as_ref(),
-        catalog: dependencies.catalog,
-        environment: dependencies.environment,
+        catalog,
+        environment,
     };
     raise_if_degraded(&state, "update").map_err(PatchFailure::Proxy)
 }

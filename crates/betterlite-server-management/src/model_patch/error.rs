@@ -121,10 +121,10 @@ pub fn unexpected(error: &dyn Display) -> PatchFailure {
 // A member router policy refusal is an HTTPException in LiteLLM; the hook carries no status, so it answers 400 as add_new_model's does until B378 registers one.
 #[must_use]
 pub fn member_refused(refusal: &dyn Display) -> PatchFailure {
-    http(
-        StatusCode::BAD_REQUEST,
-        HttpDetail::Message(format!("Authentication Error, {refusal}")),
-    )
+    PatchFailure::Http(HttpFailure {
+        status: StatusCode::BAD_REQUEST,
+        detail: HttpDetail::Message(format!("Authentication Error, {refusal}")),
+    })
 }
 
 // LiteLLM's checks raise HTTPException for a message/dict detail and ProxyException when they build one.
@@ -134,8 +134,14 @@ pub fn from_write(error: ModelWriteError) -> PatchFailure {
         return unexpected(&error);
     };
     match rejection.detail {
-        Detail::Message(message) => http(rejection.status, HttpDetail::Message(message)),
-        Detail::Error(message) => http(rejection.status, HttpDetail::Error(message)),
+        Detail::Message(message) => PatchFailure::Http(HttpFailure {
+            status: rejection.status,
+            detail: HttpDetail::Message(message),
+        }),
+        Detail::Error(message) => PatchFailure::Http(HttpFailure {
+            status: rejection.status,
+            detail: HttpDetail::Error(message),
+        }),
         Detail::Proxy(exception) => PatchFailure::Proxy(exception),
     }
 }
@@ -157,19 +163,14 @@ pub fn from_ptu(error: &PtuPricingError) -> PatchFailure {
 fn refusal_failure(message: String, refusal: Refusal, status: u16) -> PatchFailure {
     match refusal.error_type {
         Some(error_type) => proxy_failure(message, error_type, status, refusal.param),
-        None => http(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            HttpDetail::Message(message),
-        ),
+        None => PatchFailure::Http(HttpFailure {
+            status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            detail: HttpDetail::Message(message),
+        }),
     }
 }
 
-fn http(status: StatusCode, detail: HttpDetail) -> PatchFailure {
-    PatchFailure::Http(HttpFailure { status, detail })
-}
-
-// A refused B836 write keeps its own exception; every storage failure is the outer 500, but a store that
-// matched no row answers the same 404 a row absent after the write does.
+// A refused B836 write keeps its own exception; any other storage failure is the outer 500, except a missing row, which answers 404.
 #[must_use]
 pub fn from_team_assignment(error: ModelTeamAssignmentError, model_id: &str) -> PatchFailure {
     match error {
@@ -184,7 +185,10 @@ pub fn from_team_assignment(error: ModelTeamAssignmentError, model_id: &str) -> 
         ModelTeamAssignmentError::Rows(error) => unexpected(&error),
         ModelTeamAssignmentError::Secrets(error) => unexpected(&error),
         ModelTeamAssignmentError::TeamModels(error) => match error.detail() {
-            Some(detail) => http(error.status_code(), HttpDetail::Error(detail)),
+            Some(detail) => PatchFailure::Http(HttpFailure {
+                status: error.status_code(),
+                detail: HttpDetail::Error(detail),
+            }),
             None => unexpected(&error),
         },
         ModelTeamAssignmentError::Cleanup(error) => unexpected(&error),

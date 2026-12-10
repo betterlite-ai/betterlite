@@ -33,8 +33,8 @@ use super::super::request::decode;
 use super::super::service::{Dependencies, patch_stored_model};
 use super::super::store::PostgresPatchStore;
 use super::support::{
-    FakeAudit, FakeCache, FakePolicy, FakeReload, FakeRename, FakeTeamRows, Flag, GrantingRouter,
-    NoCatalog, NoLive, access, cipher, object, proxy_admin, sealed, text,
+    FakeAudit, FakeCache, FakePolicy, FakeReload, FakeRename, FakeTeamRows, Flag, NoCatalog,
+    NoLive, TestRouter, access, cipher, object, proxy_admin, sealed, text,
 };
 
 #[derive(Parser)]
@@ -253,6 +253,7 @@ impl<'db> World<'db> {
             loaded: &NoCatalog,
             attribution: &attribution,
         };
+        let router = self.member_router.then_some(TestRouter { refusal: None });
         let dependencies = Dependencies {
             store: &self.store,
             store_model_in_db: true,
@@ -261,11 +262,7 @@ impl<'db> World<'db> {
             model_write: &write_access,
             sources,
             policy: &self.policy,
-            member_router: if self.member_router {
-                Some(&GrantingRouter)
-            } else {
-                None
-            },
+            member_router: router.as_ref(),
             rename: &self.rename,
             audit: &self.audit,
             catalog: self.catalog.as_ref(),
@@ -499,7 +496,8 @@ async fn preflight_no_write() {
             credential: Some(super::support::CredentialRefusal::NotFound(String::from(
                 "missing",
             ))),
-            ..FakePolicy::default()
+            strategy: false,
+            marker: super::super::ports::MemberMarker::Unchanged,
         },
         ..World::new(&db, &[])
     };

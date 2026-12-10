@@ -20,17 +20,17 @@ use crate::model_write_fields::member::MemberRouterWrite;
 use crate::team_models::store::TeamModelStore;
 
 use super::error::{
-    BLOCKED_ADMIN_ONLY, DB_NOT_CONNECTED, HttpDetail, HttpFailure, PatchFailure, STORAGE_DISABLED,
+    BLOCKED_ADMIN_ONLY, CONFIG_MODEL, DB_NOT_CONNECTED, HttpDetail, HttpFailure, PatchFailure,
+    STORAGE_DISABLED,
 };
-use super::ports::{GeneralSettingsReader, storage_enabled};
+use super::ports::{GeneralSettingsReader, MemberMarker, storage_enabled};
 use super::request::decode;
 use super::service::{Dependencies, patch_stored_model};
 use super::store::StoredRow;
 use support::{
     CredentialRefusal, FakeAudit, FakeCache, FakePatchStore, FakePolicy, FakeReload, FakeRename,
-    FakeTeamRows, FakeTeamStore, Flag, GrantingRouter, NoCatalog, NoLive, RefusingRouter,
-    SettingsAnswer, SettingsReader, access, cipher, object, plain_user, proxy_admin, row_of,
-    sealed, text,
+    FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, SettingsAnswer, SettingsReader,
+    TestRouter, access, cipher, object, plain_user, proxy_admin, row_of, sealed, text,
 };
 
 struct Harness {
@@ -65,11 +65,13 @@ impl Harness {
     }
 
     fn with_row() -> Self {
-        Self::new(FakePatchStore::with_row(default_row()))
+        Self::new(FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#)))
     }
 
     fn with_team_row() -> Self {
-        Self::new(FakePatchStore::with_row(team_row()))
+        Self::new(FakePatchStore::with_row(stored_row(
+            r#"{"id":"m-1","team_id":"team-2"}"#,
+        )))
     }
 
     async fn patch<H>(
@@ -79,7 +81,7 @@ impl Harness {
         router: Option<&H>,
     ) -> Result<StoredRow, PatchFailure>
     where
-        H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment> + ?Sized,
+        H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
     {
         let request = decode(body.as_bytes()).expect("the request decodes");
         let write_access = ModelWriteAccess {
@@ -127,28 +129,20 @@ fn now() -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-fn default_row() -> StoredRow {
-    row_of(
-        "m-1",
-        "alias",
-        object(r#"{"model":"openai/gpt-4o"}"#),
-        object(r#"{"id":"m-1"}"#),
-        false,
-    )
-}
+const MODEL_PARAMS: &str = r#"{"model":"openai/gpt-4o"}"#;
 
-fn team_row() -> StoredRow {
+fn stored_row(model_info: &str) -> StoredRow {
     row_of(
         "m-1",
         "alias",
-        object(r#"{"model":"openai/gpt-4o"}"#),
-        object(r#"{"id":"m-1","team_id":"team-2"}"#),
+        object(MODEL_PARAMS),
+        object(model_info),
         false,
     )
 }
 
 fn secret_row() -> StoredRow {
-    let mut params = object(r#"{"model":"openai/gpt-4o"}"#);
+    let mut params = object(MODEL_PARAMS);
     params.insert(
         "litellm_credential_name".to_owned(),
         text(&sealed("shared-openai")),
@@ -170,13 +164,37 @@ fn http_failure(failure: &PatchFailure) -> &HttpFailure {
     }
 }
 
+async fn rejected(
+    world: &Harness,
+    patch: &str,
+    member_router: Option<&TestRouter>,
+) -> PatchFailure {
+    let mut reload = FakeReload::failing();
+    world
+        .patch(patch, &mut reload, member_router)
+        .await
+        .expect_err("the patch is refused")
+}
+
+fn assert_proxy_error(
+    failure: &PatchFailure,
+    message: &str,
+    error_type: ProxyErrorTypes,
+    code: &str,
+) {
+    let exception = proxy_error(failure);
+    assert_eq!(exception.message, message);
+    assert_eq!(exception.error_type, error_type.to_string());
+    assert_eq!(exception.code, code);
+}
+
 async fn no_database() {
-    let mut store = FakePatchStore::with_row(default_row());
+    let mut store = FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#));
     store.connected = false;
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
+        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
         .await
         .expect_err("no database client refuses the patch");
     let http = http_failure(&failure);
@@ -195,7 +213,7 @@ async fn storage_disabled() {
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
+        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
         .await
         .expect_err("storage off refuses the patch");
     let exception = proxy_error(&failure);
@@ -214,16 +232,10 @@ async fn config_only_model() {
         config_model_ids: vec![String::from("m-1")],
         ..Harness::new(FakePatchStore::without_row())
     };
-    let mut reload = FakeReload::failing();
-    let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
-        .await
-        .expect_err("a config deployment is not patchable");
+    let failure = rejected(&world, r#"{}"#, None).await;
+    assert!(world.store.writes().is_empty(), "nothing is written");
     let exception = proxy_error(&failure);
-    assert_eq!(
-        exception.message,
-        "Cannot edit config-based model. Store model in DB via /model/new first."
-    );
+    assert_eq!(exception.message, CONFIG_MODEL);
     assert_eq!(
         exception.error_type,
         ProxyErrorTypes::ValidationError.to_string()
@@ -233,22 +245,17 @@ async fn config_only_model() {
 
 async fn unknown_model() {
     let world = Harness::new(FakePatchStore::without_row());
-    let mut reload = FakeReload::failing();
-    let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
-        .await
-        .expect_err("an absent row is a 404");
-    let exception = proxy_error(&failure);
-    assert_eq!(exception.message, "Model m-1 not found on proxy.");
-    assert_eq!(
-        exception.error_type,
-        ProxyErrorTypes::NotFoundError.to_string()
+    let failure = rejected(&world, r#"{}"#, None).await;
+    assert_proxy_error(
+        &failure,
+        "Model m-1 not found on proxy.",
+        ProxyErrorTypes::NotFoundError,
+        "404",
     );
-    assert_eq!(exception.code, "404");
 }
 
 async fn missing_after_write() {
-    let mut store = FakePatchStore::with_row(default_row());
+    let mut store = FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#));
     store.missing_after_write = true;
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
@@ -256,7 +263,7 @@ async fn missing_after_write() {
         .patch(
             r#"{"litellm_params":{"temperature":0.2}}"#,
             &mut reload,
-            None::<&GrantingRouter>,
+            None::<&TestRouter>,
         )
         .await
         .expect_err("an update matching no row answers the 404");
@@ -273,7 +280,7 @@ async fn unauthorized_patch() {
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
+        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
         .await
         .expect_err("a non-admin naming no team is refused");
     let http = http_failure(&failure);
@@ -295,7 +302,7 @@ async fn member_marker_restricts_fields() {
         .patch(
             r#"{"model_name":"hijacked","litellm_params":{"temperature":0.5},"model_info":{"team_id":"team-2","custom":"lost"}}"#,
             &mut reload,
-            Some(&GrantingRouter),
+            Some(&TestRouter { refusal: None }),
         )
         .await
         .expect("the member write is stored");
@@ -324,7 +331,11 @@ async fn blocked_false_admin_only() {
     };
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{"blocked":false}"#, &mut reload, Some(&GrantingRouter))
+        .patch(
+            r#"{"blocked":false}"#,
+            &mut reload,
+            Some(&TestRouter { refusal: None }),
+        )
         .await
         .expect_err("only a proxy admin changes blocked");
     let exception = proxy_error(&failure);
@@ -341,7 +352,7 @@ async fn credential_null_detaches() {
         .patch(
             r#"{"litellm_params":{"litellm_credential_name":null}}"#,
             &mut reload,
-            None::<&GrantingRouter>,
+            None::<&TestRouter>,
         )
         .await
         .expect("an admin detaches the credential");
@@ -357,7 +368,8 @@ async fn unknown_credential() {
     let world = Harness {
         policy: FakePolicy {
             credential: Some(CredentialRefusal::NotFound(String::from("missing"))),
-            ..FakePolicy::default()
+            strategy: false,
+            marker: MemberMarker::Unchanged,
         },
         ..Harness::with_row()
     };
@@ -366,7 +378,7 @@ async fn unknown_credential() {
         .patch(
             r#"{"litellm_params":{"litellm_credential_name":"missing"}}"#,
             &mut reload,
-            None::<&GrantingRouter>,
+            None::<&TestRouter>,
         )
         .await
         .expect_err("an unknown credential is refused");
@@ -394,7 +406,7 @@ async fn aws_session_tag_denied() {
         .patch(
             r#"{"litellm_params":{"aws_session_tags":[{"Key":"team","Value":"other"}]}}"#,
             &mut reload,
-            Some(&GrantingRouter),
+            Some(&TestRouter { refusal: None }),
         )
         .await
         .expect_err("a member cannot grant session tags");
@@ -407,8 +419,9 @@ async fn aws_session_tag_denied() {
 async fn strategy_router_denied() {
     let world = Harness {
         policy: FakePolicy {
+            credential: None,
             strategy: true,
-            ..FakePolicy::default()
+            marker: MemberMarker::Unchanged,
         },
         ..Harness::with_row()
     };
@@ -417,7 +430,7 @@ async fn strategy_router_denied() {
         .patch(
             r#"{"litellm_params":{"complexity_router_config":{}}}"#,
             &mut reload,
-            None::<&GrantingRouter>,
+            None::<&TestRouter>,
         )
         .await
         .expect_err("a strategy-router violation is refused");
@@ -435,11 +448,10 @@ async fn http_exception_unchanged() {
         caller: plain_user(),
         ..Harness::with_team_row()
     };
-    let mut reload = FakeReload::live(&["m-1"]);
-    let failure = world
-        .patch(r#"{}"#, &mut reload, Some(&RefusingRouter))
-        .await
-        .expect_err("the member policy refuses the write");
+    let router = TestRouter {
+        refusal: Some(String::from("the member policy refused")),
+    };
+    let failure = rejected(&world, r#"{}"#, Some(&router)).await;
     let http = http_failure(&failure);
     assert_eq!(http.status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -456,23 +468,23 @@ async fn proxy_exception_unchanged() {
         caller: plain_user(),
         ..Harness::with_team_row()
     };
-    let mut reload = FakeReload::live(&["m-1"]);
-    let failure = world
-        .patch(r#"{"blocked":false}"#, &mut reload, Some(&GrantingRouter))
-        .await
-        .expect_err("the proxy exception passes through");
-    let exception = proxy_error(&failure);
-    assert_eq!(exception.message, BLOCKED_ADMIN_ONLY);
-    assert_eq!(exception.code, "403");
+    let router = TestRouter { refusal: None };
+    let failure = rejected(&world, r#"{"blocked":false}"#, Some(&router)).await;
+    assert_proxy_error(
+        &failure,
+        BLOCKED_ADMIN_ONLY,
+        ProxyErrorTypes::AuthError,
+        "403",
+    );
 }
 
 async fn unexpected_error_500() {
-    let mut store = FakePatchStore::with_row(default_row());
+    let mut store = FakePatchStore::with_row(stored_row(r#"{"id":"m-1"}"#));
     store.read_failure = true;
     let world = Harness::new(store);
     let mut reload = FakeReload::live(&["m-1"]);
     let failure = world
-        .patch(r#"{}"#, &mut reload, None::<&GrantingRouter>)
+        .patch(r#"{}"#, &mut reload, None::<&TestRouter>)
         .await
         .expect_err("a storage failure becomes the outer 500");
     let exception = proxy_error(&failure);

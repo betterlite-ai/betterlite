@@ -11,8 +11,7 @@ use crate::model_write_fields::fields::ModelPatch;
 
 const STRING_MESSAGE: &str = "Input should be a valid string";
 
-// updateDeployment as pydantic builds it: the two blobs carry ModelInfo's id/defaults and GenericLiteLLMParams'
-// false defaults, while every explicit null stays for update_db_model's clear loops.
+// updateDeployment as pydantic builds it: ModelInfo's id/defaults and the params' false defaults, with every null kept for the clear loops.
 #[derive(Debug)]
 pub struct PatchRequest {
     pub patch: UpdateDeployment,
@@ -73,7 +72,10 @@ fn model_info(mut info: JsonObject) -> Result<JsonObject, BodyError> {
         }
         Some(Json::Text(text)) => Json::Text(text.clone()),
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            return Err(invalid_id());
+            return Err(BodyError::value_error(
+                &["body", "model_info", "id"],
+                STRING_MESSAGE.to_owned(),
+            ));
         }
     };
     info.insert("id".to_owned(), id);
@@ -81,8 +83,4 @@ fn model_info(mut info: JsonObject) -> Result<JsonObject, BodyError> {
         info.entry(flag.to_owned()).or_insert(Json::Bool(false));
     }
     Ok(info)
-}
-
-fn invalid_id() -> BodyError {
-    BodyError::value_error(&["body", "model_info", "id"], STRING_MESSAGE.to_owned())
 }

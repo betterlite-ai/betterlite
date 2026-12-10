@@ -9,16 +9,19 @@ use crate::model_team_assignment::types::{MIRRORED_PRICING_FIELDS, StoredDeploym
 use super::error::{PatchFailure, unexpected};
 use super::store::StoredRow;
 
-// create_object_audit_log's before_value and after_value: db_model.model_dump_json(exclude_none=True) and the same
-// dump of the row the update returned.
+// before_value is db_model's dump and after_value the returned row's, both exclude_none with the blobs Deployment would rebuild.
 pub fn values(existing: &StoredRow, written: &StoredRow) -> Result<(String, String), PatchFailure> {
-    let before = encode(deployment_dump(&existing.dump, &existing.deployment))?;
-    let after = encode(without_nulls(&written.dump))?;
+    let before = serde_json::to_string(&Json::Object(deployment_dump(
+        &existing.dump,
+        &existing.deployment,
+    )))
+    .map_err(|error| unexpected(&error))?;
+    let after = serde_json::to_string(&Json::Object(without_nulls(&written.dump)))
+        .map_err(|error| unexpected(&error))?;
     Ok((before, after))
 }
 
-// Deployment(**row.model_dump(exclude_none=True)): the row's columns with the two blobs pydantic would rebuild, nulls
-// gone, each price mirrored onto ModelInfo, and ModelInfo's own defaults filled in.
+// Deployment(**row.model_dump(exclude_none=True)): nulls gone, both blobs rebuilt, prices mirrored and ModelInfo's defaults filled in.
 fn deployment_dump(row: &JsonObject, deployment: &StoredDeployment) -> JsonObject {
     let mut value = without_nulls(row);
     value.insert(
@@ -52,8 +55,4 @@ fn model_info(params: &JsonObject, info: &JsonObject) -> JsonObject {
         }
     }
     built
-}
-
-fn encode(value: JsonObject) -> Result<String, PatchFailure> {
-    serde_json::to_string(&Json::Object(value)).map_err(|error| unexpected(&error))
 }

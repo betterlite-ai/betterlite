@@ -64,11 +64,6 @@ impl<'db> PostgresPatchStore<'db> {
             repository: ModelRepository::new(client, publish, None, cipher),
         }
     }
-
-    #[must_use]
-    pub const fn repository(&self) -> &ModelRepository<'db> {
-        &self.repository
-    }
 }
 
 #[async_trait]
@@ -126,9 +121,14 @@ fn update_write(
     );
     record.insert(
         "litellm_params".to_owned(),
-        parse_json(&update.litellm_params)?,
+        serde_json::from_str(&update.litellm_params)
+            .map_err(|source| ModelTeamAssignmentError::Row { source })?,
     );
-    record.insert("model_info".to_owned(), parse_json(&update.model_info)?);
+    record.insert(
+        "model_info".to_owned(),
+        serde_json::from_str(&update.model_info)
+            .map_err(|source| ModelTeamAssignmentError::Row { source })?,
+    );
     if let Some(blocked) = update.blocked {
         record.insert("blocked".to_owned(), JsonData::Bool(blocked));
     }
@@ -143,12 +143,7 @@ fn update_write(
     Ok(RowWrite(record))
 }
 
-fn parse_json(text: &str) -> Result<JsonData, ModelTeamAssignmentError> {
-    serde_json::from_str(text).map_err(|source| ModelTeamAssignmentError::Row { source })
-}
-
-// Deployment(**row.model_dump(exclude_none=True)) beside LiteLLM's row dump: prices mirrored, and each timestamp
-// written as Python's isoformat so a millisecond column reads back the digits a pydantic datetime dumps.
+// Deployment(**row.model_dump(exclude_none=True)) beside the row dump: prices mirrored, timestamps as Python isoformat.
 fn stored_row(row: &ProxyModelTable) -> Result<StoredRow, ModelTeamAssignmentError> {
     let encode = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
     let encoded = serde_json::to_string(&row.fields).map_err(encode)?;
