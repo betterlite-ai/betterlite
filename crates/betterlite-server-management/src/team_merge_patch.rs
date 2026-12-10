@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
-use crate::team_request_contracts::shared::RequestProjection;
+use crate::team_request_contracts::shared::RequestProjection as _;
 use crate::team_request_contracts::update::{PatchTeamRequest, UpdateTeamRequest};
 use crate::team_update::steps::DB_NOT_CONNECTED_ERROR;
 
@@ -53,15 +53,15 @@ fn ensure_body_id_matches_path(
     team_id: &str,
     body_team_id: Option<&str>,
 ) -> Result<(), TeamMergePatchError> {
-    let Some(body_team_id) = body_team_id else {
+    let Some(named_team_id) = body_team_id else {
         return Ok(());
     };
-    if body_team_id == team_id {
+    if named_team_id == team_id {
         return Ok(());
     }
     Err(TeamMergePatchError::http(
         400,
-        &format!("team_id in body ({body_team_id}) does not match team_id in path ({team_id})"),
+        &format!("team_id in body ({named_team_id}) does not match team_id in path ({team_id})"),
     ))
 }
 

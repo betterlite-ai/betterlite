@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
@@ -95,11 +95,11 @@ impl TeamMergePatchEffects for FakeEffects {
     ) -> Result<JsonData, TeamMergePatchError> {
         self.merge_inputs
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push((stored.clone(), patch.clone()));
         self.merge_result
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or_else(|| Ok(patch.clone()))
     }
@@ -114,11 +114,11 @@ impl TeamMergePatchEffects for FakeEffects {
             subject: caller.principal.subject.clone(),
             changed_by: caller.litellm_changed_by.map(str::to_owned),
         });
-        let outcome = self.execute_result.lock().unwrap().take();
-        match outcome {
-            Some(result) => result,
-            None => Ok(response("team-1", "Team One")),
-        }
+        self.execute_result
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| Ok(response("team-1", "Team One")))
     }
 }
 
@@ -181,8 +181,12 @@ async fn body_id_matching_path() {
     let request = patch(r#"{"team_id":"team-1","team_alias":"Renamed"}"#);
     let table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     assert_eq!(table.fields.base.team_alias.as_deref(), Some("Team One"));
-    let recorded = fake.executed.lock().unwrap();
-    let record = recorded.as_ref().expect("the executor ran");
+    let record = fake
+        .executed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the executor ran");
     assert_eq!(record.request.team_id, "team-1");
     assert_eq!(record.request.fields.team_alias.as_deref(), Some("Renamed"));
 }
@@ -219,8 +223,12 @@ async fn metadata_absent() {
     let table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     assert_eq!(table.fields.base.team_alias.as_deref(), Some("Team One"));
     assert_eq!(fake.lookups.load(Ordering::SeqCst), 0);
-    let recorded = fake.executed.lock().unwrap();
-    let record = recorded.as_ref().expect("the executor ran");
+    let record = fake
+        .executed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the executor ran");
     assert_eq!(record.request.team_id, "team-1");
     assert!(record.request.fields.metadata.is_none());
 }
@@ -243,8 +251,12 @@ async fn metadata_recursive_null() {
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].0, stored);
     assert_eq!(inputs[0].1, json(r#"{"nested":{"a":null}}"#));
-    let recorded = fake.executed.lock().unwrap();
-    let record = recorded.as_ref().expect("the executor ran");
+    let record = fake
+        .executed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the executor ran");
     let JsonData::Object(expected) = merged else {
         panic!("the fixture is an object");
     };
@@ -266,8 +278,12 @@ async fn metadata_replaces_non_object() {
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].0, json("{}"));
     assert_eq!(inputs[0].1, json(r#"{"x":1}"#));
-    let recorded = fake.executed.lock().unwrap();
-    let record = recorded.as_ref().expect("the executor ran");
+    let record = fake
+        .executed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the executor ran");
     assert_eq!(
         record.request.fields.metadata.as_ref(),
         Some(&BTreeMap::from([("x".to_owned(), json("1"))]))
@@ -331,8 +347,12 @@ async fn changed_by_forwarded() {
     let fake = FakeEffects::new(true);
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let _table = patch_team("team-1", request, &caller, &fake).await.unwrap();
-    let recorded = fake.executed.lock().unwrap();
-    let record = recorded.as_ref().expect("the executor ran");
+    let record = fake
+        .executed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the executor ran");
     assert_eq!(record.changed_by.as_deref(), Some("admin@example.com"));
     assert_eq!(record.subject, "caller");
 }

@@ -47,14 +47,14 @@ fn issue(
     kind: &'static str,
     loc: Vec<&'static str>,
     msg: &'static str,
-    input: JsonData,
+    input: &JsonData,
 ) -> Response {
     let body = ValidationBody {
         detail: vec![ValidationIssue {
             kind,
             loc,
             msg,
-            input,
+            input: JsonData::clone(input),
         }],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
@@ -96,7 +96,7 @@ pub(super) fn decode(body: &[u8]) -> Result<PatchTeamRequest, Box<Response>> {
             "model_attributes_type",
             vec!["body"],
             DICTIONARY_MESSAGE,
-            value,
+            &value,
         )));
     };
     match fields.get("team_id") {
@@ -109,7 +109,7 @@ pub(super) fn decode(body: &[u8]) -> Result<PatchTeamRequest, Box<Response>> {
             "string_type",
             vec!["body", "team_id"],
             STRING_MESSAGE,
-            value.clone(),
+            &value,
         ))),
     }
 }
