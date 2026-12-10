@@ -345,5 +345,16 @@ fn no_file_reads_fail() {
     let read_error = files
         .read(Path::new("/audio"))
         .expect_err("the memory upload refuses a path read");
-    assert!(read_error.to_string().contains("in memory"));
+    assert_eq!(
+        read_error.to_string(),
+        "the audio upload is read from memory"
+    );
+    let open_error = files
+        .open(Path::new("/audio"))
+        .err()
+        .expect("the memory upload refuses a path open");
+    assert_eq!(
+        open_error.to_string(),
+        "the audio upload is read from memory"
+    );
 }

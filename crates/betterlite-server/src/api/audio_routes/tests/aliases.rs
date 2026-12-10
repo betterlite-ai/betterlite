@@ -1,6 +1,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use tower::ServiceExt as _;
 
@@ -134,18 +135,36 @@ fn assert_missing_file_detail(body: &JsonValue) {
     assert_eq!(detail[0].get("input").cloned(), Some(JsonValue::Null));
 }
 
-async fn unauthorized_body(application: &Router, uri: &str, bearer: Option<&str>) -> JsonValue {
-    let request = authenticated_request(uri, bearer);
-    let response = application
-        .clone()
-        .oneshot(request)
-        .await
-        .expect("the router answers");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    body_json(response).await
+// the shared auth middleware answers as LiteLLM does: no key is 401, a wrong key with no db is 400
+async fn unauthorized_aliases() {
+    let application = full_router(&config_with(AUTH_CONFIG, &[]));
+    for uri in [
+        "/audio/speech",
+        "/v1/audio/speech",
+        "/audio/transcriptions",
+        "/v1/audio/transcriptions",
+    ] {
+        assert_missing_credential(&application, uri).await;
+        assert_invalid_credential(&application, uri).await;
+    }
 }
 
-fn assert_auth_error(body: &JsonValue) {
+async fn alias_answer(application: &Router, uri: &str, bearer: Option<&str>) -> Response {
+    application
+        .clone()
+        .oneshot(authenticated_request(uri, bearer))
+        .await
+        .expect("the router answers")
+}
+
+async fn assert_missing_credential(application: &Router, uri: &str) {
+    let response = alias_answer(application, uri, None).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/message").and_then(JsonValue::as_str),
+        Some("Authentication Error, No api key passed in.")
+    );
     assert_eq!(
         body.pointer("/error/type").and_then(JsonValue::as_str),
         Some("auth_error")
@@ -158,23 +177,23 @@ fn assert_auth_error(body: &JsonValue) {
         body.pointer("/error/code").and_then(JsonValue::as_str),
         Some("401")
     );
-    assert_eq!(
-        body.pointer("/error/message").and_then(JsonValue::as_str),
-        Some("the API key is not valid")
-    );
 }
 
-async fn unauthorized_aliases() {
-    let application = full_router(&config_with(AUTH_CONFIG, &[]));
-    for uri in [
-        "/audio/speech",
-        "/v1/audio/speech",
-        "/audio/transcriptions",
-        "/v1/audio/transcriptions",
-    ] {
-        for bearer in [None, Some("Bearer wrong-key")] {
-            let body = unauthorized_body(&application, uri, bearer).await;
-            assert_auth_error(&body);
-        }
-    }
+async fn assert_invalid_credential(application: &Router, uri: &str) {
+    let response = alias_answer(application, uri, Some("Bearer wrong-key")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/message").and_then(JsonValue::as_str),
+        Some("No connected db.")
+    );
+    assert_eq!(
+        body.pointer("/error/type").and_then(JsonValue::as_str),
+        Some("no_db_connection")
+    );
+    assert_eq!(body.pointer("/error/param").cloned(), Some(JsonValue::Null));
+    assert_eq!(
+        body.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("400")
+    );
 }

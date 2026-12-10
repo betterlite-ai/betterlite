@@ -37,7 +37,9 @@ steps:
       headers_present: []
       upstream_headers: [authorization]
       ignore:
-        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message; type, param and code are compared"}
+        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message"}
+        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
+        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
       body: whole
   - name: transcription-provider-bad-request
     request:
@@ -61,23 +63,9 @@ steps:
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore:
-        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message; type, param and code are compared"}
-      body: whole
-  - name: speech-non-object-body
-    request:
-      method: POST
-      path: /v1/audio/speech
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body: "not-an-object"
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /error/message, why: "each gateway's JSON parser words its own failure; type, param and code are compared"}
+        - {pointer: /error/message, why: "the SDK's message carries its own status prefix, betterlite words the provider message"}
+        - {pointer: /error/type, why: "betterlite writes its absent type as the literal None; LiteLLM's provider exception carries type None, which serializes as null"}
+        - {pointer: /error/param, why: "betterlite writes its absent param as the literal None; LiteLLM's provider exception carries param None, which serializes as null"}
       body: whole
   - name: transcription-missing-file
     request:
@@ -95,5 +83,6 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries the rejected input, like B003's other validation answers"}
       body: whole

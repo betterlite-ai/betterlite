@@ -224,23 +224,4 @@ steps:
           - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
     upstream: []
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
-  - name: no-openai-v1-speech-alias
-    request:
-      method: POST
-      path: /openai/v1/audio/speech
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body: {model: tts, input: hello, voice: alloy}
-    upstream: []
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
-  - name: no-deployment-speech-alias
-    request:
-      method: POST
-      path: /openai/deployments/tts/audio/speech
-      headers:
-        authorization: Bearer sk-test
-        content-type: application/json
-      body: {model: tts, input: hello, voice: alloy}
-    upstream: []
-    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # /openai/* belongs to LiteLLM's catch-all passthrough, which answers 500 without OPENAI_API_KEY and breaks the pooled connection, so the alias 404 stays with the no_provider_aliases test
