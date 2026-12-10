@@ -140,18 +140,7 @@ impl Settings {
         api_key: Option<&SecretString>,
     ) -> Option<String> {
         match identity {
-            CompatibleIdentity::Compactifai => {
-                Some(self.host_identity.resolve_compactifai(api_base, api_key).0)
-            }
-            CompatibleIdentity::Cometapi => Some(
-                first_text([
-                    api_base,
-                    self.api_base.as_deref(),
-                    self.cometapi_api_base.as_deref(),
-                    None,
-                ])
-                .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
-            ),
+            CompatibleIdentity::Bytez => None,
             CompatibleIdentity::Gdc => {
                 let configured_base =
                     self.gdc_api_base
@@ -164,7 +153,18 @@ impl Settings {
                     self.api_base.as_deref(),
                 ])
             }
-            CompatibleIdentity::Bytez => None,
+            CompatibleIdentity::Cometapi => Some(
+                first_text([
+                    api_base,
+                    self.api_base.as_deref(),
+                    self.cometapi_api_base.as_deref(),
+                    None,
+                ])
+                .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
+            ),
+            CompatibleIdentity::Compactifai => {
+                Some(self.host_identity.resolve_compactifai(api_base, api_key).0)
+            }
         }
     }
 }
