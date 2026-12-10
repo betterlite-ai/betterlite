@@ -4,7 +4,7 @@ use std::error::Error as _;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_openai::deepinfra::rerank::RerankError;
 
-use super::{FamilyRerankConfig, deepinfra_failure};
+use super::{FamilyRerankConfig, deepinfra_failure, deepinfra_response};
 use crate::embedding_rerank_providers::error::FamilyError;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 
@@ -40,4 +40,21 @@ fn deepinfra_endpoint_keeps_the_model_and_leaf_error() {
         family.endpoint(None, "reranker"),
         Err(FamilyError::DeepinfraRerank(RerankError::MissingApiBase))
     ));
+}
+
+#[test]
+fn deepinfra_response_projects_scores_and_request_identity() {
+    let response = deepinfra_response(
+        br#"{"scores":[0.9],"input_tokens":4,"request_id":"r-1"}"#,
+        "deepinfra/reranker",
+        RerankResponse::default(),
+    );
+    assert_eq!(response.id.as_deref(), Some("r-1"));
+    assert_eq!(response.results.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        response.hidden_params.get("model"),
+        Some(&betterlite_models::decisions::Json::Text(String::from(
+            "deepinfra/reranker"
+        )))
+    );
 }
