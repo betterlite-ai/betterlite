@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
+use axum::extract::MatchedPath;
 use axum::http::{Request, header};
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_auth::auth_key_lookup::key_identity;
@@ -10,6 +11,8 @@ use betterlite_auth::auth_route_patterns::canonical::{
 use betterlite_auth::auth_route_policy::admission::{RoutePolicyInput, is_api_route_allowed};
 use betterlite_auth::auth_route_policy::mask::mask_user_id;
 use betterlite_auth::auxiliary_routes::INFO_ROUTES;
+use betterlite_auth::management_routes::ORG_ADMIN_ONLY_ROUTES;
+use betterlite_auth::organization_route_policy::team_context::PATCH_TEAM_ROUTE_TEMPLATE;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::classifier::is_llm_api_route;
@@ -46,6 +49,7 @@ pub struct RoutePolicyStageInput {
     pub token: Option<UserAPIKeyAuth>,
     pub user: Option<LiteLLMUserTable>,
     pub route: String,
+    pub route_template: Option<String>,
     pub method: Option<String>,
     pub user_id_query: Option<String>,
     pub body: JsonObject,
@@ -82,6 +86,10 @@ pub(crate) fn stage_input(
         token: rule.token.clone(),
         user: rule.user.clone(),
         route,
+        route_template: request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(|matched| matched.as_str().to_owned()),
         method: Some(request.method().as_str().to_uppercase()),
         user_id_query: query_user_id(request.uri().query()),
         body: parsed,
@@ -106,6 +114,14 @@ pub(crate) fn run_stage(stage: &RoutePolicyStageInput) -> Result<AuthContext, St
     };
     // LiteLLM forces a PROXY_ADMIN user row from the token when the store has none, so the record's own role stands in for it here (user_api_key_auth.py L3010-L3015).
     if stage.user.is_none() && stage.context.principal.roles.contains(&Role::PlatformAdmin) {
+        return Ok(stage.context.clone());
+    }
+    // auth_checks.py L1249-L1270 runs the organization check before _is_api_route_allowed on these routes
+    if ORG_ADMIN_ONLY_ROUTES.contains(&stage.route.as_str()) {
+        return Ok(stage.context.clone());
+    }
+    // LiteLLM judges the route on the body add_team_org_context fills and the membership row the common checks fetched, so the PATCH template is theirs (auth_checks.py L1263-L1275)
+    if stage.route_template.as_deref() == Some(PATCH_TEAM_ROUTE_TEMPLATE) {
         return Ok(stage.context.clone());
     }
     // the auth chain read the owner row and stamped its role on the key, so that role and the key's user id stand in for the row the stage does not carry (user_api_key_auth.py L2267-L2299, auth_checks.py L1305-L1310)

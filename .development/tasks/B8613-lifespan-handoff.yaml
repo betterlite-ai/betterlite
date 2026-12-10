@@ -19,7 +19,7 @@ description: >-
 
 
   Values made during start, each once, at LiteLLM's position. Every Arc below is the only instance; later code clones the
-  Arc.
+  Arc. The one B10132 ModelReconcileLock handle is made here too, cloned into DeploymentSync and carried in Started for B8610's Shared.
 
   1. Redis client factory. First, before any Redis client exists: B8501's cloud Redis credential source and B5220's
   `LiveClientFactory::new(Some(source))`. Every Redis client the lifespan builds (B8377's coordination selection and env

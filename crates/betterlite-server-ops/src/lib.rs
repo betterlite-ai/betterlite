@@ -59,6 +59,7 @@ pub mod search_settings_routes;
 pub mod semantic_cache;
 pub mod settings_api;
 pub mod settings_services;
+pub mod signup_defaults_routes;
 pub mod speech_providers;
 pub mod subscription_dispatch;
 pub mod template_preview;

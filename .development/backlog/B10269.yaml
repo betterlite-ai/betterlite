@@ -1,0 +1,13 @@
+id: B10269
+milestone: R2 bug fixes
+title: Management routes evict the cache the server authenticates from
+status: todo
+depends_on: []
+file: tasks/B10269-shared-auth-invalidation.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
