@@ -1,3 +1,4 @@
+pub mod changed_by;
 pub mod error;
 pub mod fixtures;
 pub mod ports;
