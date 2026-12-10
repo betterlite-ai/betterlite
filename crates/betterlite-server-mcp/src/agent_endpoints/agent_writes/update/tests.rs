@@ -247,6 +247,32 @@ async fn a_failed_registry_write_answers_500_after_the_deregistration() {
     );
 }
 
+#[tokio::test]
+async fn patch_without_a_caller_id_stores_unknown_as_the_updater() {
+    let fake_store = store(OLD_AGENT);
+    let admin = caller(ADMIN, None);
+    let test_state = state(
+        Arc::clone(&fake_store),
+        reads(Some(OLD_AGENT)),
+        urls(),
+        registry(),
+        allow(),
+    );
+    let reply = send(
+        test_state,
+        "PATCH",
+        AGENT_PATH,
+        Some(RENAME_BODY),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        fake_store.records().patched.first().unwrap().updated_by,
+        "unknown"
+    );
+}
+
 #[test]
 fn the_legacy_identity_is_the_litellm_params_map_on_both_bodies() {
     let config: AgentConfig = serde_json::from_str(LEGACY_BODY).unwrap();
