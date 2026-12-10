@@ -103,7 +103,7 @@ fn contract_error(error: &TeamContractError) -> Response {
 pub(super) fn decode(body: &[u8]) -> Result<PatchTeamRequest, BodyError> {
     let decoded = match decode_team_request(body) {
         Ok(decoded) => decoded,
-        Err(error) => return Err(decode_error(error)),
+        Err(error) => return Err(decode_error(&error)),
     };
     let value = decoded.json;
     let JsonData::Object(fields) = &value else {
@@ -130,7 +130,7 @@ pub(super) fn decode(body: &[u8]) -> Result<PatchTeamRequest, BodyError> {
 
 // A malformed document is FastAPI's json_invalid issue; the loader's size and depth bounds are the uncaught failures LiteLLM's merge raises.
 #[cfg_attr(test, mutants::skip)]
-fn decode_error(error: DecodeError) -> BodyError {
+fn decode_error(error: &DecodeError) -> BodyError {
     let message = error.to_string();
     match error {
         DecodeError::Document(_) | DecodeError::Bounded(PrivateJsonError::Decode(_)) => {
