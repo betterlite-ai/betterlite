@@ -34,7 +34,7 @@ use crate::member_row_write::fixtures::budgets::FakeBudget;
 use crate::microsoft_group_sync::adapter::TeamCreateSsoService;
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::proxy_request_contracts::budget::BudgetNewRequest;
-use crate::team_create::ports::{TeamCreateAudit, TeamCreateAuditEntry};
+use crate::team_create::ports::{TeamCreateAudit, TeamCreateAuditEntry, TeamCreateBackend};
 use crate::team_create::postgres::PostgresTeamCreate;
 use crate::team_create::service::{TeamCreatePorts, TeamCreateSettings};
 use crate::team_fields::validation::TeamMetadataValidatorRegistry;
@@ -272,6 +272,8 @@ async fn partial_team_writes_survive_a_later_membership_failure() {
     assert_eq!(server.handle.seen.lock().unwrap().len(), 2);
     assert!(service.team_exists("team-a").await.unwrap());
     assert!(service.team_exists("team-b").await.unwrap());
+    assert!(backend.team_exists("team-a").await.unwrap());
+    assert!(backend.team_exists("team-b").await.unwrap());
     drop(service);
     drop(ports);
     drop(backend);

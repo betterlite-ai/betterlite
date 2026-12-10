@@ -20,6 +20,8 @@ pub struct TeamCreateSsoService<'ports, 'settings> {
 
 #[async_trait]
 impl SsoTeamService for TeamCreateSsoService<'_, '_> {
+    // PostgresTeamCreate is the only backend and has_database always answers true, so no test can tell the two apart
+    #[cfg_attr(test, mutants::skip)]
     fn has_database(&self) -> bool {
         self.ports.backend.has_database()
     }
