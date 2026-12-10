@@ -71,6 +71,12 @@ const fetchMock = vi.fn();
 const responseBody = (body: unknown): Response =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
+const recordRequest = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const request =
+    input instanceof Request ? input : new Request(new URL(String(input), "http://localhost:3000"), init);
+  requests.push({ url: new URL(request.url), method: request.method, body: await request.clone().text() });
+};
+
 const patchRequest = () => requests.find((request) => request.url.pathname === "/v2/organization/org-1");
 
 const bodyOf = (request: CapturedRequest | undefined): unknown => JSON.parse(request?.body ?? "null");
@@ -96,9 +102,7 @@ beforeEach(() => {
   requests.length = 0;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request =
-      input instanceof Request ? input : new Request(new URL(String(input), "http://localhost:3000"), init);
-    requests.push({ url: new URL(request.url), method: request.method, body: await request.clone().text() });
+    await recordRequest(input, init);
     return responseBody({});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -193,9 +197,10 @@ describe("OrgSettingsForm requests", () => {
   it("keeps the form open and does not report a save when the patch fails", async () => {
     const user = userEvent.setup();
     const onSaved = vi.fn();
-    fetchMock.mockImplementationOnce(
-      async () => new Response(JSON.stringify({ error: { message: "boom" } }), { status: 500 }),
-    );
+    fetchMock.mockImplementationOnce(async (input: RequestInfo | URL, init?: RequestInit) => {
+      await recordRequest(input, init);
+      return new Response(JSON.stringify({ error: { message: "boom" } }), { status: 500 });
+    });
     renderForm(onSaved);
 
     await editAlias(user, "acme-2");
