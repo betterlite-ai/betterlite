@@ -93,6 +93,55 @@ async fn permission_normalization_replaces_the_stored_servers() {
 }
 
 #[tokio::test]
+async fn unchanged_team_grandfathers_the_stored_permission() {
+    let mut harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    harness
+        .script
+        .teams
+        .insert(String::from("team-1"), team("team-1", None));
+    let existing = token(
+        r#"{"token":"hashed","user_id":"owner","team_id":"team-1",
+        "object_permission":{"object_permission_id":"op-1","mcp_servers":["srv"]}}"#,
+    );
+    let mut data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the unchanged team keeps the stored grant");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("mcp_servers:1"))
+    );
+}
+
+#[tokio::test]
+async fn changed_team_drops_grandfathering() {
+    let mut harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    harness
+        .script
+        .teams
+        .insert(String::from("team-2"), team("team-2", None));
+    let existing = token(
+        r#"{"token":"hashed","user_id":"owner","team_id":"team-1",
+        "object_permission":{"object_permission_id":"op-1","mcp_servers":["srv"]}}"#,
+    );
+    let mut data =
+        body(r#"{"key":"hashed","team_id":"team-2","object_permission":{"mcp_servers":["srv"]}}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("a team move drops the stored grant");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("mcp_servers:0"))
+    );
+}
+
+#[tokio::test]
 async fn with_validated_object_permission_returns_the_normalized_request() {
     let mut harness = Harness::new(Some("owner"), None);
     harness.script.normalize_mcp = true;
