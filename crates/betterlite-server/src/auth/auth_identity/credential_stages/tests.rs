@@ -13,7 +13,7 @@ use crate::auth::auth_identity::{
 };
 use crate::auth::failures::stage_failure_response;
 use crate::auth::jwt_key_resolution::rule::JwtKeyResolutionRule;
-use crate::auth::jwt_provisioning::rule::{JwtProvisioningRule, JwtProvisioningStageInput};
+use crate::auth::jwt_provisioning::rule::JwtProvisioningRule;
 use crate::auth::jwt_team_authorization::rule::{
     JwtTeamAuthorizationRule, JwtTeamAuthorizationStageInput,
 };
@@ -182,12 +182,12 @@ fn default_run_answers_not_built() {
 
 #[test]
 fn raised_exception_keeps_the_not_built_answer() {
-    let input = CredentialInput::JwtProvisioning(Box::new(JwtProvisioningStageInput {
+    let input = CredentialInput::JwtTeamAuthorization(Box::new(JwtTeamAuthorizationStageInput {
         context: master_caller(),
     }));
     let master = SecretString::from(MASTER_TEXT.to_owned());
     let failure = dispatch(
-        AuthBackend::Credential(CredentialStage::JwtProvisioning),
+        AuthBackend::Credential(CredentialStage::JwtTeamAuthorization),
         &StageInput::Credential(input),
         &master,
     )
@@ -197,7 +197,7 @@ fn raised_exception_keeps_the_not_built_answer() {
     assert_eq!(exception.code, "500");
     assert_eq!(
         exception.message,
-        "betterlite does not run the jwt_provisioning auth stage yet"
+        "betterlite does not run the jwt_team_authorization auth stage yet"
     );
 }
 
