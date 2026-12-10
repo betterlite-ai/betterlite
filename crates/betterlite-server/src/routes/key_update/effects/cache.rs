@@ -2,7 +2,6 @@ use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
-use betterlite_server_management::access_group_sync::cache::AccessGroupCache;
 use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
 use betterlite_server_management::access_group_sync::key::{
     KeyAccessGroupUpdate, sync_key_update_access_groups,
@@ -60,18 +59,29 @@ pub(super) async fn groups(
         Some(None) => KeyAccessGroupUpdate::Cleared,
         Some(Some(ids)) => KeyAccessGroupUpdate::Groups(ids.as_slice()),
     };
-    let cache: &dyn AccessGroupCache = effects.runtime.map_or(&NO_GROUPS_CACHE, |runtime| {
-        runtime.invalidation.as_ref() as &dyn AccessGroupCache
-    });
-    sync_key_update_access_groups(
-        &database,
-        cache,
-        hash,
-        update,
-        existing.access_group_ids.as_deref(),
-    )
-    .await
-    .map_err(|error| failure(error.to_string()))
+    let result = match effects.runtime {
+        Some(runtime) => {
+            sync_key_update_access_groups(
+                &database,
+                runtime.invalidation.as_ref(),
+                hash,
+                update,
+                existing.access_group_ids.as_deref(),
+            )
+            .await
+        }
+        None => {
+            sync_key_update_access_groups(
+                &database,
+                &NO_GROUPS_CACHE,
+                hash,
+                update,
+                existing.access_group_ids.as_deref(),
+            )
+            .await
+        }
+    };
+    result.map_err(|error| failure(error.to_string()))
 }
 
 #[cfg_attr(test, mutants::skip)]

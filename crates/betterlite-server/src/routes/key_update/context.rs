@@ -133,7 +133,7 @@ pub(super) fn build_effects<'deps, 'call: 'deps>(
         deployments: context.deployments.as_ref(),
         general: &call.state.general,
         now: Utc::now(),
-        changed_by: changed_by(call.auth.user_id.as_deref(), call.changed_by),
+        changed_by: changed_by(call.caller.user_id.as_deref(), call.changed_by),
         zones: &call.state.zones,
         alias_rule: call
             .state

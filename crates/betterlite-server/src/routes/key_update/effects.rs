@@ -261,7 +261,10 @@ fn apply_rotation(
             .key_management_settings
             .store_virtual_keys,
     };
-    let interval = values.get("rotation_interval").and_then(string_of);
+    let interval = values
+        .get("rotation_interval")
+        .and_then(string_of)
+        .map(str::to_owned);
     let clock = KeyClock {
         now: effects.now,
         reset: &effects.state.config.sections.budget_reset,
@@ -270,7 +273,7 @@ fn apply_rotation(
     set_key_rotation_fields(
         values,
         switches,
-        interval,
+        interval.as_deref(),
         existing.key_alias.as_deref(),
         clock,
     )

@@ -32,7 +32,6 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use crate::state::ServerState;
 
 pub(super) const UPDATE_PATH: &str = "/key/update";
 const FUNCTION_NAME: &str = "update_key_fn";
@@ -105,12 +104,10 @@ async fn run_wrapped(
         http_request: None,
     };
     let handler = async move {
-        run(&effects, data)
-            .await
-            .map_err(|proxy| ManagementFailure {
-                exception: ExceptionFacts::default(),
-                error: proxy_response(proxy),
-            })
+        run(effects, data).await.map_err(|proxy| ManagementFailure {
+            exception: ExceptionFacts::default(),
+            error: proxy_response(proxy),
+        })
     };
     management_endpoint_wrapper::<Row, Response, _, NoEffects, NoEffects, NoEffects>(
         call, deps, handler,

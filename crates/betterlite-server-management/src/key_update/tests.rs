@@ -339,7 +339,7 @@ async fn missing_key() {
     let error = super::error::caught(failure);
     assert_eq!(error.code, "404");
     assert_eq!(error.param.as_deref(), Some("key"));
-    assert_eq!(error.error_type, "NotFoundError");
+    assert_eq!(error.error_type, "not_found_error");
     assert_eq!(error.message, "Key not found.");
 }
 
