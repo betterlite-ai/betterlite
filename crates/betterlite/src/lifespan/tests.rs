@@ -509,13 +509,14 @@ struct Harness {
 impl Harness {
     fn new(source: &str) -> Self {
         let log = Log::default();
+        let shutdown = RecordingShutdown {
+            log: log.clone(),
+            failure: Mutex::new(None),
+            langfuse: Langfuse::Absent,
+        };
         Self {
             startup: RecordingStartup::new(&log),
-            shutdown: RecordingShutdown {
-                log: log.clone(),
-                failure: Mutex::new(None),
-                langfuse: Langfuse::Absent,
-            },
+            shutdown,
             serve: FakeServe {
                 log: log.clone(),
                 outcome: Answer::Yes,
@@ -559,9 +560,8 @@ impl Harness {
             shutdown,
             serve,
         };
-        let result = run_proxy(inputs).await;
         Outcome {
-            result,
+            result: run_proxy(inputs).await,
             entries: self.log.entries(),
             output: handle.text(),
             stderr: stderr_handle.text(),
