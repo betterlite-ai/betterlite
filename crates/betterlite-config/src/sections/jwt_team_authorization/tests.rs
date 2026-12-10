@@ -2,6 +2,8 @@
 
 use crate::loader::ConfigLoader;
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 #[rstest::rstest]
 #[case::absent("general_settings: {}")]
@@ -67,4 +69,16 @@ fn literal_rbac_true() {
             .jwt_team_authorization
             .enforce_rbac
     );
+}
+
+#[rstest::rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/jwt-team-authorization-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(path).expect("every corpus seed is readable");
+    let lookup = BTreeMap::from([(String::from("RBAC"), String::from("true"))]);
+    let config = ConfigLoader { lookup }
+        .load(&source)
+        .expect("every corpus seed loads");
+    assert!(config.sections.jwt_team_authorization.enforce_rbac);
 }

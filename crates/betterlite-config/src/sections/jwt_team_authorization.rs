@@ -19,7 +19,10 @@ pub struct Settings {
 }
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let enforce_rbac = match self.general_settings.enforce_rbac {
             None => false,
             Some(Boolean::Literal(value)) => value,
