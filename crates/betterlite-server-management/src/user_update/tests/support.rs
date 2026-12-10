@@ -198,18 +198,17 @@ impl AuditTaskSpawner for NoSpawner {
 fn test_write(row: &Row) -> Result<UserWrite, WriteFieldsError> {
     let mut fields = BTreeMap::new();
     for (name, value) in row {
-        let column = user_column(name).ok_or_else(|| WriteFieldsError::Mapping {
-            source: Box::from(format!("unknown user field {name}")),
+        let column = user_column(name).ok_or_else(|| WriteFieldsError::UnknownUser {
+            field: name.clone(),
         })?;
         let definition = column.definition();
-        fields.insert(
-            column,
-            write_value(definition.name, definition.sql_type, value).map_err(|error| {
-                WriteFieldsError::Mapping {
-                    source: Box::from(error),
+        let mapped =
+            write_value(definition.name, definition.sql_type, value).map_err(|_error| {
+                WriteFieldsError::Column {
+                    field: definition.name,
                 }
-            })?,
-        );
+            })?;
+        fields.insert(column, mapped);
     }
     Ok(UserWrite(fields))
 }

@@ -14,9 +14,11 @@ use self::support::{admin, execute, parse, postgres_effects};
 use crate::key_create_caller::CreateCaller;
 use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
+use crate::user_update::store::WriteFieldsError;
 
 mod after;
 mod authz;
+mod error;
 mod fixtures;
 mod params;
 mod support;
@@ -296,7 +298,13 @@ async fn postgres_failure_effects() {
     let failure = execute(&update, &caller, &config, None, &effects)
         .await
         .expect_err("the user write overflows the pinned column");
-    assert!(matches!(failure, UserUpdateError::Plain(_)));
+    let UserUpdateError::WriteFields(error) = failure else {
+        panic!("the overflowed column is a row-mapping failure");
+    };
+    assert!(
+        matches!(error.as_ref(), WriteFieldsError::Column { field } if *field == "max_parallel_requests"),
+        "the overflowing column is named"
+    );
 
     assert_eq!(
         permission_rows(&pool).await,

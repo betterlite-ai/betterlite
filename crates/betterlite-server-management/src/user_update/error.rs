@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -42,6 +43,21 @@ pub enum UserUpdateError {
     Plain(String),
     #[error(transparent)]
     Proxy(Box<ProxyException>),
+    // A dependency failure keeps its own type until the route renders the answer.
+    #[error("{0}")]
+    Decode(#[source] Arc<DecodeError>),
+    #[error("{0}")]
+    WriteFields(#[source] Arc<WriteFieldsError>),
+    #[error("{0}")]
+    PasswordField(#[source] Arc<PasswordFieldError>),
+    #[error("{0}")]
+    Guard(#[source] Arc<ManagementGuardError>),
+    #[error("{0}")]
+    UiSession(#[source] Arc<UiSessionError>),
+    #[error("{0}")]
+    ObjectPermission(#[source] Arc<ObjectPermissionError>),
+    #[error("{0}")]
+    KeyPatch(#[source] Arc<KeyPatchError>),
 }
 
 impl UserUpdateError {
@@ -61,31 +77,75 @@ impl UserUpdateError {
         }
     }
 
-    // The route's own except: HTTPException keeps its status and detail text, a ProxyException passes through, and everything else is a 400.
+    // The route's own except: HTTPException keeps its status and detail text, a ProxyException passes through, and every dependency failure renders as the class it raises under.
     #[must_use]
     pub fn route_exception(&self) -> ProxyException {
         match self {
             Self::Proxy(exception) => exception.as_ref().clone(),
-            Self::Http { status, detail } => ProxyException::new(ProxyExceptionInit {
-                message: detail.message(),
-                error_type: ProxyErrorTypes::AuthError.to_string(),
-                param: Some(String::from("None")),
-                code: ExceptionCode::Status(i64::from(*status)),
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            }),
-            Self::Plain(message) => ProxyException::new(ProxyExceptionInit {
-                message: format!("Authentication Error, {message}"),
-                error_type: ProxyErrorTypes::AuthError.to_string(),
-                param: Some(String::from("None")),
-                code: ExceptionCode::Status(400),
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            }),
+            Self::Http { status, detail } => detail_exception(*status, detail.clone()),
+            Self::Plain(message) => plain_exception(message),
+            Self::Decode(error) => plain_exception(&error.to_string()),
+            Self::WriteFields(error) => plain_exception(&error.to_string()),
+            Self::PasswordField(error) => {
+                if let PasswordFieldError::Check(policy) = error.as_ref() {
+                    password_exception(policy)
+                } else {
+                    plain_exception(&error.to_string())
+                }
+            }
+            Self::Guard(error) => error.status_code().map_or_else(
+                || plain_exception(&error.to_string()),
+                |code| detail_exception(code.as_u16(), UpdateDetail::Error(error.to_string())),
+            ),
+            Self::UiSession(error) => {
+                if let UiSessionError::Password(policy) = error.as_ref() {
+                    password_exception(policy)
+                } else {
+                    plain_exception(&error.to_string())
+                }
+            }
+            Self::ObjectPermission(error) => {
+                if matches!(error.as_ref(), ObjectPermissionError::Ambiguous(_)) {
+                    detail_exception(
+                        error.status_code().map_or(400_u16, |code| code.as_u16()),
+                        UpdateDetail::Error(error.to_string()),
+                    )
+                } else {
+                    plain_exception(&error.to_string())
+                }
+            }
+            Self::KeyPatch(error) => match error.response() {
+                (Some(status), Some(DetailShape::Error)) => {
+                    detail_exception(status, UpdateDetail::Error(error.to_string()))
+                }
+                (Some(status), None | Some(DetailShape::Text)) => {
+                    detail_exception(status, UpdateDetail::Text(error.to_string()))
+                }
+                (None, _) => plain_exception(&error.to_string()),
+            },
         }
     }
+}
+
+// The one body FastAPI's HTTPException and the route's own plain failures share.
+fn detail_exception(status: u16, detail: UpdateDetail) -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: detail.message(),
+        error_type: ProxyErrorTypes::AuthError.to_string(),
+        param: Some(String::from("None")),
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+// An ordinary exception becomes 400 auth_error with "Authentication Error, " before its text.
+fn plain_exception(text: &str) -> ProxyException {
+    detail_exception(
+        400_u16,
+        UpdateDetail::Text(format!("Authentication Error, {text}")),
+    )
 }
 
 impl From<ProxyException> for UserUpdateError {
@@ -96,22 +156,19 @@ impl From<ProxyException> for UserUpdateError {
 
 impl From<DecodeError> for UserUpdateError {
     fn from(error: DecodeError) -> Self {
-        Self::Plain(error.to_string())
+        Self::Decode(Arc::new(error))
     }
 }
 
 impl From<WriteFieldsError> for UserUpdateError {
     fn from(error: WriteFieldsError) -> Self {
-        Self::Plain(error.to_string())
+        Self::WriteFields(Arc::new(error))
     }
 }
 
 impl From<PasswordFieldError> for UserUpdateError {
     fn from(error: PasswordFieldError) -> Self {
-        if let PasswordFieldError::Check(policy) = &error {
-            return Self::Proxy(Box::new(password_exception(policy)));
-        }
-        Self::Plain(error.to_string())
+        Self::PasswordField(Arc::new(error))
     }
 }
 
@@ -129,42 +186,24 @@ fn password_exception(policy: &PasswordError) -> ProxyException {
 
 impl From<ManagementGuardError> for UserUpdateError {
     fn from(error: ManagementGuardError) -> Self {
-        error.status_code().map_or_else(
-            || Self::Plain(error.to_string()),
-            |code| Self::http_error(code.as_u16(), &error.to_string()),
-        )
+        Self::Guard(Arc::new(error))
     }
 }
 
 impl From<UiSessionError> for UserUpdateError {
     fn from(error: UiSessionError) -> Self {
-        if let UiSessionError::Password(policy) = &error {
-            return Self::Proxy(Box::new(password_exception(policy)));
-        }
-        Self::Plain(error.to_string())
+        Self::UiSession(Arc::new(error))
     }
 }
 
 impl From<ObjectPermissionError> for UserUpdateError {
     fn from(error: ObjectPermissionError) -> Self {
-        if matches!(&error, ObjectPermissionError::Ambiguous(_)) {
-            let status = error.status_code().map_or(400, |code| code.as_u16());
-            return Self::http_error(status, &error.to_string());
-        }
-        Self::Plain(error.to_string())
+        Self::ObjectPermission(Arc::new(error))
     }
 }
 
 impl From<KeyPatchError> for UserUpdateError {
     fn from(error: KeyPatchError) -> Self {
-        match error.response() {
-            (Some(status), Some(DetailShape::Error)) => {
-                Self::http_error(status, &error.to_string())
-            }
-            (Some(status), None | Some(DetailShape::Text)) => {
-                Self::http(status, &error.to_string())
-            }
-            (None, _) => Self::Plain(error.to_string()),
-        }
+        Self::KeyPatch(Arc::new(error))
     }
 }

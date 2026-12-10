@@ -44,7 +44,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
-use crate::key_persistence::writes::user_write;
+use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -152,12 +152,18 @@ pub(super) fn update_effects(
         spend_layers: state.spend_layers.clone(),
         spend_batch: Arc::clone(&state.counters),
         new_user_id: Arc::new(|| Uuid::new_v4().to_string()),
-        // The binary's own row-to-column mapping, carrying the host's cause across the crate boundary.
-        write_fields: |row| {
-            user_write(row).map_err(|error| WriteFieldsError::Mapping {
-                source: Box::new(error),
-            })
-        },
+        // The binary's own row-to-column mapping, in the management crate's concrete failure type.
+        write_fields: |row| user_write(row).map_err(write_fields_error),
+    }
+}
+
+// The host's mapping failures, carried across the crate boundary as their own variants.
+#[cfg_attr(test, mutants::skip)]
+fn write_fields_error(error: WriteError) -> WriteFieldsError {
+    match error {
+        WriteError::UnknownKey { field } => WriteFieldsError::UnknownKey { field },
+        WriteError::UnknownUser { field } => WriteFieldsError::UnknownUser { field },
+        WriteError::Column { field } => WriteFieldsError::Column { field },
     }
 }
 

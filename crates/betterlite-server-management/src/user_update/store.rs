@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::sync::Arc;
 
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -34,14 +33,15 @@ mod silent;
 
 use silent::{NoJitter, SilentSink};
 
-// A host row-mapping failure, boxed so this crate carries the cause without the host's error type.
+// The host's row-mapping failure, in this crate's own type so its cause stays inspectable.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteFieldsError {
-    #[error("{source}")]
-    Mapping {
-        #[source]
-        source: Box<dyn Error + Send + Sync>,
-    },
+    #[error("the key payload field {field} is not a column")]
+    UnknownKey { field: String },
+    #[error("the user payload field {field} is not a column")]
+    UnknownUser { field: String },
+    #[error("the {field} value does not fit its column")]
+    Column { field: &'static str },
 }
 
 // The concrete collaborators one /user/update call reaches, resolved per request by the route.
