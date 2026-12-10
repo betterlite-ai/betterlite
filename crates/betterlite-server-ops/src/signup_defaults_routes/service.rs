@@ -1,4 +1,3 @@
-use super::user_defaults::DefaultInternalUserParams;
 use super::{
     decode::{SignupDefaults, SignupKind, decode_signup_defaults},
     error::SignupError,
@@ -74,38 +73,31 @@ async fn validate(
     defaults: &SignupDefaults,
 ) -> Result<SignupKind, SignupError> {
     match defaults {
-        SignupDefaults::User(user) => validate_user(state, caller, user)
-            .await
-            .map(|()| SignupKind::User),
+        SignupDefaults::User(user) => {
+            let Some(teams) = &user.teams else {
+                return Ok(SignupKind::User);
+            };
+            let ids = match teams {
+                NewUserTeams::Ids(ids) => ids.clone(),
+                NewUserTeams::Records(records) => {
+                    records.iter().map(|team| team.team_id.clone()).collect()
+                }
+            };
+            validate_teams(&ids, state.references.as_deref()).await?;
+            let NewUserTeams::Records(records) = teams else {
+                return Ok(SignupKind::User);
+            };
+            for team in records {
+                if let Err(error) = state.budgets.update(team, caller).await {
+                    tracing::info!(team_id = %team.team_id, error = error.message(), "could not update default team member budget; continuing");
+                }
+            }
+            Ok(SignupKind::User)
+        }
         SignupDefaults::Team(team) => {
             validate_organization(team.organization_id.as_deref(), state.references.as_deref())
                 .await
                 .map(|()| SignupKind::Team)
         }
     }
-}
-
-async fn validate_user(
-    state: &SignupState,
-    caller: &Principal,
-    user: &DefaultInternalUserParams,
-) -> Result<(), SignupError> {
-    if let Some(teams) = &user.teams {
-        let ids = match teams {
-            NewUserTeams::Ids(ids) => ids.clone(),
-            NewUserTeams::Records(records) => {
-                records.iter().map(|team| team.team_id.clone()).collect()
-            }
-        };
-        validate_teams(&ids, state.references.as_deref()).await?;
-        if let NewUserTeams::Records(records) = teams {
-            for team in records {
-                if let Err(error) = state.budgets.update(team, caller).await {
-                    tracing::info!(team_id = %team.team_id, error = error.message(), "could not update default team member budget; continuing");
-                }
-            }
-        }
-    }
-
-    Ok(())
 }
