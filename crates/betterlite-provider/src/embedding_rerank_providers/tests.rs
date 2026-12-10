@@ -334,7 +334,7 @@ impl RerankFixture {
             optional_params: Some(&params),
             litellm_params: None,
         })?;
-        let endpoint = family.endpoint(self.setup.api_base.as_deref(), "")?;
+        let endpoint = family.url(self.setup.api_base.as_deref())?;
         let body = family.transform_rerank_request(&self.setup.model, &params, &headers, None)?;
         rerank::prepare(family.config, &endpoint, &headers, &body, TIMEOUT)
     }
