@@ -7,24 +7,32 @@ use crate::sections::{
 };
 use secrecy::SecretString;
 
-use super::{Raw, RawDeployment, RawSettings, Settings};
+use super::{RawDeployment, RawSettings, Settings};
 
-struct Components {
+pub(super) struct Components {
     resource: resource_sdk_settings::Settings,
     agent_hosts: agent_host_settings::Settings,
     gdc: gdc_settings::Settings,
     hosted_chat: hosted_chat_settings::Settings,
 }
 
-pub(super) fn convert<L>(raw: Raw, lookup: &L) -> Result<Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let components = convert_components(raw.model_list, &raw.litellm_settings, lookup)?;
-    build_settings(raw.litellm_settings, components, lookup)
+impl Components {
+    fn new(
+        resource: resource_sdk_settings::Settings,
+        agent_hosts: agent_host_settings::Settings,
+        gdc: gdc_settings::Settings,
+        hosted_chat: hosted_chat_settings::Settings,
+    ) -> Self {
+        Self {
+            resource,
+            agent_hosts,
+            gdc,
+            hosted_chat,
+        }
+    }
 }
 
-fn convert_components<L>(
+pub(super) fn convert_components<L>(
     model_list: Vec<RawDeployment>,
     raw: &RawSettings,
     lookup: &L,
@@ -45,59 +53,13 @@ where
         },
     }
     .convert(lookup)?;
-    let agent_hosts = agent_hosts(raw, lookup)?;
-    let hosted_chat = hosted_chat(raw, lookup)?;
-    let gdc = gdc(model_list, raw, lookup)?;
-    Ok(Components {
-        resource,
-        agent_hosts,
-        gdc,
-        hosted_chat,
-    })
-}
-
-fn agent_hosts<L>(
-    raw: &RawSettings,
-    lookup: &L,
-) -> Result<agent_host_settings::Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let mut settings = agent_host_settings::Raw::default().convert(lookup)?;
-    settings.inception_key = resolve_secret(
-        raw.inception_key.clone(),
-        "litellm_settings.inception_key",
-        lookup,
-    )?;
-    Ok(settings)
-}
-
-fn hosted_chat<L>(
-    raw: &RawSettings,
-    lookup: &L,
-) -> Result<hosted_chat_settings::Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let mut settings = hosted_chat_settings::Raw::default().convert(lookup)?;
-    settings.drop_params = raw.drop_params.unwrap_or(settings.drop_params);
-    Ok(settings)
-}
-
-fn gdc<L>(
-    model_list: Vec<RawDeployment>,
-    raw: &RawSettings,
-    lookup: &L,
-) -> Result<gdc_settings::Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let mut settings = gdc_settings::Raw::default().convert(lookup)?;
-    settings.deployments = model_list
+    let (agent_hosts, hosted_chat) = host_components(raw, lookup)?;
+    let mut gdc = gdc_settings::Raw::default().convert(lookup)?;
+    gdc.deployments = model_list
         .into_iter()
         .map(|deployment| deployment.litellm_params)
         .collect();
-    settings.global = gdc_settings::GlobalSettings {
+    gdc.global = gdc_settings::GlobalSettings {
         api_base: raw.api_base.clone(),
         gdc_api_base: raw.gdc_api_base.clone(),
         vertex_project: raw.vertex_project.clone(),
@@ -105,10 +67,34 @@ where
         vertex_location: raw.vertex_location.clone(),
         vertex_ai_location: raw.vertex_ai_location.clone(),
     };
-    Ok(settings)
+    Ok(Components::new(resource, agent_hosts, gdc, hosted_chat))
 }
 
-fn build_settings<L>(
+fn host_components<L>(
+    raw: &RawSettings,
+    lookup: &L,
+) -> Result<
+    (
+        agent_host_settings::Settings,
+        hosted_chat_settings::Settings,
+    ),
+    ConfigError,
+>
+where
+    L: EnvironmentLookup,
+{
+    let mut agent_hosts = agent_host_settings::Raw::default().convert(lookup)?;
+    agent_hosts.inception_key = resolve_secret(
+        raw.inception_key.clone(),
+        "litellm_settings.inception_key",
+        lookup,
+    )?;
+    let mut hosted_chat = hosted_chat_settings::Raw::default().convert(lookup)?;
+    hosted_chat.drop_params = raw.drop_params.unwrap_or(hosted_chat.drop_params);
+    Ok((agent_hosts, hosted_chat))
+}
+
+pub(super) fn build_settings<L>(
     raw: RawSettings,
     components: Components,
     lookup: &L,

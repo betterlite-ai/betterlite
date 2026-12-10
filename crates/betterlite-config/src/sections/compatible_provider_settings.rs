@@ -5,10 +5,9 @@ use crate::sections::{
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
     openai_like_settings,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
-mod identity;
 mod settings_loader;
 
 pub const DEFAULT_COMETAPI_API_BASE: &str = "https://api.cometapi.com/v1";
@@ -93,15 +92,93 @@ impl Settings {
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
+        let base = self.identity_base(identity, api_base, api_key);
+        let key = self.identity_key(identity, api_base, api_key);
+        (base, key)
+    }
+
+    fn identity_base(
+        &self,
+        identity: CompatibleIdentity,
+        api_base: Option<&str>,
+        api_key: Option<&SecretString>,
+    ) -> Option<String> {
         match identity {
-            CompatibleIdentity::Cometapi => identity::resolve_cometapi(self, api_base, api_key),
             CompatibleIdentity::Compactifai => {
-                identity::resolve_compactifai(self, api_base, api_key)
+                Some(self.host_identity.resolve_compactifai(api_base, api_key).0)
             }
-            CompatibleIdentity::Gdc => identity::resolve_gdc(self, api_base, api_key),
-            CompatibleIdentity::Bytez => identity::resolve_bytez(self, api_key),
+            CompatibleIdentity::Cometapi => Some(
+                first_text([
+                    api_base,
+                    self.api_base.as_deref(),
+                    self.cometapi_api_base.as_deref(),
+                    None,
+                ])
+                .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned()),
+            ),
+            CompatibleIdentity::Gdc => {
+                let configured_base =
+                    self.gdc_api_base
+                        .as_deref()
+                        .or(self.gdc.global.gdc_api_base.as_deref());
+                first_text([
+                    api_base,
+                    configured_base,
+                    self.gdc_api_base_environment.as_deref(),
+                    self.api_base.as_deref(),
+                ])
+            }
+            CompatibleIdentity::Bytez => None,
         }
     }
+
+    fn identity_key(
+        &self,
+        identity: CompatibleIdentity,
+        api_base: Option<&str>,
+        api_key: Option<&SecretString>,
+    ) -> Option<SecretString> {
+        match identity {
+            CompatibleIdentity::Compactifai => {
+                let (_, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
+                first_secret([Some(&host_key), self.api_key.as_ref(), None, None])
+            }
+            CompatibleIdentity::Cometapi => first_secret([
+                api_key,
+                self.cometapi_key.as_ref(),
+                self.cometapi_credentials.api_key.as_ref(),
+                self.api_key.as_ref(),
+            ]),
+            CompatibleIdentity::Gdc => first_secret([
+                api_key,
+                self.gdc_key.as_ref(),
+                self.gdc_api_key_environment.as_ref(),
+                self.api_key.as_ref(),
+            ]),
+            CompatibleIdentity::Bytez => first_secret([
+                api_key,
+                self.bytez_key.as_ref(),
+                self.bytez_api_key_environment.as_ref(),
+                self.api_key.as_ref(),
+            ]),
+        }
+    }
+}
+
+fn first_text(values: [Option<&str>; 4]) -> Option<String> {
+    values
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn first_secret(values: [Option<&SecretString>; 4]) -> Option<SecretString> {
+    values
+        .into_iter()
+        .flatten()
+        .find(|key| !key.expose_secret().is_empty())
+        .cloned()
 }
 
 impl Section for Raw {
@@ -111,6 +188,8 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        settings_loader::convert(self, lookup)
+        let components =
+            settings_loader::convert_components(self.model_list, &self.litellm_settings, lookup)?;
+        settings_loader::build_settings(self.litellm_settings, components, lookup)
     }
 }
