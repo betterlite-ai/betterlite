@@ -131,7 +131,7 @@ class InMemoryTier:
 
 
 class RedisTier:
-    def __init__(self, log: EventLog, failing: bool) -> None:  # noqa: FBT001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L1085
+    def __init__(self, log: EventLog, *, failing: bool) -> None:
         self.log = log
         self.failing = failing
 
@@ -142,9 +142,9 @@ class RedisTier:
 
 
 class SpendCache:
-    def __init__(self, log: EventLog, failing: bool) -> None:  # noqa: FBT001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L604
+    def __init__(self, log: EventLog, *, failing: bool) -> None:
         self.in_memory_cache = InMemoryTier(log)
-        self.redis_cache: RedisTier | None = RedisTier(log, failing)
+        self.redis_cache: RedisTier | None = RedisTier(log, failing=failing)
 
 
 class PubSubClient:
