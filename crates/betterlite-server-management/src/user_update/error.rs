@@ -82,7 +82,7 @@ impl UserUpdateError {
     pub fn route_exception(&self) -> ProxyException {
         match self {
             Self::Proxy(exception) => exception.as_ref().clone(),
-            Self::Http { status, detail } => detail_exception(*status, detail.clone()),
+            Self::Http { status, detail } => detail_exception(*status, detail),
             Self::Plain(message) => plain_exception(message),
             Self::Decode(error) => plain_exception(&error.to_string()),
             Self::WriteFields(error) => plain_exception(&error.to_string()),
@@ -93,10 +93,6 @@ impl UserUpdateError {
                     plain_exception(&error.to_string())
                 }
             }
-            Self::Guard(error) => error.status_code().map_or_else(
-                || plain_exception(&error.to_string()),
-                |code| detail_exception(code.as_u16(), UpdateDetail::Error(error.to_string())),
-            ),
             Self::UiSession(error) => {
                 if let UiSessionError::Password(policy) = error.as_ref() {
                     password_exception(policy)
@@ -104,31 +100,47 @@ impl UserUpdateError {
                     plain_exception(&error.to_string())
                 }
             }
-            Self::ObjectPermission(error) => {
-                if matches!(error.as_ref(), ObjectPermissionError::Ambiguous(_)) {
-                    detail_exception(
-                        error.status_code().map_or(400_u16, |code| code.as_u16()),
-                        UpdateDetail::Error(error.to_string()),
-                    )
-                } else {
-                    plain_exception(&error.to_string())
-                }
-            }
-            Self::KeyPatch(error) => match error.response() {
-                (Some(status), Some(DetailShape::Error)) => {
-                    detail_exception(status, UpdateDetail::Error(error.to_string()))
-                }
-                (Some(status), None | Some(DetailShape::Text)) => {
-                    detail_exception(status, UpdateDetail::Text(error.to_string()))
-                }
-                (None, _) => plain_exception(&error.to_string()),
-            },
+            Self::Guard(error) => guard_exception(error),
+            Self::ObjectPermission(error) => object_permission_exception(error),
+            Self::KeyPatch(error) => key_patch_exception(error),
         }
     }
 }
 
+// A guard failure with an HTTP status keeps the status and the error detail; the rest render plain.
+fn guard_exception(error: &ManagementGuardError) -> ProxyException {
+    error.status_code().map_or_else(
+        || plain_exception(&error.to_string()),
+        |code| detail_exception(code.as_u16(), &UpdateDetail::Error(error.to_string())),
+    )
+}
+
+// An ambiguous MCP grant key answers 400 with the error detail; other permission failures render plain.
+fn object_permission_exception(error: &ObjectPermissionError) -> ProxyException {
+    if matches!(error, ObjectPermissionError::Ambiguous(_)) {
+        return detail_exception(
+            error.status_code().map_or(400_u16, |code| code.as_u16()),
+            &UpdateDetail::Error(error.to_string()),
+        );
+    }
+    plain_exception(&error.to_string())
+}
+
+// The key patch keeps its three shapes: an error detail, a text detail, or a plain 400.
+fn key_patch_exception(error: &KeyPatchError) -> ProxyException {
+    match error.response() {
+        (Some(status), Some(DetailShape::Error)) => {
+            detail_exception(status, &UpdateDetail::Error(error.to_string()))
+        }
+        (Some(status), None | Some(DetailShape::Text)) => {
+            detail_exception(status, &UpdateDetail::Text(error.to_string()))
+        }
+        (None, _) => plain_exception(&error.to_string()),
+    }
+}
+
 // The one body FastAPI's HTTPException and the route's own plain failures share.
-fn detail_exception(status: u16, detail: UpdateDetail) -> ProxyException {
+fn detail_exception(status: u16, detail: &UpdateDetail) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message: detail.message(),
         error_type: ProxyErrorTypes::AuthError.to_string(),
@@ -144,7 +156,7 @@ fn detail_exception(status: u16, detail: UpdateDetail) -> ProxyException {
 fn plain_exception(text: &str) -> ProxyException {
     detail_exception(
         400_u16,
-        UpdateDetail::Text(format!("Authentication Error, {text}")),
+        &UpdateDetail::Text(format!("Authentication Error, {text}")),
     )
 }
 
