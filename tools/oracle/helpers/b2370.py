@@ -8,21 +8,16 @@ class Input(TypedDict):
     depths: list[int]
 
 
-def nested(depth: int) -> JsonValue:
-    patch: JsonValue = 1
-    for _ in range(depth):
-        wrapped: dict[str, JsonValue] = {"a": patch}
-        patch = wrapped
-    return patch
-
-
-def outcome(depth: int) -> JsonValue:
-    try:
-        apply_json_merge_patch(None, nested(depth))
-    except ValueError as error:
-        return {"depth": depth, "error": str(error)}
-    return {"depth": depth, "error": None}
-
-
 def run(input_value: Input) -> JsonValue:
-    return {"results": [outcome(depth) for depth in input_value["depths"]]}
+    results: list[JsonValue] = []
+    for depth in input_value["depths"]:
+        patch: JsonValue = 1
+        for _ in range(depth):
+            patch = {"a": patch}
+        try:
+            apply_json_merge_patch(None, patch)
+        except ValueError as error:
+            results.append({"depth": depth, "error": str(error)})
+        else:
+            results.append({"depth": depth, "error": None})
+    return {"results": results}
