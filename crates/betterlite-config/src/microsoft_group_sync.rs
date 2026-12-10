@@ -102,9 +102,9 @@ fn team_params(
             references.push((key, scalar, variable.to_owned()));
         }
     }
-    let mut fields = resolve_object(fields, TEAM_PARAMS_PATH, lookup)?;
-    read_typed_defaults(&mut fields, &references)?;
-    Ok(fields)
+    let mut resolved = resolve_object(fields, TEAM_PARAMS_PATH, lookup)?;
+    read_typed_defaults(&mut resolved, &references)?;
+    Ok(resolved)
 }
 
 // pydantic coerces the resolved env text into the field's type in LiteLLM; docs/compatibility.md parses it instead, empty as unset
@@ -129,7 +129,7 @@ fn read_typed_defaults(
             fields.insert((*key).to_owned(), value);
         } else {
             fields.remove(*key);
-        };
+        }
     }
     Ok(())
 }
