@@ -79,29 +79,52 @@ where
     Ok((agent_hosts, hosted_chat))
 }
 
-fn json_provider_credentials<L>(lookup: &L) -> BTreeMap<ProviderId, JsonProviderCredentials>
+const PROVIDER_VARIABLES: [&str; 14] = [
+    "BASETEN_API_KEY",
+    "CEREBRAS_API_BASE",
+    "CEREBRAS_API_KEY",
+    "DEEPINFRA_API_BASE",
+    "DEEPINFRA_API_KEY",
+    "EMPOWER_API_BASE",
+    "EMPOWER_API_KEY",
+    "FRIENDLI_API_BASE",
+    "FRIENDLIAI_API_KEY",
+    "FRIENDLI_TOKEN",
+    "GALADRIEL_API_BASE",
+    "GALADRIEL_API_KEY",
+    "GITHUB_API_BASE",
+    "GITHUB_API_KEY",
+];
+
+fn provider_credentials<L>(
+    lookup: &L,
+) -> (
+    BTreeMap<String, SecretString>,
+    BTreeMap<ProviderId, JsonProviderCredentials>,
+)
 where
     L: EnvironmentLookup,
 {
-    let mut credentials = BTreeMap::new();
+    let nonempty = |name: &str| lookup.lookup(name).filter(|value| !value.is_empty());
+    let native = PROVIDER_VARIABLES
+        .into_iter()
+        .filter_map(|name| nonempty(name).map(|value| (name.to_owned(), SecretString::from(value))))
+        .collect();
+    let mut json = BTreeMap::new();
     for descriptor in JSONProviderRegistry::load().providers.into_values() {
         let api_base = descriptor
             .config
             .api_base_env
             .as_deref()
-            .and_then(|name| lookup.lookup(name))
-            .filter(|value| !value.is_empty())
+            .and_then(nonempty)
             .or(Some(descriptor.config.base_url));
-        let api_key = lookup
-            .lookup(&descriptor.config.api_key_env)
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from);
-        credentials.insert(
+        let api_key = nonempty(&descriptor.config.api_key_env).map(SecretString::from);
+        json.insert(
             descriptor.provider,
             JsonProviderCredentials { api_base, api_key },
         );
     }
-    credentials
+    (native, json)
 }
 
 pub(super) fn build_settings<L>(
@@ -112,6 +135,7 @@ pub(super) fn build_settings<L>(
 where
     L: EnvironmentLookup,
 {
+    let (provider_environment, json_provider_credentials) = provider_credentials(lookup);
     Ok(Settings {
         api_base: resource.api_base,
         api_key: resource.api_key,
@@ -143,42 +167,11 @@ where
             .lookup("BYTEZ_API_KEY")
             .filter(|value| !value.is_empty())
             .map(SecretString::from),
-        provider_environment: provider_environment(lookup),
-        json_provider_credentials: json_provider_credentials(lookup),
+        provider_environment,
+        json_provider_credentials,
         agent_hosts: agent_host_settings::Settings::default(),
         hosted_chat: hosted_chat_settings::Settings::default(),
         gdc: gdc_settings::Settings::default(),
         gdc_models: BTreeMap::new(),
     })
-}
-
-fn provider_environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
-where
-    L: EnvironmentLookup,
-{
-    let names = [
-        "BASETEN_API_KEY",
-        "CEREBRAS_API_BASE",
-        "CEREBRAS_API_KEY",
-        "DEEPINFRA_API_BASE",
-        "DEEPINFRA_API_KEY",
-        "EMPOWER_API_BASE",
-        "EMPOWER_API_KEY",
-        "FRIENDLI_API_BASE",
-        "FRIENDLIAI_API_KEY",
-        "FRIENDLI_TOKEN",
-        "GALADRIEL_API_BASE",
-        "GALADRIEL_API_KEY",
-        "GITHUB_API_BASE",
-        "GITHUB_API_KEY",
-    ];
-    names
-        .into_iter()
-        .filter_map(|name| {
-            lookup
-                .lookup(name)
-                .filter(|value| !value.is_empty())
-                .map(|value| (name.to_owned(), SecretString::from(value)))
-        })
-        .collect()
 }
