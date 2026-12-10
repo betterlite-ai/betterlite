@@ -85,12 +85,7 @@ async fn respond(
     };
     let (auth, caller, identity) = parts;
     let effects = update_effects(state, &auth, identity, tasks);
-    let settings = UpdateSettings {
-        config: &state.server.config.sections.user_update,
-        budget_reset: &state.server.config.sections.budget_reset,
-        now: Utc::now(),
-        database: &state.zones,
-    };
+    let settings = update_settings(state);
     let update_caller = UpdateCaller {
         caller: &caller,
         changed_by: None,
@@ -108,30 +103,10 @@ async fn respond(
         http_request: None,
     };
     let limits = ApiLimits::default();
-    let deps = ManagementDeps {
-        alert: None,
-        span: ManagementSpanDeps {
-            transport: None,
-            otel_v2_enabled: false,
-            body_settings: &state.server.config.sections.request_body,
-            limits: &limits,
-        },
-        cache: &state.cache,
-        default_auth: &auth,
-        clock: Arc::new(SystemClock),
-    };
+    let deps = management_deps(state, &auth, &limits);
     let future = update_future(request, &update_caller, &settings, &effects);
     let handler = async move { future.await.map_err(|failure| *failure) };
-    match Box::pin(management_endpoint_wrapper::<
-        JsonData,
-        UserUpdateError,
-        _,
-        NoEffects,
-        NoEffects,
-        RouteCache,
-    >(call, deps, handler))
-    .await
-    {
+    match Box::pin(management_endpoint_wrapper(call, deps, handler)).await {
         Ok(response) => Json(response).into_response(),
         Err(error) => denial_response(&error.route_exception()),
     }
@@ -155,6 +130,36 @@ fn read_caller(
         return None;
     };
     Some((auth, caller, identity))
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn update_settings(state: &UserUpdateRouteState) -> UpdateSettings<'_> {
+    UpdateSettings {
+        config: &state.server.config.sections.user_update,
+        budget_reset: &state.server.config.sections.budget_reset,
+        now: Utc::now(),
+        database: &state.zones,
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn management_deps<'deps>(
+    state: &'deps UserUpdateRouteState,
+    auth: &'deps UserAPIKeyAuth,
+    limits: &'deps ApiLimits,
+) -> ManagementDeps<'deps, NoEffects, NoEffects, RouteCache> {
+    ManagementDeps {
+        alert: None,
+        span: ManagementSpanDeps {
+            transport: None,
+            otel_v2_enabled: false,
+            body_settings: &state.server.config.sections.request_body,
+            limits,
+        },
+        cache: &state.cache,
+        default_auth: auth,
+        clock: Arc::new(SystemClock),
+    }
 }
 
 #[cfg_attr(test, mutants::skip)]
