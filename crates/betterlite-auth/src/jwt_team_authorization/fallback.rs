@@ -30,8 +30,9 @@ pub(super) async fn authorize_fallback(
         )
         .await?;
         objects.membership.clone_from(&selected.team.membership);
-        check_passthrough(&selected.team, request, deps)?;
-    } else if let Some(header) = &selected.provisional
+        return check_passthrough(&selected.team, request, deps);
+    }
+    if let Some(header) = &selected.provisional
         && selected.team.team_id.as_ref() == Some(&header.team_id)
     {
         validate_header_team(&header.team_id, teams, &header.header_value)?;

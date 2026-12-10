@@ -162,7 +162,9 @@ async fn initial_team(
                 )));
             }
         });
-    } else if selected.team.team_id.is_none() && !selected.db_fallback {
+        return Ok(());
+    }
+    if selected.team.team_id.is_none() && !selected.db_fallback {
         let (team_id, team) = find_team_in_claims(
             claims,
             deps.candidates.lookup,

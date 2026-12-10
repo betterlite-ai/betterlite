@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate as auth;
+use crate::jwt_provisioning::objects::Objects;
 use secrecy::ExposeSecret as _;
 #[path = "tests/fixtures/scenario.rs"]
 mod fixtures;
@@ -592,6 +593,33 @@ async fn no_database_email_keeps_claim_and_org() {
     assert_eq!(result.org_id.as_deref(), Some("original-org"));
     assert!(!result.is_proxy_admin);
     assert_eq!(result.agent_id.as_deref(), Some("unmanaged-agent"));
+}
+
+#[rstest::rstest]
+#[case::absent(None, Some("original-org"))]
+#[case::without_id(
+    Some(r#"{"budget_id":"budget","created_by":"admin","updated_by":"admin"}"#),
+    None
+)]
+#[case::resolved(Some(r#"{"organization_id":"resolved-org","budget_id":"budget","created_by":"admin","updated_by":"admin"}"#), Some("resolved-org"))]
+#[case::empty_id(
+    Some(
+        r#"{"organization_id":"","budget_id":"budget","created_by":"admin","updated_by":"admin"}"#
+    ),
+    Some("")
+)]
+fn organization_row_controls_id(#[case] row: Option<&str>, #[case] expected: Option<&str>) {
+    let mut scene = Scenario::default();
+    scene.input.identity.org_id = Some(String::from("original-org"));
+    let objects = Objects {
+        organization: row.map(|json| serde_json::from_str(json).unwrap()),
+        user: None,
+        end_user: None,
+        membership: None,
+        effective_user_id: None,
+    };
+    let result = super::finish(&scene.input, scene.input.team.clone(), objects);
+    assert_eq!(result.org_id.as_deref(), expected);
 }
 
 #[tokio::test]

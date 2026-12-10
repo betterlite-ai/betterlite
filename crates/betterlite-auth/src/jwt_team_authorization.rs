@@ -107,11 +107,10 @@ fn finish(input: &AuthorizationInput, team: ResolvedTeam, objects: Objects) -> A
         .and_then(|user| user.user_email.clone())
         .filter(|email| !email.is_empty())
         .or_else(|| input.identity.user_email.clone());
-    let org_id = objects
-        .organization
-        .as_ref()
-        .map(|org| org.organization_id.clone())
-        .or_else(|| input.identity.org_id.clone());
+    let org_id = objects.organization.as_ref().map_or_else(
+        || input.identity.org_id.clone(),
+        |org| org.organization_id.clone(),
+    );
     let is_proxy_admin = input.managed.is_none() && is_user_proxy_admin(objects.user.as_ref());
     Authorization {
         team,
