@@ -1,0 +1,47 @@
+# The batch validates and rewrites each target in order: the first user's roster write happens
+# before the missing second target answers 404, and the write is not rolled back.
+name: user-delete-earlier-roster-write-survives
+config: |
+  general_settings:
+    master_key: oracle-user-delete-roster
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-one, user_email: one@example.com}
+      - {user_id: u-two, user_email: two@example.com}
+    teams:
+      - {team_id: t-one, team_alias: Team One}
+    scim:
+      users:
+        - {user_id: u-one, teams: [t-one]}
+      teams:
+        - team_id: t-one
+          members_with_roles:
+            - {user_id: u-one, role: user}
+            - {user_id: u-two, role: user}
+steps:
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-roster, content-type: application/json}
+      body: {user_ids: [u-one, ghost]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the roster write for u-one survived the 404 raised for the later target
+  - request:
+      method: GET
+      path: /team/info?team_id=t-one
+      headers: {authorization: Bearer oracle-user-delete-roster}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /team_info/created_at, why: "each peer stamps the seeded team row with its own clock"}
+        - {pointer: /team_info/updated_at, why: "each peer stamps the seeded team row with its own clock"}
