@@ -12,7 +12,10 @@ pub struct Settings {
 }
 
 #[must_use]
-pub fn load_microsoft_settings<L: EnvironmentLookup>(lookup: &L) -> Settings {
+pub fn load_microsoft_settings<L>(lookup: &L) -> Settings
+where
+    L: EnvironmentLookup,
+{
     let [email, display_name, user_id, first_name, last_name] = [
         ("EMAIL", "userPrincipalName"),
         ("DISPLAY_NAME", "displayName"),
