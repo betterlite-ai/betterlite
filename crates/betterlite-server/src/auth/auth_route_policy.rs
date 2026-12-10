@@ -115,9 +115,7 @@ pub(crate) fn run_stage(stage: &RoutePolicyStageInput) -> Result<AuthContext, St
     if stage.user.is_none() && stage.context.principal.roles.contains(&Role::PlatformAdmin) {
         return Ok(stage.context.clone());
     }
-    // LiteLLM's route check runs on the body add_team_org_context fills from the target team, with the
-    // membership row the common checks fetched, so a PATCH /team/{team_id} is theirs to judge (auth_checks.py L1263-L1275);
-    // this stage has the raw body and a token row without memberships, and its refusal would hide the org admin.
+    // LiteLLM judges the route on the body add_team_org_context fills and the membership row the common checks fetched, so the PATCH template is theirs (auth_checks.py L1263-L1275)
     if stage.route_template.as_deref() == Some(PATCH_TEAM_ROUTE_TEMPLATE) {
         return Ok(stage.context.clone());
     }

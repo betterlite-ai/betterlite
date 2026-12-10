@@ -146,8 +146,7 @@ async fn run_request(
     )
 }
 
-// the router matched the request before this runs, so MatchedPath is what the production stage reads;
-// the caller is an internal user with no allowed routes and no row, as the auth chain projects the key
+// the router matched the request before this runs, so MatchedPath is what the production stage reads; the caller is an internal user with no allowed routes and no row
 async fn decide_route_policy(mut request: Request<Body>) -> StatusCode {
     let record: BTreeMap<String, JsonData> =
         serde_json::from_str(r#"{"user_id":"user-1","user_role":"internal_user"}"#).unwrap();
@@ -276,8 +275,7 @@ async fn configured_admin_only_route_stops_downstream() {
     assert!(!reached);
 }
 
-// LiteLLM fills the target team's organization_id before its only route check, and the common checks hold that
-// body and the membership row; the early copy has neither and leaves the PATCH to them (auth_checks.py L1263-L1275)
+// LiteLLM fills the target team's organization_id before its only route check, and the common checks hold the enriched body and membership row; the early copy has neither and leaves the PATCH to them (auth_checks.py L1263-L1275)
 #[tokio::test]
 async fn org_admin_patch_without_organization_id_is_left_to_the_common_check() {
     let application = Router::new().route("/team/{team_id}", patch(decide_route_policy));
