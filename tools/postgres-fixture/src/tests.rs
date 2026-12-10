@@ -26,7 +26,6 @@ use crate::seed::{
     AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, KeyRow, Membership,
     OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
 };
-use crate::seed_sql::NULL_LISTS_METADATA;
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn url(value: &str) -> SecretString {
@@ -345,7 +344,7 @@ fn seeds_without_metadata_parse_to_the_empty_default() {
 }
 
 #[test]
-fn unknown_null_list_names_fail_to_parse() {
+fn unknown_team_fields_fail_to_parse() {
     let parsed: Result<DatabaseFixture, _> = serde_json::from_str(
         r#"{"seed": {"teams": [{"team_id": "team", "null_lists": ["owners"]}]}}"#,
     );
@@ -354,14 +353,13 @@ fn unknown_null_list_names_fail_to_parse() {
 }
 
 #[tokio::test]
-async fn team_null_lists_store_the_named_columns_as_null() {
+async fn team_list_columns_stay_null_unless_the_seed_carries_values() {
     let parsed: DatabaseFixture = serde_json::from_str(
         r#"{
             "seed": {
                 "teams": [
-                    {"team_id": "null-models", "null_lists": ["models"], "metadata": {"origin": "null-test"}},
-                    {"team_id": "null-admins-members", "null_lists": ["admins", "members"]},
-                    {"team_id": "plain-team"}
+                    {"team_id": "model-team", "models": ["model-x"], "metadata": {"origin": "plain", "$betterlite_null_lists": ["models"]}},
+                    {"team_id": "no-model-team"}
                 ]
             }
         }"#,
@@ -369,22 +367,15 @@ async fn team_null_lists_store_the_named_columns_as_null() {
     .unwrap();
     let admin_url = postgres_url();
     let fixture = configured_fixture(&admin_url, &parsed.seed).await;
-    let nulls = "SELECT string_agg(concat_ws('|', \"team_id\", (\"models\" IS NULL)::text, (\"admins\" IS NULL)::text, (\"members\" IS NULL)::text), ',' ORDER BY \"team_id\") FROM \"LiteLLM_TeamTable\"";
+    let absent = "SELECT string_agg(concat_ws('|', \"team_id\", (\"models\" IS NULL)::text, (\"admins\" IS NULL)::text, (\"members\" IS NULL)::text), ',' ORDER BY \"team_id\") FROM \"LiteLLM_TeamTable\"";
     assert_eq!(
-        fixture_scalar::<String>(&fixture, nulls).await,
-        "null-admins-members|false|true|true,null-models|true|false|false,plain-team|false|true|true"
+        fixture_scalar::<String>(&fixture, absent).await,
+        "model-team|false|true|true,no-model-team|true|true|true"
     );
-    let opt_in_metadata = format!(
-        "SELECT concat_ws('|', \"metadata\"->>'origin', (\"metadata\" ? '{NULL_LISTS_METADATA}')::text) FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'null-models'"
-    );
+    let metadata = "SELECT concat_ws('|', \"metadata\"->>'origin', \"metadata\"->'$betterlite_null_lists') FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'model-team'";
     assert_eq!(
-        fixture_scalar::<String>(&fixture, &opt_in_metadata).await,
-        "null-test|false"
-    );
-    let stripped_metadata = "SELECT \"metadata\"::text FROM \"LiteLLM_TeamTable\" WHERE \"team_id\" = 'null-admins-members'";
-    assert_eq!(
-        fixture_scalar::<String>(&fixture, stripped_metadata).await,
-        "{}"
+        fixture_scalar::<String>(&fixture, metadata).await,
+        "plain|[\"models\"]"
     );
     fixture.close_async().await.unwrap();
 }

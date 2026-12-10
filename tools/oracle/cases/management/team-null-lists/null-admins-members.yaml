@@ -13,8 +13,8 @@ upstream: []
 database:
   seed:
     teams:
-      - {team_id: null-models-team, team_alias: Null Models, null_lists: [models]}
-      - {team_id: null-admins-members-team, team_alias: Null Admins, null_lists: [admins, members]}
+      - {team_id: null-models-team, team_alias: Null Models}
+      - {team_id: null-admins-members-team, team_alias: Null Admins, models: [model-x]}
 compare:
   headers: [content-type]
   headers_present: []
