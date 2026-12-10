@@ -97,13 +97,19 @@ impl Slot {
                 Installed::Unbuilt => {}
             }
         }
+        let outcome = Self::build_composition(slot, state).await;
+        Self::record_outcome(slot, outcome);
+        slot.authenticator()
+    }
+
+    async fn build_composition(slot: &Self, state: &Arc<ServerState>) -> Option<Arc<Composed>> {
         let server = Arc::clone(state);
         let tasks = slot.tasks.clone();
         let built = slot
             .tasks
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
-        let outcome = match built {
+        match built {
             Ok(Ok(composed)) => Some(Arc::new(composed)),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
@@ -113,13 +119,15 @@ impl Slot {
                 tracing::error!(%error, "the database key authentication build did not finish");
                 None
             }
-        };
+        }
+    }
+
+    fn record_outcome(slot: &Self, outcome: Option<Arc<Composed>>) {
+        let installed = outcome.map_or_else(|| Installed::Failed, Installed::Ready);
         *slot
             .installed
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) =
-            outcome.map_or(Installed::Failed, Installed::Ready);
-        slot.authenticator()
+            .unwrap_or_else(PoisonError::into_inner) = installed;
     }
 }
 
@@ -133,10 +141,9 @@ impl ManagementCacheEviction for SharedCacheEviction {
 
     #[cfg_attr(test, mutants::skip)]
     fn delete_cache(&self, key: &str) -> Result<(), InvalidationError> {
-        match self.invalidation.as_deref() {
-            Some(invalidation) => invalidation.auth.delete_sync(key),
-            None => Ok(()),
-        }
+        self.invalidation
+            .as_deref()
+            .map_or_else(|| Ok(()), |invalidation| invalidation.auth.delete_sync(key))
     }
 }
 

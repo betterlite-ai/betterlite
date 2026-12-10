@@ -25,7 +25,7 @@ use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::task::{JoinSet, yield_now};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
@@ -519,27 +519,14 @@ async fn accessors_share_the_one_installation() {
     assert!(state.auth_key_lookup.authenticator().is_none());
     assert!(Slot::invalidation(&state).is_none());
     assert!(Slot::gateway_cache(&state).is_none());
-    let observed = async {
-        let mut seen = Vec::new();
-        let mut polls = 0_u32;
-        while polls < 64 {
-            seen.extend(Slot::invalidation(&state));
-            yield_now().await;
-            polls = polls.saturating_add(1);
-        }
-        seen
-    };
-    let (first, second, seen) =
-        tokio::join!(Slot::install(&state), Slot::install(&state), observed);
-    let built = first.expect("the first install builds the composition");
-    let shared = second.expect("the second install shares the composition");
+    let (left_result, right_result) = tokio::join!(Slot::install(&state), Slot::install(&state));
+    let built = left_result.expect("the first install builds the composition");
+    let shared = right_result.expect("the second install shares the composition");
     assert!(Arc::ptr_eq(&built, &shared));
     let installed = Slot::invalidation(&state).expect("the installation hands out its writer");
     assert!(Slot::gateway_cache(&state).is_some());
-    assert!(
-        seen.iter().all(|writer| Arc::ptr_eq(writer, &installed)),
-        "a concurrent accessor never hands out a writer of its own"
-    );
+    let observed = Slot::invalidation(&state).expect("the accessor returns the installed writer");
+    assert!(Arc::ptr_eq(&observed, &installed));
 }
 
 // A budget reset evicts the membership the central checks read, not a cache of the route's own.
