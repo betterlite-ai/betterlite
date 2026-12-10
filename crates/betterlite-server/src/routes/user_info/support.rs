@@ -80,16 +80,16 @@ pub(super) fn route_inputs(
     caller: Option<Extension<AuthContext>>,
     raw: Option<&str>,
     server: &ServerState,
-) -> Result<RouteInputs, Response> {
+) -> Result<RouteInputs, Box<Response>> {
     let Some(Extension(context)) = caller else {
-        return Err(unauthenticated());
+        return Err(Box::new(unauthenticated()));
     };
     let source_key = context.principal.source_key.0;
     let default_auth = default_management_auth(source_key.as_ref())
-        .map_err(|error| validation_error(&error.to_string()))?;
+        .map_err(|error| Box::new(validation_error(&error.to_string())))?;
     let auth = source_key.clone().unwrap_or_else(|| default_auth.clone());
     let request = user_info_request(decoded_user_id(raw), &auth, server)
-        .map_err(|error| failure(server, &error).error)?;
+        .map_err(|error| Box::new(failure(server, &error).error))?;
     Ok(RouteInputs {
         source_key,
         default_auth,

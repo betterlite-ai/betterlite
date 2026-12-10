@@ -122,7 +122,7 @@ async fn user_info(
 ) -> Response {
     let inputs = match support::route_inputs(caller, raw.as_deref(), state.server.as_ref()) {
         Ok(inputs) => inputs,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let projection = Projection::of(uri.path());
     let body_settings = &state.server.config.sections.request_body;
