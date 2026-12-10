@@ -130,10 +130,10 @@ class InMemoryTier:
         )
 
 
-@dataclass
 class RedisTier:
-    log: EventLog
-    failing: bool
+    def __init__(self, log: EventLog, *, failing: bool) -> None:
+        self.log = log
+        self.failing = failing
 
     async def async_set_cache(self, key: str, value: float, ttl: float) -> None:
         self.log.events.append({"kind": "redis", "key": key, "value": value, "ttl": float(ttl)})
@@ -141,14 +141,10 @@ class RedisTier:
             raise RuntimeError("injected redis failure")
 
 
-@dataclass
 class SpendCache:
-    log: EventLog
-    failing: bool
-
-    def __post_init__(self) -> None:
-        self.in_memory_cache = InMemoryTier(self.log)
-        self.redis_cache: RedisTier | None = RedisTier(self.log, self.failing)
+    def __init__(self, log: EventLog, *, failing: bool) -> None:
+        self.in_memory_cache = InMemoryTier(log)
+        self.redis_cache: RedisTier | None = RedisTier(log, failing=failing)
 
 
 class PubSubClient:
