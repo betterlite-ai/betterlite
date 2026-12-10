@@ -226,11 +226,9 @@ impl TeamMergePatchEffects for MergeEffects<'_> {
             internal.headers_mut().insert(CHANGED_BY_HEADER, value);
         }
         let mut update = self.update.clone();
-        let Ok(response) = update.call(internal).await else {
-            return Err(TeamMergePatchError::failure(
-                None,
-                "the team update executor did not answer",
-            ));
+        let response = match update.call(internal).await {
+            Ok(response) => response,
+            Err(never) => match never {},
         };
         let status = response.status();
         let bytes = to_bytes(response.into_body(), MAX_EXECUTOR_RESPONSE_BYTES)
