@@ -153,8 +153,8 @@ fn take_null_lists(metadata: &mut BTreeMap<String, JsonPayload>) -> BTreeSet<Str
     };
     let mut columns = BTreeSet::new();
     for name in names {
-        if let JsonPayload::Text(name) = name {
-            columns.insert(name);
+        if let JsonPayload::Text(column) = name {
+            columns.insert(column);
         }
     }
     columns
