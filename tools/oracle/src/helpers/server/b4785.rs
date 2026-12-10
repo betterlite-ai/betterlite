@@ -33,7 +33,7 @@ impl Helper for Op {
         let card = match merged {
             Ok(card) => card,
             Err(AgentCardMergeError::UnsupportedProtocolVersion { version }) => {
-                return Err(unsupported_protocol_version(version));
+                return Err(unsupported_protocol_version(&version));
             }
             Err(error @ AgentCardMergeError::Convert(_)) => {
                 return Err::<serde_json::Value, _>(error).or_value_error();
@@ -43,7 +43,7 @@ impl Helper for Op {
     }
 }
 
-fn unsupported_protocol_version(version: String) -> Box<HelperError> {
+fn unsupported_protocol_version(version: &str) -> Box<HelperError> {
     Box::new(HelperError {
         class: String::from("HTTPException"),
         status: Some(400),
