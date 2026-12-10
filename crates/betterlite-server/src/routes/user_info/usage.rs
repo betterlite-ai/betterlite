@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::budget_primitives::window_start::DurationParser;
@@ -35,40 +35,9 @@ impl CountersSource for BudgetCounters {
     }
 }
 
-// The limiter's shared counter reader, shaped like the dual cache both projections already read.
-pub(super) struct LimiterSpend {
-    reader: Arc<dyn JobSpendReader>,
-}
-
-impl SpendCache for LimiterSpend {
-    type Error = Infallible;
-
-    fn redis_batch_get(
-        &self,
-        _keys: &[String],
-    ) -> impl Future<Output = Result<Option<BTreeMap<String, CachedSpend>>, Infallible>> + Send
-    {
-        // the counters sit behind the reader, and this route can see no Redis tier of its own
-        ready(Ok(None))
-    }
-
-    async fn memory_batch_get(&self, keys: &[String]) -> Option<Vec<Option<CachedSpend>>> {
-        let mut values = Vec::with_capacity(keys.len());
-        for key in keys {
-            let spend = self
-                .reader
-                .read_spend(key, Decimal::ZERO, Decimal::MAX)
-                .await
-                .unwrap_or(Decimal::ZERO);
-            values.push(Some(CachedSpend::Number(spend)));
-        }
-        Some(values)
-    }
-}
-
 // Both sources answer the same SpendCache reads; the route picks the one the deployment has.
 pub(super) enum UsageSpend {
-    Limiter(LimiterSpend),
+    Limiter(Arc<dyn JobSpendReader>),
     Database(DatabaseSpend),
 }
 
@@ -82,21 +51,27 @@ impl SpendCache for UsageSpend {
     {
         async move {
             match self {
-                Self::Limiter(spend) => SpendCache::redis_batch_get(spend, keys).await,
                 Self::Database(spend) => SpendCache::redis_batch_get(spend, keys).await,
+                // the counters sit behind the reader, and this route can see no Redis tier of its own
+                Self::Limiter(_) => Ok(None),
             }
         }
     }
 
-    fn memory_batch_get(
-        &self,
-        keys: &[String],
-    ) -> impl Future<Output = Option<Vec<Option<CachedSpend>>>> + Send {
-        async move {
-            match self {
-                Self::Limiter(spend) => SpendCache::memory_batch_get(spend, keys).await,
-                Self::Database(spend) => SpendCache::memory_batch_get(spend, keys).await,
+    async fn memory_batch_get(&self, keys: &[String]) -> Option<Vec<Option<CachedSpend>>> {
+        match self {
+            Self::Limiter(reader) => {
+                let mut values = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let spend = reader
+                        .read_spend(key, Decimal::ZERO, Decimal::MAX)
+                        .await
+                        .unwrap_or(Decimal::ZERO);
+                    values.push(Some(CachedSpend::Number(spend)));
+                }
+                Some(values)
             }
+            Self::Database(spend) => SpendCache::memory_batch_get(spend, keys).await,
         }
     }
 }
@@ -109,7 +84,7 @@ pub(super) fn spend_cache(
     tasks: &TaskTracker,
 ) -> Result<Option<UsageSpend>, UserInfoError> {
     if let Some(reader) = counters {
-        return Ok(Some(UsageSpend::Limiter(LimiterSpend { reader })));
+        return Ok(Some(UsageSpend::Limiter(reader)));
     }
     let Some(pool) = database else {
         return Ok(None);
