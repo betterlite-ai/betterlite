@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
 use crate::sections::Section as _;
@@ -6,9 +8,10 @@ use crate::sections::{
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
     openai_like_settings, resource_sdk_settings,
 };
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use secrecy::SecretString;
 
-use super::{RawDeployment, RawSettings, Settings};
+use super::{JsonProviderCredentials, RawDeployment, RawSettings, Settings};
 
 pub(super) struct Components {
     resource: resource_sdk_settings::Settings,
@@ -84,6 +87,35 @@ where
     Ok((agent_hosts, hosted_chat))
 }
 
+fn json_provider_credentials<L>(
+    lookup: &L,
+) -> BTreeMap<betterlite_models::identity::provider_id::ProviderId, JsonProviderCredentials>
+where
+    L: EnvironmentLookup,
+{
+    JSONProviderRegistry::load()
+        .providers
+        .into_values()
+        .map(|descriptor| {
+            let api_base = descriptor
+                .config
+                .api_base_env
+                .as_deref()
+                .and_then(|name| lookup.lookup(name))
+                .filter(|value| !value.is_empty())
+                .or(Some(descriptor.config.base_url));
+            let api_key = lookup
+                .lookup(&descriptor.config.api_key_env)
+                .filter(|value| !value.is_empty())
+                .map(SecretString::from);
+            (
+                descriptor.provider,
+                JsonProviderCredentials { api_base, api_key },
+            )
+        })
+        .collect()
+}
+
 pub(super) fn build_settings<L>(
     raw: RawSettings,
     components: Components,
@@ -126,5 +158,6 @@ where
             .lookup("BYTEZ_API_KEY")
             .filter(|value| !value.is_empty())
             .map(SecretString::from),
+        json_provider_credentials: json_provider_credentials(lookup),
     })
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::{
@@ -5,6 +7,7 @@ use crate::sections::{
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
     openai_like_settings,
 };
+use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
@@ -72,6 +75,13 @@ pub struct Settings {
     pub gdc_api_base_environment: Option<String>,
     pub gdc_api_key_environment: Option<SecretString>,
     pub bytez_api_key_environment: Option<SecretString>,
+    pub json_provider_credentials: BTreeMap<ProviderId, JsonProviderCredentials>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JsonProviderCredentials {
+    pub api_base: Option<String>,
+    pub api_key: Option<SecretString>,
 }
 
 // Which compatible dispatcher resolves its request, and so which litellm globals it reads.
@@ -129,6 +139,26 @@ impl Settings {
             ),
             CompatibleIdentity::Compactifai => self.compactifai_identity(api_base, api_key),
         }
+    }
+
+    #[must_use]
+    pub fn resolve_json_provider(
+        &self,
+        provider: ProviderId,
+        api_base: Option<&str>,
+        api_key: Option<&SecretString>,
+    ) -> (Option<String>, Option<SecretString>) {
+        let configured = self.json_provider_credentials.get(&provider);
+        (
+            api_base
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| configured.and_then(|values| values.api_base.clone())),
+            api_key
+                .filter(|value| !value.expose_secret().is_empty())
+                .cloned()
+                .or_else(|| configured.and_then(|values| values.api_key.clone())),
+        )
     }
 
     fn compactifai_identity(

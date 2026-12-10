@@ -6,6 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::compatible_provider_settings::{
     CompatibleIdentity, DEFAULT_COMETAPI_API_BASE, DEFAULT_COMPACTIFAI_API_BASE, Settings,
 };
+use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::{ExposeSecret, SecretString};
 
 fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
@@ -110,6 +111,66 @@ fn reads_openai_like_environment_aliases() {
         key(loaded.openai_like.api_key.as_ref()),
         Some("sk-like-env")
     );
+}
+
+#[test]
+fn reads_dispatcher_environment_aliases() {
+    let loaded = settings(
+        "",
+        &[
+            ("DEEPSEEK_API_BASE", "https://deepseek.test/v1"),
+            ("DEEPSEEK_API_KEY", "sk-deepseek"),
+            ("HEROKU_API_BASE", "https://heroku.test/v1"),
+            ("HEROKU_API_KEY", "sk-heroku"),
+            ("DATAROBOT_ENDPOINT", "https://datarobot.test/v1"),
+            ("DATAROBOT_API_TOKEN", "sk-datarobot"),
+            ("INCEPTION_API_BASE", "https://inception.test/v1"),
+            ("INCEPTION_API_KEY", "sk-inception"),
+        ],
+    );
+    assert_eq!(
+        loaded.deepseek.api_base.as_deref(),
+        Some("https://deepseek.test/v1")
+    );
+    assert_eq!(key(loaded.deepseek.api_key.as_ref()), Some("sk-deepseek"));
+    assert_eq!(
+        loaded.agent_hosts.heroku_api_base.as_deref(),
+        Some("https://heroku.test/v1")
+    );
+    assert_eq!(
+        key(loaded.agent_hosts.heroku_api_key.as_ref()),
+        Some("sk-heroku")
+    );
+    assert_eq!(
+        loaded.host_identity.datarobot_endpoint.as_deref(),
+        Some("https://datarobot.test/v1")
+    );
+    assert_eq!(
+        key(loaded.host_identity.datarobot_api_token.as_ref()),
+        Some("sk-datarobot")
+    );
+    assert_eq!(
+        loaded.agent_hosts.inception_api_base.as_deref(),
+        Some("https://inception.test/v1")
+    );
+    assert_eq!(
+        key(loaded.agent_hosts.inception_api_key.as_ref()),
+        Some("sk-inception")
+    );
+}
+
+#[test]
+fn resolves_json_descriptor_environment_fields() {
+    let loaded = settings(
+        "",
+        &[
+            ("PUBLICAI_API_BASE", "https://publicai.test/v1"),
+            ("PUBLICAI_API_KEY", "sk-publicai"),
+        ],
+    );
+    let (api_base, api_key) = loaded.resolve_json_provider(ProviderId::Publicai, None, None);
+    assert_eq!(api_base.as_deref(), Some("https://publicai.test/v1"));
+    assert_eq!(key(api_key.as_ref()), Some("sk-publicai"));
 }
 
 #[test]

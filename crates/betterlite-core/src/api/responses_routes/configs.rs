@@ -2,6 +2,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::response_events::{
     ApiKeySources, ResponsesProvider, get_complete_url, validate_environment,
 };
@@ -37,22 +38,31 @@ pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
     subscription: &'env SubscriptionRuntime,
     kind: Kind,
+    json_provider: Option<ProviderId>,
     normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
 impl ResponsesProviderConfig<'_> {
     const fn provider(&self) -> ProviderId {
-        match self.kind {
+        self.json_provider.unwrap_or(match self.kind {
             Kind::OpenAi => ProviderId::Openai,
             Kind::HostedVllm => ProviderId::HostedVllm,
             Kind::Chatgpt => ProviderId::Chatgpt,
             Kind::GithubCopilot => ProviderId::GithubCopilot,
-        }
+        })
     }
 
     fn environment_key(&self) -> Option<SecretString> {
+        let variable = match self.json_provider {
+            Some(provider) => JSONProviderRegistry::load()
+                .get(&provider.to_string())?
+                .config
+                .api_key_env
+                .clone(),
+            None => "OPENAI_API_KEY".to_owned(),
+        };
         self.environment
-            .lookup("OPENAI_API_KEY")
+            .lookup(&variable)
             .filter(|key| !key.is_empty())
             .map(SecretString::from)
     }
@@ -64,6 +74,19 @@ impl ResponsesProviderConfig<'_> {
     }
 
     fn openai_base(&self, params: &CreateParams) -> String {
+        if let Some(provider) = self.json_provider {
+            let registry = JSONProviderRegistry::load();
+            let Some(descriptor) = registry.get(&provider.to_string()) else {
+                return get_complete_url(params.api_base.as_deref(), None, None, None);
+            };
+            let env_base = descriptor
+                .config
+                .api_base_env
+                .as_deref()
+                .and_then(|name| self.environment_base(name));
+            let base_url = env_base.unwrap_or_else(|| descriptor.config.base_url.clone());
+            return get_complete_url(params.api_base.as_deref(), None, Some(&base_url), None);
+        }
         let base_url = self.environment_base("OPENAI_BASE_URL");
         let api_base = self.environment_base("OPENAI_API_BASE");
         get_complete_url(
@@ -97,6 +120,7 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
 
     fn name(&self) -> &str {
         match self.kind {
+            Kind::OpenAi if self.json_provider.is_some() => "json_provider",
             Kind::OpenAi => "openai",
             Kind::HostedVllm => "hosted_vllm",
             Kind::Chatgpt => "chatgpt",
@@ -159,17 +183,29 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
     type Provider = ResponsesProviderConfig<'env>;
 
     fn create_config(&self, request: &ConfigRequest<'_>) -> Option<Self::Provider> {
-        let kind = match request.provider {
-            "openai" => Kind::OpenAi,
-            "hosted_vllm" => Kind::HostedVllm,
-            "chatgpt" => Kind::Chatgpt,
-            "github_copilot" => Kind::GithubCopilot,
-            _ => return None,
+        let (kind, json_provider) = match request.provider {
+            "openai" => (Kind::OpenAi, None),
+            "hosted_vllm" => (Kind::HostedVllm, None),
+            "chatgpt" => (Kind::Chatgpt, None),
+            "github_copilot" => (Kind::GithubCopilot, None),
+            slug => {
+                let descriptor = JSONProviderRegistry::load().get(slug)?;
+                if !descriptor
+                    .config
+                    .supported_endpoints
+                    .iter()
+                    .any(|endpoint| endpoint == "/v1/responses")
+                {
+                    return None;
+                }
+                (Kind::OpenAi, Some(descriptor.provider))
+            }
         };
         Some(ResponsesProviderConfig {
             environment: self.environment,
             subscription: self.subscription,
             kind,
+            json_provider,
             normalize: self.normalize,
         })
     }
@@ -192,7 +228,17 @@ impl ConfigLookup for ResponsesConfigs<'_> {
             "github_copilot" => self.copilot_native.then_some(NativeConfig {
                 encrypted_agent_messages: false,
             }),
-            _ => None,
+            slug => {
+                let provider = slug.parse().ok()?;
+                crate::compatible_providers::api_binding(
+                    provider,
+                    crate::compatible_providers::ApiEndpoint::Responses,
+                    &JSONProviderRegistry::load(),
+                )
+                .map(|_binding| NativeConfig {
+                    encrypted_agent_messages: false,
+                })
+            }
         }
     }
 }
