@@ -11,6 +11,8 @@ use crate::team_request_contracts::TeamContractError;
 pub enum GraphSyncError {
     #[error("a Microsoft Graph page is not valid JSON: {0}")]
     Decode(#[source] serde_json::Error),
+    #[error("a Microsoft Graph page is not a JSON object")]
+    PageNotAnObject,
     #[error("a team request document could not be encoded: {0}")]
     Encode(#[source] serde_json::Error),
     #[error("a Microsoft Graph request header is invalid: {0}")]

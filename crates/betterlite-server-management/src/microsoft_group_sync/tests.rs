@@ -329,6 +329,13 @@ fn an_assignment_page_without_a_value_list_has_an_empty_one() {
 }
 
 #[test]
+fn an_assignment_page_that_is_not_an_object_is_an_error() {
+    decode_service_principal_page(b"not json").unwrap_err();
+    decode_service_principal_page(b"[]").unwrap_err();
+    decode_service_principal_page(br#"{"value":null}"#).unwrap_err();
+}
+
+#[test]
 fn dictionary_defaults_are_copied_and_the_group_id_wins() {
     let defaults = object(
         r#"{

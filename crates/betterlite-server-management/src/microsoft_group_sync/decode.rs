@@ -1,7 +1,9 @@
 use betterlite_auth::sso_types::records::{
     MicrosoftGraphDirectoryObject, MicrosoftGraphGroupResponse, MicrosoftServicePrincipalTeam,
 };
+use betterlite_db::budget_permission_rows::JsonData;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::error::GraphSyncError;
 
@@ -32,12 +34,23 @@ pub struct ServicePrincipalGroupPage {
     pub teams: Vec<MicrosoftServicePrincipalTeam>,
 }
 
+// LiteLLM reads every field off a dict, so a page body that is not a JSON object fails the traversal
+fn object_page<T>(bytes: &[u8]) -> Result<T, GraphSyncError>
+where
+    T: DeserializeOwned,
+{
+    let value: JsonData = serde_json::from_slice(bytes).map_err(GraphSyncError::Decode)?;
+    let JsonData::Object(_) = value else {
+        return Err(GraphSyncError::PageNotAnObject);
+    };
+    serde_json::from_slice(bytes).map_err(GraphSyncError::Decode)
+}
+
 // _ServicePrincipalPage's Group filter: an absent principalId stays None in group_ids and its team is skipped later
 pub fn decode_service_principal_page(
     bytes: &[u8],
 ) -> Result<ServicePrincipalGroupPage, GraphSyncError> {
-    let page: ServicePrincipalPage =
-        serde_json::from_slice(bytes).map_err(GraphSyncError::Decode)?;
+    let page: ServicePrincipalPage = object_page(bytes)?;
     let mut group_ids = Vec::new();
     let mut teams = Vec::new();
     for assignment in page.value {
@@ -101,7 +114,7 @@ impl RawDirectoryObject {
 pub fn decode_microsoft_graph_page(
     bytes: &[u8],
 ) -> Result<MicrosoftGraphGroupResponse, GraphSyncError> {
-    let page: RawDirectoryPage = serde_json::from_slice(bytes).map_err(GraphSyncError::Decode)?;
+    let page: RawDirectoryPage = object_page(bytes)?;
     let value = page
         .value
         .into_iter()
