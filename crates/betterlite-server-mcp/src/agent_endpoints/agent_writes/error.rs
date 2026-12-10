@@ -62,46 +62,17 @@ impl AgentWriteError {
         }
     }
 
-    pub(crate) fn detail(self) -> String {
-        match self {
-            Self::Persistence(error) => error.to_string(),
-            Self::Read(error) => error.to_string(),
-            Self::Card(error) => error.to_string(),
-            Self::Registry(error) => error.to_string(),
-            Self::Redact(error) => error.to_string(),
-            Self::NameConflict { detail } | Self::NotFound { detail } => detail,
-            Self::NoDatabase { detail } => String::from(detail),
-            Self::IdentityJson(_) => String::from("the identity request could not be built"),
-            Self::UnreadableCaller => String::from("the caller's identity could not be read"),
-            Self::PayloadTooLarge => String::from("the request body is too large"),
-            Self::EmptyRedaction => String::from("the agent response could not be built"),
-        }
-    }
-
     // Only a 500 raised inside the route body is logged, as LiteLLM's generic except does.
     pub(crate) fn is_unexpected(&self) -> bool {
-        match self {
-            Self::Persistence(error) => persistence_unexpected(error),
-            Self::Card(AgentCardMergeError::Convert(_))
-            | Self::Read(_)
-            | Self::Registry(_)
-            | Self::Redact(_)
-            | Self::IdentityJson(_)
-            | Self::EmptyRedaction => true,
-            Self::Card(AgentCardMergeError::UnsupportedProtocolVersion { .. })
-            | Self::NameConflict { .. }
-            | Self::NotFound { .. }
-            | Self::NoDatabase { .. }
-            | Self::UnreadableCaller
-            | Self::PayloadTooLarge => false,
-        }
+        self.status() == StatusCode::INTERNAL_SERVER_ERROR
+            && !matches!(self, Self::NoDatabase { .. } | Self::UnreadableCaller)
     }
 }
 
 impl IntoResponse for AgentWriteError {
     fn into_response(self) -> Response {
         let status = self.status();
-        let detail = self.detail();
+        let detail = self.to_string();
         (status, Json(WriteErrorBody { detail })).into_response()
     }
 }
@@ -118,17 +89,6 @@ fn persistence_status(error: &AgentPersistenceError) -> StatusCode {
         | AgentPersistenceError::Credentials(_)
         | AgentPersistenceError::ObjectPermission(_)
         | AgentPersistenceError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-fn persistence_unexpected(error: &AgentPersistenceError) -> bool {
-    match error {
-        AgentPersistenceError::Conflict(_) | AgentPersistenceError::Identity(_) => false,
-        AgentPersistenceError::NotFound(_)
-        | AgentPersistenceError::Database(_)
-        | AgentPersistenceError::Credentials(_)
-        | AgentPersistenceError::ObjectPermission(_)
-        | AgentPersistenceError::Json(_) => true,
     }
 }
 

@@ -46,8 +46,17 @@ where
         )
         .route(
             AGENT_PATH,
-            put(update::update_agent::<Store, Reads, Urls, Registry, Features>)
-                .patch(update::patch_agent::<Store, Reads, Urls, Registry, Features>)
+            put(update::update_agent::<AgentConfig, Store, Reads, Urls, Registry, Features>)
+                .patch(
+                    update::update_agent::<
+                        PatchAgentRequest,
+                        Store,
+                        Reads,
+                        Urls,
+                        Registry,
+                        Features,
+                    >,
+                )
                 .delete(remove::delete_agent::<Store, Reads, Urls, Registry, Features>),
         )
         .with_state(state)

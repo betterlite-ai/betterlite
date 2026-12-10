@@ -37,7 +37,7 @@ fn an_unsupported_version_answers_the_litellm_message(#[case] version: &str) {
         build_merged_agent_card(&card(&fields), "agent-1", PROXY_BASE, "agent-name").unwrap_err();
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        error.detail(),
+        error.to_string(),
         format!("Unsupported protocolVersion '{version}'. Supported versions: 0.3, 1.0.")
     );
 }

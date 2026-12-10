@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::body::to_bytes;
 use axum::extract::Request;
 use axum::http::request::Parts;
@@ -79,27 +80,33 @@ fn caller_auth(parts: &Parts) -> Result<UserAPIKeyAuth, Response> {
     }
 }
 
+// auth first; every route after that reads the body, except DELETE, which has none.
+fn authenticated_request(request: Request) -> Result<(Parts, Body, UserAPIKeyAuth), Response> {
+    let (parts, body) = request.into_parts();
+    let auth = caller_auth(&parts)?;
+    Ok((parts, body, auth))
+}
+
 // FastAPI solves the auth dependency, then validates the body, and only then calls the handler's own checks.
-pub(crate) async fn route_input<Body, Store, Reads, Urls, Registry, Features>(
+pub(crate) async fn route_input<Data, Store, Reads, Urls, Registry, Features>(
     state: &AgentWriteState<Store, Reads, Urls, Registry, Features>,
     request: Request,
     database_detail: &'static str,
-) -> Result<Prepared<Body>, Response>
+) -> Result<Prepared<Data>, Response>
 where
-    Body: DeserializeOwned,
+    Data: DeserializeOwned,
     Store: AgentWriteStore,
     Reads: AgentReads,
     Urls: ProxyUrls,
     Registry: AgentWriteRegistry,
     Features: AgentFeatureGate,
 {
-    let (parts, body) = request.into_parts();
-    let auth = caller_auth(&parts)?;
+    let (parts, body, auth) = authenticated_request(request)?;
     let bytes = match to_bytes(body, TransportLimits::DEFAULT.body_bytes).await {
         Ok(bytes) => bytes,
         Err(_error) => return Err(AgentWriteError::PayloadTooLarge.into_response()),
     };
-    let decoded = match decode_body::<Body>(&bytes) {
+    let decoded = match decode_body::<Data>(&bytes) {
         Ok(decoded) => decoded,
         Err(error) => return Err(error.into_response()),
     };
@@ -123,8 +130,7 @@ where
     Registry: AgentWriteRegistry,
     Features: AgentFeatureGate,
 {
-    let (parts, _body) = request.into_parts();
-    let auth = caller_auth(&parts)?;
+    let (parts, _body, auth) = authenticated_request(request)?;
     route_checks(state, &parts, &auth, database_detail).await
 }
 

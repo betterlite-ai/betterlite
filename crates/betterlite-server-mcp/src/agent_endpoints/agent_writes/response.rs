@@ -1,3 +1,5 @@
+use std::slice::from_ref;
+
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::agents::AgentResponse;
@@ -15,7 +17,7 @@ pub(crate) fn redacted_answer(
     masker: &SensitiveDataMasker,
     log_prefix: &str,
 ) -> Response {
-    match redact_sensitive_agent_fields(std::slice::from_ref(result), true, jwt, masker) {
+    match redact_sensitive_agent_fields(from_ref(result), true, jwt, masker) {
         Ok(values) => match values.into_iter().next() {
             Some(value) => Json(value).into_response(),
             None => write_failure(AgentWriteError::EmptyRedaction, log_prefix),

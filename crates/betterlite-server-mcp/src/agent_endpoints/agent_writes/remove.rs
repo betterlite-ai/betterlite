@@ -36,11 +36,11 @@ where
     if let Err(response) = route_call(&state, request, NO_DATABASE).await {
         return response;
     }
-    let existing = match state.reads.agent_row(&agent_id).await {
-        Ok(existing) => existing,
+    let row = match state.reads.agent_row(&agent_id).await {
+        Ok(row) => row,
         Err(error) => return write_failure(AgentWriteError::Read(error), LOG_PREFIX),
     };
-    let Some(existing) = existing else {
+    let Some(existing) = row else {
         return AgentWriteError::NotFound {
             detail: format!("Agent with ID {agent_id} not found in DB."),
         }

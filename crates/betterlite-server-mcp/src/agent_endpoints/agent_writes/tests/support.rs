@@ -167,64 +167,40 @@ impl FakeStore {
     pub(crate) fn records(&self) -> MutexGuard<'_, StoreRecords> {
         lock(&self.records)
     }
+
+    fn store_failure(&self) -> Result<(), AgentPersistenceError> {
+        match self.failure {
+            Some(failure) => Err(failure.error()),
+            None => Ok(()),
+        }
+    }
 }
 
 impl AgentWriteStore for FakeStore {
-    async fn add_agent(
-        &self,
-        agent: &AgentConfig,
-        created_by: &str,
-        agent_id: Option<&str>,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        if let Some(failure) = self.failure {
-            return Err(failure.error());
-        }
-        lock(&self.records).added.push(AddedAgent {
-            agent: agent.clone(),
-            created_by: created_by.to_owned(),
-            agent_id: agent_id.map(str::to_owned),
-        });
+    #[rustfmt::skip]
+    async fn add_agent(&self, agent: &AgentConfig, created_by: &str, agent_id: Option<&str>) -> Result<AgentResponse, AgentPersistenceError> {
+        self.store_failure()?;
+        lock(&self.records).added.push(AddedAgent { agent: agent.clone(), created_by: created_by.to_owned(), agent_id: agent_id.map(str::to_owned) });
         Ok(self.result.clone())
     }
 
-    async fn update_agent(
-        &self,
-        agent_id: &str,
-        agent: &AgentConfig,
-        updated_by: &str,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        if let Some(failure) = self.failure {
-            return Err(failure.error());
-        }
-        lock(&self.records).updated.push(UpdatedAgent {
-            agent_id: agent_id.to_owned(),
-            agent: agent.clone(),
-            updated_by: updated_by.to_owned(),
-        });
+    #[rustfmt::skip]
+    async fn update_agent(&self, agent_id: &str, agent: &AgentConfig, updated_by: &str) -> Result<AgentResponse, AgentPersistenceError> {
+        self.store_failure()?;
+        lock(&self.records).updated.push(UpdatedAgent { agent_id: agent_id.to_owned(), agent: agent.clone(), updated_by: updated_by.to_owned() });
         Ok(self.result.clone())
     }
 
-    async fn patch_agent(
-        &self,
-        agent_id: &str,
-        agent: &PatchAgentRequest,
-        updated_by: &str,
-    ) -> Result<AgentResponse, AgentPersistenceError> {
-        if let Some(failure) = self.failure {
-            return Err(failure.error());
-        }
-        lock(&self.records).patched.push(PatchedAgent {
-            agent_id: agent_id.to_owned(),
-            agent: agent.clone(),
-            updated_by: updated_by.to_owned(),
-        });
+    #[rustfmt::skip]
+    async fn patch_agent(&self, agent_id: &str, agent: &PatchAgentRequest, updated_by: &str) -> Result<AgentResponse, AgentPersistenceError> {
+        self.store_failure()?;
+        lock(&self.records).patched.push(PatchedAgent { agent_id: agent_id.to_owned(), agent: agent.clone(), updated_by: updated_by.to_owned() });
         Ok(self.result.clone())
     }
 
+    #[rustfmt::skip]
     async fn delete_agent(&self, agent_id: &str) -> Result<(), AgentPersistenceError> {
-        if let Some(failure) = self.failure {
-            return Err(failure.error());
-        }
+        self.store_failure()?;
         lock(&self.records).deleted.push(agent_id.to_owned());
         Ok(())
     }
@@ -248,21 +224,15 @@ impl FakeReads {
     }
 
     pub(crate) fn without_database() -> Self {
-        Self {
-            database: false,
-            existing: None,
-            row_failure: None,
-            looked_up: Mutex::new(Vec::new()),
-        }
+        let mut reads = Self::over(None);
+        reads.database = false;
+        reads
     }
 
     pub(crate) fn failing_row(detail: &str) -> Self {
-        Self {
-            database: true,
-            existing: None,
-            row_failure: Some(detail.to_owned()),
-            looked_up: Mutex::new(Vec::new()),
-        }
+        let mut reads = Self::over(None);
+        reads.row_failure = Some(detail.to_owned());
+        reads
     }
 
     pub(crate) fn lookups(&self) -> MutexGuard<'_, Vec<String>> {
