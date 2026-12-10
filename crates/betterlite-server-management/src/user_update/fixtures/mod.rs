@@ -1,0 +1,212 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
+
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+
+use crate::key_patch_fields::Row;
+use crate::user_update::effects::UserSelector;
+
+mod effects;
+
+// One effect the service ran, in call order, with the arguments the tests read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Hash {
+        prevalidated: bool,
+    },
+    FindFirst {
+        user_id: Option<String>,
+        email: Option<String>,
+    },
+    PrepareMetadata {
+        metadata_sent: bool,
+    },
+    UpsertPermission {
+        existing_id: Option<String>,
+    },
+    Update {
+        user_id: String,
+        values: Row,
+    },
+    Insert {
+        values: Row,
+    },
+    Revoke {
+        user_id: String,
+    },
+    Audit {
+        user_id: String,
+        changed_by: Option<String>,
+        before_value: Option<String>,
+        after_value: String,
+    },
+    InvalidateSpend {
+        user_id: String,
+    },
+    Evict {
+        user_id: String,
+    },
+    DeleteKey {
+        key: String,
+    },
+    EmailMatches {
+        email: String,
+    },
+    Reread {
+        user_id: String,
+    },
+}
+
+impl Step {
+    // The effect's name, for tests that assert the call order.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Hash { .. } => "hash",
+            Self::FindFirst { .. } => "find_first",
+            Self::PrepareMetadata { .. } => "prepare_metadata",
+            Self::UpsertPermission { .. } => "upsert_permission",
+            Self::Update { .. } => "update",
+            Self::Insert { .. } => "insert",
+            Self::Revoke { .. } => "revoke",
+            Self::Audit { .. } => "audit",
+            Self::InvalidateSpend { .. } => "invalidate_spend",
+            Self::Evict { .. } => "evict",
+            Self::DeleteKey { .. } => "delete_key",
+            Self::EmailMatches { .. } => "email_matches",
+            Self::Reread { .. } => "reread",
+        }
+    }
+}
+
+// The scripted effects of one update call: every answer a case needs to steer and every step it reads.
+pub struct Scripted {
+    pub connected: bool,
+    pub rows: Vec<LiteLLMUserTable>,
+    pub second_read: Option<Vec<LiteLLMUserTable>>,
+    pub reread: Option<LiteLLMUserTable>,
+    pub reread_error: bool,
+    pub permission_id: Option<String>,
+    pub permission_error: Option<crate::user_update::error::UserUpdateError>,
+    pub hash_error: Option<crate::user_update::error::UserUpdateError>,
+    pub metadata_error: Option<crate::user_update::error::UserUpdateError>,
+    pub update_response: Option<JsonData>,
+    pub insert_response: Option<JsonData>,
+    pub revoke_error: bool,
+    pub audit_error: bool,
+    pub spend_error: bool,
+    pub evict_error: bool,
+    pub failing_keys: BTreeSet<String>,
+    // B894 copies the stored metadata into the patch; a case that reads patch values leaves this off.
+    pub metadata_passthrough: bool,
+    // Values B894's preparation leaves in the patch, so a guard downstream of it can be reached.
+    pub extra_values: BTreeMap<String, JsonData>,
+    steps: Mutex<Vec<Step>>,
+}
+
+impl Default for Scripted {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            rows: Vec::new(),
+            second_read: None,
+            reread: None,
+            reread_error: false,
+            permission_id: None,
+            permission_error: None,
+            hash_error: None,
+            metadata_error: None,
+            update_response: Some(dict_response("updated-user")),
+            insert_response: Some(JsonData::Object(BTreeMap::new())),
+            revoke_error: false,
+            audit_error: false,
+            spend_error: false,
+            evict_error: false,
+            failing_keys: BTreeSet::new(),
+            metadata_passthrough: false,
+            extra_values: BTreeMap::new(),
+            steps: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Scripted {
+    pub fn connected() -> Self {
+        Self {
+            connected: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn steps(&self) -> Vec<Step> {
+        self.steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn record(&self, step: Step) {
+        self.steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(step);
+    }
+
+    // The last write the service attempted, whichever branch produced it.
+    pub fn values(&self) -> Option<Row> {
+        self.steps().into_iter().rev().find_map(|step| match step {
+            Step::Update { values, .. } | Step::Insert { values } => Some(values),
+            Step::Hash { .. }
+            | Step::FindFirst { .. }
+            | Step::PrepareMetadata { .. }
+            | Step::UpsertPermission { .. }
+            | Step::Revoke { .. }
+            | Step::Audit { .. }
+            | Step::InvalidateSpend { .. }
+            | Step::Evict { .. }
+            | Step::DeleteKey { .. }
+            | Step::EmailMatches { .. }
+            | Step::Reread { .. } => None,
+        })
+    }
+
+    pub fn executed(&self, name: &str) -> bool {
+        self.steps().iter().any(|step| step.name() == name)
+    }
+
+    // The effect names in call order, which is what an ordering case asserts.
+    pub fn order(&self) -> Vec<&'static str> {
+        self.steps().iter().map(Step::name).collect()
+    }
+}
+
+fn matched<'rows>(
+    selector: UserSelector<'_>,
+    rows: &'rows [LiteLLMUserTable],
+) -> Option<&'rows LiteLLMUserTable> {
+    match selector {
+        UserSelector::UserId(user_id) => rows.iter().find(|row| row.user_id == user_id),
+        UserSelector::Email(email) => rows
+            .iter()
+            .find(|row| row.user_email.as_deref() == Some(email)),
+    }
+}
+
+fn by_email<'rows>(email: &str, rows: &'rows [LiteLLMUserTable]) -> Vec<LiteLLMUserTable> {
+    let mut matches: Vec<LiteLLMUserTable> = rows
+        .iter()
+        .filter(|row| row.user_email.as_deref() == Some(email))
+        .cloned()
+        .collect();
+    matches.dedup();
+    matches
+}
+
+// The id-keyed dict prisma's update_data returns.
+pub fn dict_response(user_id: &str) -> JsonData {
+    let mut response = BTreeMap::new();
+    response.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));
+    response.insert("data".to_owned(), JsonData::Object(BTreeMap::new()));
+    JsonData::Object(response)
+}
