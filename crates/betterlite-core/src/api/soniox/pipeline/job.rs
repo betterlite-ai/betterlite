@@ -39,6 +39,14 @@ pub struct PipelineTarget<'call, 'file> {
     pub logger: &'call mut (dyn SonioxLogger + Send),
 }
 
+// The seam's audio is already read, so the job starts without borrowing an AudioFile
+pub struct ProcessedTarget<'call> {
+    pub processed: Option<ProcessedAudioFile>,
+    pub logged_audio: Option<String>,
+    pub response: &'call mut SonioxTranscriptionResponse,
+    pub logger: &'call mut (dyn SonioxLogger + Send),
+}
+
 // Every id is invocation-local, so a failed call can only clean up what this invocation learned
 pub(super) struct JobState {
     selected_file: Option<String>,
@@ -80,13 +88,42 @@ where
         response,
         logger,
     } = target;
+    let processed = select_reference(&prepared, pipeline.audio_files, audio_file.as_deref_mut())?;
+    let logged_audio = logged_audio(audio_file.as_deref());
+    let target = ProcessedTarget {
+        processed,
+        logged_audio,
+        response,
+        logger,
+    };
+    begin_processed(pipeline, call, prepared, target, transport)
+}
+
+// The same start for audio the caller already read; a file_id or audio_url still outranks it
+pub(super) fn begin_processed<'run, P, S, T>(
+    pipeline: &'run SonioxPipeline<'_, P, S>,
+    call: &'run PipelineCall<'_>,
+    prepared: Prepared,
+    target: ProcessedTarget<'run>,
+    transport: &'run T,
+) -> Result<Started<'run, T, S>, PipelineError>
+where
+    P: RemoteTransport,
+    S: Sleeper,
+    T: RemoteTransport,
+{
+    let ProcessedTarget {
+        processed,
+        logged_audio,
+        response,
+        logger,
+    } = target;
     let state = JobState {
         selected_file: prepared.options.file_id.clone().filter(|id| !id.is_empty()),
         uploaded_file: None,
         transcription: None,
     };
-    let processed = select_reference(&prepared, pipeline.audio_files, audio_file.as_deref_mut())?;
-    let logged_audio = logged_audio(audio_file.as_deref());
+    let processed = selected_reference(&prepared, processed)?;
     Ok(Started {
         prepared,
         transport,
@@ -221,6 +258,23 @@ fn select_reference(
         return Err(missing_input());
     };
     let processed = process_audio_file(audio::reborrow(selected), sources)?;
+    Ok(Some(processed))
+}
+
+// A named source makes the supplied audio irrelevant, exactly as LiteLLM skips its upload
+fn selected_reference(
+    prepared: &Prepared,
+    processed: Option<ProcessedAudioFile>,
+) -> Result<Option<ProcessedAudioFile>, PipelineError> {
+    let audio_url = prepared.options.audio_url.as_deref();
+    let has_url = audio_url.is_some_and(|url| !url.is_empty());
+    let file_id = prepared.options.file_id.as_deref();
+    if file_id.is_some_and(|id| !id.is_empty()) || has_url {
+        return Ok(None);
+    }
+    let Some(processed) = processed else {
+        return Err(missing_input());
+    };
     Ok(Some(processed))
 }
 

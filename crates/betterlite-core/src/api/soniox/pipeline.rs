@@ -15,7 +15,7 @@ use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::openai_base_config::{Headers, Object};
 
 use self::error::PipelineError;
-use self::job::{PipelineTarget, begin, finish};
+use self::job::{PipelineTarget, ProcessedTarget, begin, begin_processed, finish};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::soniox::prepare::{PrepareInput, Prepared, prepare};
 use crate::api::soniox::remote::transport::{RemoteTransport, Sleeper};
@@ -80,6 +80,38 @@ where
         };
         start(self, call, prepared, target, client.transport)
     }
+
+    // The transcription seam hands over audio it already read, so no AudioFile borrow enters the job.
+    #[must_use]
+    pub fn transcribe_processed<'run, T>(
+        &'run self,
+        call: &'run PipelineCall<'_>,
+        target: ProcessedTarget<'run>,
+        supplied: Option<SuppliedClient<'run, T>>,
+    ) -> JobFuture<'run>
+    where
+        T: RemoteTransport,
+    {
+        let prepared = match prepare(&PrepareInput {
+            optional_params: call.optional_params,
+            headers: call.headers.clone(),
+            api_key: call.api_key,
+            api_base: call.api_base,
+            environment: call.environment,
+        }) {
+            Ok(prepared) => prepared,
+            Err(error) => return Box::pin(ready(Err(PipelineError::from(error)))),
+        };
+        let expected = if call.atranscription {
+            ClientKind::Asynchronous
+        } else {
+            ClientKind::Sync
+        };
+        let Some(client) = supplied.filter(|client| client.kind == expected) else {
+            return start_processed(self, call, prepared, target, self.provider);
+        };
+        start_processed(self, call, prepared, target, client.transport)
+    }
 }
 
 fn start<'run, P, S, T>(
@@ -95,6 +127,24 @@ where
     T: RemoteTransport,
 {
     match begin(pipeline, call, prepared, target, transport) {
+        Ok(started) => Box::pin(finish(started)),
+        Err(error) => Box::pin(ready(Err(error))),
+    }
+}
+
+fn start_processed<'run, P, S, T>(
+    pipeline: &'run SonioxPipeline<'_, P, S>,
+    call: &'run PipelineCall<'_>,
+    prepared: Prepared,
+    target: ProcessedTarget<'run>,
+    transport: &'run T,
+) -> JobFuture<'run>
+where
+    P: RemoteTransport,
+    S: Sleeper,
+    T: RemoteTransport,
+{
+    match begin_processed(pipeline, call, prepared, target, transport) {
         Ok(started) => Box::pin(finish(started)),
         Err(error) => Box::pin(ready(Err(error))),
     }
