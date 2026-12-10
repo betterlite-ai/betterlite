@@ -17,6 +17,7 @@ use super::support::{
 
 pub(super) async fn run() {
     speech_errors_before_provider().await;
+    malformed_speech_json().await;
     unreadable_form().await;
     http_exceptions().await;
     error_bodies().await;
@@ -54,6 +55,28 @@ async fn speech_errors_before_provider() {
             Some("500")
         );
     }
+}
+
+// a speech body the JSON grammar refuses answers the shared request-body 400 before any provider call
+async fn malformed_speech_json() {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let response = post(
+        audio_state(&config, None, &calls, None),
+        "/v1/audio/speech",
+        &[("content-type", "application/json")],
+        None,
+        Body::from(r#"{"model":"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls.speech_count(), 0);
+    let body = body_json(response).await;
+    let expected: JsonValue = serde_json::from_str(
+        r#"{"error":{"message":"the request body is not valid JSON","type":"invalid_request_error","param":"request_body","code":"400"}}"#,
+    )
+    .expect("the expected body");
+    assert_eq!(body, expected);
 }
 
 // a multipart form too broken to parse is a 400 from the form decoder, never a provider call

@@ -7,6 +7,7 @@ use super::headers::{
 };
 use super::render;
 use crate::auth::auth_identity::AuthContext;
+use crate::mcp::oauth_routes::body_failure;
 use async_stream::stream;
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, State};
@@ -14,6 +15,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::{SpeechRequestError, decode_speech_request};
+use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::api::request_form::file_size::UploadErrorFacts;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
@@ -67,6 +69,9 @@ fn decode_body(
             call_id,
             include_call_id,
         ))),
+        Err(SpeechRequestError::Json { source }) if source.is_syntax() || source.is_eof() => {
+            Err(Box::new(body_failure(&RequestBodyError::InvalidJson)))
+        }
         Err(error @ SpeechRequestError::Json { .. }) => Err(Box::new(render::failure(
             AudioCallType::Speech,
             AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None)),
