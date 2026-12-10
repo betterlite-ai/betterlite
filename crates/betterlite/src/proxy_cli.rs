@@ -5,6 +5,7 @@ mod diagnostics;
 mod error;
 mod launch;
 mod options;
+mod setup;
 mod style;
 
 mod tests;
