@@ -13,7 +13,6 @@ use crate::api::riva::records as riva;
 use crate::api::soniox::records::SUPPORTED_OPENAI_PARAMS as SONIOX_SUPPORTED;
 use crate::api::soniox::records::params as soniox;
 
-// The OpenAI Whisper config the hosted_vllm transcription inherits names these five params.
 const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
     "language",
     "prompt",
@@ -22,7 +21,6 @@ const HOSTED_VLLM_SUPPORTED: [&str; 5] = [
     "timestamp_granularities",
 ];
 
-// Params is a BTreeMap<String, JsonValue>; a provider leaf reads the same JSON as a serde object
 fn object_of(params: &Params) -> Result<Object, MapperError> {
     match serde_json::to_value(params).map_err(mapper_error)? {
         Value::Object(fields) => Ok(fields),
@@ -32,15 +30,12 @@ fn object_of(params: &Params) -> Result<Object, MapperError> {
         }),
     }
 }
-
 fn mapper_error(source: serde_json::Error) -> MapperError {
     MapperError {
         status_code: 400,
         message: source.to_string(),
     }
 }
-
-// A leaf's refusal is a caller error, whichever module's RecordsError it came from
 fn records_error<E: Display>(source: &E) -> MapperError {
     MapperError {
         status_code: 400,
@@ -48,7 +43,6 @@ fn records_error<E: Display>(source: &E) -> MapperError {
     }
 }
 
-// The provider family behind a mapper: the names it supports and how it rewrites them.
 #[derive(Debug, Clone, Copy)]
 enum Family {
     ElevenLabs,
@@ -57,7 +51,6 @@ enum Family {
     Riva,
     HostedVllm,
 }
-
 impl Family {
     const fn supported(self) -> &'static [&'static str] {
         match self {
@@ -70,12 +63,10 @@ impl Family {
     }
 }
 
-// One mapper for every family: the param conversion lives here once and the family only maps names.
 #[derive(Debug, Clone, Copy)]
 pub struct SpeechProviderMapper {
     family: Family,
 }
-
 impl OptionalParamsMapper for SpeechProviderMapper {
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {
         self.family
@@ -84,7 +75,6 @@ impl OptionalParamsMapper for SpeechProviderMapper {
             .map(|name| (*name).to_owned())
             .collect()
     }
-
     fn map_openai_params(
         &self,
         non_default_params: &Params,
@@ -118,7 +108,6 @@ impl OptionalParamsMapper for SpeechProviderMapper {
     }
 }
 
-// Every provider config this composition serves, selected by the config tag the plan chose.
 #[derive(Debug, Clone, Copy)]
 pub struct SpeechProviderMappers {
     pub elevenlabs: SpeechProviderMapper,
@@ -127,7 +116,6 @@ pub struct SpeechProviderMappers {
     pub riva: SpeechProviderMapper,
     pub hosted_vllm: SpeechProviderMapper,
 }
-
 impl Default for SpeechProviderMappers {
     fn default() -> Self {
         Self {
@@ -149,7 +137,6 @@ impl Default for SpeechProviderMappers {
         }
     }
 }
-
 impl SpeechProviderMappers {
     #[must_use]
     pub fn select(

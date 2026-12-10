@@ -29,7 +29,6 @@ use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::{SpeechOperation, SpeechOperations};
 use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
 
-// The speech operations this composition serves: every one posts once and returns the provider's bytes.
 pub struct ProviderSpeechOperations<'deps, T> {
     pub transport: &'deps T,
     pub settings: &'deps Settings,
@@ -60,7 +59,6 @@ impl<T> ProviderSpeechOperations<'_, T>
 where
     T: SpeechTransport + Sync,
 {
-    // The ElevenLabs branch's own call: validate_environment, get_complete_url, transform_request, then one post.
     async fn elevenlabs(
         &self,
         operation: &SpeechOperation<'_>,
@@ -109,8 +107,6 @@ where
         )
         .await
     }
-
-    // The Polly branch: dispatch resolves the signing region, the body is signed, then one post of those bytes.
     async fn polly(
         &self,
         operation: &SpeechOperation<'_>,
@@ -168,7 +164,6 @@ where
         )
         .await
     }
-
     async fn send(
         &self,
         operation: &SpeechOperation<'_>,
@@ -229,8 +224,6 @@ where
         })
     }
 }
-
-// extra_headers reaches the provider as an httpx header dict: a name with a non-text value is a type error.
 fn text_headers(extra: Option<&Object>) -> Result<IndexMap<String, String>, SpeechCallError> {
     let Some(extra) = extra else {
         return Ok(IndexMap::new());
@@ -245,7 +238,6 @@ fn text_headers(extra: Option<&Object>) -> Result<IndexMap<String, String>, Spee
     }
     Ok(headers)
 }
-
 fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, SpeechCallError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
@@ -262,16 +254,12 @@ fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, SpeechCal
     }
     Ok(map)
 }
-
-// LiteLLM's ElevenLabs helpers raise ValueError for every refusal they detect themselves.
 fn eleven_failure(error: ElevenSpeechError) -> SpeechCallError {
     SpeechCallError::Sdk {
         class: "ValueError",
         message: error.to_string(),
     }
 }
-
-// The region check raises ValueError; signing and credential acquisition surface as the botocore exception.
 fn polly_failure(error: PollySpeechError) -> SpeechCallError {
     let class = match &error {
         PollySpeechError::InvalidRegion { .. } | PollySpeechError::WrongType { .. } => "ValueError",

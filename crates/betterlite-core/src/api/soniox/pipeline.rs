@@ -48,7 +48,6 @@ pub struct SonioxPipeline<'deps, P, S> {
 // The job the caller awaits: Send, so any worker can drive it after the handler runs the start
 pub type JobFuture<'run> = Pin<Box<dyn Future<Output = Result<(), PipelineError>> + Send + 'run>>;
 
-// The audio a job starts from: the caller's file, or audio the transcription seam already read.
 pub trait StartTarget<'run> {
     fn into_processed(
         self,
@@ -92,7 +91,6 @@ where
     P: RemoteTransport,
     S: Sleeper,
 {
-    // Both target kinds run one job; the start before the first await owns the audio file.
     #[must_use]
     pub fn transcribe<'run, T, R>(
         &'run self,
@@ -124,8 +122,6 @@ where
             None => self.launch(call, prepared, target, self.provider),
         }
     }
-
-    // A supplied file is read only after the call is prepared, so a prepare error owns no audio.
     fn launch<'run, T, R>(
         &'run self,
         call: &'run PipelineCall<'_>,
@@ -146,7 +142,6 @@ where
     }
 }
 
-// LiteLLM reads and uploads the audio before it enters the try, so a start that fails owns no id yet
 fn file_target<'run>(
     prepared: &Prepared,
     sources: &(dyn AuthorizedAudioFiles + Sync),

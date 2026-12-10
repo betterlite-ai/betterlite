@@ -9,7 +9,6 @@ use thiserror::Error;
 
 use super::super::super::calls::{AudioFailure, generic_failure};
 
-// What a native transcription operation reports: the provider status when it has one.
 #[derive(Debug, Error)]
 pub(super) enum DispatchFailure {
     #[error("{message}")]
@@ -85,7 +84,6 @@ pub(super) fn dispatch_encode(error: serde_json::Error) -> DispatchFailure {
     }
 }
 
-// The route's failure envelope: provider statuses pass through, the facade's own refusals map to 4xx/5xx.
 pub(super) fn failure(error: TranscriptionError<DispatchFailure>) -> AudioFailure {
     let status = if matches!(
         &error,

@@ -16,7 +16,6 @@ use secrecy::ExposeSecret as _;
 
 use crate::state::ServerState;
 
-// The environment plus the resolution inputs every native provider call shares.
 pub(super) struct Routing {
     pub(super) environment: BTreeMap<String, String>,
     names: BTreeSet<String>,
@@ -45,7 +44,6 @@ impl Routing {
             globals,
         }
     }
-
     pub(super) fn context<'state>(
         &'state self,
         state: &'state ServerState,
@@ -62,7 +60,6 @@ impl Routing {
     }
 }
 
-// LiteLLM applies the YAML environment_variables to the process before serving; a null removes the name.
 fn environment(state: &ServerState) -> BTreeMap<String, String> {
     let mut environment = state.shared.environment.clone();
     for (name, value) in &state.config.environment_variables {

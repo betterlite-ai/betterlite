@@ -20,7 +20,6 @@ use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode, soniox_failure};
 use crate::api::audio_routes::upload::NoFiles;
 
-// The Soniox job starts from the audio the seam already read, then uploads, polls and fetches.
 pub(super) async fn soniox(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,

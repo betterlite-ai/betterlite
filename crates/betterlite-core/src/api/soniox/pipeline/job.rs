@@ -36,7 +36,6 @@ pub struct PipelineTarget<'call, 'file> {
     pub logger: &'call mut (dyn SonioxLogger + Send),
 }
 
-// The seam's audio is already read, so the job starts without borrowing an AudioFile
 pub struct ProcessedTarget<'call> {
     pub processed: Option<ProcessedAudioFile>,
     pub logged_audio: Option<String>,
@@ -67,7 +66,6 @@ pub(super) struct Started<'run, T, S> {
     model: &'run str,
 }
 
-// The start both target kinds run; a file_id or audio_url still outranks the audio it carries
 pub(super) fn begin_processed<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
@@ -209,7 +207,6 @@ where
     Ok(())
 }
 
-// LiteLLM uploads only without a file_id or audio_url; a supplied source makes the audio irrelevant.
 pub(super) fn resolve_reference<T, F>(
     prepared: &Prepared,
     supplied: Option<T>,

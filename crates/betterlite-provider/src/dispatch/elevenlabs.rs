@@ -18,7 +18,6 @@ use crate::api::transcription_http::config::{
     ConfigFailure, Headers, TranscriptionHttpConfig, UrlInput, Validation,
 };
 
-// The ElevenLabs transcription config: xi-api-key auth and one multipart post to /v1/speech-to-text.
 pub struct ElevenLabsTranscription {
     pub api_key: Option<SecretString>,
     pub api_base: String,
@@ -31,7 +30,6 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
             .map(|name| (*name).to_owned())
             .collect()
     }
-
     fn transform_audio_request(
         &self,
         model: &str,
@@ -50,7 +48,6 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
         ) else {
             return Err(CONTRACT_FAILURE);
         };
-        // the fields keep LiteLLM's order and the file its own name and media type
         let mut parts = Vec::with_capacity(form.fields.len() + 1);
         for (name, text) in &form.fields {
             parts.push(MultipartPart {
@@ -71,7 +68,6 @@ impl AudioTranscriptionConfig for ElevenLabsTranscription {
             content_type: Some(format!("multipart/form-data; boundary={boundary}")),
         })
     }
-
     fn transform_audio_response(
         &self,
         raw_response: &UpstreamResponse,
@@ -104,7 +100,6 @@ impl TranscriptionHttpConfig for ElevenLabsTranscription {
             message: error.to_string(),
         })
     }
-
     fn complete_transcription_url(&self, input: &UrlInput<'_>) -> Result<String, ConfigFailure> {
         Ok(endpoint::complete_url(input.api_base, &self.api_base))
     }

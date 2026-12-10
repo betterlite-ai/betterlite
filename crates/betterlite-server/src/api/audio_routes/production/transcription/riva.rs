@@ -13,7 +13,6 @@ use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode, host_failure, riva_failure};
 
-// The Riva SDK runs on the embedded interpreter, with the endpoint and key from the config loader.
 pub(super) async fn riva(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,

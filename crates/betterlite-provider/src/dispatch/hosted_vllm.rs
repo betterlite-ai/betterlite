@@ -17,7 +17,6 @@ use crate::api::transcription_http::config::{
     ConfigFailure, Headers, TranscriptionHttpConfig, UrlInput, Validation,
 };
 
-// OpenAIWhisperAudioTranscriptionConfig's five names, inherited by the hosted_vllm config
 const WHISPER_SUPPORTED: [&str; 5] = [
     "language",
     "prompt",
@@ -26,10 +25,8 @@ const WHISPER_SUPPORTED: [&str; 5] = [
     "timestamp_granularities",
 ];
 
-// TranscriptionResponse.model_fields: a whisper reply must carry at least one of these
 const RESPONSE_FIELDS: [&str; 6] = ["text", "language", "task", "duration", "words", "segments"];
 
-// The hosted_vllm config: OpenAI Whisper's headers and body, with B8151 building the URL and the fields.
 pub struct HostedVllmTranscription {
     pub api_key: String,
 }
@@ -41,7 +38,6 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
             .map(|name| (*name).to_owned())
             .collect()
     }
-
     fn transform_audio_request(
         &self,
         model: &str,
@@ -82,7 +78,6 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
             content_type: None,
         })
     }
-
     fn transform_audio_response(
         &self,
         raw_response: &UpstreamResponse,
@@ -96,7 +91,6 @@ impl AudioTranscriptionConfig for HostedVllmTranscription {
                 | Value::String(_)
                 | Value::Array(_),
             ) => return Err(RESPONSE_FAILURE),
-            // Whisper keeps a non-JSON reply only when the response was not declared JSON
             Err(_error) => {
                 if is_json_reply(raw_response) {
                     return Err(RESPONSE_FAILURE);
@@ -130,7 +124,6 @@ impl TranscriptionHttpConfig for HostedVllmTranscription {
         headers.insert(String::from("Authorization"), format!("Bearer {key}"));
         Ok(headers)
     }
-
     fn complete_transcription_url(&self, input: &UrlInput<'_>) -> Result<String, ConfigFailure> {
         hosted_vllm::get_complete_url(input.api_base).map_err(|error| ConfigFailure {
             message: error.to_string(),

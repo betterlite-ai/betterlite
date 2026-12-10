@@ -24,22 +24,18 @@ fn headers(pairs: &[(&str, &str)]) -> Headers {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
 }
-
 fn object(source: &str) -> Object {
     serde_json::from_str(source).expect("a JSON object")
 }
-
 fn params(source: &str) -> Params {
     serde_json::from_str(source).expect("JSON params")
 }
-
 fn mapped(mapper: &dyn OptionalParamsMapper, source: &str) -> serde_json::Value {
     let mapped = mapper
         .map_openai_params(&params(source), Params::new(), "model", false)
         .expect("mapped params");
     serde_json::to_value(mapped).expect("serialized params")
 }
-
 fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
     SpeechMappingOptions {
         voice,
@@ -48,7 +44,6 @@ fn options(voice: Option<SpeechVoice>, kwargs: &str) -> SpeechMappingOptions {
     }
 }
 
-// a matching sync client stays, and an async one is replaced by the handler's own sync client
 #[test]
 fn soniox_sync_client() {
     let none = Json::Bool(false);
@@ -62,7 +57,6 @@ fn soniox_sync_client() {
     assert!(!kept.asynchronous);
     assert_eq!(kept.client, Some(SuppliedClientKind::HttpHandler));
     assert_eq!(kept.client_kind(), Some(ClientKind::Sync));
-
     let dropped = plan(HandlerCall {
         atranscription: Some(&none),
         client: Some(SuppliedClientKind::AsyncHttpHandler),
@@ -75,7 +69,6 @@ fn soniox_sync_client() {
     assert_eq!(dropped.client_kind(), None);
 }
 
-// an async call keeps only the async HTTP client, and the OpenAI SDK classes never match
 #[test]
 fn soniox_async_client() {
     let yes = Json::Bool(true);
@@ -89,7 +82,6 @@ fn soniox_async_client() {
     assert!(kept.asynchronous);
     assert_eq!(kept.client, Some(SuppliedClientKind::AsyncHttpHandler));
     assert_eq!(kept.client_kind(), Some(ClientKind::Asynchronous));
-
     let dropped = plan(HandlerCall {
         atranscription: Some(&yes),
         client: Some(SuppliedClientKind::HttpHandler),
@@ -98,7 +90,6 @@ fn soniox_async_client() {
         max_retries: 2,
     });
     assert_eq!(dropped.client, None);
-
     let openai = plan(HandlerCall {
         atranscription: Some(&yes),
         client: Some(SuppliedClientKind::AsyncOpenAi),
@@ -110,7 +101,6 @@ fn soniox_async_client() {
     assert_eq!(openai.client_kind(), None);
 }
 
-// only the literal true selects the async path, and the retry argument is carried but never reaches the pipeline
 #[test]
 fn ignored_max_retries() {
     let integer = Json::Number(Number::from(1_i64));
@@ -123,7 +113,6 @@ fn ignored_max_retries() {
     });
     assert!(!plan.asynchronous);
     assert_eq!(plan.max_retries, 7);
-
     let absent = plan(HandlerCall {
         atranscription: None,
         client: None,
@@ -135,7 +124,6 @@ fn ignored_max_retries() {
     assert_eq!(absent.max_retries, 7);
 }
 
-// a null headers argument becomes an empty map, and supplied headers are kept as they are
 #[test]
 fn soniox_headers_and_config() {
     let yes = Json::Bool(true);
@@ -148,7 +136,6 @@ fn soniox_headers_and_config() {
     });
     assert!(absent.headers.is_empty());
     assert_eq!(absent.config, DEFAULT_CONFIG);
-
     let supplied = headers(&[("x-soniox", "one")]);
     let kept = plan(HandlerCall {
         atranscription: Some(&yes),
@@ -164,7 +151,6 @@ fn soniox_headers_and_config() {
     assert_eq!(kept.config, AudioTranscriptionConfigTag::Deepgram);
 }
 
-// the selector names a config for the two speech providers this composition owns and no other
 #[test]
 fn speech_config_source_tags() {
     let configs = SpeechProviderConfigs::default();
@@ -184,7 +170,6 @@ fn speech_config_source_tags() {
     );
 }
 
-// a named voice, an output format, a speed and a keyword the mapping consumes all land where ElevenLabs sends them
 #[test]
 fn elevenlabs_maps_body_and_query() {
     let config = ElevenLabsSpeechConfig;
@@ -209,7 +194,6 @@ fn elevenlabs_maps_body_and_query() {
     assert!(params.get("response_format").is_none());
 }
 
-// a dict voice resolves through its own keys, and a missing voice leaves the caller's value untouched
 #[test]
 fn elevenlabs_resolves_dict_voices() {
     let config = ElevenLabsSpeechConfig;
@@ -222,8 +206,6 @@ fn elevenlabs_resolves_dict_voices() {
         ),
     );
     assert_eq!(voice, Some(SpeechVoice::Name(String::from("custom-id"))));
-
-    // without any voice the mapping fails, and the caller's options come back exactly as sent
     let original = object(r#"{"model":"m"}"#);
     let (voice, params) = config.map_openai_params(
         "eleven_multilingual_v2",
@@ -234,7 +216,6 @@ fn elevenlabs_resolves_dict_voices() {
     assert_eq!(params, original);
 }
 
-// the config tag decides first, so a provider slug that names one mapper still gets the tag's mapper
 #[test]
 fn mappers_select_provider_configs() {
     let mappers = SpeechProviderMappers::default();
@@ -254,7 +235,6 @@ fn mappers_select_provider_configs() {
     );
 }
 
-// each provider maps only the OpenAI names it supports and keeps its own spelling of the language
 #[test]
 fn mappers_map_provider_params() {
     let mappers = SpeechProviderMappers::default();
@@ -296,7 +276,6 @@ fn mappers_map_provider_params() {
     );
 }
 
-// Riva's mapping mutates the options it is handed, so a name it maps onto keeps what was already there
 #[test]
 fn mappers_keep_optional_params() {
     let mappers = SpeechProviderMappers::default();
@@ -315,7 +294,6 @@ fn mappers_keep_optional_params() {
     );
 }
 
-// the supported lists are the ones the provider configs check against before mapping
 #[test]
 fn mappers_report_supported_params() {
     let mappers = SpeechProviderMappers::default();

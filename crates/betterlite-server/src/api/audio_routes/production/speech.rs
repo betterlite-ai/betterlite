@@ -23,7 +23,6 @@ use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_f
 use super::support::{Routing, call_logging};
 use crate::state::ServerState;
 
-// speech() over the native operations: ElevenLabs and Polly build and post their own requests.
 pub(super) async fn speech(
     state: &ServerState,
     call: SpeechCallInput<'_>,
@@ -60,7 +59,6 @@ pub(super) async fn speech(
     Ok(served(content, deployment))
 }
 
-// The speech() arguments the route's JSON carries, with no preset client or session.
 fn request(call: &SpeechCallInput<'_>, deployment: &ChatDeployment) -> SpeechCall {
     let options = call.options;
     let mut kwargs = Object::new();
@@ -99,7 +97,6 @@ fn request(call: &SpeechCallInput<'_>, deployment: &ChatDeployment) -> SpeechCal
     }
 }
 
-// The provider's content type wins; the route falls back to the requested response format.
 fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {
     ServedSpeech {
         content_type: content_type(&content.headers),
@@ -130,12 +127,10 @@ fn failure(exception: SpeechException) -> AudioFailure {
     ))
 }
 
-// The bridge belongs to the Gemini and Vertex branches, which this composition does not serve.
 struct NoCompletions;
 
 impl SpeechCompletions for NoCompletions {
     type Error = SpeechCallError;
-
     async fn speech_completion(
         &self,
         _call: SpeechCompletionCall<'_>,

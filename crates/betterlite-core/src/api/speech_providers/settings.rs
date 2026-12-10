@@ -5,7 +5,6 @@ use secrecy::SecretString;
 
 use crate::api::deepgram::transcription::request::DeepgramTranscriptionConfig;
 
-// What each provider owner resolves from the environment once per loaded configuration.
 pub struct SpeechProviderSettings {
     pub elevenlabs_api_key: Option<SecretString>,
     pub elevenlabs_api_base: String,
@@ -15,9 +14,7 @@ pub struct SpeechProviderSettings {
     pub hosted_vllm_api_base: Option<String>,
     pub hosted_vllm_api_key: String,
 }
-
 impl SpeechProviderSettings {
-    // Every key default belongs to the provider that reads it: elevenlabs, deepgram, soniox or hosted_vllm.
     #[must_use]
     pub fn load(lookup: &dyn EnvironmentLookup) -> Self {
         let (elevenlabs_api_key, elevenlabs_api_base) =

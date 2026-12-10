@@ -10,7 +10,6 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
 #[derive(Clone, Copy, Deserialize)]
 pub(crate) struct Input {
-    function: String,
     asynchronous: bool,
     client: Option<Client>,
     headers: Option<Headers>,
@@ -30,9 +29,7 @@ pub(crate) struct Op;
 
 impl Helper for Op {
     type Input = Input;
-
     fn run(input: &Self::Input) -> HelperResult {
-        let _ = &input.function;
         let client = match input.client {
             Some(Client::HttpHandler) => Some(SuppliedClientKind::HttpHandler),
             Some(Client::AsyncHttpHandler) => Some(SuppliedClientKind::AsyncHttpHandler),

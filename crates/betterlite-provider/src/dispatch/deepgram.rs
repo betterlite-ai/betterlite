@@ -17,7 +17,6 @@ use crate::api::transcription_http::config::{
     ConfigFailure, Headers, TranscriptionHttpConfig, UrlInput, Validation,
 };
 
-// The Deepgram config: a Token header and the raw audio bytes posted to /listen with a model query.
 pub struct DeepgramTranscription {
     pub settings: DeepgramTranscriptionConfig,
 }
@@ -29,7 +28,6 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
             .map(|name| (*name).to_owned())
             .collect()
     }
-
     fn transform_audio_request(
         &self,
         _model: &str,
@@ -43,7 +41,6 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
             content_type: None,
         })
     }
-
     fn transform_audio_response(
         &self,
         raw_response: &UpstreamResponse,
@@ -55,7 +52,6 @@ impl AudioTranscriptionConfig for DeepgramTranscription {
         let Ok(Value::Object(mut extra)) = serde_json::to_value(&transcript) else {
             return Err(RESPONSE_FAILURE);
         };
-        // LiteLLM keeps the complete answer in hidden params, never in the response body
         extra.remove("text");
         extra.remove("hidden_params");
         Ok(TranscriptionResponse { text, extra })
@@ -70,7 +66,6 @@ impl TranscriptionHttpConfig for DeepgramTranscription {
             .map(SecretString::from);
         Ok(self.settings.validate_environment(explicit.as_ref()))
     }
-
     fn complete_transcription_url(&self, input: &UrlInput<'_>) -> Result<String, ConfigFailure> {
         Ok(self
             .settings

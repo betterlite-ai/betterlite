@@ -25,7 +25,6 @@ use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode, http_failure};
 
-// hosted_vllm is the only OpenAI-compatible native provider this composition answers.
 pub(super) async fn openai(
     server: &ServerTranscription<'_>,
     operation: OpenAiTranscription<'_>,
@@ -39,7 +38,6 @@ pub(super) async fn openai(
     post(server, &config, &operation.input, "hosted_vllm").await
 }
 
-// The selected native configs: ElevenLabs and Deepgram post through the generic HTTP contract.
 pub(super) async fn native(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,
@@ -79,7 +77,6 @@ pub(super) async fn native(
     }
 }
 
-// llm_http_handler.py's audio_transcriptions over the config the provider owner built.
 async fn post<C: TranscriptionHttpConfig>(
     server: &ServerTranscription<'_>,
     config: &C,

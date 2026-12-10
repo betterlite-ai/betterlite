@@ -37,7 +37,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-// The native providers this composition answers; every other name keeps the OpenAI path or refuses.
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
@@ -50,7 +49,6 @@ pub(crate) struct ProductionCalls {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) state: Arc<ServerState>,
 }
-// The OpenAI alias keeps its hand-written path; every other known name must be one of the native providers.
 enum Routed<'executor> {
     OpenAi(&'executor ChatDeployment, &'executor str),
     Native(&'executor ChatDeployment),

@@ -4,7 +4,6 @@ use betterlite_openai::openai_base_config::Object;
 use crate::api::elevenlabs::speech::mapping::{self, QUERY_PARAMS_KEY};
 use crate::api::speech_call::operations::{SpeechConfigOperation, SpeechMappingOptions};
 
-// B1545's mapping, with the query params the branch cannot see carried on the mapped options.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ElevenLabsSpeechConfig;
 

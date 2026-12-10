@@ -32,7 +32,6 @@ use super::super::upload::NoFiles;
 use super::support::{Routing, call_logging};
 use crate::state::ServerState;
 
-// The transcription route's native providers: the HTTP contract, the Riva SDK and the Soniox pipeline.
 pub(super) async fn transcription(
     state: &ServerState,
     call: TranscriptionCallInput<'_>,
@@ -91,7 +90,6 @@ fn served(
     })
 }
 
-// The route's form fields as transcription()'s arguments, with atranscription selecting the async client.
 fn request(
     call: &TranscriptionCallInput<'_>,
     deployment: &ChatDeployment,
@@ -132,7 +130,6 @@ struct ServerTranscription<'deps> {
 
 impl TranscriptionDispatch for ServerTranscription<'_> {
     type Error = DispatchFailure;
-
     fn transcribe(
         &self,
         target: TranscriptionTarget<'_>,
@@ -153,7 +150,6 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
 
 impl ClientSource for ServerTranscription<'_> {
     type Client = ProxiedClient;
-
     fn client(&self, _request: ClientRequest<'_>) -> Result<ProxiedClient, ClientError> {
         Ok(self.state.shared.client.clone())
     }
