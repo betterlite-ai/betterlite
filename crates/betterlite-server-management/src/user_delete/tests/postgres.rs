@@ -24,10 +24,10 @@ use crate::audit::repository::PostgresAuditLogRepository;
 use crate::key_events::audit::KeyEventAudit;
 use crate::user_delete::audit::{SinkUserAudit, UserAudit};
 use crate::user_delete::error::UserDeleteError;
-use crate::user_delete::hook::CreatedUserDirectory;
+use crate::user_delete::hook::CreatedUserDirectory as _;
 use crate::user_delete::postgres::{PostgresCreatedUserDirectory, PostgresUserDelete};
 use crate::user_delete::service::UserDelete;
-use crate::user_delete::session::UserDeleteSession;
+use crate::user_delete::session::UserDeleteSession as _;
 
 const ROSTER_U1_U2: &str = r#"[{"user_id":"u1","role":"user"},{"user_id":"u2","role":"user"}]"#;
 
