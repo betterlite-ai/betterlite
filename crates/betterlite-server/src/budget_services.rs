@@ -2,7 +2,8 @@ mod cache;
 pub mod error;
 mod model_budget;
 mod reservation;
-mod tests;
+mod shared_spend;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ use self::error::BudgetServicesError;
 use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
+use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::spend::settlement::ports::ReservationSettlement;
@@ -207,7 +209,7 @@ where
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     let Some(settlement_parts) = settlement else {
-        return no_settlement(reservations_enabled);
+        return no_settlement(spend_counter_cache, reservations_enabled);
     };
     let engine = Arc::new(SpendCounterEngine {
         writes: Arc::new(SpendCounterWrites {
@@ -221,20 +223,39 @@ where
         reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
     };
-    Ok(SettlementPorts {
-        settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-        releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-        spend: Some(spend),
-    })
+    Ok(ports(engine, spend))
 }
 
-fn no_settlement(reservations_enabled: bool) -> Result<SettlementPorts, BudgetServicesError> {
+fn no_settlement<Memory>(
+    spend_counter_cache: Arc<DualCache<Memory>>,
+    reservations_enabled: bool,
+) -> Result<SettlementPorts, BudgetServicesError>
+where
+    Memory: MemoryCacheOps + 'static,
+{
     if reservations_enabled {
         return Err(BudgetServicesError::MissingSettlementBackend);
     }
-    Ok(SettlementPorts {
-        settlement: Arc::new(NoSettlement),
-        releaser: Arc::new(NoSettlement),
-        spend: None,
-    })
+    let settlement = Arc::new(NoSettlement);
+    let spend = SpendCounters {
+        reader: Arc::new(SpendCounterCache {
+            cache: spend_counter_cache,
+        }),
+        writer: Arc::<NoSettlement>::clone(&settlement),
+    };
+    Ok(ports(settlement, spend))
+}
+
+// both backends hand the release layer the same three ports over their own engine
+fn ports<Engine>(engine: Arc<Engine>, spend: SpendCounters) -> SettlementPorts
+where
+    Engine: ReservationSettlement
+        + ReservationReleaser<Reservation = ReservationHandle, Error = SettlementError>
+        + 'static,
+{
+    SettlementPorts {
+        settlement: Arc::<Engine>::clone(&engine),
+        releaser: Arc::<Engine>::clone(&engine),
+        spend: Some(spend),
+    }
 }
