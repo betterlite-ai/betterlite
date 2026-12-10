@@ -1,5 +1,8 @@
 task: B797
-deviations: []
+deviations:
+  - what: "A /user/delete roster rewrite stores members_with_roles as a JSON array; LiteLLM passes json.dumps(...) to Prisma, which keeps the column a JSON string."
+    why: "Prisma parses either form back into the same member list, so every LiteLLM read sees the same roster and both peers return the same /team/info body; betterlite's strict team-row decoder reads raw jsonb and needs the array. earliest_roster_write_survives checks the stored type and the oracle's delete-user, deletion-order and earlier-roster-write-survives cases check the /team/info answer."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2549-L2558
 kept_bugs:
   - what: "When a later target in one /user/delete call fails, the earlier targets' audit rows and team roster rewrites are already committed, so a partial batch stays partially applied."
     why: "LiteLLM runs the per-target audit and roster writes outside a transaction, and a working setup can observe those earlier effects after the error; making the batch atomic would change that outcome. earliest_roster_write_survives_later_failure proves it."

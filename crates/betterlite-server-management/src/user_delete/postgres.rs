@@ -36,7 +36,8 @@ const DELETE_TEAM_MEMBERSHIPS_SQL: &str =
     r#"DELETE FROM "LiteLLM_TeamMembership" WHERE "user_id" = ANY($1::TEXT[])"#;
 const DELETE_USERS_SQL: &str =
     r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = ANY($1::TEXT[])"#;
-const WRITE_ROSTER_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET "members_with_roles" = to_jsonb($2::TEXT), "updated_at" = (NOW() AT TIME ZONE 'UTC') WHERE "team_id" = $1"#;
+// LiteLLM stores json.dumps(...) here and Prisma reparses it on read; the strict team decoder behind /team/info needs the array
+const WRITE_ROSTER_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET "members_with_roles" = $2::text::jsonb, "updated_at" = (NOW() AT TIME ZONE 'UTC') WHERE "team_id" = $1"#;
 
 pub struct PostgresUserDelete<'deps> {
     pub store: Option<&'deps PostgresStore>,

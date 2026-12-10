@@ -50,6 +50,8 @@ const INSERT_MEMBERSHIP: &str =
 const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW() + INTERVAL '1 day', NOW(), $3, NOW(), $4)"#;
 const SELECT_ROSTER: &str =
     r#"SELECT ("members_with_roles" #>> '{}') FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
+const SELECT_ROSTER_TYPE: &str =
+    r#"SELECT jsonb_typeof("members_with_roles") FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
 const SELECT_USER_EXISTS: &str =
     r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_UserTable" WHERE "user_id" = $1)"#;
 const SELECT_MEMBERSHIP_EXISTS: &str = r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_TeamMembership" WHERE "team_id" = $1 AND "user_id" = $2)"#;
@@ -276,6 +278,12 @@ async fn earlier_roster_write_survives() {
         .expect_err("the key delete is the injected failure");
     assert!(matches!(error, UserDeleteError::Database(_)), "{error:?}");
     assert_eq!(harness.roster("t1").await, ids(&["u2"]));
+    // /team/info decodes the stored value as a list, so the write keeps an array and not LiteLLM's JSON string
+    assert_eq!(
+        harness.text(SELECT_ROSTER_TYPE, &[&"t1"]).await,
+        "array",
+        "the rewritten roster is stored as a JSON array"
+    );
     assert!(harness.user_exists("u1").await);
     assert_eq!(harness.key_count().await, 1);
     harness.close().await;
