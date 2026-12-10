@@ -10,7 +10,7 @@ use axum::routing::post;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_base::caller_identity::caller_identity;
+use betterlite_server_base::caller_identity::audit_identity;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::management_effects::data::ManagementData;
 use betterlite_server_management::management_effects::wrapper::{
@@ -76,7 +76,7 @@ async fn respond(
         tracing::error!("the user update caller fields cannot be read");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
-    let Ok(identity) = caller_identity(&context.principal) else {
+    let Ok(identity) = audit_identity(&context.principal) else {
         tracing::error!("the user update audit identity cannot be read");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
