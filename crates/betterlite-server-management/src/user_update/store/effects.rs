@@ -1,9 +1,6 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_invalidation::ports::AuthInvalidationCache as _;
-use betterlite_auth::auth_invalidation::transport::InvalidationTransport as _;
 use betterlite_auth::spend_writes::invalidation::invalidate_spend_counter;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -212,7 +209,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
         if let Some(invalidation) = self.invalidation.as_ref() {
             invalidation
                 .transport
-                .evict_and_broadcast(&[user_id.to_owned()], invalidation)
+                .evict_and_broadcast(&[user_id.to_owned()], invalidation.as_ref())
                 .await;
         }
         Ok(())

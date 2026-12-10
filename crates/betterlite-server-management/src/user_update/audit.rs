@@ -13,7 +13,7 @@ pub struct WrittenUser<'written> {
 pub async fn schedule_update_audit(
     effects: &dyn UserUpdateEffects,
     existing: Option<&LiteLLMUserTable>,
-    written: WrittenUser<'_>,
+    written: &WrittenUser<'_>,
     changed_by: Option<&str>,
 ) {
     if written.bare_model {
@@ -24,37 +24,75 @@ pub async fn schedule_update_audit(
         );
         return;
     }
-    let updated = match effects.reread_user(written.user_id).await {
-        Ok(Some(updated)) => updated,
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(
-                user_id = written.user_id,
-                error = %error,
-                "Failed to create audit log for user"
-            );
-            return;
-        }
-    };
-    let Ok(after_value) = user_row_dump(&updated) else {
-        tracing::warn!(
-            user_id = written.user_id,
-            "Failed to create audit log for user: the updated row cannot be encoded"
-        );
+    let Some(updated) = reread_for_audit(effects, written.user_id).await else {
         return;
     };
-    let before_value = match existing {
+    let Some(after_value) = dump_for_audit(&updated, written.user_id) else {
+        return;
+    };
+    let Some(before_value) = before_for_audit(existing) else {
+        return;
+    };
+    submit_update_audit(
+        effects,
+        updated.user_id,
+        changed_by,
+        before_value,
+        after_value,
+    );
+}
+
+// A missing row skips the audit silently; a failed read warns and skips it.
+async fn reread_for_audit(
+    effects: &dyn UserUpdateEffects,
+    user_id: &str,
+) -> Option<LiteLLMUserTable> {
+    match effects.reread_user(user_id).await {
+        Ok(Some(updated)) => Some(updated),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(user_id, error = %error, "Failed to create audit log for user");
+            None
+        }
+    }
+}
+
+fn dump_for_audit(updated: &LiteLLMUserTable, user_id: &str) -> Option<String> {
+    match user_row_dump(updated) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            tracing::warn!(
+                user_id,
+                "Failed to create audit log for user: the updated row cannot be encoded"
+            );
+            None
+        }
+    }
+}
+
+// None stops the audit (an unencodable row); Some(None) means there was no earlier row.
+fn before_for_audit(existing: Option<&LiteLLMUserTable>) -> Option<Option<String>> {
+    match existing {
         Some(row) => match user_row_dump(row) {
-            Ok(text) => Some(text),
+            Ok(text) => Some(Some(text)),
             Err(error) => {
                 tracing::warn!(error = %error, "Failed to create audit log for user");
-                return;
+                None
             }
         },
-        None => None,
-    };
+        None => Some(None),
+    }
+}
+
+fn submit_update_audit(
+    effects: &dyn UserUpdateEffects,
+    user_id: String,
+    changed_by: Option<&str>,
+    before_value: Option<String>,
+    after_value: String,
+) {
     let audit = UserUpdateAudit {
-        user_id: updated.user_id,
+        user_id,
         changed_by: changed_by.map(str::to_owned),
         before_value,
         after_value,

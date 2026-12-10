@@ -26,6 +26,7 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
+use serde_json::Number;
 
 use crate::key_create_caller::CreateCaller;
 use crate::key_patch_fields::Row;
@@ -90,7 +91,7 @@ pub fn internal(user_id: &str) -> CreateCaller {
 }
 
 pub async fn execute(
-    request: UpdateUserRequest,
+    request: &UpdateUserRequest,
     caller: &CreateCaller,
     config: &Defaults,
     changed_by: Option<&str>,
@@ -99,7 +100,7 @@ pub async fn execute(
     let reset = BudgetResetSettings::default();
     let zones = TimeZoneDatabase::from_env();
     update_single_user(
-        &request,
+        request,
         &UpdateCaller {
             caller,
             changed_by,
@@ -131,11 +132,11 @@ pub async fn run_changed_by(
     changed_by: Option<&str>,
 ) -> Result<JsonData, UserUpdateError> {
     let config = Defaults::default();
-    execute(parse(text), caller, &config, changed_by, effects).await
+    execute(&parse(text), caller, &config, changed_by, effects).await
 }
 
 pub async fn run_with(
-    request: UpdateUserRequest,
+    request: &UpdateUserRequest,
     caller: &CreateCaller,
     config: &Defaults,
     effects: &Scripted,
@@ -256,36 +257,11 @@ fn write_value(
         (_, JsonData::Null) => Ok(TokenValue::Null),
         (TokenSqlType::Text, JsonData::String(text)) => Ok(TokenValue::Text(text.clone())),
         (TokenSqlType::Boolean, JsonData::Bool(flag)) => Ok(TokenValue::Bool(*flag)),
-        (TokenSqlType::BigInt, JsonData::Number(number)) => number
-            .as_i64()
-            .map(TokenValue::Integer)
-            .ok_or_else(|| format!("the {field} value does not fit its column")),
-        (TokenSqlType::DoublePrecision, JsonData::Number(number)) => {
-            Decimal::from_str(&number.to_string())
-                .map(TokenValue::Number)
-                .map_err(|_error| format!("the {field} value does not fit its column"))
-        }
+        (TokenSqlType::BigInt, JsonData::Number(number)) => integer_value(field, number),
+        (TokenSqlType::DoublePrecision, JsonData::Number(number)) => decimal_value(field, number),
         (TokenSqlType::Json, payload) => Ok(TokenValue::Json(payload.clone())),
-        (TokenSqlType::Timestamp, JsonData::String(text)) => DateTime::parse_from_rfc3339(text)
-            .map(Timestamp::Aware)
-            .map(TokenValue::Timestamp)
-            .map_err(|_error| format!("the {field} value does not fit its column")),
-        (TokenSqlType::TextArray, JsonData::Array(items)) => {
-            let texts = items
-                .iter()
-                .map(|item| match item {
-                    JsonData::String(text) => Ok(text.clone()),
-                    JsonData::Null
-                    | JsonData::Bool(_)
-                    | JsonData::Number(_)
-                    | JsonData::Array(_)
-                    | JsonData::Object(_) => {
-                        Err(format!("the {field} value does not fit its column"))
-                    }
-                })
-                .collect::<Result<Vec<String>, String>>()?;
-            Ok(TokenValue::TextArray(texts))
-        }
+        (TokenSqlType::Timestamp, JsonData::String(text)) => timestamp_value(field, text),
+        (TokenSqlType::TextArray, JsonData::Array(items)) => text_array_value(field, items),
         (
             TokenSqlType::Text
             | TokenSqlType::Boolean
@@ -296,6 +272,41 @@ fn write_value(
             _,
         ) => Err(format!("the {field} value does not fit its column")),
     }
+}
+
+fn integer_value(field: &str, number: &Number) -> Result<TokenValue, String> {
+    number
+        .as_i64()
+        .map(TokenValue::Integer)
+        .ok_or_else(|| format!("the {field} value does not fit its column"))
+}
+
+fn decimal_value(field: &str, number: &Number) -> Result<TokenValue, String> {
+    Decimal::from_str(&number.to_string())
+        .map(TokenValue::Number)
+        .map_err(|_error| format!("the {field} value does not fit its column"))
+}
+
+fn timestamp_value(field: &str, text: &str) -> Result<TokenValue, String> {
+    DateTime::parse_from_rfc3339(text)
+        .map(Timestamp::Aware)
+        .map(TokenValue::Timestamp)
+        .map_err(|_error| format!("the {field} value does not fit its column"))
+}
+
+fn text_array_value(field: &str, items: &[JsonData]) -> Result<TokenValue, String> {
+    let texts = items
+        .iter()
+        .map(|item| match item {
+            JsonData::String(text) => Ok(text.clone()),
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_) => Err(format!("the {field} value does not fit its column")),
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    Ok(TokenValue::TextArray(texts))
 }
 
 // The production effects over an optional database; a case that reaches no store runs with None.

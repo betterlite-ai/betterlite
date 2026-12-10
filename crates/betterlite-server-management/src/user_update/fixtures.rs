@@ -103,7 +103,7 @@ pub struct Scripted {
     pub metadata_passthrough: bool,
     // Values B894's preparation leaves in the patch, so a guard downstream of it can be reached.
     pub extra_values: BTreeMap<String, JsonData>,
-    steps: Mutex<Vec<Step>>,
+    pub steps: Mutex<Vec<Step>>,
 }
 
 impl Default for Scripted {
@@ -133,6 +133,7 @@ impl Default for Scripted {
 }
 
 impl Scripted {
+    #[must_use]
     pub fn connected() -> Self {
         Self {
             connected: true,
@@ -140,6 +141,7 @@ impl Scripted {
         }
     }
 
+    #[must_use]
     pub fn steps(&self) -> Vec<Step> {
         self.steps
             .lock()
@@ -155,6 +157,7 @@ impl Scripted {
     }
 
     // The last write the service attempted, whichever branch produced it.
+    #[must_use]
     pub fn values(&self) -> Option<Row> {
         self.steps().into_iter().rev().find_map(|step| match step {
             Step::Update { values, .. } | Step::Insert { values } => Some(values),
@@ -172,11 +175,13 @@ impl Scripted {
         })
     }
 
+    #[must_use]
     pub fn executed(&self, name: &str) -> bool {
         self.steps().iter().any(|step| step.name() == name)
     }
 
     // The effect names in call order, which is what an ordering case asserts.
+    #[must_use]
     pub fn order(&self) -> Vec<&'static str> {
         self.steps().iter().map(Step::name).collect()
     }
@@ -194,17 +199,18 @@ fn matched<'rows>(
     }
 }
 
-fn by_email<'rows>(email: &str, rows: &'rows [LiteLLMUserTable]) -> Vec<LiteLLMUserTable> {
-    let mut matches: Vec<LiteLLMUserTable> = rows
-        .iter()
-        .filter(|row| row.user_email.as_deref() == Some(email))
-        .cloned()
-        .collect();
-    matches.dedup();
+fn by_email(email: &str, rows: &[LiteLLMUserTable]) -> Vec<LiteLLMUserTable> {
+    let mut matches = Vec::new();
+    for row in rows {
+        if row.user_email.as_deref() == Some(email) {
+            matches.push(row.clone());
+        }
+    }
     matches
 }
 
 // The id-keyed dict prisma's update_data returns.
+#[must_use]
 pub fn dict_response(user_id: &str) -> JsonData {
     let mut response = BTreeMap::new();
     response.insert("user_id".to_owned(), JsonData::String(user_id.to_owned()));

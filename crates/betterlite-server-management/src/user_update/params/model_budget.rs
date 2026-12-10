@@ -70,8 +70,7 @@ fn validate_budget_config(
             (
                 "max_budget" | "budget_duration" | "tpm_limit" | "rpm_limit" | "budget_limit"
                 | "time_period",
-                JsonData::Null
-                | JsonData::Bool(_)
+                JsonData::Bool(_)
                 | JsonData::Number(_)
                 | JsonData::String(_)
                 | JsonData::Array(_)

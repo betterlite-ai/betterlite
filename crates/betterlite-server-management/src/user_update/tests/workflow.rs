@@ -48,17 +48,25 @@ fn update_count(effects: &Scripted) -> usize {
 }
 
 #[rstest]
-#[case::absent(r#"{}"#)]
+#[case::absent("{}")]
 #[case::explicit_null(r#"{"user_id":null,"user_email":null}"#)]
 #[tokio::test]
 async fn selectors_absent_vs_empty(#[case] body: &str) {
+    both_selectors_null_rejected(body);
+    empty_selectors_rejected_by_helper().await;
+    empty_id_falls_back_to_email().await;
+}
+
+fn both_selectors_null_rejected(body: &str) {
     let failure = UpdateUserRequest::from_value(&json(body))
         .expect_err("both selectors null fails the contract");
     let ContractError::Validation { message } = failure else {
         panic!("expected a value error");
     };
     assert_eq!(message, "Either user id or user email must be provided");
+}
 
+async fn empty_selectors_rejected_by_helper() {
     let effects = Scripted::connected();
     let helper_failure = run(r#"{"user_id":"","user_email":""}"#, &admin(), &effects)
         .await
@@ -69,7 +77,9 @@ async fn selectors_absent_vs_empty(#[case] body: &str) {
             if message == "Either user id or user email must be provided"
     ));
     assert!(effects.order().is_empty());
+}
 
+async fn empty_id_falls_back_to_email() {
     let fallback = Scripted::connected();
     run(
         r#"{"user_id":"","user_email":"x@example.com"}"#,
@@ -78,27 +88,27 @@ async fn selectors_absent_vs_empty(#[case] body: &str) {
     )
     .await
     .expect("an empty id falls back to the email selector");
-    let selected = fallback
-        .steps()
-        .into_iter()
-        .find_map(|step| match step {
-            Step::FindFirst { user_id, email } => Some((user_id, email)),
-            Step::Hash { .. }
-            | Step::PrepareMetadata { .. }
-            | Step::UpsertPermission { .. }
-            | Step::Update { .. }
-            | Step::Insert { .. }
-            | Step::Revoke { .. }
-            | Step::Audit { .. }
-            | Step::InvalidateSpend { .. }
-            | Step::Evict { .. }
-            | Step::DeleteKey { .. }
-            | Step::EmailMatches { .. }
-            | Step::Reread { .. } => None,
-        })
-        .expect("the lookup ran");
+    let selected = first_selector(&fallback).expect("the lookup ran");
     assert_eq!(selected.0, None);
     assert_eq!(selected.1, Some(String::from("x@example.com")));
+}
+
+fn first_selector(effects: &Scripted) -> Option<(Option<String>, Option<String>)> {
+    effects.steps().into_iter().find_map(|step| match step {
+        Step::FindFirst { user_id, email } => Some((user_id, email)),
+        Step::Hash { .. }
+        | Step::PrepareMetadata { .. }
+        | Step::UpsertPermission { .. }
+        | Step::Update { .. }
+        | Step::Insert { .. }
+        | Step::Revoke { .. }
+        | Step::Audit { .. }
+        | Step::InvalidateSpend { .. }
+        | Step::Evict { .. }
+        | Step::DeleteKey { .. }
+        | Step::EmailMatches { .. }
+        | Step::Reread { .. } => None,
+    })
 }
 
 #[tokio::test]
@@ -129,6 +139,11 @@ async fn permission_upsert_before_user_write() {
     .await
     .expect("the permission row is upserted before the user write");
 
+    assert_permission_order(&effects);
+    assert_permission_link(&effects);
+}
+
+fn assert_permission_order(effects: &Scripted) {
     assert_eq!(
         effects.order(),
         vec![
@@ -144,7 +159,24 @@ async fn permission_upsert_before_user_write() {
             "delete_key",
         ]
     );
-    let existing = effects.steps().into_iter().find_map(|step| match step {
+}
+
+fn assert_permission_link(effects: &Scripted) {
+    assert_eq!(
+        upsert_existing(effects),
+        Some(Some(String::from("perm-old")))
+    );
+
+    let values = effects.values().expect("the update payload");
+    assert!(!values.contains_key("object_permission"));
+    assert_eq!(
+        values.get("object_permission_id"),
+        Some(&JsonData::String(String::from("perm-new")))
+    );
+}
+
+fn upsert_existing(effects: &Scripted) -> Option<Option<String>> {
+    effects.steps().into_iter().find_map(|step| match step {
         Step::UpsertPermission { existing_id } => Some(existing_id),
         Step::Hash { .. }
         | Step::FindFirst { .. }
@@ -158,15 +190,7 @@ async fn permission_upsert_before_user_write() {
         | Step::DeleteKey { .. }
         | Step::EmailMatches { .. }
         | Step::Reread { .. } => None,
-    });
-    assert_eq!(existing, Some(Some(String::from("perm-old"))));
-
-    let values = effects.values().expect("the update payload");
-    assert!(!values.contains_key("object_permission"));
-    assert_eq!(
-        values.get("object_permission_id"),
-        Some(&JsonData::String(String::from("perm-new")))
-    );
+    })
 }
 
 #[rstest]
@@ -174,6 +198,12 @@ async fn permission_upsert_before_user_write() {
 #[case::empty_object(r#"{"user_id":"u-1","object_permission":{}}"#)]
 #[tokio::test]
 async fn permission_omit_clear_empty_list(#[case] body: &str) {
+    assert_omitted_permission_preserved().await;
+    assert_cleared_permission_drops_link(body).await;
+    assert_listed_empty_model_upserts().await;
+}
+
+async fn assert_omitted_permission_preserved() {
     let mut omitted = Scripted::connected();
     omitted.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
     run(r#"{"user_id":"u-1","user_alias":"A"}"#, &admin(), &omitted)
@@ -183,7 +213,9 @@ async fn permission_omit_clear_empty_list(#[case] body: &str) {
     let omitted_values = omitted.values().expect("the update payload");
     assert!(!omitted_values.contains_key("object_permission_id"));
     assert!(deleted_keys(&omitted).is_empty());
+}
 
+async fn assert_cleared_permission_drops_link(body: &str) {
     let mut cleared = Scripted::connected();
     cleared.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
     run(body, &admin(), &cleared)
@@ -203,7 +235,9 @@ async fn permission_omit_clear_empty_list(#[case] body: &str) {
             String::from("u-1"),
         ]
     );
+}
 
+async fn assert_listed_empty_model_upserts() {
     let mut listed = Scripted::connected();
     listed.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
     listed.permission_id = Some(String::from("perm-2"));

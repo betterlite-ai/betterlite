@@ -5,7 +5,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use rstest::rstest;
 
 use crate::user_update::entitlement::entitlement_cache_keys;
-use crate::user_update::error::{UpdateDetail, UserUpdateError};
+use crate::user_update::error::UserUpdateError;
 use crate::user_update::fixtures::{Scripted, Step};
 
 use super::support::{admin, row, run, run_changed_by};
@@ -88,20 +88,31 @@ async fn password_revoke_failure_success() {
 
 #[tokio::test]
 async fn audit_missing_and_warning() {
+    missing_reread_skips_audit().await;
+    failing_reread_warns_and_continues().await;
+    changed_audit_carries_before_and_after().await;
+    caller_is_the_default_changed_by().await;
+}
+
+async fn missing_reread_skips_audit() {
     let missing = Scripted::connected();
     run(r#"{"user_id":"u-1","user_alias":"A"}"#, &admin(), &missing)
         .await
         .expect("a missing reread skips the audit");
     assert!(missing.executed("reread"));
     assert!(!missing.executed("audit"));
+}
 
+async fn failing_reread_warns_and_continues() {
     let mut failing = Scripted::connected();
     failing.reread_error = true;
     run(r#"{"user_id":"u-1","user_alias":"A"}"#, &admin(), &failing)
         .await
         .expect("a reread failure warns and continues");
     assert!(!failing.executed("audit"));
+}
 
+async fn changed_audit_carries_before_and_after() {
     let mut audited = Scripted::connected();
     audited.rows = vec![row(r#"{"user_id":"u-1","user_alias":"Old"}"#)];
     audited.reread = Some(row(r#"{"user_id":"u-1","user_alias":"New"}"#));
@@ -114,30 +125,7 @@ async fn audit_missing_and_warning() {
     .await
     .expect("the audit is scheduled");
 
-    let audit = audited
-        .steps()
-        .into_iter()
-        .find_map(|step| match step {
-            Step::Audit {
-                user_id,
-                changed_by,
-                before_value,
-                after_value,
-            } => Some((user_id, changed_by, before_value, after_value)),
-            Step::Hash { .. }
-            | Step::FindFirst { .. }
-            | Step::PrepareMetadata { .. }
-            | Step::UpsertPermission { .. }
-            | Step::Update { .. }
-            | Step::Insert { .. }
-            | Step::Revoke { .. }
-            | Step::InvalidateSpend { .. }
-            | Step::Evict { .. }
-            | Step::DeleteKey { .. }
-            | Step::EmailMatches { .. }
-            | Step::Reread { .. } => None,
-        })
-        .expect("the audit sink was handed a future");
+    let audit = audit_record(&audited).expect("the audit sink was handed a future");
     assert_eq!(audit.0, "u-1");
     assert_eq!(audit.1, Some(String::from("changer")));
     let before: JsonData = serde_json::from_str(&audit.2.expect("the before value")).expect("JSON");
@@ -153,7 +141,9 @@ async fn audit_missing_and_warning() {
         after.get("user_alias"),
         Some(&JsonData::String(String::from("New")))
     );
+}
 
+async fn caller_is_the_default_changed_by() {
     let mut default_caller = Scripted::connected();
     default_caller.rows = vec![row(r#"{"user_id":"admin","user_alias":"Old"}"#)];
     default_caller.reread = Some(row(r#"{"user_id":"admin","user_alias":"New"}"#));
@@ -164,25 +154,31 @@ async fn audit_missing_and_warning() {
     )
     .await
     .expect("the audit names the caller when no changed-by is passed");
-    let changed_by = default_caller
-        .steps()
-        .into_iter()
-        .find_map(|step| match step {
-            Step::Audit { changed_by, .. } => Some(changed_by),
-            Step::Hash { .. }
-            | Step::FindFirst { .. }
-            | Step::PrepareMetadata { .. }
-            | Step::UpsertPermission { .. }
-            | Step::Update { .. }
-            | Step::Insert { .. }
-            | Step::Revoke { .. }
-            | Step::InvalidateSpend { .. }
-            | Step::Evict { .. }
-            | Step::DeleteKey { .. }
-            | Step::EmailMatches { .. }
-            | Step::Reread { .. } => None,
-        });
+    let changed_by = audit_record(&default_caller).map(|audit| audit.1);
     assert_eq!(changed_by, Some(Some(String::from("admin"))));
+}
+
+fn audit_record(effects: &Scripted) -> Option<(String, Option<String>, Option<String>, String)> {
+    effects.steps().into_iter().find_map(|step| match step {
+        Step::Audit {
+            user_id,
+            changed_by,
+            before_value,
+            after_value,
+        } => Some((user_id, changed_by, before_value, after_value)),
+        Step::Hash { .. }
+        | Step::FindFirst { .. }
+        | Step::PrepareMetadata { .. }
+        | Step::UpsertPermission { .. }
+        | Step::Update { .. }
+        | Step::Insert { .. }
+        | Step::Revoke { .. }
+        | Step::InvalidateSpend { .. }
+        | Step::Evict { .. }
+        | Step::DeleteKey { .. }
+        | Step::EmailMatches { .. }
+        | Step::Reread { .. } => None,
+    })
 }
 
 #[tokio::test]
@@ -246,6 +242,11 @@ async fn budget_metadata_broadcast_predicate(#[case] body: &str, #[case] evicts:
 
 #[tokio::test]
 async fn failure_write_order() {
+    spend_failure_surfaces_after_write().await;
+    eviction_failure_stops_entitlement_deletes().await;
+}
+
+async fn spend_failure_surfaces_after_write() {
     let mut spending = Scripted::connected();
     spending.rows = vec![row(
         r#"{"user_id":"u-1","object_permission_id":"perm-old"}"#,
@@ -267,7 +268,9 @@ async fn failure_write_order() {
     assert!(spending.executed("invalidate_spend"));
     assert!(!spending.executed("evict"));
     assert!(!spending.executed("delete_key"));
+}
 
+async fn eviction_failure_stops_entitlement_deletes() {
     let mut evicting = Scripted::connected();
     evicting.rows = vec![row(
         r#"{"user_id":"u-1","object_permission_id":"perm-old"}"#,
@@ -382,6 +385,11 @@ async fn entitlement_failure_continues() {
 
 #[tokio::test]
 async fn response_password_shapes() {
+    nested_dict_response_strips_password().await;
+    bare_insert_response_keeps_password().await;
+}
+
+async fn nested_dict_response_strips_password() {
     let mut effects = Scripted::connected();
     let mut nested = BTreeMap::new();
     nested.insert("user_id".to_owned(), JsonData::String(String::from("u-1")));
@@ -412,7 +420,9 @@ async fn response_password_shapes() {
         data.get("user_id"),
         Some(&JsonData::String(String::from("u-1")))
     );
+}
 
+async fn bare_insert_response_keeps_password() {
     let mut bare = Scripted::connected();
     let mut inserted = BTreeMap::new();
     inserted.insert(

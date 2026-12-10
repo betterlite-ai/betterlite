@@ -40,20 +40,7 @@ pub async fn update_single_user(
     if !effects.database_connected() {
         return Err(UserUpdateError::Plain(String::from("Not connected to DB!")));
     }
-    let target_id = request.user_id.as_deref().filter(|text| !text.is_empty());
-    let target_email = request
-        .user_email
-        .as_deref()
-        .filter(|text| !text.is_empty());
-    let selector = match (target_id, target_email) {
-        (Some(user_id), _) => UserSelector::UserId(user_id),
-        (None, Some(email)) => UserSelector::Email(email),
-        (None, None) => {
-            return Err(UserUpdateError::Plain(String::from(
-                "Either user_id or user_email must be provided",
-            )));
-        }
-    };
+    let (targets, selector) = selectors(request)?;
     authz::check_caller_permissions(request, caller.caller)?;
     let data_json = params::request_dump(request)?;
     let clock = ParamsClock {
@@ -69,35 +56,74 @@ pub async fn update_single_user(
     let existing = effects.find_first(selector).await?;
     authz::check_target_authz(request, caller.caller, existing.as_ref())?;
     authz::check_self_protected_fields(request, caller.caller, existing.as_ref(), &values)?;
-
-    let existing_metadata = existing_metadata(existing.as_ref());
-    let projection = params::request_projection(request)?;
-    effects
-        .prepare_metadata(&projection, &mut values, &existing_metadata)
-        .await?;
+    prepare_metadata(request, existing.as_ref(), &mut values, effects).await?;
 
     params::check_finite_spend(&values)?;
     apply_object_permission(request, existing.as_ref(), &mut values, effects).await?;
 
-    let written = write_user(target_id, target_email, &mut values, effects).await?;
+    let written = write_user(targets.user_id, targets.user_email, &mut values, effects).await?;
     let Some(written) = written else {
         return Err(UserUpdateError::http_error(400, "Failed to update user"));
     };
-    after_write(
-        written,
-        existing.as_ref(),
+    let context = AfterWrite {
+        existing: existing.as_ref(),
         caller,
-        &values,
-        data_json.contains_key("metadata"),
+        values: &values,
+        metadata_sent: data_json.contains_key("metadata"),
         effects,
-    )
-    .await
+    };
+    after_write(written, &context).await
+}
+
+struct Selectors<'request> {
+    user_id: Option<&'request str>,
+    user_email: Option<&'request str>,
+}
+
+// An empty selector counts as absent, so the email branch takes over when only the id is empty.
+fn selectors(
+    request: &UpdateUserRequest,
+) -> Result<(Selectors<'_>, UserSelector<'_>), UserUpdateError> {
+    let user_id = request.user_id.as_deref().filter(|text| !text.is_empty());
+    let user_email = request
+        .user_email
+        .as_deref()
+        .filter(|text| !text.is_empty());
+    let selector = match (user_id, user_email) {
+        (Some(id), _) => UserSelector::UserId(id),
+        (None, Some(email)) => UserSelector::Email(email),
+        (None, None) => {
+            return Err(UserUpdateError::Plain(String::from(
+                "Either user_id or user_email must be provided",
+            )));
+        }
+    };
+    Ok((
+        Selectors {
+            user_id,
+            user_email,
+        },
+        selector,
+    ))
 }
 
 fn existing_metadata(existing: Option<&LiteLLMUserTable>) -> Row {
     existing
         .and_then(|user| user.metadata.as_ref())
         .map_or_else(Row::new, |payload| payload.0.clone())
+}
+
+async fn prepare_metadata(
+    request: &UpdateUserRequest,
+    existing: Option<&LiteLLMUserTable>,
+    values: &mut Row,
+    effects: &dyn UserUpdateEffects,
+) -> Result<(), UserUpdateError> {
+    let existing_metadata = existing_metadata(existing);
+    let projection = params::request_projection(request)?;
+    effects
+        .prepare_metadata(&projection, values, &existing_metadata)
+        .await
 }
 
 async fn apply_object_permission(
@@ -183,68 +209,115 @@ async fn write_by_email(
     }))
 }
 
+// Everything after the write reads, so one struct keeps the phases from piling up parameters.
+struct AfterWrite<'after> {
+    existing: Option<&'after LiteLLMUserTable>,
+    caller: &'after UpdateCaller<'after>,
+    values: &'after Row,
+    metadata_sent: bool,
+    effects: &'after dyn UserUpdateEffects,
+}
+
+// The source's post-write sequence: revocation and audit warn, spend and eviction surface, cache deletes warn.
 async fn after_write(
     written: Written,
-    existing: Option<&LiteLLMUserTable>,
-    caller: &UpdateCaller<'_>,
-    values: &Row,
-    metadata_sent: bool,
-    effects: &dyn UserUpdateEffects,
+    context: &AfterWrite<'_>,
 ) -> Result<JsonData, UserUpdateError> {
-    if values.contains_key("password") {
-        match effects.revoke_ui_sessions(&written.user_id).await {
-            Ok(revoked) => {
-                tracing::info!(
-                    user_id = %written.user_id,
-                    revoked,
-                    "Revoked UI sessions after an admin password change"
-                );
-            }
-            Err(error) => {
-                tracing::error!(
-                    user_id = %written.user_id,
-                    error = %error,
-                    "Failed to revoke UI session keys; existing sessions remain valid until they expire"
-                );
-            }
+    revoke_after_password(&written, context).await;
+    schedule_written_audit(&written, context).await;
+    invalidate_spend_after(&written, context).await?;
+    evict_after(&written, context).await?;
+    invalidate_entitlements(&written, context).await;
+    Ok(strip_written_response(written))
+}
+
+async fn revoke_after_password(written: &Written, context: &AfterWrite<'_>) {
+    if !context.values.contains_key("password") {
+        return;
+    }
+    match context.effects.revoke_ui_sessions(&written.user_id).await {
+        Ok(revoked) => {
+            tracing::info!(
+                user_id = %written.user_id,
+                revoked,
+                "Revoked UI sessions after an admin password change"
+            );
+        }
+        Err(error) => {
+            tracing::error!(
+                user_id = %written.user_id,
+                error = %error,
+                "Failed to revoke UI session keys; existing sessions remain valid until they expire"
+            );
         }
     }
-    let changed_by = caller.changed_by.or(caller.caller.user_id.as_deref());
+}
+
+async fn schedule_written_audit(written: &Written, context: &AfterWrite<'_>) {
+    let changed_by = context
+        .caller
+        .changed_by
+        .or(context.caller.caller.user_id.as_deref());
     schedule_update_audit(
-        effects,
-        existing,
-        WrittenUser {
+        context.effects,
+        context.existing,
+        &WrittenUser {
             user_id: &written.user_id,
             bare_model: written.bare_model,
         },
         changed_by,
     )
     .await;
-    if values.contains_key("spend") {
-        effects.invalidate_spend(&written.user_id).await?;
+}
+
+async fn invalidate_spend_after(
+    written: &Written,
+    context: &AfterWrite<'_>,
+) -> Result<(), UserUpdateError> {
+    if context.values.contains_key("spend") {
+        context.effects.invalidate_spend(&written.user_id).await?;
     }
-    if values.contains_key("max_budget") || values.contains_key("model_max_budget") || metadata_sent
+    Ok(())
+}
+
+async fn evict_after(written: &Written, context: &AfterWrite<'_>) -> Result<(), UserUpdateError> {
+    if context.values.contains_key("max_budget")
+        || context.values.contains_key("model_max_budget")
+        || context.metadata_sent
     {
-        effects.evict_user(&written.user_id).await?;
+        context.effects.evict_user(&written.user_id).await?;
     }
-    if values.contains_key("object_permission_id") {
-        let existing_id = existing.and_then(|user| user.object_permission_id.as_deref());
-        let incoming_id = values.get("object_permission_id").and_then(string_of);
-        for key in entitlement_cache_keys(existing_id, incoming_id, Some(&written.user_id)) {
-            if let Err(error) = effects.delete_cache_key(&key).await {
-                tracing::warn!(
-                    cache_key = key.as_str(),
-                    error = %error,
-                    "Failed to invalidate cached entitlement key"
-                );
-            }
+    Ok(())
+}
+
+async fn invalidate_entitlements(written: &Written, context: &AfterWrite<'_>) {
+    if !context.values.contains_key("object_permission_id") {
+        return;
+    }
+    let existing_id = context
+        .existing
+        .and_then(|user| user.object_permission_id.as_deref());
+    let incoming_id = context
+        .values
+        .get("object_permission_id")
+        .and_then(string_of);
+    for key in entitlement_cache_keys(existing_id, incoming_id, Some(&written.user_id)) {
+        if let Err(error) = context.effects.delete_cache_key(&key).await {
+            tracing::warn!(
+                cache_key = key.as_str(),
+                error = %error,
+                "Failed to invalidate cached entitlement key"
+            );
         }
     }
+}
+
+fn strip_written_response(written: Written) -> JsonData {
     let mut response = written.response;
     if !written.bare_model {
         strip_password_from_response(&mut response);
     }
-    Ok(response)
+    response
 }
 
 fn string_of(value: &JsonData) -> Option<&str> {

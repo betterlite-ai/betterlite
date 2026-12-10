@@ -11,6 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use self::support::{admin, execute, parse, postgres_effects};
+use crate::key_create_caller::CreateCaller;
+use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
 
 mod after;
@@ -161,29 +163,47 @@ async fn postgres_pinned_rows() {
     let caller = admin();
     let config = Defaults::default();
 
+    pinned_update_links_and_seals(&pool, &caller, &config, &effects).await;
+    pinned_reserved_metadata_rejected(&pool, &caller, &config, &effects).await;
+    pinned_email_insert(&pool, &caller, &config, &effects).await;
+}
+
+async fn pinned_update_links_and_seals(
+    pool: &Pool,
+    caller: &CreateCaller,
+    config: &Defaults,
+    effects: &dyn UserUpdateEffects,
+) {
     let update = parse(
         r#"{"user_id":"u-1","user_alias":"Renamed","max_budget":12.5,"object_permission":{"mcp_servers":["github"]},"metadata":{"logging":[{"callback_vars":{"api_key":"sk-secret"}}]}}"#,
     );
-    execute(update, &caller, &config, None, &effects)
+    execute(&update, caller, config, None, effects)
         .await
         .expect("the user update succeeds");
 
-    let stored = stored_user(&pool, "u-1").await;
+    let stored = stored_user(pool, "u-1").await;
     assert_eq!(stored.alias.as_deref(), Some("Renamed"));
     assert_eq!(stored.max_budget, Some(String::from("12.5")));
     let permission_id = stored
         .object_permission_id
         .expect("the fresh permission row is linked");
     assert_eq!(
-        permission_servers(&pool, &permission_id).await,
+        permission_servers(pool, &permission_id).await,
         Some(vec![String::from("github")])
     );
     let sealed = sealed_callback_var(&stored.metadata.expect("the metadata is stored"));
     assert_ne!(sealed, "sk-secret");
     assert!(sealed.starts_with("litellm_enc:"));
+}
 
+async fn pinned_reserved_metadata_rejected(
+    pool: &Pool,
+    caller: &CreateCaller,
+    config: &Defaults,
+    effects: &dyn UserUpdateEffects,
+) {
     let reserved = parse(r#"{"user_id":"u-2","metadata":{"service_account_id":"sa-2"}}"#);
-    let failure = execute(reserved, &caller, &config, None, &effects)
+    let failure = execute(&reserved, caller, config, None, effects)
         .await
         .expect_err("the reserved metadata field is rejected before the write");
     let UserUpdateError::Http { status, detail } = failure else {
@@ -196,7 +216,7 @@ async fn postgres_pinned_rows() {
             "service_account_id is immutable once set and cannot be changed via update."
         ))
     );
-    let untouched = stored_user(&pool, "u-2").await;
+    let untouched = stored_user(pool, "u-2").await;
     assert!(
         untouched
             .metadata
@@ -204,14 +224,21 @@ async fn postgres_pinned_rows() {
             .contains("sa-1")
     );
     assert_eq!(untouched.alias, None);
+}
 
+async fn pinned_email_insert(
+    pool: &Pool,
+    caller: &CreateCaller,
+    config: &Defaults,
+    effects: &dyn UserUpdateEffects,
+) {
     let insert = parse(r#"{"user_email":"brand-new@example.com","user_alias":"New"}"#);
-    execute(insert, &caller, &config, None, &effects)
+    execute(&insert, caller, config, None, effects)
         .await
         .expect("the missing email inserts a user");
-    let inserted = user_id_by_email(&pool, "brand-new@example.com").await;
+    let inserted = user_id_by_email(pool, "brand-new@example.com").await;
     assert_eq!(
-        stored_user(&pool, &inserted).await.alias.as_deref(),
+        stored_user(pool, &inserted).await.alias.as_deref(),
         Some("New")
     );
 }
@@ -228,7 +255,7 @@ async fn postgres_failure_effects() {
     let update = parse(
         r#"{"user_id":"u-2","max_parallel_requests":5000000000,"object_permission":{"mcp_servers":["github"]}}"#,
     );
-    let failure = execute(update, &caller, &config, None, &effects)
+    let failure = execute(&update, &caller, &config, None, &effects)
         .await
         .expect_err("the user write overflows the pinned column");
     assert!(matches!(failure, UserUpdateError::Plain(_)));

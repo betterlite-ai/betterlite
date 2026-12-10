@@ -23,7 +23,7 @@ use crate::user_update::error::UserUpdateError;
 mod dump;
 mod model_budget;
 
-pub use self::dump::{request_dump, request_projection};
+pub(crate) use self::dump::{request_dump, request_projection};
 
 pub struct ParamsClock<'clock> {
     pub now: DateTime<Utc>,
@@ -49,10 +49,9 @@ pub fn prepare_params(
             "model_max_budget" => {
                 if request.fields.base.model_max_budget.is_some() {
                     // the adapter validates `{} if v is None else v`, then the original value is stored
-                    if !matches!(value, JsonData::Null) {
-                        validate_model_max_budget(&value)?;
-                    }
-                    values.insert(field, normalize_model_budget(value));
+                    let normalized = normalize_model_budget(value);
+                    validate_model_max_budget(&normalized)?;
+                    values.insert(field, normalized);
                 }
             }
             _ => {
@@ -139,7 +138,7 @@ fn parse_unbounded(text: &str) -> Option<GuardAmount> {
     }
 }
 
-const fn is_empty_like(value: &JsonData) -> bool {
+fn is_empty_like(value: &JsonData) -> bool {
     match value {
         JsonData::Null => true,
         JsonData::Array(items) => items.is_empty(),

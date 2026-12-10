@@ -128,6 +128,12 @@ async fn model_budget_validation_not_coercion() {
 
 #[tokio::test]
 async fn duration_clear_and_reset() {
+    duration_sets_reset().await;
+    duration_null_clears().await;
+    duration_rejects_invalid().await;
+}
+
+async fn duration_sets_reset() {
     let effects = Scripted::connected();
     run(
         r#"{"user_id":"u-1","budget_duration":"30d"}"#,
@@ -139,7 +145,9 @@ async fn duration_clear_and_reset() {
     let values = values_of(&effects);
     assert_eq!(values.get("budget_duration"), Some(&text("30d")));
     assert_eq!(reset_text(&values), "2026-02-01T00:00:00Z");
+}
 
+async fn duration_null_clears() {
     let cleared = Scripted::connected();
     run(
         r#"{"user_id":"u-1","budget_duration":null}"#,
@@ -151,7 +159,9 @@ async fn duration_clear_and_reset() {
     let values = values_of(&cleared);
     assert_eq!(values.get("budget_duration"), Some(&JsonData::Null));
     assert_eq!(values.get("budget_reset_at"), Some(&JsonData::Null));
+}
 
+async fn duration_rejects_invalid() {
     let rejected = Scripted::connected();
     let failure = run(
         r#"{"user_id":"u-1","budget_duration":"not-a-duration"}"#,
@@ -187,7 +197,7 @@ async fn internal_role_defaults() {
     };
     let effects = Scripted::connected();
     run_with(
-        parse(r#"{"user_id":"u-1","user_role":"internal_user"}"#),
+        &parse(r#"{"user_id":"u-1","user_role":"internal_user"}"#),
         &admin(),
         &config,
         &effects,
@@ -201,7 +211,7 @@ async fn internal_role_defaults() {
 
     let explicit = Scripted::connected();
     run_with(
-        parse(r#"{"user_id":"u-1","user_role":"internal_user","max_budget":9}"#),
+        &parse(r#"{"user_id":"u-1","user_role":"internal_user","max_budget":9}"#),
         &admin(),
         &config,
         &explicit,
@@ -221,7 +231,7 @@ async fn explicit_null_suppresses_defaults() {
     };
     let effects = Scripted::connected();
     run_with(
-        parse(
+        &parse(
             r#"{"user_id":"u-1","user_role":"internal_user","max_budget":null,"budget_duration":null}"#,
         ),
         &admin(),
