@@ -3,7 +3,7 @@ from typing import Final, TypedDict
 
 from fastapi import HTTPException
 from litellm.proxy.a2a.agent_card import (
-    SUPPORTED_A2A_PROTOCOL_VERSIONS,
+    SUPPORTED_A2A_PROTOCOL_VERSIONS as SUPPORTED_VERSIONS,
     merge_agent_card,
     normalize_protocol_version,
 )
@@ -24,7 +24,7 @@ JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 def validate_protocol_version(upstream: dict[str, JsonValue]) -> None:
     version = upstream.get("protocolVersion")
     if version is not None and normalize_protocol_version(version) is None:
-        supported = ", ".join(SUPPORTED_A2A_PROTOCOL_VERSIONS)
+        supported = ", ".join(SUPPORTED_VERSIONS)
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported protocolVersion '{version}'. Supported versions: {supported}.",
