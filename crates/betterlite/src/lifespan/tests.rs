@@ -503,6 +503,7 @@ struct Harness {
     config: Config,
     environment: BTreeMap<String, String>,
     output: OutputBuffer,
+    stderr: OutputBuffer,
 }
 
 impl Harness {
@@ -525,11 +526,13 @@ impl Harness {
             config: load_config(source),
             environment: BTreeMap::new(),
             output: OutputBuffer::default(),
+            stderr: OutputBuffer::default(),
         }
     }
 
     async fn run(self) -> Outcome {
         let handle = self.output.clone();
+        let stderr_handle = self.stderr.clone();
         let startup: Arc<dyn StartupSteps> = Arc::new(self.startup);
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
@@ -540,12 +543,14 @@ impl Harness {
             .filter
             .map(|filter| -> Arc<dyn SemanticFilterStartup> { Arc::new(filter) });
         let output: Box<dyn Write + Send + Sync> = Box::new(self.output);
+        let stderr: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
         let inputs = LifespanInputs {
             config: self.config,
             environment: self.environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,
             output,
+            stderr,
             python_hooks: Arc::new(PythonHooks::new(None)),
             startup_hooks,
             semantic_filter,
@@ -560,6 +565,7 @@ impl Harness {
             result,
             entries: self.log.entries(),
             output: handle.text(),
+            stderr: stderr_handle.text(),
         }
     }
 }
@@ -568,6 +574,7 @@ struct Outcome {
     result: Result<(), LifespanError>,
     entries: Vec<String>,
     output: String,
+    stderr: String,
 }
 
 fn base_harness() -> Harness {
@@ -927,10 +934,10 @@ async fn agent_grant_migration_stops_after_a_clean_first_attempt() {
 #[tokio::test]
 async fn a_missing_master_key_refuses_startup_with_the_fix_printed() {
     let outcome = Harness::new("model_list: []\n").run().await;
-    assert!(outcome.output.contains("betterlite refused to start"));
+    assert!(outcome.stderr.contains("betterlite refused to start"));
     assert!(
         outcome
-            .output
+            .stderr
             .contains("Neither general_settings.master_key nor the LITELLM_MASTER_KEY")
     );
     assert!(!called(&outcome, "step Migrations"));
@@ -956,7 +963,7 @@ async fn a_boolean_master_key_environment_value_counts_as_unset() {
         .environment
         .insert("LITELLM_MASTER_KEY".to_owned(), "true".to_owned());
     let outcome = harness.run().await;
-    assert!(outcome.output.contains(
+    assert!(outcome.stderr.contains(
         "Neither general_settings.master_key nor the LITELLM_MASTER_KEY environment variable is set."
     ));
     let error = outcome.result.unwrap_err();

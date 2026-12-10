@@ -60,6 +60,7 @@ pub(super) async fn run(
     };
     let mut reporter = StderrReporter {
         output: &mut *runner.inputs.output,
+        stderr: &mut *runner.inputs.stderr,
     };
     enforce_boot_verdict(&counted, &mut reporter)?;
     Ok(())
@@ -67,6 +68,7 @@ pub(super) async fn run(
 
 struct StderrReporter<'output> {
     output: &'output mut dyn Write,
+    stderr: &'output mut dyn Write,
 }
 
 impl BootReporter for StderrReporter<'_> {
@@ -75,7 +77,7 @@ impl BootReporter for StderrReporter<'_> {
     }
 
     fn announce(&mut self, message: &str) -> io::Result<()> {
-        announce_on_stderr(message, self.output, &mut io::stderr())
+        announce_on_stderr(message, self.output, self.stderr)
     }
 }
 

@@ -57,6 +57,7 @@ pub struct LifespanInputs {
     pub host: String,
     pub port: u16,
     pub output: Box<dyn Write + Send + Sync>,
+    pub stderr: Box<dyn Write + Send + Sync>,
     pub python_hooks: Arc<PythonHooks>,
     pub startup_hooks: Option<Arc<dyn StartupHooks>>,
     pub semantic_filter: Option<Arc<dyn SemanticFilterStartup>>,
