@@ -1,0 +1,9 @@
+task: B10150
+deviations:
+  - what: A user row that another writer deletes between check_user_exists and the final delete counts as deleted, and the cache entry is evicted.
+    why: The USER_TABLE delete returns no row for an absent id, while Prisma's delete raises RecordNotFound and LiteLLM answers 500 for that race. Only a concurrent delete of the same user reaches it, so no working setup depends on the error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1871
+kept_bugs:
+  - what: Each write commits on its own, so a failure at a later step keeps the team writes, the key blocks and the cleanup before it, and skips the eviction.
+    why: LiteLLM wraps none of delete_user's steps in a transaction, and B1643's placeholder merge depends on those partial writes staying committed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1837-L1877
