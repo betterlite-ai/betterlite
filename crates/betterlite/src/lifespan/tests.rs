@@ -531,8 +531,7 @@ impl Harness {
     }
 
     async fn run(self) -> Outcome {
-        let handle = self.output.clone();
-        let stderr_handle = self.stderr.clone();
+        let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
         let startup: Arc<dyn StartupSteps> = Arc::new(self.startup);
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
@@ -634,9 +633,10 @@ async fn a_missing_or_failing_startup_hook_port_stops_startup() {
         log,
         fails: Answer::Yes,
     });
-    let failed = failing.run().await.result.unwrap_err();
-    assert!(matches!(&failed, LifespanError::StartupHook(_)));
-    assert!(failed.to_string().contains("worker startup hook failed"));
+    let hook_error = failing.run().await.result.unwrap_err();
+    assert!(matches!(&hook_error, LifespanError::StartupHook(_)));
+    let hook_message = hook_error.to_string();
+    assert!(hook_message.contains("worker startup hook failed"));
 }
 
 #[tokio::test]
