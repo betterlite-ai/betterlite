@@ -1,0 +1,12 @@
+task: B774
+deviations:
+  - what: A key update whose fresh team read comes back absent answers the source's own 400 "Team not found for team_id=..." or 500 "Team object not found for team change validation", and treats the team as absent on the acting-admin path, where LiteLLM's get_team_object raises a 404 before any of those branches can run.
+    why: B737's lookup reports absence as a typed TeamNotFound instead of raising, so this policy maps it to None and keeps the source's dead branches alive. The 400 is clearer than a 404 for a caller who asked for a team that does not exist, and the proxy-admin team move needs the 500 rather than a leaked 404.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3245-L3262
+  - what: A key update that names an organization_id with no organization row answers 400 "Organization not found for organization_id=..." where LiteLLM's get_org_object raises a plain OrganizationNotFoundError that its handler turns into a 500.
+    why: The 400 is the error the source's own branch is written to raise and a missing organization is caller error, not a server failure. Rule owned-behavior-is-built treats the 500 as a LiteLLM bug no working setup relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3305-L3318
+kept_bugs:
+  - what: The stored organization_id of a key is never seen by the org membership check or by the org limit trigger, because the source reads existing_key_row.organization_id while the verification row only has org_id. So a patch without a request organization_id skips the org assignment check entirely, and the org limit check only runs when the request supplies organization_id.
+    why: A working LiteLLM setup can rely on updating a key with only tpm_limit or rpm_limit without an organization_id performing no org read; betterlite keeps that behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3293-L3295

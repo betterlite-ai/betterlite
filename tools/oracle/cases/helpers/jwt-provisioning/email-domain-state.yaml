@@ -1,0 +1,10 @@
+kind: helper
+name: jwt-provisioning-email-domain-state
+call:
+  jwt_provisioning:
+    # an enforced domain reads as allowed here, so the run proceeds to the user load
+    fields: {user_email_jwt_field: email, user_allowed_email_domain: example.com}
+    claims: {email: a@example.com}
+    user: {user_id: user-1}
+env: {}
+compare: {ignore: []}
