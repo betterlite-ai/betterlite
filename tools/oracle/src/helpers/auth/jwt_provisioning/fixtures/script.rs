@@ -47,7 +47,7 @@ impl Script {
         })
     }
 
-    pub(crate) fn team(&self) -> Option<&LiteLLMTeamTable> {
+    pub(crate) const fn team(&self) -> Option<&LiteLLMTeamTable> {
         self.team.as_ref()
     }
 
@@ -114,16 +114,16 @@ impl IdentityReader for Script {
                 query.upsert,
             ));
         }
-        let user = lookup_user.and(self.user.clone());
+        let user = lookup_user.and_then(|_| self.user.clone());
         let effective_user_id = canonical(user.as_ref(), query.user_id.as_deref());
         let lookup_membership = effective_user_id
             .as_deref()
             .filter(|user_id| !user_id.is_empty())
-            .zip(team_id.filter(|team_id| !team_id.is_empty()));
+            .zip(team_id.filter(|candidate| !candidate.is_empty()));
         if let Some((member, team)) = lookup_membership {
             self.record(format!("membership:{member}:{team}"));
         }
-        let membership = lookup_membership.and(self.membership.clone());
+        let membership = lookup_membership.and_then(|_| self.membership.clone());
         Ok(ResolvedIdentity {
             user,
             membership,
