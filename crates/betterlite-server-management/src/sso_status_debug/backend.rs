@@ -104,12 +104,7 @@ where
             redirect,
             client_id: client_id.as_deref().unwrap_or_default(),
         };
-        let claims = match provider {
-            LoginProvider::Google => self.google(exchange).await?,
-            LoginProvider::Microsoft => self.microsoft(exchange).await?,
-            LoginProvider::Generic => self.generic(exchange).await?,
-        };
-        Ok(Some(claims))
+        self.run_exchange(provider, exchange).await.map(Some)
     }
 }
 
@@ -173,33 +168,43 @@ where
         }
     }
 
-    async fn generic(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
-        let handler = sso_jwt_handler(&self.groups);
-        generic_claims(
-            get_generic_sso_response(
-                &self.login.transport,
-                &GenericSsoCallback {
-                    url: exchange.callback.url,
-                    sso_state_cookie: exchange.callback.sso_state_cookie,
-                },
-                &GenericSsoConfig {
-                    client_id: exchange.client_id,
-                    redirect_url: exchange.redirect,
-                    sources: &self.login.settings.mappings,
-                    pkce: &self.login.settings.pkce,
-                    callback_settings: &self.callback_settings,
-                    attributes: &self.attributes,
-                    jwt_handler: &self.jwt,
-                    sso_jwt_handler: handler.as_ref(),
-                },
-                &self.rows,
-                &PkceCaches {
-                    redis: self.redis.as_ref(),
-                    user: &self.user,
-                },
-            )
-            .await?,
-        )
+    async fn run_exchange(
+        &self,
+        provider: LoginProvider,
+        exchange: Exchange<'_>,
+    ) -> Result<Claims, Error> {
+        match provider {
+            LoginProvider::Google => self.google(exchange).await,
+            LoginProvider::Microsoft => self.microsoft(exchange).await,
+            LoginProvider::Generic => {
+                let handler = sso_jwt_handler(&self.groups);
+                generic_claims(
+                    get_generic_sso_response(
+                        &self.login.transport,
+                        &GenericSsoCallback {
+                            url: exchange.callback.url,
+                            sso_state_cookie: exchange.callback.sso_state_cookie,
+                        },
+                        &GenericSsoConfig {
+                            client_id: exchange.client_id,
+                            redirect_url: exchange.redirect,
+                            sources: &self.login.settings.mappings,
+                            pkce: &self.login.settings.pkce,
+                            callback_settings: &self.callback_settings,
+                            attributes: &self.attributes,
+                            jwt_handler: &self.jwt,
+                            sso_jwt_handler: handler.as_ref(),
+                        },
+                        &self.rows,
+                        &PkceCaches {
+                            redis: self.redis.as_ref(),
+                            user: &self.user,
+                        },
+                    )
+                    .await?,
+                )
+            }
+        }
     }
 }
 
