@@ -6,6 +6,11 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::api::responses_shapes::wire::WireDecodeLimits;
 use betterlite_openai::cohere_rerank::{self, RerankVersion};
+use betterlite_openai::deepinfra::rerank::response::{
+    LoggingFailure, RerankLogging, ResponseRequest, transform_rerank_response,
+};
+use betterlite_openai::deepinfra::rerank::{self as deepinfra_rerank, RerankError, RerankLimits};
+use betterlite_openai::host_rerank::error::HostRerankError;
 use betterlite_openai::host_rerank::{self, HostProvider};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::voyage_rerank;
@@ -34,17 +39,66 @@ pub struct FamilyRerankConfig<'settings> {
     pub environment: &'settings (dyn EnvironmentLookup + Send + Sync),
 }
 
+// The DeepInfra response keeps its own logging hook, and the rerank records this family keeps carry no call details to write.
+pub(super) struct NoRerankLogging;
+
+impl RerankLogging for NoRerankLogging {
+    fn post_call(&mut self, _original_response: &str) -> Result<(), LoggingFailure> {
+        Ok(())
+    }
+}
+
 impl FamilyRerankConfig<'_> {
     // the contract's get_complete_url has no error path, so preparation calls this one to keep the failure
     pub fn url(&self, api_base: Option<&str>) -> Result<String, FamilyError> {
+        self.endpoint(api_base, "")
+    }
+
+    // DeepInfra names the model in its endpoint, and the HTTP driver always has the model the caller asked for
+    pub(super) fn endpoint(
+        &self,
+        api_base: Option<&str>,
+        model: &str,
+    ) -> Result<String, FamilyError> {
         match self.config {
             RerankConfig::Cohere => Ok(cohere_rerank::complete_url(RerankVersion::V1, api_base)),
             RerankConfig::CohereV2 => Ok(cohere_rerank::complete_url(RerankVersion::V2, api_base)),
             RerankConfig::Infinity => Ok(host_rerank::infinity_complete_url(api_base)?),
             RerankConfig::JinaAi => Ok(host_rerank::jina_complete_url(api_base)?),
+            RerankConfig::Deepinfra => {
+                deepinfra_rerank::complete_url(api_base, model).map_err(deepinfra_failure)
+            }
             RerankConfig::Voyage => Ok(voyage_rerank::endpoint(api_base)),
         }
     }
+}
+
+// LiteLLM raises the leaf's own ValueError text for a missing base or key, and this family keeps no variant that carries it.
+fn deepinfra_failure(error: RerankError) -> FamilyError {
+    FamilyError::HostRerank(HostRerankError::Status {
+        status_code: 500,
+        message: error.to_string(),
+    })
+}
+
+// LiteLLM's DeepInfra transform reads the body and falls back to the supplied response when it cannot.
+pub(super) fn deepinfra_response(
+    body: &[u8],
+    model: &str,
+    fallback: RerankResponse,
+) -> RerankResponse {
+    transform_rerank_response(
+        fallback,
+        ResponseRequest {
+            model,
+            body,
+            logging: &mut NoRerankLogging,
+            generated: Uuid::new_v4(),
+            limits: RerankLimits {
+                max_body_bytes: LIMITS.max_json_bytes,
+            },
+        },
+    )
 }
 
 // the prepared call the dispatch sends, built from the contract's URL, headers and transformed body
@@ -59,6 +113,7 @@ pub fn prepare(
         RerankConfig::Cohere | RerankConfig::CohereV2 => "cohere",
         RerankConfig::Infinity => "infinity",
         RerankConfig::JinaAi => "jina",
+        RerankConfig::Deepinfra => "deepinfra",
         RerankConfig::Voyage => "voyage",
     };
     Ok(EmbeddingRerankPrepared(Call {
@@ -92,6 +147,7 @@ pub fn decode(
         RerankConfig::JinaAi => {
             host_rerank::decode_host_rerank(HostProvider::Jina, status, body, Uuid::new_v4, |_| {})?
         }
+        RerankConfig::Deepinfra => deepinfra_response(body, "", RerankResponse::default()),
         RerankConfig::Voyage => voyage::voyage_response(status, body)?,
     })
 }
