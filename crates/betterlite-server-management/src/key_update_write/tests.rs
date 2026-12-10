@@ -13,7 +13,6 @@ use betterlite_db::key_user_writes::retry::{
 use betterlite_db::key_user_writes::{KeyUserWrites, WritePorts};
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::tool_spend::TokioPause;
-use betterlite_server_base::key_fields::decode::to_object;
 use rstest::rstest;
 use secrecy::SecretString;
 
@@ -82,7 +81,7 @@ async fn response_dump_and_token_removed(#[case] field: &str, #[case] expected_j
     database.close().await;
 
     let response = outcome.unwrap();
-    let mut returned = to_object(&response.data.unwrap()).unwrap();
+    let mut returned = response.stored.unwrap().project();
     returned.remove("token");
     let expected: JsonData = serde_json::from_str(expected_json).unwrap();
     assert!(failures.0.lock().unwrap().is_empty());
