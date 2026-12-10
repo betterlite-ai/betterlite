@@ -29,7 +29,12 @@ impl FakeTeams {
         if member {
             let spec = TeamSpec {
                 team_id: MEMBER_TEAM,
-                ..TeamSpec::default()
+                models: &[],
+                members: &[],
+                permissions: Some(&["/auto_router/manage"]),
+                blocked: false,
+                organization_id: None,
+                aliases: &[],
             };
             let table =
                 team(&spec).map_err(|error| helper_failure("Fixture", error.to_string()))?;

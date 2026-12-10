@@ -99,14 +99,13 @@ pub(super) fn audit_report(entry: Option<&PatchAuditEntry>) -> AuditReport {
     AuditReport {
         called: true,
         changed_by: entry.litellm_changed_by.clone(),
-        before_model_name: model_name_of(&entry.before_value),
-        after_model_name: model_name_of(&entry.after_value),
+        before_model_name: serde_json::from_str::<JsonObject>(&entry.before_value)
+            .ok()
+            .and_then(|parsed| text_field(&parsed, "model_name").map(str::to_owned)),
+        after_model_name: serde_json::from_str::<JsonObject>(&entry.after_value)
+            .ok()
+            .and_then(|parsed| text_field(&parsed, "model_name").map(str::to_owned)),
     }
-}
-
-fn model_name_of(value: &str) -> Option<String> {
-    let parsed: JsonObject = serde_json::from_str(value).ok()?;
-    text_field(&parsed, "model_name").map(str::to_owned)
 }
 
 pub(super) fn error_report(failure: &PatchFailure) -> ErrorReport {

@@ -71,7 +71,7 @@ impl PatchAudit for FakeAudit {
 
 pub(super) struct FakeReload {
     outcome: ReconcileOutcome,
-    calls: u32,
+    pub(super) calls: u32,
 }
 
 impl FakeReload {
@@ -88,10 +88,6 @@ impl FakeReload {
             },
             calls: 0,
         }
-    }
-
-    pub(super) const fn calls(&self) -> u32 {
-        self.calls
     }
 }
 

@@ -199,7 +199,7 @@ async fn answer(input: &Input) -> HelperResult {
         error: result.as_ref().err().map(error_report),
         rename: rename.calls(),
         audit: audit_report(audit.entry().as_ref()),
-        reload_calls: reload.calls(),
+        reload_calls: reload.calls,
     };
     serde_json::to_value(report).map_err(|error| helper_failure("Output", error.to_string()))
 }
