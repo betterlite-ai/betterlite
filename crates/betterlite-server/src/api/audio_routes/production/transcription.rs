@@ -2,7 +2,8 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
-mod tests;
+#[cfg(test)]
+mod speech_providers;
 
 use std::collections::BTreeMap;
 use std::future::Future;
