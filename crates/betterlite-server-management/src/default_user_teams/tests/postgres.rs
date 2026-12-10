@@ -197,7 +197,7 @@ async fn enrollment_persists_through_the_membership_service() {
         settings: Settings::default(),
         budget: budget.clone(),
     });
-    let port = ConfiguredDefaultTeams::new(settings, adder);
+    let port = ConfiguredDefaultTeams { settings, adder };
     let auth: UserAPIKeyAuth =
         support::auth(&[("user_id", "enroll-admin"), ("user_role", "proxy_admin")]);
     port.enroll("user-1", Some("user-1@example.com"), &auth)

@@ -114,37 +114,26 @@ pub fn teams(params: Option<&DefaultUserParams>) -> Result<Teams, ConfigError> {
     }
 }
 
+// all() over an empty list is true, so the empty list takes the string scan before the record scan; a mixed
+// list matches neither scan and is dropped without building any record
 fn array_teams(items: &[JsonData]) -> Result<Teams, ConfigError> {
-    if let Some(teams) = string_teams(items) {
-        return Ok(Teams::Configured(teams));
-    }
-    if let Some(objects) = object_teams(items) {
-        let mut teams = Vec::with_capacity(objects.len());
-        for (index, fields) in objects.iter().enumerate() {
-            teams.push(DefaultTeam::Record(record(fields, index)?));
-        }
-        return Ok(Teams::Configured(teams));
-    }
-    Ok(Teams::Invalid(JsonData::Array(items.to_vec())))
-}
-
-// all() over an empty list is true, so the empty list takes the string branch before the record branch
-fn string_teams(items: &[JsonData]) -> Option<Vec<DefaultTeam>> {
-    items
+    let ids = items
         .iter()
         .map(|item| match item {
-            JsonData::String(team_id) => Some(DefaultTeam::Id(team_id.clone())),
+            JsonData::String(team_id) => Some(team_id.clone()),
             JsonData::Null
             | JsonData::Bool(_)
             | JsonData::Number(_)
             | JsonData::Array(_)
             | JsonData::Object(_) => None,
         })
-        .collect()
-}
-
-fn object_teams(items: &[JsonData]) -> Option<Vec<&BTreeMap<String, JsonData>>> {
-    items
+        .collect::<Option<Vec<String>>>();
+    if let Some(ids) = ids {
+        return Ok(Teams::Configured(
+            ids.into_iter().map(DefaultTeam::Id).collect(),
+        ));
+    }
+    let objects = items
         .iter()
         .map(|item| match item {
             JsonData::Object(fields) => Some(fields),
@@ -154,7 +143,15 @@ fn object_teams(items: &[JsonData]) -> Option<Vec<&BTreeMap<String, JsonData>>> 
             | JsonData::String(_)
             | JsonData::Array(_) => None,
         })
-        .collect()
+        .collect::<Option<Vec<&BTreeMap<String, JsonData>>>>();
+    if let Some(objects) = objects {
+        let mut teams = Vec::with_capacity(objects.len());
+        for (index, fields) in objects.iter().enumerate() {
+            teams.push(DefaultTeam::Record(record(fields, index)?));
+        }
+        return Ok(Teams::Configured(teams));
+    }
+    Ok(Teams::Invalid(JsonData::Array(items.to_vec())))
 }
 
 // a mixed list is dropped without building any record, so a malformed dict in it never reaches model validation
@@ -163,10 +160,16 @@ fn record(
     index: usize,
 ) -> Result<DefaultTeamRecord, ConfigError> {
     let Some(value) = fields.get("team_id") else {
-        return Err(field_error(index, "team_id", "team_id is required"));
+        return Err(yaml_error(
+            &format!("{TEAMS_PATH}[{index}].team_id"),
+            "team_id is required",
+        ));
     };
     let JsonData::String(team_id) = value else {
-        return Err(field_error(index, "team_id", "team_id must be a string"));
+        return Err(yaml_error(
+            &format!("{TEAMS_PATH}[{index}].team_id"),
+            "team_id must be a string",
+        ));
     };
     let max_budget_in_team = match fields.get("max_budget_in_team") {
         None | Some(JsonData::Null) => None,
@@ -210,14 +213,9 @@ fn money(value: &JsonData, index: usize) -> Result<Decimal, ConfigError> {
         .map_err(|_source| yaml_error(&path, "max_budget_in_team must be a number"))
 }
 
-fn field_error(index: usize, field: &str, message: &str) -> ConfigError {
-    yaml_error(&format!("{TEAMS_PATH}[{index}].{field}"), message)
-}
-
 fn role_error(index: usize) -> ConfigError {
-    field_error(
-        index,
-        "user_role",
+    yaml_error(
+        &format!("{TEAMS_PATH}[{index}].user_role"),
         "user_role must be \"user\" or \"admin\"",
     )
 }

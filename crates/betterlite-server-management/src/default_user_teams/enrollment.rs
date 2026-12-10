@@ -11,12 +11,6 @@ use crate::user_fields::membership::{TeamAddCall, TeamMemberAdder};
 
 use super::requests::team_request;
 
-// check_if_default_team_set: the config projection already typed the teams; a mixed value was logged and dropped there
-#[must_use]
-pub fn check_if_default_team_set(settings: &Settings) -> Option<&[DefaultTeam]> {
-    settings.teams.check()
-}
-
 // add_new_user_to_default_team: build every request first, then wait for all of them and discard the results
 pub async fn add_new_user_to_default_team(
     adder: &dyn TeamMemberAdder,
@@ -43,15 +37,8 @@ pub async fn add_new_user_to_default_team(
 
 // B736's port, run with the identity and proxy_admin auth the source passes from get_user_object
 pub struct ConfiguredDefaultTeams {
-    settings: Settings,
-    adder: Arc<dyn TeamMemberAdder>,
-}
-
-impl ConfiguredDefaultTeams {
-    #[must_use]
-    pub fn new(settings: Settings, adder: Arc<dyn TeamMemberAdder>) -> Self {
-        Self { settings, adder }
-    }
+    pub settings: Settings,
+    pub adder: Arc<dyn TeamMemberAdder>,
 }
 
 #[async_trait]
@@ -62,7 +49,8 @@ impl DefaultTeamEnrollment for ConfiguredDefaultTeams {
         user_email: Option<&str>,
         auth: &UserAPIKeyAuth,
     ) -> Result<(), PortError> {
-        let Some(teams) = check_if_default_team_set(&self.settings) else {
+        // check_if_default_team_set: the config projection already typed the teams; a mixed value was logged and dropped there
+        let Some(teams) = self.settings.teams.check() else {
             return Ok(());
         };
         // the source's `if default_teams:` is false for an empty list, string or mapping

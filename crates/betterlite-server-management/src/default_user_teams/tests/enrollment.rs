@@ -5,14 +5,13 @@ use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::DefaultTeamEnrollment as _;
 use betterlite_config::sections::default_user_teams::DefaultTeam;
 use betterlite_db::team_rows::member::MemberRole;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
 use tokio::sync::{Notify, mpsc};
 use tracing::subscriber::set_default;
 
-use crate::default_user_teams::enrollment::{
-    ConfiguredDefaultTeams, add_new_user_to_default_team, check_if_default_team_set,
-};
+use crate::default_user_teams::enrollment::{ConfiguredDefaultTeams, add_new_user_to_default_team};
 use crate::default_user_teams::tests::support::{self, RecordingAdder};
 use crate::user_fields::membership::{TeamAddCall, TeamAddError, TeamMemberAdder};
 
@@ -24,7 +23,10 @@ async fn enrollment_forwards_email_and_auth() {
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-string\n      - team_id: team-record\n        user_role: admin\n        max_budget_in_team: 0\n",
     );
     let auth = support::auth(&[("user_id", "enrolling-admin"), ("user_role", "proxy_admin")]);
-    let port = ConfiguredDefaultTeams::new(settings, adder.clone());
+    let port = ConfiguredDefaultTeams {
+        settings,
+        adder: adder.clone(),
+    };
     port.enroll("user-1", Some("user-1@example.com"), &auth)
         .await
         .unwrap();
@@ -48,9 +50,12 @@ async fn invalid_team_prevents_gather() {
     let settings = support::load(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-alpha\n      - team_id: null\n",
     );
-    assert_eq!(check_if_default_team_set(&settings), None);
+    assert_eq!(settings.teams.check(), None);
     let adder = Arc::new(RecordingAdder::default());
-    let port = ConfiguredDefaultTeams::new(settings, adder.clone());
+    let port = ConfiguredDefaultTeams {
+        settings,
+        adder: adder.clone(),
+    };
     port.enroll("user-1", None, &support::proxy_admin())
         .await
         .unwrap();
@@ -88,7 +93,10 @@ async fn enrollment_waits_for_all() {
     let settings = support::load(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-fast\n      - team-slow\n",
     );
-    let port = ConfiguredDefaultTeams::new(settings, adder.clone());
+    let port = ConfiguredDefaultTeams {
+        settings,
+        adder: adder.clone(),
+    };
     let auth = support::proxy_admin();
     let mut enrollment = port.enroll("user-1", None, &auth);
     tokio::select! {
@@ -108,12 +116,15 @@ async fn enrollment_waits_for_all() {
 async fn enrollment_partial_failure_retains_success() {
     let adder = Arc::new(RecordingAdder {
         failure_team: Some("team-broken".to_owned()),
-        ..RecordingAdder::default()
+        calls: Mutex::new(Vec::new()),
     });
     let settings = support::load(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-broken\n      - team-good\n",
     );
-    let port = ConfiguredDefaultTeams::new(settings, adder.clone());
+    let port = ConfiguredDefaultTeams {
+        settings,
+        adder: adder.clone(),
+    };
     port.enroll("user-1", None, &support::proxy_admin())
         .await
         .unwrap();
@@ -128,12 +139,15 @@ async fn enrollment_partial_failure_retains_success() {
 async fn enrollment_does_not_add_failure_logging() {
     let adder = Arc::new(RecordingAdder {
         failure_team: Some("team-broken".to_owned()),
-        ..RecordingAdder::default()
+        calls: Mutex::new(Vec::new()),
     });
     let settings = support::load(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-broken\n      - team-good\n",
     );
-    let port = ConfiguredDefaultTeams::new(settings, adder.clone());
+    let port = ConfiguredDefaultTeams {
+        settings,
+        adder: adder.clone(),
+    };
     let log = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -149,25 +163,26 @@ async fn enrollment_does_not_add_failure_logging() {
 }
 
 // the source's `if default_teams:` skips no teams, a null teams value, and an empty list, string or mapping
+#[rstest]
+#[case::no_defaults("litellm_settings: {}\n")]
+#[case::null("litellm_settings:\n  default_internal_user_params:\n    teams: null\n")]
+#[case::empty_list("litellm_settings:\n  default_internal_user_params:\n    teams: []\n")]
+#[case::empty_string("litellm_settings:\n  default_internal_user_params:\n    teams: \"\"\n")]
+#[case::empty_mapping("litellm_settings:\n  default_internal_user_params:\n    teams: {}\n")]
 #[tokio::test]
-async fn port_skips_enrollment_without_default_teams() {
-    for source in [
-        "litellm_settings: {}\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: null\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: \"\"\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: {}\n",
-    ] {
-        let adder = Arc::new(RecordingAdder::default());
-        let port = ConfiguredDefaultTeams::new(support::load(source), adder.clone());
-        port.enroll("user-1", None, &support::proxy_admin())
-            .await
-            .unwrap();
-        assert!(
-            adder.recorded().is_empty(),
-            "the enrichment must be skipped"
-        );
-    }
+async fn port_skips_enrollment_without_default_teams(#[case] source: &str) {
+    let adder = Arc::new(RecordingAdder::default());
+    let port = ConfiguredDefaultTeams {
+        settings: support::load(source),
+        adder: adder.clone(),
+    };
+    port.enroll("user-1", None, &support::proxy_admin())
+        .await
+        .unwrap();
+    assert!(
+        adder.recorded().is_empty(),
+        "the enrichment must be skipped"
+    );
 }
 
 // the gather helper takes the whole list and waits for all of it even when the caller called it directly

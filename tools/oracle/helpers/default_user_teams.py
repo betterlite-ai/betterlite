@@ -45,9 +45,9 @@ def _team_ids(teams: str | list[str] | list[NewUserRequestTeam]) -> list[JsonVal
 
 
 def _projection(teams: Returned) -> JsonValue:
+    if teams is None:
+        return None
     match teams:
-        case None:
-            return None
         case str() as text:
             return _team_ids(text)
         case dict() as mapping:

@@ -81,21 +81,30 @@ fn settings_absent() {
 }
 
 // teams null is absent, and an empty list, string or mapping is configured but empty, never None
-#[test]
-fn teams_null_and_empty() {
-    assert_eq!(
-        load("litellm_settings:\n  default_internal_user_params:\n    teams: null\n").teams,
-        Teams::Absent
-    );
-    for source in [
-        "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: \"\"\n",
-        "litellm_settings:\n  default_internal_user_params:\n    teams: {}\n",
-    ] {
-        let settings = load(source);
-        let empty: &[DefaultTeam] = &[];
-        assert_eq!(settings.teams, Teams::Configured(Vec::new()));
-        assert_eq!(settings.teams.check(), Some(empty));
+#[rstest]
+#[case::null(
+    "litellm_settings:\n  default_internal_user_params:\n    teams: null\n",
+    Teams::Absent
+)]
+#[case::empty_list(
+    "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
+    Teams::Configured(Vec::new())
+)]
+#[case::empty_string(
+    "litellm_settings:\n  default_internal_user_params:\n    teams: \"\"\n",
+    Teams::Configured(Vec::new())
+)]
+#[case::empty_mapping(
+    "litellm_settings:\n  default_internal_user_params:\n    teams: {}\n",
+    Teams::Configured(Vec::new())
+)]
+fn teams_null_and_empty(#[case] source: &str, #[case] expected: Teams) {
+    let settings = load(source);
+    assert_eq!(settings.teams, expected);
+    match &settings.teams {
+        Teams::Absent => assert_eq!(settings.teams.check(), None),
+        Teams::Configured(teams) => assert_eq!(settings.teams.check(), Some(teams.as_slice())),
+        Teams::Invalid(_) => panic!("a null or empty teams value never logs and drops"),
     }
 }
 
@@ -181,39 +190,36 @@ fn mixed_entries_error_and_drop() {
 }
 
 // homogeneous dicts build records, so a bad team_id or role fails the load instead of being dropped
-#[test]
-fn malformed_record_fails() {
-    for (source, field) in [
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: null\n",
-            "teams[0].team_id",
-        ),
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - user_role: admin\n",
-            "teams[0].team_id",
-        ),
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: 5\n",
-            "teams[0].team_id",
-        ),
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        user_role: null\n",
-            "teams[0].user_role",
-        ),
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        user_role: viewer\n",
-            "teams[0].user_role",
-        ),
-        (
-            "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        max_budget_in_team: not-a-number\n",
-            "teams[0].max_budget_in_team",
-        ),
-    ] {
-        let error = failed(source);
-        let message = error.to_string();
-        assert!(message.contains(TEAMS_PATH), "{message}");
-        assert!(message.contains(field), "{message}");
-    }
+#[rstest]
+#[case::null_team_id(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: null\n",
+    "teams[0].team_id"
+)]
+#[case::missing_team_id(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - user_role: admin\n",
+    "teams[0].team_id"
+)]
+#[case::integer_team_id(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: 5\n",
+    "teams[0].team_id"
+)]
+#[case::null_role(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        user_role: null\n",
+    "teams[0].user_role"
+)]
+#[case::unknown_role(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        user_role: viewer\n",
+    "teams[0].user_role"
+)]
+#[case::budget_not_a_number(
+    "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-a\n        max_budget_in_team: not-a-number\n",
+    "teams[0].max_budget_in_team"
+)]
+fn malformed_record_fails(#[case] source: &str, #[case] field: &str) {
+    let error = failed(source);
+    let message = error.to_string();
+    assert!(message.contains(TEAMS_PATH), "{message}");
+    assert!(message.contains(field), "{message}");
 }
 
 // the source iterates teams without checking it is a list: a string yields characters and a mapping yields its keys
@@ -235,15 +241,16 @@ fn string_and_mapping_iteration() {
 }
 
 // a noniterable teams value raises TypeError in the source, so the config load fails instead of dropping it
-#[test]
-fn noniterable_teams_fails() {
-    for value in ["5", "true", "1.5"] {
-        let error = failed(&format!(
-            "litellm_settings:\n  default_internal_user_params:\n    teams: {value}\n"
-        ));
-        let message = error.to_string();
-        assert!(message.contains(TEAMS_PATH), "{message}");
-    }
+#[rstest]
+#[case::integer("5")]
+#[case::boolean("true")]
+#[case::float("1.5")]
+fn noniterable_teams_fails(#[case] value: &str) {
+    let error = failed(&format!(
+        "litellm_settings:\n  default_internal_user_params:\n    teams: {value}\n"
+    ));
+    let message = error.to_string();
+    assert!(message.contains(TEAMS_PATH), "{message}");
 }
 
 #[rstest]

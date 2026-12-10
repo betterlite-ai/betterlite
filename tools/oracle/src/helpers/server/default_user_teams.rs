@@ -7,7 +7,6 @@ use betterlite_config::sections::default_user_teams::{
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server_management::default_user_teams::enrollment::check_if_default_team_set;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,7 +27,7 @@ impl Helper for Op {
         let user_params = input.defaults.as_ref().map(default_params);
         let configured = teams(user_params.as_ref()).or_config_error()?;
         let settings = Settings { teams: configured };
-        Ok(answer(check_if_default_team_set(&settings)))
+        Ok(answer(settings.teams.check()))
     }
 }
 
