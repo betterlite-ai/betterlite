@@ -1,11 +1,14 @@
 mod tests;
 
+pub mod deployment;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use self::deployment::{Deployment, RawDeployment};
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 
@@ -22,6 +25,8 @@ const MODEL_GROUPS_PATH: &str = "general_settings.background_health_check_model_
 pub struct Raw {
     #[serde(default)]
     general_settings: RawGeneral,
+    #[serde(default)]
+    model_list: Vec<RawDeployment>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -46,7 +51,7 @@ enum RawGroups {
     Other(IgnoredAny),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub skip_disabled_models: bool,
     pub model_groups: Option<BTreeSet<String>>,
@@ -54,6 +59,8 @@ pub struct Settings {
     pub max_tokens_reasoning: Option<i64>,
     pub timeout: Duration,
     pub prompt: String,
+    // index-aligned with model_list: the loader converts every entry in file order
+    pub deployments: Vec<Deployment>,
 }
 
 impl Default for Settings {
@@ -65,6 +72,7 @@ impl Default for Settings {
             max_tokens_reasoning: None,
             timeout: DEFAULT_TIMEOUT,
             prompt: DEFAULT_PROMPT.to_owned(),
+            deployments: Vec::new(),
         }
     }
 }
@@ -76,27 +84,12 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let general = self.general_settings;
-        let skip_disabled_models = match general.skip_disabled_models {
-            None => false,
-            Some(RawFlag::Boolean(value)) => value,
-            Some(RawFlag::Other(_)) => {
-                return Err(ConfigError::InvalidScalar {
-                    path: SKIP_DISABLED_PATH.to_owned(),
-                    value: false,
-                });
-            }
-        };
-        let model_groups = match general.model_groups {
-            None => None,
-            Some(RawGroups::Groups(groups)) => Some(groups.into_iter().collect()),
-            Some(RawGroups::Other(_)) => {
-                return Err(ConfigError::InvalidScalar {
-                    path: MODEL_GROUPS_PATH.to_owned(),
-                    value: false,
-                });
-            }
-        };
+        let RawGeneral {
+            skip_disabled_models,
+            model_groups,
+        } = self.general_settings;
+        let skip_disabled_models = skip_disabled_flag(skip_disabled_models)?;
+        let model_groups = group_set(model_groups)?;
         let configured_timeout = betterlite_env::number::<i64>(
             TIMEOUT_VARIABLE,
             &lookup.lookup(TIMEOUT_VARIABLE).unwrap_or_default(),
@@ -108,6 +101,10 @@ impl Section for Raw {
         let prompt = lookup
             .lookup(PROMPT_VARIABLE)
             .unwrap_or_else(|| DEFAULT_PROMPT.to_owned());
+        let mut deployments = Vec::with_capacity(self.model_list.len());
+        for (index, deployment) in self.model_list.into_iter().enumerate() {
+            deployments.push(deployment.convert(index)?);
+        }
         Ok(Settings {
             skip_disabled_models,
             model_groups,
@@ -116,7 +113,30 @@ impl Section for Raw {
             max_tokens_reasoning: token_limit(lookup, MAX_TOKENS_REASONING_VARIABLE),
             timeout,
             prompt,
+            deployments,
         })
+    }
+}
+
+fn skip_disabled_flag(value: Option<RawFlag>) -> Result<bool, ConfigError> {
+    match value {
+        None => Ok(false),
+        Some(RawFlag::Boolean(enabled)) => Ok(enabled),
+        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: SKIP_DISABLED_PATH.to_owned(),
+            value: false,
+        }),
+    }
+}
+
+fn group_set(value: Option<RawGroups>) -> Result<Option<BTreeSet<String>>, ConfigError> {
+    match value {
+        None => Ok(None),
+        Some(RawGroups::Groups(groups)) => Ok(Some(groups.into_iter().collect())),
+        Some(RawGroups::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: MODEL_GROUPS_PATH.to_owned(),
+            value: false,
+        }),
     }
 }
 
