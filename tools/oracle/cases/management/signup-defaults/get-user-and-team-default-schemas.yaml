@@ -5,5 +5,7 @@ calls:
   - {"b1657": {"path": "/get/default_team_settings", "body": null, "config": {}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
   - {"b1657": {"path": "/get/internal_user_settings", "body": null, "config": {"litellm_settings": {"default_internal_user_params": {"teams": ["a"], "user_role": "internal_user"}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
   - {"b1657": {"path": "/get/default_team_settings", "body": null, "config": {"litellm_settings": {"default_team_params": {"models": ["x"], "max_budget": 0}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+  - {"b1657": {"path": "/get/internal_user_settings", "body": null, "config": {"litellm_settings": {"default_internal_user_params": {"user_role": "org_admin"}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+  - {"b1657": {"path": "/get/default_team_settings", "body": null, "config": {"litellm_settings": {"default_team_params": {"team_member_permissions": ["/bogus"]}}}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
 env: {}
 compare: {ignore: []}
