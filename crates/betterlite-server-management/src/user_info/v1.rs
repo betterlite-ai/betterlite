@@ -17,7 +17,7 @@ use crate::proxy_request_contracts::user::info::UserInfoResponse;
 use crate::user_info::UserInfoRequest;
 use crate::user_info::admin::proxy_admin_info;
 use crate::user_info::enforce_user_info_access;
-use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoBuildError, UserInfoError};
+use crate::user_info::error::{DATABASE_NOT_CONNECTED_V1, UserInfoError};
 use crate::user_info::keys::{KeyOptions, process_keys};
 use crate::user_info::metadata::{json_of, redact_scim_metadata};
 use crate::user_info::source::UserInfoStore;

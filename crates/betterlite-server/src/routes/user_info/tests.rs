@@ -29,6 +29,7 @@ use super::usage::CountersSource;
 use super::{Projection, RouteState, V1_PATH, V2_PATH, user_info};
 use crate::auth_context::testing::master_caller;
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
+use crate::routes::tests::{empty_config, state_for};
 use crate::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
 
 const USER_FIXTURE: &str = r#"{
@@ -128,12 +129,13 @@ struct V2Body {
 
 #[derive(Deserialize)]
 struct ModelUsage {
-    current_spend: f64,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
+    current_spend: Decimal,
 }
 
 fn route_state(reader: Arc<dyn JobSpendReader>) -> RouteState {
-    let config = crate::routes::tests::empty_config();
-    let server = crate::routes::tests::state_for(&config);
+    let config = empty_config();
+    let server = state_for(&config);
     let store: Arc<dyn UserInfoStore> = Arc::new(Store {
         row: serde_json::from_str(USER_FIXTURE).expect("the user fixture decodes"),
     });
@@ -182,7 +184,7 @@ async fn v2_projection_reads_the_limiter_spend_counter() {
         .model_max_budget_usage
         .get("gpt-4")
         .expect("the gpt-4 usage entry");
-    assert_eq!(usage.current_spend, 2.0_f64);
+    assert_eq!(usage.current_spend, Decimal::TWO);
     assert_eq!(
         reader.recorded(),
         vec![String::from("user_model_spend:u1:gpt-4:1h")]
