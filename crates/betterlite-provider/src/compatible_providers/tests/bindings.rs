@@ -13,6 +13,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
@@ -292,4 +293,100 @@ async fn heroku_transform_collapses_text_parts() {
         message.get("content"),
         Some(&Json::Text(String::from("hi")))
     );
+}
+
+fn chat_deployment(slug: &str, environment: &[(&str, &str)]) -> Deployment {
+    let source = format!(
+        "model_list:\n- model_name: alias\n  litellm_params:\n    model: {slug}/org/model\n    api_key: fixture-secret\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let chat = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    let mut selected = Deployment::from_chat(&chat);
+    selected.regional = deployment("", environment, r#"{"model":"fixture"}"#).regional;
+    selected
+}
+
+#[rstest]
+#[case::bytez(
+    "bytez",
+    "https://api.bytez.com/models/v2/org/model",
+    "Key fixture-secret"
+)]
+#[case::openai_like(
+    "openai_like",
+    "https://environment.test/v1/chat/completions",
+    "Bearer fixture-secret"
+)]
+#[tokio::test]
+async fn chat_deployments_without_bases_reach_provider_urls(
+    #[case] slug: &str,
+    #[case] url: &str,
+    #[case] authorization: &str,
+) {
+    let selected = chat_deployment(
+        slug,
+        &[("OPENAI_LIKE_API_BASE", "https://environment.test/v1")],
+    );
+    assert!(selected.api_base.is_empty());
+    let prepared = prepare(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(prepared.http.url.as_str(), url);
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        authorization
+    );
+}
+
+#[tokio::test]
+async fn generic_chat_without_a_base_rejects_the_placeholder_endpoint() {
+    use super::super::{error::BindingError, execution, wire};
+    use betterlite_config::sections::compatible_provider_settings::Settings;
+    let selected = chat_deployment("openai_like", &[]);
+    let compatible = Compatible::from_slug("openai_like").unwrap();
+    let effective = execution::effective_deployment(&compatible, &selected).unwrap();
+    assert_eq!(effective.endpoint, selected.endpoint);
+    assert!(effective.api_base.is_empty());
+    assert!(matches!(
+        wire::endpoint(
+            compatible.provider,
+            &effective,
+            &Settings::default(),
+            &Object::new(),
+            None
+        ),
+        Err(BindingError::MissingApiBase {
+            provider: ProviderId::OpenaiLike
+        })
+    ));
+}
+
+#[tokio::test]
+async fn gradient_missing_key_is_refused_before_transport() {
+    let mut selected = chat_deployment("gradient_ai", &[]);
+    selected.api_key = None;
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: selected.model.clone(),
+        request: serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap(),
+        control: ControlOptions::default(),
+    }));
+    let result = Compatible::from_slug("gradient_ai").unwrap().prepare(
+        &operation,
+        &selected,
+        &CatalogCapabilities {
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
+        },
+    );
+    assert!(matches!(result, Err(OperationError::MissingApiKey)));
 }

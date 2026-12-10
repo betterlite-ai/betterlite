@@ -14,7 +14,7 @@ use secrecy::SecretString;
 
 use super::{JsonProviderCredentials, RawDeployment, RawSettings, Settings};
 
-pub(super) fn gdc_components<L: EnvironmentLookup>(
+pub(super) fn gdc_components<L>(
     model_list: Vec<RawDeployment>,
     raw: &RawSettings,
     lookup: &L,
@@ -24,7 +24,10 @@ pub(super) fn gdc_components<L: EnvironmentLookup>(
         BTreeMap<String, gdc_settings::CallSettings>,
     ),
     ConfigError,
-> {
+>
+where
+    L: EnvironmentLookup,
+{
     let mut gdc = gdc_settings::Raw::default().convert(lookup)?;
     let gdc_models = model_list
         .iter()
@@ -151,7 +154,10 @@ where
     })
 }
 
-fn provider_environment<L: EnvironmentLookup>(lookup: &L) -> BTreeMap<String, SecretString> {
+fn provider_environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
+where
+    L: EnvironmentLookup,
+{
     let names = [
         "BASETEN_API_KEY",
         "CEREBRAS_API_BASE",

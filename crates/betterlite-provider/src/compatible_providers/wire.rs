@@ -79,6 +79,9 @@ fn special_endpoint(
     if provider == ProviderId::Bytez {
         return Ok(Url::parse(&bytez::complete_url(&deployment.model)?)?);
     }
+    if deployment.api_base.is_empty() {
+        return Err(BindingError::MissingApiBase { provider });
+    }
     Ok(deployment.endpoint.clone())
 }
 

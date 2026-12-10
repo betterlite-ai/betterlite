@@ -55,8 +55,7 @@ pub(super) fn cometapi_embedding(
         model: &embedding.model,
         input: &input,
         optional_params: &optional_params,
-        api_base: (deployment.api_base != "https://api.openai.com/v1")
-            .then_some(deployment.api_base.as_str()),
+        api_base: Some(deployment.api_base.as_str()),
         api_key: deployment.api_key.as_ref(),
         timeout: deployment.timeout,
         globals: &EmbeddingGlobals {
@@ -86,17 +85,20 @@ pub(super) fn effective_deployment(
         provider: compatible.provider,
         model: deployment.model.clone(),
         api_base: (deployment.api_base != "https://api.openai.com/v1")
-            .then(|| deployment.api_base.clone()),
+            .then(|| deployment.api_base.clone())
+            .filter(|base| !base.is_empty()),
         api_key: deployment.api_key.clone(),
     };
     let (api_base, api_key) = identity(request, settings);
     let mut effective = deployment.clone();
-    if let Some(base) = api_base {
+    if let Some(base) = api_base.filter(|value| !value.is_empty()) {
+        effective.endpoint =
+            Url::parse(&gpt_complete_url(Some(&base))).map_err(BindingError::from)?;
         effective.api_base = base;
+    } else {
+        effective.api_base.clear();
     }
     effective.api_key = api_key;
-    effective.endpoint =
-        Url::parse(&gpt_complete_url(Some(&effective.api_base))).map_err(BindingError::from)?;
     Ok(effective)
 }
 

@@ -1,5 +1,6 @@
 use crate::gdc_auth::error::GdcAuthError;
 use betterlite_context::chat_config_selection::selection::ChatConfigError;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::bytez_wire::reply::BytezReplyError;
 use std::io::Error as IoError;
@@ -17,6 +18,8 @@ use betterlite_openai::json_provider_policy::error::JsonProviderPolicyError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BindingError {
+    #[error("api_base is required for the {provider} provider")]
+    MissingApiBase { provider: ProviderId },
     #[error(transparent)]
     BytezReply(#[from] BytezReplyError),
     #[error(transparent)]
