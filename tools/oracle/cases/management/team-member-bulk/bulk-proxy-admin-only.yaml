@@ -1,0 +1,83 @@
+name: team-member-bulk-proxy-admin-only
+config: |
+  general_settings:
+    master_key: oracle-master-bulk-proxy-only
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: boss
+        user_email: boss@example.com
+      - user_id: stranger
+        user_email: stranger@example.com
+    keys:
+      - token: sk-boss
+        user_id: boss
+        team_id: team-admin-scope
+        role: internal_user
+        allowed_routes: [/team/permissions_bulk_update, /team/bulk_member_add]
+      - token: sk-stranger
+        user_id: stranger
+        role: internal_user
+        allowed_routes: [/team/permissions_bulk_update, /team/bulk_member_add]
+    teams:
+      - team_id: team-admin-scope
+        team_alias: Team Admin Scope
+    scim:
+      teams:
+        - team_id: team-admin-scope
+          members_with_roles:
+            - user_id: boss
+              role: admin
+steps:
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-boss
+      body:
+        permissions: ["/key/generate"]
+        team_ids: ["team-admin-scope"]
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-stranger
+      body:
+        permissions: ["/key/generate"]
+        team_ids: ["team-admin-scope"]
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /team/bulk_member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-boss
+      body:
+        team_id: team-admin-scope
+        members:
+          - user_id: boss
+            role: user
+        all_users: true
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-bulk-proxy-only
+      body:
+        permissions: ["/key/generate"]
+        apply_to_all_teams: true
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-admin-scope
+      headers: {authorization: Bearer oracle-master-bulk-proxy-only}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

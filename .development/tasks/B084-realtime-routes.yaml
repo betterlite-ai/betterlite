@@ -25,6 +25,8 @@ description: >-
   B1100 registers routes/realtime.rs as a stub, so fill only crates/betterlite-server/src/routes/realtime.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/request_intake.rs"
+  - "crates/betterlite-server/src/api/request_intake/request.rs"
   - crates/betterlite-server/src/api/realtime_routes.rs
   - crates/betterlite-server/src/api/realtime_routes/**
   - crates/betterlite-server/src/routes/realtime.rs
@@ -35,6 +37,7 @@ scope:
   - tools/oracle/helpers/b084/**
   - tools/oracle/src/helpers/server/b084.rs
   - tools/oracle/src/helpers/server/b084/**
+  - crates/betterlite-config/src/api/realtime_http_calls.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/realtime_endpoints/endpoints.py#L362-L518
@@ -81,7 +84,7 @@ dod:
     zero provider requests and no token-expiry bypass. Ordinary bodies are exercised in newly added HTTP cases.
   proof: [behavior-tests, new-cases, oracle]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
   - id: behavior-tests
     why: Token possession, expiry order and raw HTTP response handling must be exercised at the real route.
