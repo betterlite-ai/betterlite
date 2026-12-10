@@ -17,13 +17,14 @@ mod user_row;
 mod tests;
 
 use self::error::ScimUserDeleteError;
-use self::roster::{TeamMemberRemoval, proxy_admin};
+use self::roster::TeamMemberRemoval;
 use self::teams::{clear_legacy_member, load_teams};
 use self::user_row::delete_user_row;
 use crate::scim_access_reconciliation::cleanup::delete_rows_referencing_user;
 use crate::scim_access_reconciliation::cleanup::ports::ScimUserReferences;
 use crate::scim_access_reconciliation::key_blocks::ports::{ScimKeyEviction, ScimKeyRows};
 use crate::scim_access_reconciliation::key_blocks::set_user_keys_blocked;
+use crate::scim_access_reconciliation::membership::proxy_admin;
 use crate::scim_projections::error::ProjectionError;
 use crate::scim_projections::lookups::ScimLookups;
 
