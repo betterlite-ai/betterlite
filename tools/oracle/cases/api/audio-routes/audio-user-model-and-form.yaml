@@ -1,0 +1,130 @@
+kind: http_scenario
+name: audio-user-model-and-form
+config: |-
+  model_list:
+    - model_name: tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: moderator
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-2
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: other
+      litellm_params:
+        model: openai/whisper-3
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+    moderation_model: moderator
+    image_generation_model: other
+    completion_model: other
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: moderation-model-beats-body-and-other-kinds
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: granularity-list-order-is-kept
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: "timestamp_granularities[]", text: word}
+          - {name: "timestamp_granularities[]", text: segment}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: trusted-header-beats-form-call-id
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: call_audio_form
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: litellm_call_id, text: forged-form}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: trusted-header-beats-body-call-id
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: call_audio
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy, litellm_call_id: forged-body}
+    upstream:
+      - status: 200
+        headers:
+          content-type: audio/mpeg
+        body: speech
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
