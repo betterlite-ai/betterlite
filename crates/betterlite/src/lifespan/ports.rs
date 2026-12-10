@@ -101,7 +101,10 @@ pub struct StepError {
 
 impl StepError {
     #[must_use]
-    pub fn new(step: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
+    pub fn new<S>(step: &'static str, source: S) -> Self
+    where
+        S: Error + Send + Sync + 'static,
+    {
         Self {
             step,
             source: Box::new(source),

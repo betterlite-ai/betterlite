@@ -46,8 +46,8 @@ impl CliModelConfig {
         Self {
             model: values.model.clone(),
             params: CliModelParams {
-                alias: non_empty(&values.alias),
-                api_base: non_empty(&values.api_base),
+                alias: values.alias.clone().filter(|text| !text.is_empty()),
+                api_base: values.api_base.clone().filter(|text| !text.is_empty()),
                 headers: values.headers.clone().filter(|headers| !headers.is_empty()),
                 max_tokens: values.max_tokens.filter(|tokens| *tokens != 0),
                 temperature: values
@@ -72,18 +72,18 @@ pub async fn run(
     steps: &dyn StartupSteps,
 ) -> Result<Option<String>, LifespanError> {
     show_banner(output)?;
-    if !feedback_suppressed(environment) {
+    if !feedback_suppressed(environment)? {
         feedback::write_box(output).map_err(|source| LifespanError::Output { source })?;
     }
     steps.apply_verbose_levels(level_plan(values, environment));
-    let loaded = match non_empty(&values.config) {
+    let loaded = match values.config.clone().filter(|text| !text.is_empty()) {
         Some(path) => {
             *config = config_source::load(&path, environment)?;
             Some(path)
         }
         None => None,
     };
-    if let Some(api_version) = non_empty(&values.api_version) {
+    if let Some(api_version) = values.api_version.clone().filter(|text| !text.is_empty()) {
         environment.insert(AZURE_API_VERSION_VARIABLE.to_owned(), api_version);
     }
     let cli_model = CliModelConfig::from_values(values);
@@ -91,14 +91,11 @@ pub async fn run(
     Ok(loaded)
 }
 
-fn feedback_suppressed(environment: &BTreeMap<String, String>) -> bool {
-    environment
-        .get(FEEDBACK_BOX_VARIABLE)
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-}
-
-fn non_empty(value: &Option<String>) -> Option<String> {
-    value.clone().filter(|text| !text.is_empty())
+fn feedback_suppressed(environment: &BTreeMap<String, String>) -> Result<bool, LifespanError> {
+    let Some(text) = environment.get(FEEDBACK_BOX_VARIABLE) else {
+        return Ok(false);
+    };
+    Ok(betterlite_env::flag(FEEDBACK_BOX_VARIABLE, text)?.unwrap_or(false))
 }
 
 // initialize's own level block: the CLI flags, then LITELLM_LOG when both are false

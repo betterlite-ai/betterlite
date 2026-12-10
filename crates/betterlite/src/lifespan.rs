@@ -8,7 +8,6 @@ pub mod proxy_remainder;
 pub mod shutdown;
 pub mod startup;
 
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;

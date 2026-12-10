@@ -28,6 +28,8 @@ pub enum LifespanError {
         source: io::Error,
     },
     #[error(transparent)]
+    Environment(#[from] betterlite_env::EnvError),
+    #[error(transparent)]
     MasterKey(#[from] BootError),
     #[error(transparent)]
     Step(#[from] StepError),

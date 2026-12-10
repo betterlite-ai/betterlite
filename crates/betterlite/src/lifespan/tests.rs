@@ -55,6 +55,13 @@ impl Answer {
     fn is_yes(self) -> bool {
         matches!(self, Self::Yes)
     }
+
+    fn require(self, step: &'static str, message: &'static str) -> Result<(), StepError> {
+        if self.is_yes() {
+            return Ok(());
+        }
+        Err(StepError::new(step, io::Error::other(message)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,13 +102,16 @@ struct OutputBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl OutputBuffer {
     fn text(&self) -> String {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        String::from_utf8(bytes).unwrap()
+        buffer_text(&self.0)
     }
+}
+
+fn buffer_text(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = buffer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    String::from_utf8(bytes).unwrap()
 }
 
 impl Write for OutputBuffer {
@@ -123,12 +133,7 @@ struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
     fn contents(&self) -> String {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        String::from_utf8(bytes).unwrap()
+        buffer_text(&self.0)
     }
 }
 
@@ -217,18 +222,25 @@ struct FakeTracing {
 impl TracingSession for FakeTracing {
     fn close(&self) -> BoxFuture<'_, Result<(), StepError>> {
         self.log.push("tracing_close");
-        let closes = self.closes;
-        Box::pin(async move {
-            if closes.is_yes() {
-                Ok(())
-            } else {
-                Err(StepError::new(
-                    "tracing close",
-                    io::Error::other("client stopped"),
-                ))
-            }
-        })
+        Box::pin(async move { self.closes.require("tracing close", "client stopped") })
     }
+}
+
+fn recorded_step(failed: bool, owner: &'static str) -> Result<(), StepError> {
+    if failed {
+        return Err(StepError::new(owner, io::Error::other("step failed")));
+    }
+    Ok(())
+}
+
+fn password_result(failure: Option<&'static str>) -> Result<String, StepError> {
+    let Some(message) = failure else {
+        return Ok("2 passwords migrated".to_owned());
+    };
+    Err(StepError::new(
+        "password_migration",
+        io::Error::other(message),
+    ))
 }
 
 struct RecordingStartup {
@@ -291,15 +303,7 @@ impl StartupSteps for RecordingStartup {
     fn password_migration(&self) -> BoxFuture<'_, Result<String, StepError>> {
         self.log.push("password_migration");
         let failure = *self.password_error.lock().unwrap();
-        Box::pin(async move {
-            match failure {
-                Some(message) => Err(StepError::new(
-                    "password_migration",
-                    io::Error::other(message),
-                )),
-                None => Ok("2 passwords migrated".to_owned()),
-            }
-        })
+        Box::pin(async move { password_result(failure) })
     }
 
     fn agent_grant_migration(&self) -> BoxFuture<'_, Result<AgentGrantMigration, StepError>> {
@@ -383,16 +387,7 @@ impl StartupSteps for RecordingStartup {
     fn run(&self, step: StartupStep) -> BoxFuture<'_, Result<(), StepError>> {
         self.log.push(&format!("step {step:?}"));
         let fails = self.steps_that_fail.lock().unwrap().contains(&step);
-        Box::pin(async move {
-            if fails {
-                Err(StepError::new(
-                    "startup step",
-                    io::Error::other("step failed"),
-                ))
-            } else {
-                Ok(())
-            }
-        })
+        Box::pin(async move { recorded_step(fails, "startup step") })
     }
 }
 
@@ -405,17 +400,8 @@ struct RecordingShutdown {
 impl ShutdownSteps for RecordingShutdown {
     fn run(&self, step: ShutdownStep) -> BoxFuture<'_, Result<(), StepError>> {
         self.log.push(&format!("step {step:?}"));
-        let failure = *self.failure.lock().unwrap();
-        Box::pin(async move {
-            if failure == Some(step) {
-                Err(StepError::new(
-                    "shutdown step",
-                    io::Error::other("step failed"),
-                ))
-            } else {
-                Ok(())
-            }
-        })
+        let failed = *self.failure.lock().unwrap() == Some(step);
+        Box::pin(async move { recorded_step(failed, "shutdown step") })
     }
 
     fn flush_langfuse(&self) -> BoxFuture<'_, Result<Option<bool>, StepError>> {
