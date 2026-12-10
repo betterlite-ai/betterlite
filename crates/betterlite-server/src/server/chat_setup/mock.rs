@@ -4,7 +4,7 @@ use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_openai::chat::MockSettings;
 use secrecy::ExposeSecret;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ChatDeployment;
 
@@ -62,18 +62,22 @@ fn mock_id_value(mock: &MockResponse) -> String {
 pub(super) fn mock_settings(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
     let section = &config.sections.mock_response;
     let mut responses = BTreeMap::new();
+    let mut mock_timeouts = BTreeSet::new();
     for (index, deployment) in deployments.iter_mut().enumerate() {
-        let Some(response) = section.deployments.get(index).and_then(Option::as_ref) else {
-            continue;
-        };
-        let entry = config.model_list.get(index);
-        if let Some(id) = entry.and_then(|listed| mock_model_id(listed, response)) {
-            deployment.model_id = id;
+        if let Some(response) = section.deployments.get(index).and_then(Option::as_ref) {
+            let entry = config.model_list.get(index);
+            if let Some(id) = entry.and_then(|listed| mock_model_id(listed, response)) {
+                deployment.model_id = id;
+            }
+            responses.insert(deployment.model_id.clone(), response.clone());
         }
-        responses.insert(deployment.model_id.clone(), response.clone());
+        if section.mock_timeouts.get(index).copied().unwrap_or(false) {
+            mock_timeouts.insert(deployment.model_id.clone());
+        }
     }
     MockSettings {
         responses,
+        mock_timeouts,
         usage: section.usage,
         // auth metadata is not wired yet, so a client mock field is always stripped until B052 and B057
         permission: MockPermission::default(),

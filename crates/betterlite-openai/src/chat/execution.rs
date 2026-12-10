@@ -2,6 +2,7 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::{MockPlan, resolve_mock};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -14,6 +15,7 @@ use rand::rngs::StdRng;
 use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value};
 use thiserror::Error;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{client_mock, mock_model};
@@ -104,6 +106,11 @@ impl ChatExecutor {
     ) -> Result<ChatOutcome, ChatError> {
         if request.stream {
             return Err(ChatError::Streaming);
+        }
+        // a mock_timeout deployment waits its resolved timeout and answers the timeout before any mock response or provider
+        if self.mock.mock_timeouts.contains(&deployment.model_id) {
+            sleep(deployment.timeout).await;
+            return Err(mock_failure(MockError::Timeout));
         }
         let (client_response, client_tool_calls) =
             client_mock(&request.passthrough, self.mock.permission)

@@ -1,0 +1,4 @@
+task: B10273
+deviations:
+  - {what: "A mock_timeout deployment's x-litellm-model-id omits mock_timeout from the hash, where LiteLLM's generate_model_id walks every litellm_params key in file order, so the header value differs from a LiteLLM proxy's.", why: "The config loader keeps typed litellm_params without the file order of their keys (B255's entry), and this task computes no new id, so a mock_timeout deployment keeps the model id the deployment resolver already gives it.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8797"}
+kept_bugs: []

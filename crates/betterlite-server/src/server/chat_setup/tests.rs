@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -468,6 +468,25 @@ async fn a_mocked_network_answers_without_opening_a_connection() {
     assert!(answered.response.id.starts_with("chatcmpl-mock-"));
     let connected = timeout(Duration::from_millis(200), listener.accept()).await;
     connected.unwrap_err();
+}
+
+#[test]
+fn a_mock_timeout_flag_reaches_its_deployment_model_id() {
+    let yaml = "model_list:\n  - model_name: timed\n    litellm_params:\n      model: openai/up\n      api_key: k\n      mock_timeout: true\n  - model_name: plain\n    litellm_params:\n      model: openai/up\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [timed, plain] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert_eq!(
+        chat.mock.mock_timeouts,
+        BTreeSet::from([timed.model_id.clone()])
+    );
+    assert!(!chat.mock.mock_timeouts.contains(&plain.model_id));
 }
 
 #[test]
