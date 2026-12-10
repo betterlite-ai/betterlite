@@ -1,0 +1,63 @@
+task: B1203
+deviations:
+  - what: >-
+      The 500 that ui_view_users raises for a failure inside its try block carries betterlite's own
+      error text after the "Error searching users: " prefix, where LiteLLM interpolates Python's
+      str(exception). The status, the prefix and the warning line match, and the oracle cases avoid
+      comparing that suffix.
+    why: >-
+      The exception is a betterlite error type rendered by Rust's Display, and a Python exception's
+      str has no equivalent in this process. Database unavailability still answers B1217's shared 503
+      ProxyException unchanged, and the unit test outage_chain_503 pins that projection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2859-L2860
+  - what: >-
+      B1203 temporarily retains the query_int, query_values, issue, paging validation and three
+      validation-message copies in crates/betterlite-server/src/routes/user_search_scope/query.rs.
+      This is a reuse exception with no intended wire-behavior difference.
+    why: >-
+      Compared B813's existing crates/betterlite-server/src/routes/team_lists/query.rs with the
+      local binder. Its integer parsing, repeated-parameter handling, paging limits and validation
+      details meet this route's requirements, so sharing that implementation is preferred.
+      Direct import is not available: routes/team_lists.rs:273 declares private mod query, and
+      query.rs:138 makes query_int pub(super), restricted to team_lists rather than its sibling.
+      query_values, bind_paging, issue and the message constants are private too.
+      .development/tasks/B1203-user-search-scope.yaml:81-92 permits neither routes/team_lists.rs
+      nor routes/team_lists/**.
+      Retaining the local binder is the scoped option; a shared binder requires the architect to
+      add those paths, expose the module, query_values and bind_paging to routes, and use them here.
+      query_int, issue and the constants can then remain inside that single paging implementation.
+      Existing query tests pin duplicate parameters, integer forms, limits and combined 422 details.
+    link: ""
+  - what: >-
+      B1203 temporarily retains the native database-error adapter and permanent-fault traversal in
+      crates/betterlite-server-management/src/user_search_scope/outage.rs. These duplicate existing
+      adapters while continuing to call B1217's Chain classification and 503 projection.
+    why: >-
+      Compared ui_sessions/postgres.rs's outage_chain, message_marks_outage and fault_of with the
+      local native adapter: both recognize pool failures, native transport errors, outage words and
+      stale plans. Those functions are private; importing the session-specific store_failure would
+      also introduce the wrong error contract. Compared the permanent-fault traversal with
+      crates/betterlite-server-mcp/src/mcp/active_subjects/live_store/errors.rs's user_outage,
+      link_outage and lookup_outage: both inspect wrappers because source() alone loses payloads.
+      B1217's public Chain::from_error (database_availability/chain.rs:39) accepts
+      database_faults::DbError, not the native store error or auth wrappers, so it cannot replace
+      either adapter without an additional shared API.
+      Consolidation in betterlite-db/src/database_availability is preferred to retaining these
+      copies, but that module, ui_sessions/postgres.rs and the MCP consumer are outside scope.paths.
+      The architect must widen scope to those implementations and their tests to migrate consumers.
+      The shared design must preserve betterlite-auth's dependency on betterlite-db: moving auth
+      downcasts into betterlite-db would introduce a cycle. An auth-side adapter or caller-supplied
+      extractor must retain transparent wrapper payloads and PortError.database_fault, which is not
+      its source field. Until that shared boundary is available, the local adapter preserves the
+      existing transient/permanent messages and ordinary-error 500 behavior covered by outage tests.
+    link: ""
+kept_bugs:
+  - what: >-
+      The contains filters over user_id and user_email reach SQL as unescaped ILIKE patterns, so a
+      percent or underscore in a filter acts as a wildcard and a backslash escapes the next
+      character.
+    why: >-
+      ui_view_users builds {"contains": value, "mode": "insensitive"} for both columns and B10149
+      renders that without escaping, which B10149 records as a kept bug; this route calls the same
+      predicate, so a search for "a_b" matches any single character between a and b.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2205-L2215

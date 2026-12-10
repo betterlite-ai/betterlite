@@ -169,6 +169,8 @@ dod:
     proof: [handoff-tests]
   - text: LifespanCollector backs CollectorLifecycle with start and stop, and the collector subcommand gets it.
     proof: [handoff-tests]
+  - text: Production StartupSteps, ShutdownSteps and ProxyServe run B8374's steps over the real services, and main.rs runs the server through B8375's CLI root with them.
+    proof: [handoff-tests]
 checks:
   optional: []
   commands:
@@ -192,5 +194,5 @@ pitfalls:
   - pin_complexity_model_id must run on the raw params before B8587 swaps plugin paths for instances, or B8381's later reconcile hashes different params and evicts the deployment.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
