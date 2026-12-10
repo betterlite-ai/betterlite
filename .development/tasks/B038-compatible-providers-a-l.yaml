@@ -79,6 +79,7 @@ scope:
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank.rs"
     - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/config.rs"
     - "crates/betterlite-core/src/embedding_rerank_providers.rs"
+    - crates/betterlite-core/src/api/rerank_provider_plan/selection.rs
     - "crates/betterlite-provider/src/api/rerank_operations/choice.rs"
     - "crates/betterlite-core/src/api/responses_routes/configs.rs"
     - "crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs"
