@@ -121,7 +121,7 @@ async fn run(
     };
     let caller = match caller_of(context) {
         Ok(caller) => caller,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let identity = match audit_identity(&context.principal) {
         Ok(identity) => identity,

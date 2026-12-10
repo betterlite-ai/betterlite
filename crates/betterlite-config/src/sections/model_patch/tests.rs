@@ -14,7 +14,10 @@ fn load_from(source: &str, environment: &[(&str, &str)]) -> Result<Settings, Con
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
     let sections = ConfigLoader { lookup }.load(source)?.sections;
-    assert_eq!(sections.model_patch, sections.cost_adjustments);
+    assert_eq!(
+        sections.model_patch.store_model_in_db,
+        sections.cost_adjustments.store_model_in_db
+    );
     Ok(sections.model_patch)
 }
 

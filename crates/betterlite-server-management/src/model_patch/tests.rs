@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
-use axum::response::IntoResponse as _;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::ProxyException;
@@ -168,6 +168,18 @@ fn http_failure(failure: &PatchFailure) -> &HttpFailure {
         PatchFailure::Http(http) => http,
         PatchFailure::Proxy(exception) => panic!("an HTTPException, not {exception:?}"),
     }
+}
+
+// Every patch envelope is an object: the row body and both detail shapes.
+async fn object_body(response: Response) -> JsonObject {
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads");
+    let body: Json = serde_json::from_slice(&bytes).expect("the body is JSON");
+    let Json::Object(fields) = body else {
+        panic!("the body is an object");
+    };
+    fields
 }
 
 async fn rejected(
@@ -525,19 +537,10 @@ fn model_info_id_validation() {
 // FastAPI's response_model renders the row as 200 JSON, and the outer handler renders both HTTPException detail shapes.
 #[tokio::test]
 async fn response_envelopes() {
-    let row = row_of(
-        "m-1",
-        "alias",
-        object(MODEL_PARAMS),
-        object(r#"{"id":"m-1"}"#),
-        false,
-    );
+    let row = stored_row(r#"{"id":"m-1"}"#);
     let response = UpdatedRow::from(row.dump).into_response();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("the row body reads");
-    let body: JsonObject = serde_json::from_slice(&bytes).expect("the row is the body");
+    let body = object_body(response).await;
     assert_eq!(body.get("model_name"), Some(&text("alias")));
 
     let message = failure(PatchFailure::Http(HttpFailure {
@@ -545,13 +548,7 @@ async fn response_envelopes() {
         detail: HttpDetail::Message(String::from("Authentication Error, boom")),
     }));
     assert_eq!(message.status(), StatusCode::BAD_REQUEST);
-    let message_bytes = to_bytes(message.into_body(), usize::MAX)
-        .await
-        .expect("the detail body reads");
-    let message_body: Json = serde_json::from_slice(&message_bytes).expect("the detail is JSON");
-    let Json::Object(fields) = message_body else {
-        panic!("the detail body is an object");
-    };
+    let fields = object_body(message).await;
     assert_eq!(
         fields.get("detail"),
         Some(&text("Authentication Error, boom"))
@@ -562,13 +559,7 @@ async fn response_envelopes() {
         detail: HttpDetail::Error(String::from(DB_NOT_CONNECTED)),
     }));
     assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let error_bytes = to_bytes(error.into_body(), usize::MAX)
-        .await
-        .expect("the error body reads");
-    let error_body: Json = serde_json::from_slice(&error_bytes).expect("the error body is JSON");
-    let Json::Object(error_fields) = error_body else {
-        panic!("the error body is an object");
-    };
+    let error_fields = object_body(error).await;
     let Some(Json::Object(detail)) = error_fields.get("detail") else {
         panic!("the error detail is an object");
     };
@@ -624,13 +615,13 @@ async fn storage_db_enable_or_debug_failure() {
         .cost_adjustments
         .store_model_in_db;
     assert!(!disabled, "nothing enables storage");
-    let world = Harness {
+    let disabled_world = Harness {
         store_model_in_db: disabled,
         ..Harness::with_row()
     };
-    let mut reload = FakeReload::live(&["m-1"]);
-    let failure = world
-        .patch("{}", &mut reload, None::<&TestRouter>)
+    let mut disabled_reload = FakeReload::live(&["m-1"]);
+    let failure = disabled_world
+        .patch("{}", &mut disabled_reload, None::<&TestRouter>)
         .await
         .expect_err("the resolved false stops the patch");
     assert_eq!(proxy_error(&failure).message, STORAGE_DISABLED);

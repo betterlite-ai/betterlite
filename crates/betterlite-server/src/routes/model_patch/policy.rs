@@ -61,11 +61,11 @@ impl PatchPolicy for RoutePolicy<'_> {
             model_info: existing.model_info.clone(),
             blocked: existing.blocked,
         };
-        let grant = match grant {
+        let write_grant = match grant {
             MemberGrant::MemberAutoRouter => WriteGrant::MemberAutoRouter,
             MemberGrant::Standard => WriteGrant::Standard,
         };
-        match member_router_marker(self.cipher, incoming, &stored, grant) {
+        match member_router_marker(self.cipher, incoming, &stored, write_grant) {
             RouterMarker::Set => MemberMarker::Set,
             RouterMarker::Cleared => MemberMarker::Cleared,
             RouterMarker::Unchanged => MemberMarker::Unchanged,

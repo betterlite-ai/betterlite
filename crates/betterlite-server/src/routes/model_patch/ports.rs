@@ -172,9 +172,7 @@ fn row_stores<'db>(
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn credential_stores<'db>(
-    client: PrismaClient<'db>,
-) -> (PostgresCredentials<'db>, PostgresRename<'db>) {
+fn credential_stores(client: PrismaClient<'_>) -> (PostgresCredentials<'_>, PostgresRename<'_>) {
     (
         PostgresCredentials {
             repository: CredentialsRepository::new(
