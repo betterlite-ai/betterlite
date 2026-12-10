@@ -72,8 +72,7 @@ const responseBody = (body: unknown): Response =>
   new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 
 const recordRequest = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const request =
-    input instanceof Request ? input : new Request(new URL(String(input), "http://localhost:3000"), init);
+  const request = input instanceof Request ? input : new Request(new URL(String(input), "http://localhost:3000"), init);
   requests.push({ url: new URL(request.url), method: request.method, body: await request.clone().text() });
 };
 
