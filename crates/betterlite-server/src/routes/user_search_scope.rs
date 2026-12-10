@@ -43,12 +43,13 @@ struct UserSearchState {
 // the route registers once; the UI settings tier it needs is built before the endpoint is mounted
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let Some(cache) = settings_cache() else {
+    let Some(memory) = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok() else {
         tracing::error!(
             "the UI settings cache tier cannot be built, so GET /user/filter/ui is not mounted"
         );
         return Router::new();
     };
+    let cache = DualCache::new(Arc::new(memory), None, dual_settings());
     Router::new()
         .route("/user/filter/ui", get(search_route))
         .with_state(Arc::new(UserSearchState {
@@ -57,12 +58,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             cache,
             deadline_seconds: state.config.sections.database_failures.deadline_seconds,
         }))
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn settings_cache() -> Option<DualCache<LocalMemoryOps>> {
-    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock()).ok()?;
-    Some(DualCache::new(Arc::new(memory), None, dual_settings()))
 }
 
 #[cfg_attr(test, mutants::skip)]
