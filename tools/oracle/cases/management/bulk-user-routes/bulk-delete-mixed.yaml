@@ -1,0 +1,61 @@
+name: bulk-delete-mixed
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      user_ids:
+      - missing
+      - target
+      - target
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /data/0/error
+      why: Betterlite writes its own error detail.
+    - pointer: /data/2/error
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      user_ids:
+      - target
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /data/0/error
+      why: Betterlite writes its own error detail.
+database:
+  seed:
+    dashboard:
+      logs: []
+    users:
+    - user_id: target
+    teams:
+    - team_id: team-a
+    memberships:
+    - user_id: target
+      team_id: team-a
+    keys:
+    - user_id: target
+      token: sk-target-key
+      role: internal_user

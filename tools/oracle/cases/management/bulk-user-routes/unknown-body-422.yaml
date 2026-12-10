@@ -1,0 +1,78 @@
+name: unknown-body-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      users:
+      - {}
+      unexpected: true
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /detail
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      users:
+      - unexpected: true
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /detail
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      user_ids:
+      - target
+      unexpected: true
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /detail
+      why: Betterlite writes its own error detail.
+- request:
+    method: POST
+    path: /management/v1/users/bulk
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      users:
+      - send_invite_email: true
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /detail
+      why: Betterlite writes its own error detail.
