@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::resource_repository::config::ConfigError;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
@@ -91,56 +89,4 @@ pub struct PatchAuditEntry {
 // asyncio.create_task(create_object_audit_log(...)): the write is scheduled and never awaited by the request.
 pub trait PatchAudit: Send + Sync {
     fn schedule(&self, entry: PatchAuditEntry);
-}
-
-// The general_settings row the startup DB override reads, behind a port so a test answers without a database.
-#[async_trait]
-pub trait GeneralSettingsReader: Send + Sync {
-    async fn general_settings(&self) -> Result<Option<JsonData>, ConfigError>;
-}
-
-// The DB override: a stored general_settings.store_model_in_db of true, or the text "true", turns storage on.
-pub async fn storage_enabled(configured: bool, reader: Option<&dyn GeneralSettingsReader>) -> bool {
-    if configured {
-        return true;
-    }
-    let Some(source) = reader else {
-        return false;
-    };
-    match source.general_settings().await {
-        Ok(Some(JsonData::Object(fields))) => {
-            let enabled = database_flag(fields.get("store_model_in_db"));
-            if enabled {
-                tracing::info!("store_model_in_db=True loaded from DB, overriding config/env");
-            }
-            enabled
-        }
-        Ok(
-            Some(
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::String(_)
-                | JsonData::Array(_),
-            )
-            | None,
-        ) => false,
-        Err(error) => {
-            tracing::debug!("Failed to check DB for store_model_in_db: {error}");
-            false
-        }
-    }
-}
-
-// LiteLLM accepts a JSON true or the text "true" in any case, and no other truthy value.
-fn database_flag(value: Option<&JsonData>) -> bool {
-    match value {
-        Some(JsonData::Bool(flag)) => *flag,
-        Some(JsonData::String(text)) => {
-            // ast-grep-ignore: no-python-habits - LiteLLM's DB override is _db_val.lower() == "true", and betterlite_env::flag would also take 1, yes and on
-            text.eq_ignore_ascii_case("true")
-        }
-        Some(JsonData::Null | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_))
-        | None => false,
-    }
 }

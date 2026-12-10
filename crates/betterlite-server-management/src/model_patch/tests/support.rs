@@ -8,8 +8,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::user_roles::UserRole;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::resource_repository::config::{ConfigError, decode_config_json};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_repository::decoder::TeamRecord;
 use betterlite_db::team_repository::repository::TeamQueryError;
@@ -41,8 +39,8 @@ use crate::team_fields::rows::TeamObjectCache;
 use crate::team_models::store::{TeamModelStore, TeamModelStoreError};
 
 use super::super::ports::{
-    GeneralSettingsReader, MemberGrant, MemberMarker, PatchAudit, PatchAuditEntry, PatchPolicy,
-    RenameRequest, RenameSync, RenameSyncError,
+    MemberGrant, MemberMarker, PatchAudit, PatchAuditEntry, PatchPolicy, RenameRequest, RenameSync,
+    RenameSyncError,
 };
 use super::super::store::{PatchStore, StoredRow};
 
@@ -427,32 +425,6 @@ pub(crate) struct NoCatalog;
 impl LoadedCatalog for NoCatalog {
     fn entry(&self, _key: &str) -> Option<JsonObject> {
         None
-    }
-}
-
-// The general_settings row the storage flag resolver reads, or the failure the debug log hides.
-pub(crate) enum SettingsAnswer {
-    Row(&'static str),
-    Missing,
-    Failing,
-}
-
-pub(crate) struct SettingsReader(pub(crate) SettingsAnswer);
-
-#[async_trait]
-impl GeneralSettingsReader for SettingsReader {
-    async fn general_settings(&self) -> Result<Option<JsonData>, ConfigError> {
-        match self.0 {
-            SettingsAnswer::Row(text) => {
-                let row = serde_json::from_str(text).expect("the settings row is JSON");
-                Ok(Some(row))
-            }
-            SettingsAnswer::Missing => Ok(None),
-            SettingsAnswer::Failing => {
-                let source = decode_config_json(b"{").expect_err("the broken row is not JSON");
-                Err(ConfigError::Json(source))
-            }
-        }
     }
 }
 

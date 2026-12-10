@@ -3,7 +3,10 @@
 mod postgres;
 mod support;
 
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
@@ -23,15 +26,14 @@ use super::error::{
     BLOCKED_ADMIN_ONLY, CONFIG_MODEL, DB_NOT_CONNECTED, HttpDetail, HttpFailure, PatchFailure,
     STORAGE_DISABLED,
 };
-use super::ports::{GeneralSettingsReader, MemberMarker, storage_enabled};
+use super::ports::MemberMarker;
 use super::request::decode;
 use super::service::{Dependencies, patch_stored_model};
 use super::store::StoredRow;
 use support::{
     CredentialRefusal, FakeAudit, FakeCache, FakePatchStore, FakePolicy, FakeReload, FakeRename,
-    FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, SettingsAnswer, SettingsReader,
-    StoreFailure, TestRouter, access, cipher, object, plain_user, proxy_admin, row_of, sealed,
-    text,
+    FakeTeamRows, FakeTeamStore, Flag, NoCatalog, NoLive, StoreFailure, TestRouter, access, cipher,
+    object, plain_user, proxy_admin, row_of, sealed, text,
 };
 
 struct Harness {
@@ -517,40 +519,46 @@ async fn patch_preflight() {
     unexpected_error_500().await;
 }
 
+// B8372's startup resolver owns the DB row override and its debug-logged read failure; the route takes the flag the loader resolves.
 #[tokio::test]
 async fn storage_db_enable_or_debug_failure() {
-    assert!(storage_enabled(true, None).await, "config already enabled");
-    assert!(
-        !storage_enabled(false, None).await,
-        "no reader leaves it off"
-    );
-    let stored = SettingsReader(SettingsAnswer::Row(r#"{"store_model_in_db":true}"#));
-    assert!(
-        storage_enabled(false, Some(&stored)).await,
-        "a stored true enables"
-    );
-    let text_flag = SettingsReader(SettingsAnswer::Row(r#"{"store_model_in_db":"TRUE"}"#));
-    assert!(
-        storage_enabled(false, Some(&text_flag)).await,
-        "the text true enables in any case"
-    );
-    let other_text = SettingsReader(SettingsAnswer::Row(r#"{"store_model_in_db":"yes"}"#));
-    assert!(
-        !storage_enabled(false, Some(&other_text)).await,
-        "no other string enables"
-    );
-    let absent = SettingsReader(SettingsAnswer::Missing);
-    assert!(
-        !storage_enabled(false, Some(&absent)).await,
-        "no row leaves it off"
-    );
-    let failing = SettingsReader(SettingsAnswer::Failing);
-    assert!(
-        !storage_enabled(false, Some(&failing)).await,
-        "a read failure is debug-logged and ignored"
-    );
-    let reader: &dyn GeneralSettingsReader = &absent;
-    assert!(!storage_enabled(false, Some(reader)).await);
+    let lookup: BTreeMap<String, String> =
+        [("STORE_MODEL_IN_DB".to_owned(), "true".to_owned())].into();
+    let enabled = ConfigLoader { lookup }
+        .load("")
+        .expect("the config loads")
+        .sections
+        .cost_adjustments
+        .store_model_in_db;
+    assert!(enabled, "the environment turns storage on");
+    let world = Harness {
+        store_model_in_db: enabled,
+        ..Harness::with_row()
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    world
+        .patch("{}", &mut reload, None::<&TestRouter>)
+        .await
+        .expect("the resolved true reaches the gate and lets the patch through");
+
+    let empty: BTreeMap<String, String> = BTreeMap::new();
+    let disabled = ConfigLoader { lookup: empty }
+        .load("")
+        .expect("the config loads")
+        .sections
+        .cost_adjustments
+        .store_model_in_db;
+    assert!(!disabled, "nothing enables storage");
+    let world = Harness {
+        store_model_in_db: disabled,
+        ..Harness::with_row()
+    };
+    let mut reload = FakeReload::live(&["m-1"]);
+    let failure = world
+        .patch("{}", &mut reload, None::<&TestRouter>)
+        .await
+        .expect_err("the resolved false stops the patch");
+    assert_eq!(proxy_error(&failure).message, STORAGE_DISABLED);
 }
 
 #[tokio::test]
