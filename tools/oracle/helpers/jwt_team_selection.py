@@ -22,6 +22,17 @@ JsonRow = dict[str, JsonValue]
 Function = Literal["agent", "candidates", "header", "object", "specific_team"]
 UNAUTHORIZED: Final = 401
 ENDPOINT: Final = "p1"
+# the team list columns Prisma declares required, so the query engine reads a NULL column as []
+TEAM_LIST_COLUMNS: Final = ("admins", "members", "models")
+
+
+# LiteLLM's team model rejects a None list, so the fake client hands it [] like the real engine
+def prisma_row(row: JsonRow) -> JsonRow:
+    coerced = dict(row)
+    for column in TEAM_LIST_COLUMNS:
+        if column in coerced and coerced[column] is None:
+            coerced[column] = []
+    return coerced
 
 
 class Scenario(TypedDict):
@@ -80,11 +91,11 @@ class TeamTable:
         if field == "team_id":
             self.events.append(f"team {name}")
             row = None if self.teams is None else self.teams.get(name)
-            return [] if row is None else [Row.model_validate(row)]
+            return [] if row is None else [Row.model_validate(prisma_row(row))]
         if field == "team_alias":
             self.events.append(f"alias {name}")
             rows = None if self.aliases is None else self.aliases.get(name)
-            return [] if rows is None else [Row.model_validate(row) for row in rows]
+            return [] if rows is None else [Row.model_validate(prisma_row(row)) for row in rows]
         raise ValueError(f"unexpected team read on {field}")
 
 
