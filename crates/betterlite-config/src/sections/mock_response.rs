@@ -3,12 +3,12 @@ pub mod selection;
 
 mod tests;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
-use crate::sections::settings::JsonValue;
 
 const PROMPT_TOKEN_COUNT_ENV: &str = "DEFAULT_MOCK_RESPONSE_PROMPT_TOKEN_COUNT";
 const COMPLETION_TOKEN_COUNT_ENV: &str = "DEFAULT_MOCK_RESPONSE_COMPLETION_TOKEN_COUNT";
@@ -114,7 +114,15 @@ struct RawDeployment {
 struct RawParams {
     mock_response: Option<MockResponse>,
     #[serde(default)]
-    mock_timeout: JsonValue,
+    mock_timeout: Option<RawTimeout>,
+}
+
+// a boolean is the flag; any other shape is a load error that names the field
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawTimeout {
+    Boolean(bool),
+    Other(IgnoredAny),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -176,14 +184,11 @@ where
 }
 
 // LiteLLM compares mock_timeout with `is True`, so only a YAML boolean turns the mock on
-fn mock_timeout(flag: JsonValue, index: usize) -> Result<bool, ConfigError> {
+fn mock_timeout(flag: Option<RawTimeout>, index: usize) -> Result<bool, ConfigError> {
     match flag {
-        JsonValue::Null => Ok(false),
-        JsonValue::Bool(on) => Ok(on),
-        JsonValue::String(_)
-        | JsonValue::Number(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_) => Err(ConfigError::InvalidScalar {
+        None => Ok(false),
+        Some(RawTimeout::Boolean(on)) => Ok(on),
+        Some(RawTimeout::Other(_ignored)) => Err(ConfigError::InvalidScalar {
             path: format!("model_list.{index}.litellm_params.mock_timeout"),
             value: false,
         }),
