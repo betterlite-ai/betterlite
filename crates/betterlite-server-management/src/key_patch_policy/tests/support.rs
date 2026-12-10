@@ -24,7 +24,7 @@ use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::super::deps::{PatchDeps, PatchPolicyChecks, PermissionGrants};
 use super::super::validation::validate_update_key_data;
@@ -36,8 +36,7 @@ use crate::resource_delegation::ObjectPermissionGrants;
 use crate::team_fields::rows::GeneralSettingsMap;
 
 pub(super) fn body(text: &str) -> UpdateKeyRequest {
-    let value: Value = serde_json::from_str(text).expect("the request fixture is JSON");
-    let json: JsonData = serde_json::from_value(value).expect("the request fixture is JSON data");
+    let json: JsonData = serde_json::from_str(text).expect("the request fixture is JSON data");
     UpdateKeyRequest::read(&TypedValue { json }).expect("the request fixture decodes")
 }
 
@@ -91,7 +90,7 @@ fn principal(auth: &UserAPIKeyAuth) -> Principal {
 pub(super) struct Script {
     pub teams: BTreeMap<String, LiteLLMTeamTableCachedObj>,
     pub orgs: BTreeMap<String, OrganizationTable>,
-    events: Mutex<Vec<String>>,
+    pub events: Mutex<Vec<String>>,
     pub mcp_denied: bool,
     pub normalize_mcp: bool,
 }
@@ -322,15 +321,15 @@ impl PermissionGrants for Script {
 
 pub(super) struct Harness {
     pub caller: CreateCaller,
-    auth: UserAPIKeyAuth,
-    principal: Principal,
+    pub auth: UserAPIKeyAuth,
+    pub principal: Principal,
     pub script: Script,
     pub settings: GeneralSettingsMap,
-    reset: BudgetResetSettings,
-    timezones: TimeZoneDatabase,
-    writer: PostgresStore,
-    reader: PostgresStore,
-    availability: Availability,
+    pub reset: BudgetResetSettings,
+    pub timezones: TimeZoneDatabase,
+    pub writer: PostgresStore,
+    pub reader: PostgresStore,
+    pub availability: Availability,
     pub router: bool,
 }
 
@@ -355,7 +354,7 @@ impl Harness {
             auth,
             principal,
             script: Script::new(),
-            settings: GeneralSettingsMap::default(),
+            settings: GeneralSettingsMap::from_value(&json!({})).expect("the empty settings map"),
             reset: BudgetResetSettings::default(),
             timezones: TimeZoneDatabase::from_env(),
             writer: PostgresStore { pool: None },

@@ -1,14 +1,4 @@
-use std::collections::BTreeSet;
-
 use axum::http::StatusCode;
-use betterlite_auth::auth_end_users::defaults::key_end_user_budget_id;
-use betterlite_auth::auth_limit_inputs::batch::{
-    BatchEnqueuedTokenLimitField, BatchLimitRequest, enforce_batch_admin_only,
-};
-use betterlite_auth::auth_limit_inputs::error::ManagementEntity;
-use betterlite_auth::auth_limit_inputs::estimates::{
-    OutputTokenEstimateField, OutputTokenEstimateRequest, enforce_estimate_admin_only,
-};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
@@ -19,19 +9,29 @@ use betterlite_server_base::management_guards::caller::{
     check_guardrail_opt_out, check_passthrough_routes,
 };
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
-use secrecy::ExposeSecret as _;
 
+mod checks;
 mod limits;
 
+use self::checks::{
+    budget_change_requested, validate_end_user_budget, validate_key_admin_access,
+    validate_limit_input_guards, validate_throttle,
+};
 use super::acting_admin::acting_team_admin;
 use super::deps::PatchDeps;
-use super::errors::{http_error, http_text, limit_inputs_failure};
+use super::errors::http_text;
 use crate::key_delegation::ownership::validate_ownership_change;
 use crate::key_delegation::permissions::check_permissions_access;
 use crate::key_delegation::request::KeyDelegationRequest;
 use crate::key_delegation::routes::enforce_routes_update;
 use crate::key_management::error::CaughtFailure;
-use crate::key_patch_fields::accessors::{requested_end_user_budget_id, require_prisma_client};
+use crate::key_patch_fields::accessors::require_prisma_client;
+
+// The two request changes that stop the creator and team-key shortcuts from skipping the admin check.
+struct KeyChange {
+    is_budget_change: bool,
+    is_project_change: bool,
+}
 
 // _validate_update_key_data: the ordered policy run, each failure stopping every later read.
 pub async fn validate_update_key_data(
@@ -40,7 +40,29 @@ pub async fn validate_update_key_data(
     deps: &PatchDeps<'_>,
 ) -> Result<(), CaughtFailure> {
     require_prisma_client(deps.client)?;
+    validate_request_values(data, deps)?;
+    validate_delegation_guards(data, existing, deps)?;
+    let is_project_change = validate_project_change(data, existing)?;
+    check_acting_admin(data, existing, deps).await?;
+    let is_budget_change = budget_change_requested(data, existing);
+    validate_throttle(data, existing, deps)?;
+    let team_caller = deps.caller.team_caller();
+    validate_end_user_budget(data, existing, deps, &team_caller).await?;
+    validate_limit_input_guards(data, existing, deps)?;
+    let is_proxy_admin = deps.caller.is_proxy_admin();
+    let change = KeyChange {
+        is_budget_change,
+        is_project_change,
+    };
+    validate_key_admin_access(existing, deps, &team_caller, is_proxy_admin, change).await?;
+    limits::check_limits(data, existing, deps, &team_caller, is_proxy_admin).await?;
+    Ok(())
+}
 
+fn validate_request_values(
+    data: &UpdateKeyRequest,
+    deps: &PatchDeps<'_>,
+) -> Result<(), CaughtFailure> {
     let spend = data
         .update
         .spend
@@ -60,21 +82,33 @@ pub async fn validate_update_key_data(
         deps.reset,
         deps.clocks,
         deps.timezones,
-    )?;
+    )
+}
 
-    let is_proxy_admin = deps.caller.is_proxy_admin();
-    let team_caller = deps.caller.team_caller();
-    let delegation_caller = deps.caller.delegation_caller(false);
+// The request's metadata and the stored row's, as the JSON the guards compare.
+fn metadata_views(
+    data: &UpdateKeyRequest,
+    existing: &LiteLLMVerificationToken,
+) -> (Option<JsonData>, JsonData) {
+    let stored = JsonData::Object(existing.metadata.0.clone());
+    let payload = data.update.metadata.as_ref().and_then(Option::as_ref);
+    let requested = payload.map(|value| JsonData::Object(value.0.clone()));
+    (requested, stored)
+}
+
+fn validate_delegation_guards(
+    data: &UpdateKeyRequest,
+    existing: &LiteLLMVerificationToken,
+    deps: &PatchDeps<'_>,
+) -> Result<(), CaughtFailure> {
     let delegation = KeyDelegationRequest::from(&data.base);
+    let caller = deps.caller.delegation_caller(false);
     enforce_routes_update(
         &delegation.allowed_routes,
         existing.allowed_routes.0.as_deref(),
-        delegation_caller,
+        caller,
     )?;
-
-    let metadata_payload = data.update.metadata.as_ref().and_then(Option::as_ref);
-    let metadata_json = metadata_payload.map(|payload| JsonData::Object(payload.0.clone()));
-    let existing_metadata_json = JsonData::Object(existing.metadata.0.clone());
+    let (requested, stored) = metadata_views(data, existing);
     let passthrough = data
         .base
         .key_fields
@@ -82,9 +116,9 @@ pub async fn validate_update_key_data(
         .as_ref()
         .and_then(Option::as_ref)
         .map(Vec::as_slice);
-    check_passthrough_routes(deps.principal, passthrough, metadata_json.as_ref(), "key")?;
-    check_permissions_access(&delegation.permissions, delegation_caller)?;
-    let disable_guardrails = data
+    check_passthrough_routes(deps.principal, passthrough, requested.as_ref(), "key")?;
+    check_permissions_access(&delegation.permissions, caller)?;
+    let disabled = data
         .base
         .key_fields
         .disable_global_guardrails
@@ -93,20 +127,25 @@ pub async fn validate_update_key_data(
         .copied();
     check_guardrail_opt_out(
         deps.principal,
-        disable_guardrails,
-        metadata_json.as_ref(),
-        Some(&existing_metadata_json),
+        disabled,
+        requested.as_ref(),
+        Some(&stored),
         "key",
     )?;
-    validate_ownership_change(
-        Some(&delegation),
-        existing.user_id.as_deref(),
-        delegation_caller,
-    )?;
+    validate_ownership_change(Some(&delegation), existing.user_id.as_deref(), caller)
+}
 
-    let request_project = data.update.project_id.as_ref().and_then(Option::as_ref);
-    let project_supplied = data.update.project_id.is_some();
-    if let Some(project_id) = request_project
+fn validate_project_change(
+    data: &UpdateKeyRequest,
+    existing: &LiteLLMVerificationToken,
+) -> Result<bool, CaughtFailure> {
+    let project = data
+        .update
+        .project_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str);
+    if let Some(project_id) = project
         && Some(project_id) != existing.project_id.as_deref()
     {
         return Err(http_text(
@@ -114,136 +153,26 @@ pub async fn validate_update_key_data(
             String::from("Project reassignment is not supported. Use null to detach the key."),
         ));
     }
-    let is_project_change = project_supplied && request_project != existing.project_id.as_deref();
+    let supplied = data.update.project_id.is_some();
+    Ok(supplied && project != existing.project_id.as_deref())
+}
 
+async fn check_acting_admin(
+    data: &UpdateKeyRequest,
+    existing: &LiteLLMVerificationToken,
+    deps: &PatchDeps<'_>,
+) -> Result<(), CaughtFailure> {
     let acting_as_team_admin = acting_team_admin(data, existing, deps).await?;
     let access_owner = if acting_as_team_admin {
         deps.caller.user_id.as_deref()
     } else {
         existing.user_id.as_deref()
     };
+    let team_caller = deps.caller.team_caller();
     deps.checks
         .common_access(&team_caller, &data.base, access_owner)
         .await?;
     deps.checks
         .team_route(&team_caller, existing.team_id.as_deref())
-        .await?;
-
-    let request_max_budget = data
-        .base
-        .base
-        .max_budget
-        .as_ref()
-        .and_then(Option::as_ref)
-        .map(|amount| amount.0);
-    let max_budget_changed =
-        request_max_budget.is_some_and(|value| Some(value) != existing.max_budget);
-    let spend_supplied = data
-        .update
-        .spend
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_some();
-    let budget_change = max_budget_changed
-        || spend_supplied
-        || data.base.base.budget_limits.is_some()
-        || data.update.soft_budget.is_some();
-    let is_budget_change = budget_change;
-
-    let throttle_requested = data
-        .base
-        .key_fields
-        .throttle_on_budget_exceeded
-        .as_ref()
-        .and_then(Option::as_ref)
-        == Some(&true);
-    let existing_throttle =
-        existing.metadata.0.get("throttle_on_budget_exceeded") == Some(&JsonData::Bool(true));
-    if throttle_requested && !existing_throttle && !is_proxy_admin {
-        return Err(http_error(
-            403,
-            String::from("Only proxy admins can enable throttle_on_budget_exceeded on a key."),
-        ));
-    }
-
-    let requested_budget = requested_end_user_budget_id(&data.base);
-    let existing_budget = key_end_user_budget_id(Some(&existing.metadata));
-    deps.checks
-        .end_user_budget(requested_budget.as_deref(), existing_budget, &team_caller)
-        .await?;
-
-    let mut estimate_fields = BTreeSet::new();
-    if data.update.metadata.is_some() {
-        estimate_fields.insert(OutputTokenEstimateField::Metadata);
-    }
-    if data.base.key_fields.estimated_output_tokens.is_some() {
-        estimate_fields.insert(OutputTokenEstimateField::Estimate);
-    }
-    if data.base.key_fields.per_model_output_tokens.is_some() {
-        estimate_fields.insert(OutputTokenEstimateField::EstimatePerModel);
-    }
-    let estimate_request = OutputTokenEstimateRequest {
-        metadata: metadata_payload.map(|payload| &payload.0),
-        estimate: data
-            .base
-            .key_fields
-            .estimated_output_tokens
-            .as_ref()
-            .and_then(Option::as_ref)
-            .copied(),
-        estimate_per_model: data
-            .base
-            .key_fields
-            .per_model_output_tokens
-            .as_ref()
-            .and_then(Option::as_ref),
-        model_fields_set: &estimate_fields,
-    };
-    enforce_estimate_admin_only(
-        &estimate_request,
-        Some(&existing.metadata.0),
-        deps.auth,
-        ManagementEntity::Key,
-    )
-    .map_err(|error| limit_inputs_failure(&error))?;
-
-    let mut batch_fields = BTreeSet::new();
-    if data.update.metadata.is_some() {
-        batch_fields.insert(BatchEnqueuedTokenLimitField::Metadata);
-    }
-    let batch_request = BatchLimitRequest {
-        metadata: metadata_payload.map(|payload| &payload.0),
-        model_fields_set: &batch_fields,
-    };
-    enforce_batch_admin_only(
-        &batch_request,
-        Some(&existing.metadata.0),
-        deps.auth,
-        ManagementEntity::Key,
-    )
-    .map_err(|error| limit_inputs_failure(&error))?;
-
-    let caller_is_creator = deps.caller.user_id.as_deref().is_some_and(|caller_id| {
-        existing.created_by.as_deref() == Some(caller_id)
-            && existing.user_id.as_deref() == Some(caller_id)
-    });
-    let can_skip_admin_check = (caller_is_creator || existing.team_id.is_some())
-        && !(is_budget_change || is_project_change);
-    if !is_proxy_admin && !can_skip_admin_check {
-        let route = if is_budget_change {
-            "/key/update (max_budget/spend)"
-        } else {
-            "/key/update"
-        };
-        let hashed_token = existing
-            .token
-            .as_ref()
-            .map(|token| token.expose_secret().as_str());
-        deps.checks
-            .key_admin_access(deps.caller, &team_caller, hashed_token, route)
-            .await?;
-    }
-
-    limits::check_limits(data, existing, deps, &team_caller, is_proxy_admin).await?;
-    Ok(())
+        .await
 }

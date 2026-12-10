@@ -40,33 +40,20 @@ pub async fn validate_mcp_servers(
     deps: &PatchDeps<'_>,
     is_proxy_admin: bool,
 ) -> Result<Option<LiteLLMObjectPermissionBase>, CaughtFailure> {
-    let Some(permission) = data.base.object_permission() else {
+    let Some(requested) = data.base.object_permission() else {
         return Ok(None);
     };
-    let effective_team = match team {
-        Some(team) => Some(team),
-        None => match existing.team_id.as_deref() {
-            Some(team_id) => deps.checks.fresh_team(team_id).await?,
-            None => None,
-        },
-    };
-    let fields = to_object(permission)?;
-    let request_team = data.base.base.team_id.as_ref().and_then(Option::as_ref);
-    let team_unchanged = request_team.is_none() || request_team == existing.team_id.as_deref();
-    let stored_permission = if team_unchanged {
-        existing.object_permission.as_ref()
-    } else {
-        None
-    };
-    let stored_grants = stored_permission.map(stored_grants);
-    let team_fields = effective_team.map(|team| &team.team.fields);
+    let team_object = resolve_team(team, existing, deps).await?;
+    let fields = to_object(requested)?;
+    let grants = stored_permission(data, existing).map(stored_grants);
+    let team_fields = team_object.as_ref().map(|team| &team.team.fields);
     let mut permission_json = JsonData::Object(fields);
     deps.grants
         .mcp_servers(
             &mut permission_json,
             team_fields,
             is_proxy_admin,
-            stored_grants.as_ref(),
+            grants.as_ref(),
         )
         .await?;
     deps.grants
@@ -75,13 +62,51 @@ pub async fn validate_mcp_servers(
     deps.grants
         .vector_stores(Some(&permission_json), team_fields, is_proxy_admin)
         .await?;
+    let decoded = decode_permission(permission_json)?;
+    Ok(Some(decoded))
+}
+
+async fn resolve_team(
+    team: Option<&LiteLLMTeamTableCachedObj>,
+    existing: &LiteLLMVerificationToken,
+    deps: &PatchDeps<'_>,
+) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
+    if let Some(found) = team {
+        return Ok(Some(found.clone()));
+    }
+    let Some(team_id) = existing.team_id.as_deref() else {
+        return Ok(None);
+    };
+    deps.checks.fresh_team(team_id).await
+}
+
+fn stored_permission<'row>(
+    data: &UpdateKeyRequest,
+    existing: &'row LiteLLMVerificationToken,
+) -> Option<&'row LiteLLMObjectPermissionTable> {
+    let request_team = data
+        .base
+        .base
+        .team_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(String::as_str);
+    if request_team.is_some() && request_team != existing.team_id.as_deref() {
+        return None;
+    }
+    existing.object_permission.as_ref()
+}
+
+fn decode_permission(
+    permission_json: JsonData,
+) -> Result<LiteLLMObjectPermissionBase, CaughtFailure> {
     let JsonData::Object(normalized) = permission_json else {
         return Err(exception(String::from(
             "the object permission is not a JSON object",
         )));
     };
-    let permission = decode_group::<LiteLLMObjectPermissionBase>(&normalized)?;
-    Ok(Some(permission))
+    let decoded = decode_group::<LiteLLMObjectPermissionBase>(&normalized)?;
+    Ok(decoded)
 }
 
 // existing_key_row.object_permission as the grant keys the grandfather check reads.

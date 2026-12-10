@@ -1,5 +1,4 @@
 use betterlite_auth::user_roles::UserRole;
-use betterlite_db::budget_permission_rows::JsonData;
 
 use super::super::object_permission::with_validated_object_permission;
 use super::support::{Harness, body, http_status, org, team, token};
@@ -7,16 +6,16 @@ use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::team_fields::rows::GeneralSettingsMap;
 
 fn member_budget_settings() -> GeneralSettingsMap {
-    let value: JsonData =
+    let value =
         serde_json::from_str(r#"{"team_admin_editable_team_fields":["member_key_budgets"]}"#)
-            .expect("the setting fixture is JSON data");
+            .expect("the setting fixture is JSON");
     GeneralSettingsMap::from_value(&value).expect("the setting fixture is a general settings map")
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Detail<'a> {
-    Text(&'a str),
-    Error(&'a str),
+enum Detail<'text> {
+    Text(&'text str),
+    Error(&'text str),
 }
 
 fn detail(failure: &CaughtFailure) -> Option<Detail<'_>> {
