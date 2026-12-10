@@ -125,6 +125,7 @@ fn empty_environment_values_count_as_unset() {
     assert!(loaded.host_identity.compactifai_api_key.is_none());
     assert!(loaded.gdc_api_key_environment.is_none());
     assert!(loaded.gdc_api_base_environment.is_none());
+    assert!(loaded.bytez_api_key_environment.is_none());
 }
 
 #[test]
