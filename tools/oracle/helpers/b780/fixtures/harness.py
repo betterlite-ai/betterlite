@@ -122,7 +122,7 @@ def run_input(input_value: Input, answer: UserAPIKeyAuth) -> Answer:
     if input_value.get("database") is not False:
         module.prisma_client = prisma
     module.user_api_key_cache = RecordingCache(log)
-    module.spend_counter_cache = SpendCache(log, input_value.get("fail_redis") is True)
+    module.spend_counter_cache = SpendCache(log, failing=input_value.get("fail_redis") is True)
     module.redis_usage_cache = RedisUsage(log)
     saved = install_proxy(module)
     frozen = FrozenNow(datetime.fromisoformat(input_value["now"]))

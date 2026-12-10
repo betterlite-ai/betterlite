@@ -1,0 +1,75 @@
+kind: http_scenario
+name: speech-media-and-chunks
+config: |-
+  model_list:
+    - model_name: tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  AUDIO_SPEECH_CHUNK_SIZE: "3"
+setup: {}
+steps:
+  - name: upstream-audio-type-beats-requested-format
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy, response_format: mp3}
+    upstream:
+      - status: 200
+        headers:
+          content-type: "audio/wav; charset=x"
+        body: wav-bytes
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: octet-stream-uses-requested-pcm
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy, response_format: pcm}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/octet-stream
+        body: 12345
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: unknown-format-falls-back-to-mpeg
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: tts, input: hello, voice: alloy, response_format: weird}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/octet-stream
+        body: 99
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/body, why: "betterlite drops a response_format it cannot map from the provider request while LiteLLM forwards the raw string; the client media type agrees (documented deviation)"}
+      body: whole

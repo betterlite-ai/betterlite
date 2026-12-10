@@ -153,6 +153,11 @@ scope:
     - tools/oracle/fuzz/corpus/helper_case/user-bulk-create-*
     - crates/betterlite-server-management/src/user_bulk_create/fixtures.rs
     - crates/betterlite-server-management/src/user_bulk_create/fixtures/**
+    - crates/betterlite-server-management/src/bulk_user_write/user_row.rs
+    - crates/betterlite-server-management/src/bulk_user_write/contracts.rs
+    - crates/betterlite-server-management/src/bulk_user_write/payload.rs
+    - crates/betterlite-server-management/src/bulk_user_write/tests.rs
+    - crates/betterlite-server-management/src/bulk_user_write/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L1-L863
