@@ -43,7 +43,7 @@ pub(super) async fn handle(
     request: Request,
     path_model: Option<String>,
 ) -> Response {
-    let incoming = match read(caller, tasks, request, state.limits.max_json_bytes).await {
+    let incoming = match Box::pin(read(caller, tasks, request, state.limits.max_json_bytes)).await {
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
