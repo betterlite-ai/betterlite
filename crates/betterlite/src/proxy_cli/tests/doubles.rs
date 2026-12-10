@@ -185,7 +185,7 @@ impl DatabaseStartupFactory for RecordingDatabaseFactory {
         let push = settings.use_prisma_db_push.0;
         self.recorder
             .push(format!("build updates={updates} v2={v2} push={push}"));
-        let database: Arc<dyn StartupDatabase> = self.database.clone();
+        let database: Arc<dyn StartupDatabase> = Arc::<FakeDatabase>::clone(&self.database);
         Ok(database)
     }
 }

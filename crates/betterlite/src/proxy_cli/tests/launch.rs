@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,33 @@ fn lifespan_port(entries: &[String]) -> u16 {
         .unwrap()
         .parse::<u16>()
         .unwrap()
+}
+
+fn assert_worker_settings_environment(environment: &BTreeMap<String, String>) {
+    assert_eq!(environment.get("HOST").map(String::as_str), Some("0.0.0.0"));
+    assert_eq!(environment.get("PORT").map(String::as_str), Some("4000"));
+    assert_eq!(
+        environment.get("KEEPALIVE_TIMEOUT").map(String::as_str),
+        Some("5")
+    );
+    assert_eq!(
+        environment
+            .get("TIMEOUT_WORKER_HEALTHCHECK")
+            .map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(
+        environment
+            .get("MAX_REQUESTS_BEFORE_RESTART")
+            .map(String::as_str),
+        Some("10")
+    );
+    assert_eq!(
+        environment
+            .get("MAX_REQUESTS_BEFORE_RESTART_JITTER")
+            .map(String::as_str),
+        Some("2")
+    );
 }
 
 #[test]
@@ -312,42 +340,7 @@ fn worker_options_come_from_flags() {
     assert!(entry.contains("healthcheck=Some(7)"), "{entry}");
     assert!(entry.contains("requests=Some(10)"), "{entry}");
     assert!(entry.contains("jitter=Some(2)"), "{entry}");
-    assert_eq!(
-        outcome.environment.get("HOST").map(String::as_str),
-        Some("0.0.0.0")
-    );
-    assert_eq!(
-        outcome.environment.get("PORT").map(String::as_str),
-        Some("4000")
-    );
-    assert_eq!(
-        outcome
-            .environment
-            .get("KEEPALIVE_TIMEOUT")
-            .map(String::as_str),
-        Some("5")
-    );
-    assert_eq!(
-        outcome
-            .environment
-            .get("TIMEOUT_WORKER_HEALTHCHECK")
-            .map(String::as_str),
-        Some("7")
-    );
-    assert_eq!(
-        outcome
-            .environment
-            .get("MAX_REQUESTS_BEFORE_RESTART")
-            .map(String::as_str),
-        Some("10")
-    );
-    assert_eq!(
-        outcome
-            .environment
-            .get("MAX_REQUESTS_BEFORE_RESTART_JITTER")
-            .map(String::as_str),
-        Some("2")
-    );
+    assert_worker_settings_environment(&outcome.environment);
     assert!(
         outcome
             .output

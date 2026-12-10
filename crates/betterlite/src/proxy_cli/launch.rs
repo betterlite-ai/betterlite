@@ -29,6 +29,7 @@ use crate::terminal_styling::{color, supports_color};
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
 mod backends;
 mod lifespan;
+mod worker_options;
 
 pub(crate) struct Launch<'run> {
     pub(crate) cli: &'run Cli,
@@ -215,27 +216,7 @@ impl Launch<'_> {
             let line = color(YELLOW, warning, supports_color(self.environment));
             writeln!(output, "{line}")?;
         }
-        self.environment
-            .insert("HOST".to_owned(), settings.host.clone());
-        self.environment
-            .insert("PORT".to_owned(), settings.port.to_string());
-        for (name, value) in [
-            ("KEEPALIVE_TIMEOUT", settings.timeout_keep_alive),
-            (
-                "TIMEOUT_WORKER_HEALTHCHECK",
-                settings.timeout_worker_healthcheck,
-            ),
-            ("MAX_REQUESTS_BEFORE_RESTART", settings.limit_max_requests),
-            (
-                "MAX_REQUESTS_BEFORE_RESTART_JITTER",
-                settings.limit_max_requests_jitter,
-            ),
-        ] {
-            self.environment.insert(
-                name.to_owned(),
-                value.map_or_else(String::new, |value| value.to_string()),
-            );
-        }
+        worker_options::write_environment(self.environment, &settings);
         config.sections.worker_options_reload.worker_options = settings;
         Ok(())
     }
