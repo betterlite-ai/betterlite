@@ -25,6 +25,9 @@ pub struct UserUpdateAudit {
 pub trait UserUpdateEffects: Send + Sync {
     fn database_connected(&self) -> bool;
 
+    // The id an email-only update inserts with, a constructor dependency rather than a hidden random source.
+    fn new_user_id(&self) -> String;
+
     async fn find_first(
         &self,
         selector: UserSelector<'_>,

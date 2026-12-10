@@ -142,6 +142,7 @@ pub(crate) struct Scripted {
     pub(crate) metadata_passthrough: bool,
     // Values B894's preparation leaves in the patch, so a guard downstream of it can be reached.
     pub(crate) extra_values: BTreeMap<String, JsonData>,
+    pub(crate) new_user_id: String,
     pub(crate) steps: Mutex<Vec<Step>>,
 }
 
@@ -169,6 +170,7 @@ impl Scripted {
             failing_keys: BTreeSet::new(),
             metadata_passthrough: false,
             extra_values: BTreeMap::new(),
+            new_user_id: String::from("00000000-0000-4000-8000-000000000001"),
             steps: Mutex::new(Vec::new()),
         }
     }

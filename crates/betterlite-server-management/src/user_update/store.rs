@@ -63,6 +63,8 @@ pub struct PostgresUserUpdates {
     pub invalidation: Option<Arc<AuthInvalidation>>,
     pub spend_layers: Option<Arc<DualCache<LocalMemoryOps>>>,
     pub spend_batch: Arc<SpendCounterScope>,
+    // The generated user id for an email-only insert, supplied by the route's constructor.
+    pub new_user_id: Arc<dyn Fn() -> String + Send + Sync>,
     // The host's own request-row-to-user-column mapping, so this crate never copies it.
     pub write_fields: fn(&Row) -> Result<UserWrite, WriteFieldsError>,
 }
@@ -105,7 +107,17 @@ impl PostgresUserUpdates {
                 .find_by_id(user_id)
                 .await
                 .map(|row| row.into_iter().collect::<Vec<LiteLLMUserTable>>()),
-            UserSelector::Email(email) => repository.find_by_emails(&[email.to_owned()]).await,
+            // LiteLLM's find_many compares user_email exactly; the shared page read's LOWER() also returns other cases.
+            UserSelector::Email(email) => {
+                repository
+                    .find_by_emails(&[email.to_owned()])
+                    .await
+                    .map(|rows| {
+                        rows.into_iter()
+                            .filter(|row| row.user_email.as_deref() == Some(email))
+                            .collect()
+                    })
+            }
         }
         .map_err(|error| UserUpdateError::Plain(error.to_string()))
     }

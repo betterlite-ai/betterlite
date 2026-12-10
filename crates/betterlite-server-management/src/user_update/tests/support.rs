@@ -331,6 +331,7 @@ pub(crate) fn postgres_effects(store: Option<PostgresStore>) -> PostgresUserUpda
         invalidation: None,
         spend_layers: None,
         spend_batch: Arc::new(SpendCounterScope::default()),
+        new_user_id: Arc::new(|| String::from("00000000-0000-4000-8000-000000000002")),
         write_fields: test_write,
     }
 }

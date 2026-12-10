@@ -160,6 +160,8 @@ async fn postgres_pinned_rows() {
         r#"{"service_account_id":"sa-1"}"#,
     )
     .await;
+    insert_user(&pool, "u-3", "Case@Example.com", "{}").await;
+    insert_user(&pool, "u-4", "case@example.com", "{}").await;
     let effects = postgres_effects(Some(store));
     let caller = admin();
     let config = Defaults::default();
@@ -167,6 +169,37 @@ async fn postgres_pinned_rows() {
     pinned_update_links_and_seals(&pool, &caller, &config, &effects).await;
     pinned_reserved_metadata_rejected(&pool, &caller, &config, &effects).await;
     pinned_email_insert(&pool, &caller, &config, &effects).await;
+    pinned_email_lookup_is_exact(&pool, &caller, &config, &effects).await;
+}
+
+async fn pinned_email_lookup_is_exact(
+    pool: &Pool,
+    caller: &CreateCaller,
+    config: &Defaults,
+    effects: &dyn UserUpdateEffects,
+) {
+    let exact = parse(r#"{"user_email":"Case@Example.com","user_alias":"Exact"}"#);
+    execute(&exact, caller, config, None, effects)
+        .await
+        .expect("the exactly cased email updates its own row");
+    assert_eq!(
+        stored_user(pool, "u-3").await.alias.as_deref(),
+        Some("Exact")
+    );
+    assert_eq!(stored_user(pool, "u-4").await.alias, None);
+
+    let lower = parse(r#"{"user_email":"case@example.com","user_alias":"Lower"}"#);
+    execute(&lower, caller, config, None, effects)
+        .await
+        .expect("the lower-cased email updates its own row");
+    assert_eq!(
+        stored_user(pool, "u-4").await.alias.as_deref(),
+        Some("Lower")
+    );
+    assert_eq!(
+        stored_user(pool, "u-3").await.alias.as_deref(),
+        Some("Exact")
+    );
 }
 
 async fn pinned_update_links_and_seals(
@@ -238,6 +271,10 @@ async fn pinned_email_insert(
         .await
         .expect("the missing email inserts a user");
     let inserted = user_id_by_email(pool, "brand-new@example.com").await;
+    assert_eq!(
+        inserted, "00000000-0000-4000-8000-000000000002",
+        "the insert uses the id its constructor generates"
+    );
     assert_eq!(
         stored_user(pool, &inserted).await.alias.as_deref(),
         Some("New")

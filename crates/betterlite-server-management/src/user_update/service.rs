@@ -4,7 +4,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
-use uuid::Uuid;
 
 use crate::key_create_caller::CreateCaller;
 use crate::key_patch_fields::Row;
@@ -200,7 +199,7 @@ async fn write_by_email(
             bare_model: false,
         }));
     }
-    let user_id = Uuid::new_v4().to_string();
+    let user_id = effects.new_user_id();
     values.insert("user_id".to_owned(), JsonData::String(user_id.clone()));
     values.insert("user_email".to_owned(), JsonData::String(email.to_owned()));
     let response = effects.insert_user(values).await?;

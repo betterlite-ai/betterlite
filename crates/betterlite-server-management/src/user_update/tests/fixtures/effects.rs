@@ -13,6 +13,10 @@ impl UserUpdateEffects for Scripted {
         self.connected
     }
 
+    fn new_user_id(&self) -> String {
+        self.new_user_id.clone()
+    }
+
     async fn find_first(
         &self,
         selector: UserSelector<'_>,

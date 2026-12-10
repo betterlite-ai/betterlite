@@ -59,8 +59,6 @@ pub(super) struct UserUpdateRouteState {
     pub(super) spend_layers: Option<Arc<DualCache<LocalMemoryOps>>>,
     pub(super) counters: Arc<SpendCounterScope>,
     pub(super) sessions: Option<Arc<PostgresUiSessions>>,
-    pub(super) audit: Option<Arc<AuditEventSink>>,
-    pub(super) audit_spawner: Arc<dyn AuditTaskSpawner>,
     pub(super) policy: PolicySettings,
     pub(super) hashing: Arc<dyn PasswordHashing>,
     pub(super) breach: Arc<dyn BreachScreening>,
@@ -89,9 +87,6 @@ impl UserUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
         let (cache, spend_layers, invalidation) = local_cache(state);
-        let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
-            tasks: TaskTracker::new(),
-        });
         let policy = state.config.sections.password_policy.clone();
         let breach: Arc<dyn BreachScreening> = Arc::new(breach_checker(
             &state.shared.environment,
@@ -99,9 +94,6 @@ impl UserUpdateRouteState {
         ));
         Self {
             server: Arc::clone(state),
-            audit: store
-                .as_ref()
-                .map(|writer| audit_sink(writer, state, Arc::clone(&audit_spawner))),
             sessions: store.as_ref().map(|writer| {
                 Arc::new(PostgresUiSessions {
                     store: Arc::clone(writer),
@@ -113,7 +105,6 @@ impl UserUpdateRouteState {
             cache,
             invalidation,
             spend_layers,
-            audit_spawner,
             policy,
             hashing: Arc::new(PasswordHasher::new(OsSalts, PASSWORD_HASH_WORKERS)),
             breach,
@@ -131,7 +122,9 @@ pub(super) fn update_effects(
     state: &UserUpdateRouteState,
     auth: &UserAPIKeyAuth,
     caller: CallerIdentity,
+    tasks: TaskTracker,
 ) -> PostgresUserUpdates {
+    let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner { tasks });
     PostgresUserUpdates {
         store: state.store.clone(),
         policy: state.policy.clone(),
@@ -147,13 +140,18 @@ pub(super) fn update_effects(
         sessions: state.sessions.clone(),
         caller_auth: auth.clone(),
         changed_by: None,
-        audit: state.audit.clone(),
-        audit_spawner: Arc::clone(&state.audit_spawner),
+        // The audit runs on the server-owned tracker the shutdown closes and waits, not a per-route one.
+        audit: state
+            .store
+            .as_ref()
+            .map(|writer| audit_sink(writer, &state.server, Arc::clone(&audit_spawner))),
+        audit_spawner,
         caller,
         proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
         invalidation: state.invalidation.clone(),
         spend_layers: state.spend_layers.clone(),
         spend_batch: Arc::clone(&state.counters),
+        new_user_id: Arc::new(|| Uuid::new_v4().to_string()),
         // The binary's own row-to-column mapping, carrying the host's cause across the crate boundary.
         write_fields: |row| {
             user_write(row).map_err(|error| WriteFieldsError::Mapping {

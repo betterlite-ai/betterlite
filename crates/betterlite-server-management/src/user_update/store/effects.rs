@@ -27,6 +27,10 @@ impl UserUpdateEffects for PostgresUserUpdates {
         self.store.is_some()
     }
 
+    fn new_user_id(&self) -> String {
+        (self.new_user_id)()
+    }
+
     async fn find_first(
         &self,
         selector: UserSelector<'_>,
