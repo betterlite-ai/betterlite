@@ -109,8 +109,7 @@ pub fn teams(params: Option<&DefaultUserParams>) -> Result<Teams, ConfigError> {
                 .collect(),
         )),
         JsonData::Array(items) => array_teams(items),
-        JsonData::Bool(_) => Err(noniterable()),
-        JsonData::Number(_) => Err(noniterable()),
+        JsonData::Bool(_) | JsonData::Number(_) => Err(noniterable()),
     }
 }
 
@@ -127,9 +126,9 @@ fn array_teams(items: &[JsonData]) -> Result<Teams, ConfigError> {
             | JsonData::Object(_) => None,
         })
         .collect::<Option<Vec<String>>>();
-    if let Some(ids) = ids {
+    if let Some(team_ids) = ids {
         return Ok(Teams::Configured(
-            ids.into_iter().map(DefaultTeam::Id).collect(),
+            team_ids.into_iter().map(DefaultTeam::Id).collect(),
         ));
     }
     let objects = items
@@ -143,9 +142,9 @@ fn array_teams(items: &[JsonData]) -> Result<Teams, ConfigError> {
             | JsonData::Array(_) => None,
         })
         .collect::<Option<Vec<_>>>();
-    if let Some(objects) = objects {
-        let mut teams = Vec::with_capacity(objects.len());
-        for (index, fields) in objects.iter().enumerate() {
+    if let Some(records) = objects {
+        let mut teams = Vec::with_capacity(records.len());
+        for (index, fields) in records.iter().enumerate() {
             teams.push(DefaultTeam::Record(record(fields, index)?));
         }
         return Ok(Teams::Configured(teams));

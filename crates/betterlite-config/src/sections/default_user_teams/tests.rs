@@ -254,8 +254,9 @@ fn noniterable_teams_fails(#[case] value: &str) {
 }
 
 #[rstest]
-#[files("fuzz/corpus/config_yaml/default-user-teams-*")]
-fn replays_the_config_yaml_corpus(path: PathBuf) {
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/default-user-teams-*")] path: PathBuf,
+) {
     let source = fs::read_to_string(path).expect("every corpus seed is readable");
     let lookup = environment(&[
         ("B1226_DEFAULT_TEAM_ID", "team-from-env"),
