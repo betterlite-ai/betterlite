@@ -6,6 +6,7 @@ mod deletion;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::state::ServerState;
 use axum::Extension;
@@ -22,6 +23,7 @@ use betterlite_server_base::auth_context::master_key_context;
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_postgres::{Client, NoTls, connect};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -40,9 +42,7 @@ struct Environment {
 async fn bulk_delete_evicts_live_auth_cache() {
     let (fixture, client, connections) = database().await;
     let token = "sk-bulk-user-test-token";
-    let hash = hash_token(token);
-    client.execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('target','internal_user')"#, &[]).await.unwrap();
-    client.execute(r#"INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ($1,'target','{}')"#, &[&hash]).await.unwrap();
+    let hash = seed_target(&client, token).await;
     let state = application(&fixture);
     assert!(state.auth_key_lookup.invalidation.get().is_none());
     let auth = Slot::install(&state).await.unwrap();
@@ -72,6 +72,51 @@ async fn bulk_delete_evicts_live_auth_cache() {
     drop(client);
     drop(connections);
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_install_retries_into_the_live_invalidation() {
+    let (fixture, client, connections) = database().await;
+    let token = "sk-bulk-user-cancelled-token";
+    let hash = seed_target(&client, token).await;
+    let state = application(&fixture);
+    assert!(
+        timeout(Duration::ZERO, Slot::install(&state))
+            .await
+            .is_err()
+    );
+    state.auth_key_lookup.tasks.wait().await;
+    let published = Arc::clone(state.auth_key_lookup.invalidation.get().unwrap());
+    let auth = Slot::install(&state).await.unwrap();
+    assert!(Arc::ptr_eq(
+        &published,
+        state.auth_key_lookup.invalidation.get().unwrap()
+    ));
+    assert_eq!(
+        key_identity(&auth.authenticate(token).await.unwrap().auth)
+            .user_id
+            .as_deref(),
+        Some("target")
+    );
+    let registry = state.identity_store.store().unwrap();
+    registry.resolve(&hash).await.unwrap();
+    let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(auth.authenticate(token).await.is_err());
+    registry.resolve(&hash).await.unwrap_err();
+    drop(client);
+    drop(connections);
+    fixture.close_async().await.unwrap();
+}
+
+async fn seed_target(client: &Client, token: &str) -> String {
+    let hash = hash_token(token);
+    client.execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('target','internal_user')"#, &[]).await.unwrap();
+    client.execute(r#"INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ($1,'target','{}')"#, &[&hash]).await.unwrap();
+    hash
 }
 
 #[tokio::test]

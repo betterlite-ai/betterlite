@@ -18,6 +18,7 @@ use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
+use super::Installed;
 use super::error::InstallError;
 use super::failure_hook::AlertsKeyFailureHook;
 use super::master_sink::CachedMasterKey;
@@ -32,6 +33,14 @@ pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
 ) -> Result<Arc<dyn KeyAuthenticator>, InstallError> {
+    let _publishing = state
+        .auth_key_lookup
+        .publishing
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(authenticator) = state.auth_key_lookup.authenticator() {
+        return Ok(authenticator);
+    }
     let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
@@ -45,14 +54,20 @@ pub(super) fn compose(
     if cell.set(invalidation).is_err() {
         tracing::error!("the key invalidation was already installed");
     }
-    Ok(Arc::new(HashedKeyAuthenticator {
+    let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
             cache: key_cache,
             writer,
             permissions: Some(permissions),
         }),
-    }))
+    });
+    *state
+        .auth_key_lookup
+        .installed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::clone(&authenticator));
+    Ok(authenticator)
 }
 
 fn permission_source(

@@ -24,6 +24,7 @@ pub struct Slot {
     installed: Mutex<Installed>,
     pub(crate) invalidation: OnceCell<Arc<AuthInvalidation>>,
     building: AsyncMutex<()>,
+    publishing: Mutex<()>,
 }
 
 enum Installed {
@@ -40,6 +41,7 @@ impl Slot {
             installed: Mutex::new(Installed::Unbuilt),
             invalidation: OnceCell::new(),
             building: AsyncMutex::new(()),
+            publishing: Mutex::new(()),
         }
     }
 
