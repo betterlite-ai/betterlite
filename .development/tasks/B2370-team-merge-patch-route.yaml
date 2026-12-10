@@ -30,6 +30,7 @@ description: >-
   B10110 handed over its org-admin case tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml, since betterlite has no PATCH /team/{team_id} handler before this task. An org admin of the team's organization, not a proxy admin, sends PATCH /team/{team_id} without organization_id. LiteLLM fills organization_id from the team's organization and its route checks admit the call. B10110 seeds the organization rows and memberships the case needs.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/team_update/effects/db.rs"
     - crates/betterlite-server-management/src/team_merge_patch.rs
     - crates/betterlite-server-management/src/team_merge_patch/**
     - crates/betterlite-server/src/routes/team_merge_patch.rs
