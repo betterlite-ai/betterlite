@@ -276,8 +276,44 @@ fn ports_of<'ports>(
     }
 }
 
-fn settings_of(values: &SettingsValues) -> TeamCreateSettings<'_> {
-    TeamCreateSettings {
+async fn peer_with_groups_then_failure() -> Peer {
+    peer(vec![
+        page(r#"{"value":[{"principalType":"Group","principalId":"team-a","principalDisplayName":"Group A"},{"principalType":"Group","principalId":"team-b","principalDisplayName":"Group B"}]}"#),
+        failure(502, "<html>bad gateway</html>"),
+    ])
+    .await
+}
+
+async fn run_assigned_membership(base: &str, service: &dyn SsoTeamService) -> Vec<String> {
+    run_membership(Run {
+        base,
+        service_principal_id: Some("sp-1"),
+        defaults: None,
+        service,
+        token: None,
+    })
+    .await
+}
+
+async fn assert_created_teams(
+    backend: &PostgresTeamCreate<'_>,
+    service: &TeamCreateSsoService<'_, '_>,
+) {
+    assert!(service.team_exists("team-a").await.unwrap());
+    assert!(service.team_exists("team-b").await.unwrap());
+    assert!(backend.team_exists("team-a").await.unwrap());
+    assert!(backend.team_exists("team-b").await.unwrap());
+}
+
+#[tokio::test]
+async fn partial_team_writes_survive_a_later_membership_failure() {
+    let database = Database::open().await;
+    let server = peer_with_groups_then_failure().await;
+    let fakes = sso_fakes();
+    let values = settings_values();
+    let backend = backend_of(&database, &fakes.budget);
+    let ports = ports_of(&backend, &fakes);
+    let settings = TeamCreateSettings {
         team_limits: &values.team_limits,
         legacy_defaults: &values.legacy,
         budget_reset: &values.budget_reset,
@@ -293,40 +329,15 @@ fn settings_of(values: &SettingsValues) -> TeamCreateSettings<'_> {
         metadata_settings: &values.metadata_settings,
         proxy_admin_name: "litellm_proxy_admin",
         now: values.now,
-    }
-}
-
-#[tokio::test]
-async fn partial_team_writes_survive_a_later_membership_failure() {
-    let database = Database::open().await;
-    let server = peer(vec![
-        page(r#"{"value":[{"principalType":"Group","principalId":"team-a","principalDisplayName":"Group A"},{"principalType":"Group","principalId":"team-b","principalDisplayName":"Group B"}]}"#),
-        failure(502, "<html>bad gateway</html>"),
-    ])
-    .await;
-    let fakes = sso_fakes();
-    let values = settings_values();
-    let backend = backend_of(&database, &fakes.budget);
-    let ports = ports_of(&backend, &fakes);
-    let settings = settings_of(&values);
+    };
     let service = TeamCreateSsoService {
         ports: &ports,
         settings: &settings,
     };
-    let groups = run_membership(Run {
-        base: &server.base,
-        service_principal_id: Some("sp-1"),
-        defaults: None,
-        service: &service,
-        token: None,
-    })
-    .await;
+    let groups = run_assigned_membership(&server.base, &service).await;
     assert!(groups.is_empty());
     assert_eq!(server.handle.seen.lock().unwrap().len(), 2);
-    assert!(service.team_exists("team-a").await.unwrap());
-    assert!(service.team_exists("team-b").await.unwrap());
-    assert!(backend.team_exists("team-a").await.unwrap());
-    assert!(backend.team_exists("team-b").await.unwrap());
+    assert_created_teams(&backend, &service).await;
     drop(service);
     drop(ports);
     drop(backend);
