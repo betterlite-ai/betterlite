@@ -67,32 +67,24 @@ pub(crate) fn authentication_exception(message: String) -> ProxyException {
 // is_database_service_unavailable_error: a prisma outage keeps its 503; everything else is an ordinary auth failure.
 fn identity_exception(error: &IdentityLoadError) -> ProxyException {
     match error {
-        IdentityLoadError::User(user) => user_exception(user),
+        IdentityLoadError::User(user) => match user.as_ref() {
+            // service_unavailable_proxy_exception: type no_db_connection, param "None", code 503.
+            UserLookupError::Unavailable(_) => ProxyException::new(ProxyExceptionInit {
+                message: user.to_string(),
+                error_type: ProxyErrorTypes::NoDbConnection.to_string(),
+                param: Some(String::from("None")),
+                code: ExceptionCode::Status(503_i64),
+                headers: BTreeMap::new(),
+                openai_code: None,
+                provider_specific_fields: BTreeMap::new(),
+            }),
+            UserLookupError::NotFound(_)
+            | UserLookupError::NoDatabase
+            | UserLookupError::UserMissing(_)
+            | UserLookupError::PreLookup(_) => authentication_exception(user.to_string()),
+        },
         IdentityLoadError::Membership(membership) => {
             authentication_exception(membership.to_string())
         }
     }
-}
-
-fn user_exception(error: &UserLookupError) -> ProxyException {
-    match error {
-        UserLookupError::Unavailable(_) => service_unavailable_exception(error.to_string()),
-        UserLookupError::NotFound(_)
-        | UserLookupError::NoDatabase
-        | UserLookupError::UserMissing(_)
-        | UserLookupError::PreLookup(_) => authentication_exception(error.to_string()),
-    }
-}
-
-// service_unavailable_proxy_exception: type no_db_connection, param "None", code 503.
-fn service_unavailable_exception(message: String) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message,
-        error_type: ProxyErrorTypes::NoDbConnection.to_string(),
-        param: Some(String::from("None")),
-        code: ExceptionCode::Status(503_i64),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }

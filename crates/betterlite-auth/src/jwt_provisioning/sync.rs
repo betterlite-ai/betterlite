@@ -46,7 +46,7 @@ async fn sync_role(
     let Some(role) = litellm_role(&claims.claims, context.settings)? else {
         return Ok(());
     };
-    let role = role_text(role);
+    let role = auth_role(role).to_string();
     if user.user_role.as_deref() == Some(role.as_str()) {
         return Ok(());
     }
@@ -122,10 +122,6 @@ fn deduplicated(team_ids: Vec<String>) -> Vec<String> {
 }
 
 // LitellmUserRoles' snake_case value, taken from betterlite-auth's one role enum rather than retyped here.
-fn role_text(role: ConfiguredRole) -> String {
-    auth_role(role).to_string()
-}
-
 const fn auth_role(role: ConfiguredRole) -> UserRole {
     match role {
         ConfiguredRole::ProxyAdmin => UserRole::ProxyAdmin,

@@ -105,13 +105,14 @@ async fn prefetch(input: &mut JwtProvisioningStageInput) -> Result<(), StageFail
     input.objects = Some(
         provision(&claims, &input.request, deps)
             .await
-            .map_err(|error| credential_failure(error.into_proxy_exception()))?,
+            .map_err(|error| {
+                StageFailure::Credential(
+                    CredentialStage::JwtProvisioning,
+                    Box::new(error.into_proxy_exception()),
+                )
+            })?,
     );
     Ok(())
-}
-
-fn credential_failure(exception: ProxyException) -> StageFailure {
-    StageFailure::Credential(CredentialStage::JwtProvisioning, Box::new(exception))
 }
 
 // the shared stage-input default answers this until the stage is filled; a rule without its handover, state or services keeps that answer

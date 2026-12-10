@@ -1,6 +1,5 @@
 use crate::jwt_claims::claims::{ClaimError, JwtClaims};
 use crate::jwt_claims::identity::IdentityClaims as _;
-use crate::jwt_claims::settings::JwtAuthSettings;
 use crate::jwt_keys::resolver::keys::is_allowed_domain;
 
 // get_user_info's tuple: the id the token names, the email, and the enforced-domain verdict
@@ -14,7 +13,8 @@ pub struct UserInfo {
 // get_user_info: the email is read first, the domain verdict exists only under enforcement, and the id falls back to it
 pub fn get_user_info(claims: &JwtClaims<'_>) -> Result<UserInfo, ClaimError> {
     let user_email = claims.user_email(None)?;
-    let valid_user_email = if enforced_email_domain(claims.settings) {
+    // is_enforced_email_domain: any configured domain string enforces, the empty one included
+    let valid_user_email = if claims.settings.user_allowed_email_domain.is_some() {
         Some(user_email.as_deref().is_some_and(|email| {
             is_allowed_domain(claims.settings.user_allowed_email_domain.as_deref(), email)
         }))
@@ -27,10 +27,4 @@ pub fn get_user_info(claims: &JwtClaims<'_>) -> Result<UserInfo, ClaimError> {
         user_email,
         valid_user_email,
     })
-}
-
-// is_enforced_email_domain: any configured domain string enforces, the empty one included
-#[must_use]
-pub const fn enforced_email_domain(settings: &JwtAuthSettings) -> bool {
-    settings.user_allowed_email_domain.is_some()
 }
