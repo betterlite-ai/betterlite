@@ -73,6 +73,11 @@ fn detail_error(message: &str) -> JsonValue {
 #[rstest]
 #[case::setting_absent(FakeSettings::value(UiSettingsDict::new()))]
 #[case::setting_false(FakeSettings::flag(false))]
+#[case::setting_null(FakeSettings::value(
+    [("scope_user_search_to_org".to_owned(), JsonValue::Null)]
+        .into_iter()
+        .collect(),
+))]
 #[tokio::test]
 async fn flag_absent_or_false_allows_authenticated_search(#[case] settings: FakeSettings) {
     let users = FakeUsers::failing(UserMode::NoDatabase);
