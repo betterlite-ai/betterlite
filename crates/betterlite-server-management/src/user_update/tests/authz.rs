@@ -2,10 +2,12 @@ use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use crate::key_delegation::error::DelegationError;
+use crate::key_patch_fields::Row;
+use crate::user_update::authz::check_self_protected_fields;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
 use crate::user_update::tests::fixtures::Scripted;
 
-use super::support::{admin, internal, row, run};
+use super::support::{admin, internal, parse, row, run};
 
 fn http_failure(failure: UserUpdateError) -> (u16, UpdateDetail) {
     let UserUpdateError::Http { status, detail } = failure else {
@@ -237,4 +239,35 @@ async fn protected_field_error_order() {
             "Non-admin users cannot modify 'spend' on their own record. Contact your proxy admin."
         ))
     );
+}
+
+#[tokio::test]
+async fn empty_user_id_keeps_self_protection() {
+    let mut effects = Scripted::connected();
+    effects.rows = vec![row(r#"{"user_id":"u-1","user_email":"self@example.com"}"#)];
+    let failure = run(
+        r#"{"user_id":"","user_email":"self@example.com","max_budget":10}"#,
+        &internal("u-1"),
+        &effects,
+    )
+    .await
+    .expect_err("an empty id falls back to the stored user, which is the caller");
+
+    let (status, detail) = http_failure(failure);
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        UpdateDetail::Error(String::from(
+            "Non-admin users cannot modify 'max_budget' on their own record. Contact your proxy admin."
+        ))
+    );
+    assert!(!effects.executed("update"));
+}
+
+#[test]
+fn other_user_target_is_not_a_self_update() {
+    let request = parse(r#"{"user_id":"u-2","max_budget":10}"#);
+    let existing = row(r#"{"user_id":"u-2"}"#);
+    check_self_protected_fields(&request, &internal("u-1"), Some(&existing), &Row::new())
+        .expect("a non-admin naming another user is not writing their own record");
 }

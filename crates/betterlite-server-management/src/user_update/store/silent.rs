@@ -18,3 +18,6 @@ impl FailureSink for SilentSink {
         Box::pin(async {})
     }
 }
+
+#[cfg(test)]
+mod tests;

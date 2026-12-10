@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::KeyUserWriteError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
@@ -16,18 +18,23 @@ use tokio_postgres::NoTls;
 use self::support::{admin, execute, parse, postgres_effects};
 use crate::key_create_caller::CreateCaller;
 use crate::key_patch_fields::error::KeyPatchError;
+use crate::ui_sessions::postgres::PostgresUiSessions;
 use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::UserUpdateError;
+use crate::user_update::store::PostgresUserUpdates;
 
 mod after;
 mod authz;
 mod error;
 mod fixtures;
+mod live_effects;
 mod params;
 mod support;
 mod workflow;
 
 const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "metadata") VALUES ($1, $2, $3::text::jsonb)"#;
+
+const INSERT_UI_SESSIONS: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "metadata", "models") VALUES ($1, $2, $3, $4::text::jsonb, ARRAY[]::TEXT[]), ($5, $2, $3, $4::text::jsonb, ARRAY[]::TEXT[])"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -211,7 +218,7 @@ async fn postgres_pinned_rows() {
     .await;
     insert_user(&pool, "u-3", "Case@Example.com", "{}").await;
     insert_user(&pool, "u-4", "case@example.com", "{}").await;
-    let effects = postgres_effects(Some(store));
+    let mut effects = postgres_effects(Some(store));
     let caller = admin();
     let config = Defaults::default();
 
@@ -219,6 +226,7 @@ async fn postgres_pinned_rows() {
     pinned_reserved_metadata_rejected(&pool, &caller, &config, &effects).await;
     pinned_email_insert(&pool, &caller, &config, &effects).await;
     pinned_email_lookup_is_exact(&pool, &caller, &config, &effects).await;
+    pinned_live_effects(&pool, &mut effects).await;
 }
 
 async fn pinned_email_lookup_is_exact(
@@ -396,4 +404,62 @@ async fn postgres_failure_effects() {
     let stored = stored_user(&pool, "u-2").await;
     assert_eq!(stored.object_permission_id, None);
     assert_eq!(stored.max_parallel_requests, None);
+}
+
+async fn pinned_live_effects(pool: &Pool, effects: &mut PostgresUserUpdates) {
+    let reread = effects
+        .reread_user("u-1")
+        .await
+        .expect("the reread")
+        .expect("the stored row");
+    assert_eq!(reread.user_id, "u-1");
+
+    insert_ui_sessions(pool).await;
+    effects.sessions = Some(Arc::new(PostgresUiSessions {
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+    }));
+    assert_eq!(
+        effects
+            .revoke_ui_sessions("u-1")
+            .await
+            .expect("the revocation"),
+        2,
+        "every UI session row of the user is revoked"
+    );
+    assert_eq!(
+        remaining_sessions(pool, "u-1").await,
+        0,
+        "the revoked UI session rows are deleted"
+    );
+}
+
+async fn insert_ui_sessions(pool: &Pool) {
+    let client = pool.get().await.expect("a connection");
+    client
+        .execute(
+            INSERT_UI_SESSIONS,
+            &[
+                &"sk-ui-session-1",
+                &"u-1",
+                &UI_TEAM_ID,
+                &"{}",
+                &"sk-ui-session-2",
+            ],
+        )
+        .await
+        .expect("the seeded UI sessions");
+}
+
+async fn remaining_sessions(pool: &Pool, user_id: &str) -> i64 {
+    let client = pool.get().await.expect("a connection");
+    client
+        .query_one(
+            r#"SELECT count(*) FROM "LiteLLM_VerificationToken" WHERE "user_id" = $1"#,
+            &[&user_id],
+        )
+        .await
+        .expect("the session count")
+        .get(0)
 }

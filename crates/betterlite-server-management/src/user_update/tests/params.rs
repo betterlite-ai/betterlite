@@ -11,7 +11,7 @@ use serde_json::Number;
 
 use crate::key_patch_fields::Row;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
-use crate::user_update::params::check_finite_spend;
+use crate::user_update::params::{check_finite_spend, request_projection, sent_field};
 use crate::user_update::tests::fixtures::Scripted;
 
 use super::support::{admin, now, parse, run, run_with};
@@ -290,6 +290,67 @@ async fn spend_nonfinite_before_write() {
     assert_eq!(received, "1e+400");
     assert!(!effects.executed("upsert_permission"));
     assert!(!effects.executed("update"));
+}
+
+#[test]
+fn request_projection_drops_null_fields() {
+    let request = parse(r#"{"user_id":"u-1","user_alias":"Kept","metadata":null}"#);
+    let projection = request_projection(&request).expect("the projected request");
+
+    assert_eq!(projection.get("user_id"), Some(&text("u-1")));
+    assert_eq!(projection.get("user_alias"), Some(&text("Kept")));
+    assert!(
+        !projection.contains_key("metadata"),
+        "an explicit null is not part of the projection"
+    );
+}
+
+#[test]
+fn sent_field_reads_explicit_nulls() {
+    let sent = parse(r#"{"user_id":"u-1","model_max_budget":null}"#);
+    assert!(
+        sent_field(&sent, "model_max_budget"),
+        "an explicit null still counts as sent"
+    );
+
+    let omitted = parse(r#"{"user_id":"u-1"}"#);
+    assert!(
+        !sent_field(&omitted, "model_max_budget"),
+        "an omitted field is not sent"
+    );
+}
+
+#[tokio::test]
+async fn model_budget_config_limits() {
+    let valid = Scripted::connected();
+    run(
+        r#"{"user_id":"u-1","model_max_budget":{"gpt-4":{"max_budget":5,"tpm_limit":3.0,"rpm_limit":2,"budget_duration":"30d"}}}"#,
+        &admin(),
+        &valid,
+    )
+    .await
+    .expect("whole-number limits and a duration form a BudgetConfig");
+
+    let rejected = Scripted::connected();
+    let failure = run(
+        r#"{"user_id":"u-1","model_max_budget":{"gpt-4":{"tpm_limit":1.5}}}"#,
+        &admin(),
+        &rejected,
+    )
+    .await
+    .expect_err("a fractional tpm_limit is not an integer");
+
+    let UserUpdateError::Http { status, detail } = failure else {
+        panic!("expected an HTTPException");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail,
+        UpdateDetail::Text(String::from(
+            "1 validation error for dict[str,float|BudgetConfig]\n  gpt-4\n    Input should be a valid number or BudgetConfig"
+        ))
+    );
+    assert!(rejected.order().is_empty());
 }
 
 #[tokio::test]
