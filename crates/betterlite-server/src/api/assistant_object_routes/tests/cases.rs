@@ -611,3 +611,26 @@ async fn assert_master_reaches_handler(application: &Router) {
     assert_eq!(error_field(&reply, "code"), text("500"));
     assert_eq!(error_field(&reply, "message"), text(REQUIRED_PROVIDER));
 }
+
+// the non-object body never reaches the endpoint: the shared auth body read answers first
+// docs/deviations/B1085.yaml records the 400 in place of LiteLLM's unhandled 500
+#[tokio::test]
+async fn assistant_non_object_body_rejected() {
+    let server = state_for(&load_config(MASTER_CONFIG));
+    let application = full_router(
+        server,
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let exchange = Exchange::post("/v1/assistants", "[]").authorized("Bearer sk-test-master");
+    let reply = respond(&application, exchange, &Caller::default()).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_field(&reply, "type"), text("invalid_request_error"));
+    assert_eq!(error_field(&reply, "param"), text("request_body"));
+    assert_eq!(error_field(&reply, "code"), text("400"));
+    assert_eq!(
+        error_field(&reply, "message"),
+        text("the request body must be a JSON object")
+    );
+}

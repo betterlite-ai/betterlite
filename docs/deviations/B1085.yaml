@@ -40,4 +40,21 @@ deviations:
       the empty-deployment check is this route's own llm_router-is-None translation and is required by the
       task. The oracle scenario boots LiteLLM with a config file, where its no-router branch is unreachable.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13093-L13094
+  - what: >-
+      A POST /v1/assistants or /assistants whose body is valid JSON with a non-object top level (an
+      array, a string, null, a number or a bool) answers 400 {"error":{"code":"400","message":"the
+      request body must be a JSON object","param":"request_body","type":"invalid_request_error"}}. The
+      pinned LiteLLM answers 500 {"error":{"message":"Internal server error","type":"internal_server_error"}}
+      and closes the request's keep-alive connection: its auth reads the body without a top-level type
+      check, the endpoint then calls .get on the non-dict value, and the handler that renders the
+      failure repeats the .get, so the AttributeError escapes after Starlette wrote the 500.
+    why: >-
+      A 500 where a 4xx belongs is the kind of LiteLLM bug this project fixes, and docs/compatibility.md
+      says a value of the wrong type is an error that names the field. betterlite's shared auth body read
+      answers the 400 before the endpoint runs, so the route's own pop-text conversion for these bodies
+      is unreachable in production; assistant_body_failure proves that conversion at the direct mount,
+      assistant_non_object_body_rejected proves the production 400 through the full router, and the
+      assistant_body corpus replays the same bytes through the strict decoder. The oracle's body-failure
+      case keeps only the empty-body steps, whose answers match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L221
 kept_bugs: []
