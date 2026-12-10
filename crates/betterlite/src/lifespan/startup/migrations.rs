@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use tokio::time::sleep;
+
 use crate::lifespan::ports::StartupSteps;
 
 const GRANT_MIGRATION_ATTEMPTS: u32 = 3;
@@ -20,7 +22,7 @@ async fn grant_ids(steps: &dyn StartupSteps) {
             return;
         }
         if attempt < GRANT_MIGRATION_ATTEMPTS {
-            tokio::time::sleep(GRANT_MIGRATION_DELAY).await;
+            sleep(GRANT_MIGRATION_DELAY).await;
         }
     }
 }

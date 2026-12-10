@@ -20,18 +20,19 @@ use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 
+use crate::job_scheduler::BoxFuture;
+
 use error::LifespanError;
 use ports::ProxyServe;
 use ports::ShutdownSteps;
 use ports::StartupSteps;
-use startup::Started;
 
 pub trait SemanticFilterStartup: Send + Sync {
     fn run<'a>(
         &'a self,
         block: Option<&'a ConfigValue>,
         router: Option<&'a Arc<dyn SemanticFilterRuntime>>,
-    ) -> crate::job_scheduler::BoxFuture<'a, ()>;
+    ) -> BoxFuture<'a, ()>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,10 +45,7 @@ pub enum StartupHookError {
 }
 
 pub trait StartupHooks: Send + Sync {
-    fn run<'a>(
-        &'a self,
-        specs: &'a [String],
-    ) -> crate::job_scheduler::BoxFuture<'a, Result<(), StartupHookError>>;
+    fn run<'a>(&'a self, specs: &'a [String]) -> BoxFuture<'a, Result<(), StartupHookError>>;
 }
 
 pub struct LifespanInputs {

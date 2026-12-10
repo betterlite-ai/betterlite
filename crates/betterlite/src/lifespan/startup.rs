@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::Arc;
 
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
@@ -75,7 +76,7 @@ impl Runner<'_> {
     async fn early(&mut self, prometheus_directory: Option<&Path>) -> Result<(), LifespanError> {
         self.apply_verbose_levels();
         if let Some(directory) = prometheus_directory {
-            match mark_dead_workers(directory, std::process::id()) {
+            match mark_dead_workers(directory, process::id()) {
                 Ok(_) => {}
                 Err(CleanupError::List { path, source }) => {
                     tracing::warn!(

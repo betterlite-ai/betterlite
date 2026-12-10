@@ -5,9 +5,8 @@ use betterlite_auth::master_key_boot::counting::with_stored_secrets_counted;
 use betterlite_auth::master_key_boot::enforce::{
     BootReporter, OverrideWarning, enforce_boot_verdict,
 };
-use betterlite_auth::master_key_boot::refusal::{
-    MASTER_KEY_ENV_VAR, OVERRIDE_ENV_VAR, announce_on_stderr,
-};
+use betterlite_auth::master_key_boot::refusal::{MASTER_KEY_ENV_VAR, OVERRIDE_ENV_VAR};
+use betterlite_auth::master_key_boot::stderr::announce_on_stderr;
 use betterlite_auth::master_key_boot::verdict::{
     BootInput, DatabaseState, MASTER_KEY_SETTING, OVERRIDE_SETTING, OverrideFlags, boot_verdict,
 };

@@ -1,3 +1,5 @@
+use std::process;
+
 use betterlite_logging::metrics_cleanup::mark_worker_exit;
 use betterlite_server_management::python_hooks::PythonHooks;
 
@@ -26,7 +28,7 @@ pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), Lif
     }
     runner.inputs.python_hooks.shutdown().await;
     mark_worker_exit(
-        std::process::id(),
+        process::id(),
         runner.started.prometheus_directory.as_deref(),
     );
     first.map_or(Ok(()), Err)

@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
@@ -13,6 +15,7 @@ use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rust_decimal::Decimal;
+use tokio::time::Instant;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
@@ -177,7 +180,7 @@ fn load_config(source: &str) -> Config {
 
 fn write_file(directory: &tempfile::TempDir, name: &str, text: &str) -> String {
     let path = directory.path().join(name);
-    std::fs::write(&path, text).unwrap();
+    fs::write(&path, text).unwrap();
     path.to_str().unwrap().to_owned()
 }
 
@@ -846,10 +849,11 @@ async fn worker_config_debug_flags_plan_the_verbose_levels() {
 }
 
 #[test]
-fn the_gateway_cache_holds_one_auth_cache() {
+fn the_gateway_cache_carries_the_default_ttls() {
     let settings = AuthCacheSettings::default();
     let cache = GatewayAuthCache::build(&settings).unwrap();
-    assert!(std::ptr::eq(&cache.cache, &cache.cache));
+    assert_eq!(cache.memory_ttl.to_bits(), 60.0_f64.to_bits());
+    assert_eq!(cache.redis_ttl, None);
 }
 
 #[tokio::test]
@@ -884,9 +888,9 @@ async fn agent_grant_migration_waits_five_seconds_between_attempts() {
             missed: 1,
         }),
     ]);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     migrations::run(&startup).await;
-    assert_eq!(started.elapsed(), std::time::Duration::from_secs(10));
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 
 #[tokio::test]
