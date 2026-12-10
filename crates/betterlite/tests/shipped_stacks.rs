@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 use rstest::rstest;
 
-use compose::{Compose, Prometheus, image_repository, parse_command};
+use compose::{Compose, Prometheus, Service, image_repository, parse_command};
 use config::ConfigInput;
 use dockerfile::Dockerfile;
 use inputs::{DATABASE_IMAGE, NON_ROOT_IMAGE, PUBLISHED_PACKAGE, SOURCE_IMAGE, Stack, Startup};
@@ -165,17 +165,14 @@ fn compose_build_wiring(#[case] stack: Stack) {
 fn bind_mounts_exist(#[case] stack: Stack) {
     let repo = Repository::open();
     let compose = Compose::read(&repo, stack);
-    compose.services.iter().for_each(|(name, service)| {
-        service
-            .bind_mounts()
-            .iter()
-            .for_each(|(source, _destination)| {
-                assert!(
-                    repo.packaging.join(source).is_file(),
-                    "{stack:?}/{name}: missing mount {source}"
-                );
-            });
-    });
+    let missing = compose
+        .services
+        .values()
+        .flat_map(Service::bind_mounts)
+        .map(|(source, _destination)| repo.packaging.join(source))
+        .filter(|path| !path.is_file())
+        .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "{stack:?}: missing mounts {missing:?}");
 }
 
 #[rstest]

@@ -26,13 +26,8 @@ impl Dockerfile {
     pub(super) fn rust_tags(&self) -> Vec<&str> {
         self.instructions
             .iter()
-            .filter(|line| line.name == "FROM")
-            .filter_map(|line| {
-                line.arguments
-                    .split_whitespace()
-                    .find(|word| !word.starts_with("--"))
-                    .and_then(|image| image.strip_prefix("rust:"))
-            })
+            .filter_map(|line| line.stage(&self.path))
+            .filter_map(|stage| stage.image.strip_prefix("rust:"))
             .collect()
     }
 
@@ -83,31 +78,21 @@ impl Dockerfile {
     }
 
     pub(super) fn selected_stage(&self, target: Option<&str>) -> &str {
-        let stages = self
+        let mut stages = self
             .instructions
             .iter()
-            .filter(|line| line.name == "FROM")
-            .map(|line| {
-                let words = line.arguments.split_whitespace().collect::<Vec<_>>();
-                words
-                    .windows(2)
-                    .find(|pair| pair[0].eq_ignore_ascii_case("AS"))
-                    .map(|pair| pair[1])
-            })
-            .collect::<Vec<_>>();
-        if let Some(name) = target {
-            return stages
-                .iter()
-                .flatten()
-                .copied()
-                .find(|stage| *stage == name)
-                .unwrap_or_else(|| panic!("{}: missing stage {name}", self.path.display()));
-        }
-        stages
-            .last()
-            .copied()
-            .flatten()
-            .unwrap_or_else(|| panic!("{}: last FROM must name its stage", self.path.display()))
+            .filter_map(|line| line.stage(&self.path));
+        let selected = match target {
+            Some(name) => stages
+                .find(|stage| stage.name == Some(name))
+                .unwrap_or_else(|| panic!("{}: missing stage {name}", self.path.display())),
+            None => stages
+                .next_back()
+                .unwrap_or_else(|| panic!("{}: no FROM instruction", self.path.display())),
+        };
+        selected
+            .name
+            .unwrap_or_else(|| panic!("{}: selected FROM must name its stage", self.path.display()))
     }
 
     pub(super) fn copies_from(&self, stage: &str) -> bool {
@@ -115,6 +100,37 @@ impl Dockerfile {
         self.instructions.iter().any(|line| {
             line.name == "COPY" && line.arguments.split_whitespace().any(|word| word == flag)
         })
+    }
+}
+
+struct Stage<'source> {
+    image: &'source str,
+    name: Option<&'source str>,
+}
+
+impl Instruction {
+    fn stage(&self, path: &Path) -> Option<Stage<'_>> {
+        if self.name != "FROM" {
+            return None;
+        }
+        let mut words = self
+            .arguments
+            .split_whitespace()
+            .skip_while(|word| word.starts_with("--"));
+        let image = words
+            .next()
+            .unwrap_or_else(|| panic!("{}: FROM needs an image", path.display()));
+        let name = words.next().map(|keyword| {
+            assert!(
+                keyword.eq_ignore_ascii_case("AS"),
+                "{}: expected AS in FROM",
+                path.display()
+            );
+            words
+                .next()
+                .unwrap_or_else(|| panic!("{}: AS needs a stage name", path.display()))
+        });
+        Some(Stage { image, name })
     }
 }
 
