@@ -11,25 +11,17 @@ deviations:
       before the guard, which is why the task's oracle case sends an invalid bearer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L111
   - what: >-
-      PATCH /v2/organization/{organization_id} answers 404 on the production router: betterlite's
-      route admission does not list the path, so the route-match gate refuses it before authentication.
-      The handler itself is mounted and is reached through the router's direct mount, which is how the
-      native tests call it.
-    why: >-
-      route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
-      that own route admission. The v2 patch cannot be listed there from here.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L838-L843
-  - what: >-
       The patch response carries metadata, litellm_budget_table.model_max_budget and each team's
       metadata, model_spend, model_max_budget, router_settings, budget_limits and members_with_roles as
-      the objects and lists LiteLLM_OrganizationTableWithMembers declares. LiteLLM writes those columns
-      through jsonify_object and returns them from the include as JSON text, so its response model
-      declares dict for values the include returns as strings.
+      the objects and lists LiteLLM_OrganizationTableWithMembers declares. A stored value that is JSON
+      text, as betterlite's earlier organization writes and its team writes leave it, is parsed back
+      into the object the schema promises before the response is validated. LiteLLM's own rows hold
+      objects: jsonify_object makes the text its Prisma Json input expects, and the engine stores it as
+      a JSON value.
     why: >-
-      docs/compatibility.md ends parity at the declared types: the stored JSON text is parsed back into
-      the object the schema promises before the response is validated, so a stored row that LiteLLM
-      would fail to serialize still answers the documented shape. No working setup can rely on a
-      response that contradicts the model it is validated against.
+      docs/compatibility.md ends parity at the declared types: a row an earlier betterlite build left
+      as text still answers the documented shape, and LiteLLM's include returns those columns as the
+      objects its model declares, so a caller sees one shape from either proxy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L967-L983
   - what: >-
       A body carrying the JSON literals NaN, Infinity or -Infinity is refused with a 422 body instead of
