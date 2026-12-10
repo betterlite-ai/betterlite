@@ -6,7 +6,7 @@ use betterlite_auth::auth_key_lookup::cache::{KeyCache, KeyCacheWriter};
 use betterlite_auth::auth_key_lookup::database::DatabaseKeySource;
 use betterlite_auth::auth_key_lookup::permission::{KeyPermissionLookup, PermissionSource};
 use betterlite_auth::auth_key_lookup::reader::KeyReader;
-use betterlite_auth::auth_key_lookup::{HashedKeyAuthenticator, KeyAuthenticator, KeyLookups};
+use betterlite_auth::auth_key_lookup::{HashedKeyAuthenticator, KeyLookups};
 use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::identity_store::ports::{KeyObjectCache, Ports};
@@ -18,6 +18,7 @@ use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
+use super::KeyRuntime;
 use super::error::InstallError;
 use super::failure_hook::AlertsKeyFailureHook;
 use super::master_sink::CachedMasterKey;
@@ -31,7 +32,7 @@ use crate::state::end_user_identity::production_cache;
 pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
-) -> Result<Arc<dyn KeyAuthenticator>, InstallError> {
+) -> Result<Arc<KeyRuntime>, InstallError> {
     let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
@@ -41,13 +42,18 @@ pub(super) fn compose(
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
-    Ok(Arc::new(HashedKeyAuthenticator {
+    let authenticator = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
             cache: key_cache,
             writer,
             permissions: Some(permissions),
         }),
+    });
+    Ok(Arc::new(KeyRuntime {
+        authenticator,
+        cache,
+        invalidation,
     }))
 }
 

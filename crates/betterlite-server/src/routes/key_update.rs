@@ -7,3 +7,5 @@ pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
     // the route owner fills this router
     Router::new()
 }
+
+mod tests;

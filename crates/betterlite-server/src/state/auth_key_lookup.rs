@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::state::central_auth_checks::build::GatewayCache;
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_config::types::Config;
@@ -27,7 +29,13 @@ pub struct Slot {
 enum Installed {
     Unbuilt,
     Failed,
-    Ready(Arc<dyn KeyAuthenticator>),
+    Ready(Arc<KeyRuntime>),
+}
+
+pub struct KeyRuntime {
+    pub authenticator: Arc<dyn KeyAuthenticator>,
+    pub cache: Arc<GatewayCache>,
+    pub invalidation: Arc<AuthInvalidation>,
 }
 
 impl Slot {
@@ -47,7 +55,18 @@ impl Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
         {
-            Installed::Ready(authenticator) => Some(Arc::clone(authenticator)),
+            Installed::Ready(runtime) => Some(Arc::clone(&runtime.authenticator)),
+            Installed::Failed | Installed::Unbuilt => None,
+        }
+    }
+
+    pub fn runtime(&self) -> Option<Arc<KeyRuntime>> {
+        match &*self
+            .installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            Installed::Ready(runtime) => Some(Arc::clone(runtime)),
             Installed::Failed | Installed::Unbuilt => None,
         }
     }
@@ -62,7 +81,7 @@ impl Slot {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match &*installed {
-                Installed::Ready(authenticator) => return Some(Arc::clone(authenticator)),
+                Installed::Ready(runtime) => return Some(Arc::clone(&runtime.authenticator)),
                 Installed::Failed => return None,
                 Installed::Unbuilt => {}
             }
