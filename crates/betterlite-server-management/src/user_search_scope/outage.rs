@@ -37,8 +37,9 @@ pub fn service_unavailable(error: &UserSearchError) -> Option<ServiceUnavailable
         }
         UserSearchError::DatabaseNotConnected
         | UserSearchError::SettingsFlag
-        | UserSearchError::Settings(UiSettingsReadError::Table(_))
-        | UserSearchError::Settings(UiSettingsReadError::Stored(_))
+        | UserSearchError::Settings(
+            UiSettingsReadError::Table(_) | UiSettingsReadError::Stored(_),
+        )
         | UserSearchError::Scope(_)
         | UserSearchError::User(_)
         | UserSearchError::Team(_) => None,

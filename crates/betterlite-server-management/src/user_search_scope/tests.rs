@@ -42,11 +42,11 @@ use support::{
 mod postgres_support;
 mod support;
 
-type Fakes<'a> = (
-    &'a FakeSettings,
-    &'a FakeUsers,
-    &'a FakeTeams,
-    &'a FakeSearch,
+type Fakes<'fakes> = (
+    &'fakes FakeSettings,
+    &'fakes FakeUsers,
+    &'fakes FakeTeams,
+    &'fakes FakeSearch,
 );
 
 async fn run(
@@ -307,23 +307,23 @@ async fn team_http_error_maps_to_not_found() {
     let caller = principal(Some("caller"), None, &[]);
     let params = params_with_team("gone");
     let http = FakeTeams::failing(TeamMode::HttpError);
-    let error = run((&settings, &users, &http, &search), &caller, &params)
+    let not_found_error = run((&settings, &users, &http, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(
-        error,
+        not_found_error,
         UserSearchError::Scope(ScopeRejection::TeamNotFound { .. })
     ));
     assert_eq!(
-        error.to_string(),
+        not_found_error.to_string(),
         "scope_user_search_to_org is enabled but team 'gone' was not found."
     );
     let no_database = FakeTeams::failing(TeamMode::NoDatabase);
-    let error = run((&settings, &users, &no_database, &search), &caller, &params)
+    let lookup_error = run((&settings, &users, &no_database, &search), &caller, &params)
         .await
         .unwrap_err();
     assert!(matches!(
-        error,
+        lookup_error,
         UserSearchError::Team(TeamLookupError::NoDatabase)
     ));
 }

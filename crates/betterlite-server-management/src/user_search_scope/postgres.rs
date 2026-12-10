@@ -24,9 +24,9 @@ use crate::ui_settings_state::cache::{UiSettingsReadError, get_ui_settings_cache
 use crate::ui_settings_state::repository::UiSettingsRepository;
 
 // get_ui_settings_cached over the store's row, with the process-wide dual cache in front of it.
-pub struct CachedScopeSettings<'a, Memory> {
-    pub cache: &'a DualCache<Memory>,
-    pub repository: Option<&'a dyn UiSettingsRepository>,
+pub struct CachedScopeSettings<'cache, Memory> {
+    pub cache: &'cache DualCache<Memory>,
+    pub repository: Option<&'cache dyn UiSettingsRepository>,
 }
 
 #[async_trait]
@@ -40,8 +40,8 @@ where
 }
 
 // get_user_object(user_id=..., user_id_upsert=False), with memberships included.
-pub struct LookupScopeUsers<'a> {
-    pub lookup: Option<&'a UserLookup>,
+pub struct LookupScopeUsers<'lookup> {
+    pub lookup: Option<&'lookup UserLookup>,
 }
 
 #[async_trait]
@@ -77,8 +77,8 @@ pub(crate) fn scope_user(user: LiteLLMUserTable) -> ScopeUser {
 }
 
 // get_team_object(team_id=...): the cache first, then the database, without an upsert.
-pub struct LookupScopeTeams<'a> {
-    pub lookup: Option<&'a TeamLookup>,
+pub struct LookupScopeTeams<'lookup> {
+    pub lookup: Option<&'lookup TeamLookup>,
 }
 
 #[async_trait]
@@ -99,8 +99,8 @@ impl ScopeTeams for LookupScopeTeams<'_> {
 }
 
 // _user_table(prisma_client).find_many(where, skip, take, order={"created_at": "desc"}).
-pub struct PostgresScopeSearch<'a> {
-    pub store: Option<&'a PostgresStore>,
+pub struct PostgresScopeSearch<'store> {
+    pub store: Option<&'store PostgresStore>,
 }
 
 #[async_trait]

@@ -12,7 +12,7 @@ mod tests;
 
 use crate::team_lists::params::{DEFAULT_PAGE, UI_DEFAULT_PAGE_SIZE};
 use error::UserSearchError;
-use ports::{ScopeSearch as _, ScopeSettings, ScopeTeams, ScopeUsers};
+use ports::{ScopeSearch, ScopeSettings, ScopeTeams, ScopeUsers};
 
 // ui_view_users' query, after FastAPI's defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,12 +39,12 @@ impl Default for SearchParams {
 }
 
 // The collaborators ui_view_users reaches, as its body sees them.
-pub struct SearchDeps<'a> {
+pub struct SearchDeps<'deps> {
     pub database_connected: bool,
-    pub settings: &'a dyn ScopeSettings,
-    pub users: &'a dyn ScopeUsers,
-    pub teams: &'a dyn ScopeTeams,
-    pub search: &'a dyn ScopeSearch,
+    pub settings: &'deps dyn ScopeSettings,
+    pub users: &'deps dyn ScopeUsers,
+    pub teams: &'deps dyn ScopeTeams,
+    pub search: &'deps dyn ScopeSearch,
 }
 
 // LiteLLM_UserTableFiltered: the two fields the UI reads.
