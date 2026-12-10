@@ -64,14 +64,23 @@ pub async fn login(
 ) -> Response {
     let redirect_url = callback_url(state, &request);
     let secure = is_secure_request(&request, &state.trusted_network);
-    let outcome = match provider {
-        LoginProvider::Google => google(state, &redirect_url).await,
-        LoginProvider::Microsoft => microsoft(state, &redirect_url),
-        LoginProvider::Generic => generic(state, &redirect_url, secure).await,
-    };
-    match outcome {
+    match authorize(state, provider, &redirect_url, secure).await {
         Ok(redirect) => with_return_to(redirect, state, &request, return_to),
         Err(error) => *error,
+    }
+}
+
+// The debug route supplies its own callback without changing the state and PKCE cookie contract.
+pub async fn authorize(
+    state: &SsoLoginEntryState,
+    provider: LoginProvider,
+    redirect_url: &str,
+    secure: bool,
+) -> Result<Response, Box<Response>> {
+    match provider {
+        LoginProvider::Google => google(state, redirect_url).await,
+        LoginProvider::Microsoft => microsoft(state, redirect_url),
+        LoginProvider::Generic => generic(state, redirect_url, secure).await,
     }
 }
 
