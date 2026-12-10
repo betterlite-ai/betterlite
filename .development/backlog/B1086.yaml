@@ -1,14 +1,14 @@
 id: B1086
 milestone: M5 api families
 title: Assistant thread routes
-status: todo
+status: done
 depends_on: [B003, B004, B732, B1103, B2489, B8395]
 file: tasks/B1086-assistant-thread-routes.yaml
 covers:
   - "litellm/proxy/proxy_server.py"
 parent: B124
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3923

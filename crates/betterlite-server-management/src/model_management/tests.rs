@@ -320,12 +320,12 @@ fn deprecation_route_no_extra_grant_filter() {
 #[tokio::test]
 async fn group_missing_router_or_models_empty() {
     let admin = key(Some(UserRole::ProxyAdmin), None);
-    let empty = model_group_info(None, &admin, &request(None))
+    let empty = model_group_info(None, &admin, &request(None), &[])
         .await
         .unwrap();
     assert!(empty.is_empty());
     let ports = FakePorts::default();
-    let rows = model_group_info(Some(&ports), &admin, &request(None))
+    let rows = model_group_info(Some(&ports), &admin, &request(None), &[])
         .await
         .unwrap();
     assert!(rows.is_empty());
@@ -348,6 +348,7 @@ async fn admin_view_catalog_arguments() {
         Some(&ports),
         &key(Some(UserRole::ProxyAdminViewer), Some("team-a")),
         &request(None),
+        &[],
     )
     .await
     .unwrap();
@@ -384,6 +385,7 @@ async fn ordinary_caller_scope_arguments() {
             user_model: None,
             infer_model_from_keys: false,
         },
+        &[],
     )
     .await
     .unwrap();
@@ -414,9 +416,14 @@ async fn undiscoverable_before_group_lookup() {
         (String::from("hidden"), group("hidden")),
         (String::from("gamma"), group("gamma")),
     ]);
-    let rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
-        .await
-        .unwrap();
+    let rows = model_group_info(
+        Some(&ports),
+        &key(None, Some("team-a")),
+        &request(None),
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(row_names(&rows), ["alpha", "gamma"]);
     let calls = ports.calls();
     assert!(matches!(calls[0], Call::Available { .. }));
@@ -453,15 +460,15 @@ async fn first_seen_dedup_and_exact_empty_filter() {
         (String::from("beta"), group("beta")),
         (String::from("gamma"), group("gamma")),
     ]);
-    let all = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let all = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     assert_eq!(row_names(&all), ["alpha", "beta", "gamma"]);
-    let empty = model_group_info(Some(&ports), &key(None, None), &request(Some("")))
+    let empty = model_group_info(Some(&ports), &key(None, None), &request(Some("")), &[])
         .await
         .unwrap();
     assert!(empty.is_empty());
-    let exact = model_group_info(Some(&ports), &key(None, None), &request(Some("beta")))
+    let exact = model_group_info(Some(&ports), &key(None, None), &request(Some("beta")), &[])
         .await
         .unwrap();
     assert_eq!(row_names(&exact), ["beta"]);
@@ -471,7 +478,7 @@ async fn first_seen_dedup_and_exact_empty_filter() {
 async fn missing_group_metadata_default_row() {
     let mut ports = empty_ports();
     ports.available = vec![String::from("ghost")];
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     let row = wire(&rows[0]);
@@ -494,7 +501,7 @@ async fn metadata_costs_reach_the_row_as_floats() {
     info.max_input_tokens = Some(Decimal::new(128_000_i64, 0_u32));
     info.input_cost_per_token = Some(Decimal::new(25_i64, 2_u32));
     ports.metadata.insert(String::from("priced"), info);
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     let row = wire(&rows[0]);
@@ -522,7 +529,7 @@ async fn metadata_fields_replace_the_class_defaults() {
     ]);
     info.supports_fast_mode = true;
     ports.metadata.insert(String::from("smart"), info);
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     let row = wire(&rows[0]);
@@ -580,7 +587,7 @@ async fn public_group_marking_not_authorization() {
         (String::from("other"), group("other")),
         (String::from("hidden"), group("hidden")),
     ]);
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     assert_eq!(row_names(&rows), ["listed", "other"]);
@@ -607,7 +614,7 @@ async fn clientside_auth_params_keep_names_and_objects() {
         )])),
     ]);
     ports.metadata.insert(String::from("alpha"), info);
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     let row = wire(&rows[0]);
@@ -642,7 +649,7 @@ async fn callback_unique_public_names_original_group_objects() {
         (String::from("m2"), group("m2")),
         (String::from("m3"), group("m3")),
     ]);
-    let rows = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let rows = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap();
     assert_eq!(row_names(&rows), ["m3"]);
@@ -672,7 +679,7 @@ async fn dependency_errors_not_locally_wrapped() {
     let mut ports = empty_ports();
     ports.available = vec![String::from("alpha")];
     ports.fail_metadata = true;
-    let lookup_error = model_group_info(Some(&ports), &key(None, None), &request(None))
+    let lookup_error = model_group_info(Some(&ports), &key(None, None), &request(None), &[])
         .await
         .unwrap_err();
     assert!(matches!(
@@ -695,6 +702,7 @@ async fn dependency_errors_not_locally_wrapped() {
         Some(&listing_ports),
         &key(None, Some("team-a")),
         &request(None),
+        &[],
     )
     .await
     .unwrap_err();
@@ -707,9 +715,14 @@ async fn authenticated_routes_no_database_writes() {
     let mut ports = empty_ports();
     ports.available = vec![String::from("alpha")];
     ports.metadata.insert(String::from("alpha"), group("alpha"));
-    let _rows = model_group_info(Some(&ports), &key(None, Some("team-a")), &request(None))
-        .await
-        .unwrap();
+    let _rows = model_group_info(
+        Some(&ports),
+        &key(None, Some("team-a")),
+        &request(None),
+        &[],
+    )
+    .await
+    .unwrap();
     let _deprecations = deprecations(&source(), Some(3_i32));
     let calls = ports.calls();
     assert!(calls.iter().all(|call| matches!(

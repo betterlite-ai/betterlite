@@ -8,6 +8,7 @@ use axum::routing::get;
 use axum::{Extension, Json};
 use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
 use betterlite_server_management::model_info_v2::pipeline::{Request, list};
+use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use tokio_util::task::TaskTracker;
 
 use self::world::RequestWorld;
@@ -35,6 +36,7 @@ async fn model_info(
     State(world): State<Arc<world::World>>,
     caller: Option<Extension<AuthContext>>,
     Extension(tasks): Extension<TaskTracker>,
+    agent_sources: Option<Extension<AgentModelRows>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let Some(Extension(context)) = caller else {
@@ -59,6 +61,7 @@ async fn model_info(
     let request_world = RequestWorld {
         world: Arc::clone(&world),
         tasks,
+        agents: agent_sources.map(|Extension(rows)| rows),
     };
     let rows = world.rows();
     match list(rows, &request, &request_world, world.overlay.as_ref()).await {
