@@ -2,7 +2,6 @@ use betterlite_models::model_registration::JsonObject;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::RawFlag;
 use crate::loader::ConfigError;
 
 const MODE_KEY: &str = "mode";
@@ -26,55 +25,34 @@ pub(super) struct RawDeployment {
 // the probe reads these keys from each deployment's model_info map, under LiteLLM's names
 #[derive(Debug, Default, Deserialize)]
 struct RawInfo {
-    mode: Option<RawText>,
+    mode: Option<RawValue<String>>,
     #[serde(rename = "health_check_timeout")]
-    timeout: Option<RawSeconds>,
+    timeout: Option<RawValue<f64>>,
     #[serde(rename = "disable_background_health_check")]
-    background: Option<RawFlag>,
+    background: Option<RawValue<bool>>,
     #[serde(rename = "health_check_params")]
-    params: Option<RawParams>,
+    params: Option<RawValue<JsonObject>>,
     #[serde(rename = "health_check_model")]
-    model: Option<RawText>,
+    model: Option<RawValue<String>>,
     #[serde(rename = "health_check_max_tokens")]
-    max_tokens: Option<RawInteger>,
+    max_tokens: Option<RawValue<i64>>,
     #[serde(rename = "health_check_max_tokens_reasoning")]
-    reasoning: Option<RawInteger>,
+    reasoning: Option<RawValue<i64>>,
     #[serde(rename = "health_check_max_tokens_non_reasoning")]
-    non_reasoning: Option<RawInteger>,
+    non_reasoning: Option<RawValue<i64>>,
     #[serde(rename = "health_check_supports_max_tokens")]
-    supports_max_tokens: Option<RawFlag>,
+    supports_max_tokens: Option<RawValue<bool>>,
     #[serde(rename = "health_check_reasoning_effort")]
-    reasoning_effort: Option<RawText>,
+    reasoning_effort: Option<RawValue<String>>,
     #[serde(rename = "health_check_voice")]
-    voice: Option<RawText>,
+    voice: Option<RawValue<String>>,
 }
 
+// a key's declared type: the value when it parses as T, anything else names its dotted path
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum RawText {
-    Text(String),
-    Other(IgnoredAny),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawInteger {
-    Integer(i64),
-    Other(IgnoredAny),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawSeconds {
-    Integer(i64),
-    Float(f64),
-    Other(IgnoredAny),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawParams {
-    Mapping(JsonObject),
+pub(super) enum RawValue<T> {
+    Value(T),
     Other(IgnoredAny),
 }
 
@@ -110,88 +88,33 @@ impl RawDeployment {
             reasoning_effort,
             voice,
         } = self.model_info.unwrap_or_default();
-        let reasoning_tokens = integer(reasoning, &base, MAX_TOKENS_REASONING_KEY)?;
-        let non_reasoning_tokens = integer(non_reasoning, &base, MAX_TOKENS_NON_REASONING_KEY)?;
-        let supports = flag(supports_max_tokens, &base, SUPPORTS_MAX_TOKENS_KEY)?;
         Ok(Deployment {
-            mode: text(mode, &base, MODE_KEY)?,
-            timeout: seconds(timeout, &base, TIMEOUT_KEY)?,
-            background_disabled: flag(background, &base, DISABLE_BACKGROUND_KEY)?,
-            params: mapping(params, &base, PARAMS_KEY)?,
-            model: text(model, &base, MODEL_KEY)?,
-            max_tokens: integer(max_tokens, &base, MAX_TOKENS_KEY)?,
-            max_tokens_reasoning: reasoning_tokens,
-            max_tokens_non_reasoning: non_reasoning_tokens,
-            supports_max_tokens: supports,
-            reasoning_effort: text(reasoning_effort, &base, REASONING_EFFORT_KEY)?,
-            voice: text(voice, &base, VOICE_KEY)?,
+            mode: read(mode, &base, MODE_KEY)?,
+            timeout: read(timeout, &base, TIMEOUT_KEY)?,
+            background_disabled: read(background, &base, DISABLE_BACKGROUND_KEY)?,
+            params: read(params, &base, PARAMS_KEY)?,
+            model: read(model, &base, MODEL_KEY)?,
+            max_tokens: read(max_tokens, &base, MAX_TOKENS_KEY)?,
+            max_tokens_reasoning: read(reasoning, &base, MAX_TOKENS_REASONING_KEY)?,
+            max_tokens_non_reasoning: read(non_reasoning, &base, MAX_TOKENS_NON_REASONING_KEY)?,
+            supports_max_tokens: read(supports_max_tokens, &base, SUPPORTS_MAX_TOKENS_KEY)?,
+            reasoning_effort: read(reasoning_effort, &base, REASONING_EFFORT_KEY)?,
+            voice: read(voice, &base, VOICE_KEY)?,
         })
     }
 }
 
-fn text(value: Option<RawText>, base: &str, key: &str) -> Result<Option<String>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawText::Text(text)) => Ok(Some(text)),
-        Some(RawText::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: format!("{base}.{key}"),
-            value: false,
-        }),
-    }
-}
-
-fn flag(value: Option<RawFlag>, base: &str, key: &str) -> Result<Option<bool>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: format!("{base}.{key}"),
-            value: false,
-        }),
-    }
-}
-
-fn integer(value: Option<RawInteger>, base: &str, key: &str) -> Result<Option<i64>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawInteger::Integer(number)) => Ok(Some(number)),
-        Some(RawInteger::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: format!("{base}.{key}"),
-            value: false,
-        }),
-    }
-}
-
-fn seconds(value: Option<RawSeconds>, base: &str, key: &str) -> Result<Option<f64>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawSeconds::Float(seconds)) => Ok(Some(seconds)),
-        Some(RawSeconds::Integer(seconds)) => {
-            seconds
-                .to_string()
-                .parse::<f64>()
-                .map(Some)
-                .map_err(|source| ConfigError::InvalidFloat {
-                    path: format!("{base}.{key}"),
-                    source,
-                })
-        }
-        Some(RawSeconds::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: format!("{base}.{key}"),
-            value: false,
-        }),
-    }
-}
-
-fn mapping(
-    value: Option<RawParams>,
+pub(super) fn read<T>(
+    value: Option<RawValue<T>>,
     base: &str,
     key: &str,
-) -> Result<Option<JsonObject>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawParams::Mapping(params)) => Ok(Some(params)),
-        Some(RawParams::Other(_)) => Err(ConfigError::InvalidScalar {
+) -> Result<Option<T>, ConfigError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    match raw {
+        RawValue::Value(value) => Ok(Some(value)),
+        RawValue::Other(_) => Err(ConfigError::InvalidScalar {
             path: format!("{base}.{key}"),
             value: false,
         }),

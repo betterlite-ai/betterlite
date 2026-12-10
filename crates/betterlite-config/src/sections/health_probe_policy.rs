@@ -6,9 +6,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
-use self::deployment::{Deployment, RawDeployment};
+use self::deployment::{Deployment, RawDeployment, RawValue, read};
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 
@@ -18,8 +17,9 @@ const TIMEOUT_VARIABLE: &str = "HEALTH_CHECK_TIMEOUT_SECONDS";
 const PROMPT_VARIABLE: &str = "DEFAULT_HEALTH_CHECK_PROMPT";
 const DEFAULT_PROMPT: &str = "test from litellm";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
-const SKIP_DISABLED_PATH: &str = "general_settings.health_check_skip_disabled_background_models";
-const MODEL_GROUPS_PATH: &str = "general_settings.background_health_check_model_groups";
+const GENERAL_SETTINGS: &str = "general_settings";
+const SKIP_DISABLED_KEY: &str = "health_check_skip_disabled_background_models";
+const MODEL_GROUPS_KEY: &str = "background_health_check_model_groups";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -32,23 +32,9 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     #[serde(default, rename = "health_check_skip_disabled_background_models")]
-    skip_disabled_models: Option<RawFlag>,
+    skip_disabled_models: Option<RawValue<bool>>,
     #[serde(default, rename = "background_health_check_model_groups")]
-    model_groups: Option<RawGroups>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawFlag {
-    Boolean(bool),
-    Other(IgnoredAny),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawGroups {
-    Groups(Vec<String>),
-    Other(IgnoredAny),
+    model_groups: Option<RawValue<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,8 +74,10 @@ impl Section for Raw {
             skip_disabled_models,
             model_groups,
         } = self.general_settings;
-        let skip_disabled_models = skip_disabled_flag(skip_disabled_models)?;
-        let model_groups = group_set(model_groups)?;
+        let skip_disabled_models =
+            read(skip_disabled_models, GENERAL_SETTINGS, SKIP_DISABLED_KEY)?.unwrap_or(false);
+        let model_groups = read(model_groups, GENERAL_SETTINGS, MODEL_GROUPS_KEY)?
+            .map(|groups| groups.into_iter().collect::<BTreeSet<String>>());
         let configured_timeout = betterlite_env::number::<i64>(
             TIMEOUT_VARIABLE,
             &lookup.lookup(TIMEOUT_VARIABLE).unwrap_or_default(),
@@ -115,28 +103,6 @@ impl Section for Raw {
             prompt,
             deployments,
         })
-    }
-}
-
-fn skip_disabled_flag(value: Option<RawFlag>) -> Result<bool, ConfigError> {
-    match value {
-        None => Ok(false),
-        Some(RawFlag::Boolean(enabled)) => Ok(enabled),
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: SKIP_DISABLED_PATH.to_owned(),
-            value: false,
-        }),
-    }
-}
-
-fn group_set(value: Option<RawGroups>) -> Result<Option<BTreeSet<String>>, ConfigError> {
-    match value {
-        None => Ok(None),
-        Some(RawGroups::Groups(groups)) => Ok(Some(groups.into_iter().collect())),
-        Some(RawGroups::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: MODEL_GROUPS_PATH.to_owned(),
-            value: false,
-        }),
     }
 }
 
