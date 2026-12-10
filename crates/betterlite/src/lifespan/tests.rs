@@ -837,7 +837,7 @@ fn feedback_box_prints_a_centered_litellm_message() {
     let mut output = OutputBuffer::default();
     feedback::write_box(&mut output).unwrap();
     let text = output.text();
-    assert!(MESSAGES.iter().any(|message| text.contains(message)));
+    assert!(MESSAGES.iter().any(|message| text.contains(*message)));
 }
 
 #[tokio::test]
