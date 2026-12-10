@@ -9,6 +9,7 @@ use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
@@ -391,6 +392,7 @@ impl ProxyServe for RecordingServe {
         _environment: &'serve BTreeMap<String, String>,
         host: &'serve str,
         port: u16,
+        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         self.recorder.push(format!(
             "serve {host}:{port} models={}",

@@ -1,1 +1,29 @@
-{"name":"policy-hook-rejection","config":"model_list: []\ngeneral_settings:\n  master_key: sk-test","env":{},"upstream":[],"database":{"seed":{"users":[{"user_id":"owner"}],"keys":[{"token":"sk-target","user_id":"owner"}]}},"request":{"method":"POST","path":"/key/update","headers":{"authorization":"Bearer sk-test","content-type":"application/json"},"body":{"key":"sk-target","key_alias":"rejected"}},"compare":{"headers":[],"headers_present":[],"upstream_headers":[],"ignore":[{"pointer":"/error/message","why":"implementation-owned error text"}]}}
+name: policy-hook-rejection
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    custom_key_policy: hooks.reject
+env:
+  CONFIG_FILE_PATH: "{{files}}/config.yaml"
+upstream: []
+files:
+  config.yaml: "model_list: []"
+  hooks.py: |-
+    async def reject(request):
+        return {"decision": False, "message": "policy denied"}
+database:
+  seed:
+    users: [{user_id: owner}]
+    keys: [{token: sk-target, user_id: owner}]
+request:
+  method: POST
+  path: /key/update
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {key: sk-target, key_alias: rejected}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: implementation-owned error text}

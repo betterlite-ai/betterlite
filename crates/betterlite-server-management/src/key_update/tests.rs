@@ -292,7 +292,6 @@ fn unexpected_error_to_auth() {
 #[tokio::test]
 async fn update_by_alias() {
     let harness = Harness::default();
-    // the existing-key read resolved the alias to the stored row, which names no request key of its own
     let result = run(&harness, request(r#"{"key_alias":"old"}"#))
         .await
         .unwrap();
@@ -323,7 +322,6 @@ async fn update_by_alias() {
 
 #[tokio::test]
 async fn missing_key() {
-    // a request with neither identifier never reaches the update body
     let decoded = decode_key_request(br#"{"spend":0}"#).unwrap();
     let error = match UpdateKeyRequest::read(&decoded) {
         Ok(_request) => panic!("a request without a key or alias must fail"),
@@ -333,7 +331,6 @@ async fn missing_key() {
         error.to_string(),
         "either key or key_alias must be provided"
     );
-    // a token that matches no row is the source's 404 carried on the key param
     let failure =
         super::error::resolve_failure(&KeyReassignmentError::from(KeyPatchError::KeyNotFound));
     let error = super::error::caught(failure);
@@ -381,7 +378,6 @@ fn nonfinite_max_budget(#[case] amount: Amount) {
     let error = super::error::caught(CaughtFailure::from(rejected));
     assert_eq!(error.code, "400");
     assert_eq!(error.error_type, "auth_error");
-    // a finite budget passes the same guard
     validate_budget(MAX_BUDGET, Some(Amount::Finite(Decimal::new(5, 0)))).unwrap();
 }
 
@@ -404,11 +400,9 @@ fn changed_by_event_header() {
     let with_header = changed_by(Some("owner@example.com"), Some("auditor"));
     assert_eq!(with_header.write, "owner@example.com");
     assert_eq!(with_header.event, Some("auditor"));
-    // an update without the header still writes its changed_by, but the event carries none
     let without = changed_by(Some("owner@example.com"), None);
     assert_eq!(without.write, "owner@example.com");
     assert_eq!(without.event, None);
-    // a request made by the proxy admin itself names the admin for the budget row
     let admin = changed_by(None, Some("auditor"));
     assert_eq!(admin.write, LITELLM_PROXY_ADMIN_NAME);
     assert_eq!(admin.event, Some("auditor"));
@@ -428,7 +422,6 @@ async fn postgres_pinned_rows() {
         team_id: None,
     })
     .await;
-    // the read hashes the presented token before it looks the row up
     let existing = crate::key_reassignment::existing_key::get_and_validate_existing_key(
         Some("sk-live"),
         None,
@@ -484,7 +477,6 @@ async fn postgres_pinned_rows() {
         stored.get("settings_updated_at"),
         Some(JsonData::String(_))
     ));
-    // spend:key:<hash> keeps the same stable hash the row and the cache eviction use
     assert_eq!(hash_token_if_needed(&hashed), hashed);
     db.close().await;
 }

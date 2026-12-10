@@ -435,6 +435,7 @@ impl ProxyServe for FakeServe {
         environment: &'serve BTreeMap<String, String>,
         host: &'serve str,
         port: u16,
+        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let models = config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");

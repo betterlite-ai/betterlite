@@ -1,6 +1,7 @@
 use crate::state::ServerState;
 use axum::Router;
 use axum::routing::post;
+use betterlite_server_management::python_hooks::PythonHooks;
 use std::sync::Arc;
 
 use self::wiring::UpdateState;
@@ -10,14 +11,14 @@ mod context;
 mod effects;
 mod grants;
 mod http;
-mod support;
+pub(in crate::routes) mod support;
 mod wiring;
 
 mod tests;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+pub(crate) fn routes(state: &Arc<ServerState>, python_hooks: &Arc<PythonHooks>) -> Router {
     Router::new()
         .route(http::UPDATE_PATH, post(http::update))
-        .with_state(Arc::new(UpdateState::build(state)))
+        .with_state(Arc::new(UpdateState::build(state, python_hooks)))
 }

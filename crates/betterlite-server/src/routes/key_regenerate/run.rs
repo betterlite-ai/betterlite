@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
+use betterlite_auth::auth_org_lookup::ports::GatewayOrgCache;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -234,7 +235,14 @@ fn row_runtime<'deps>(
             tasks,
             delivery: Arc::new(RotatedSink),
         },
-        reads: limit_reads(state, store, tasks, cache),
+        reads: limit_reads(
+            state,
+            store,
+            tasks,
+            Arc::new(GatewayOrgCache {
+                cache: Arc::clone(cache),
+            }),
+        ),
     }
 }
 

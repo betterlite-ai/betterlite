@@ -30,7 +30,6 @@ pub(super) const fn failure(message: String) -> CaughtFailure {
     }
 }
 
-// the 500 _get_and_validate_existing_key raises: an update has no row to read without a database
 pub(super) const NO_DATABASE: &str = "Database not connected";
 
 #[cfg_attr(test, mutants::skip)]
@@ -98,7 +97,6 @@ pub(super) fn alias_uniqueness_failure(error: AliasUniquenessError) -> CaughtFai
     }
 }
 
-// the custom_key_policy closure builds its request through the two JSON text columns
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn column_decode(error: ColumnError) -> DecodeError {
     match error {
@@ -110,7 +108,6 @@ pub(super) fn column_decode(error: ColumnError) -> DecodeError {
     }
 }
 
-// the org reads here run against the writer with no cache in front of them, as get_org_object does for key updates
 pub(super) struct NoOrgCache;
 
 #[async_trait]
@@ -141,7 +138,6 @@ impl OrgCache for NoOrgCache {
     }
 }
 
-// the access-group rows the sync moves are evicted only when the live invalidation is installed
 pub(super) struct NoGroupsCache;
 
 pub(super) static NO_GROUPS_CACHE: NoGroupsCache = NoGroupsCache;
@@ -155,8 +151,7 @@ impl AccessGroupCache for NoGroupsCache {
     }
 }
 
-// the write retry's failure_handler: a failed key write is logged and never retried past its budget
-pub(super) struct LoggedFailure;
+pub(in crate::routes) struct LoggedFailure;
 
 impl FailureSink for LoggedFailure {
     #[cfg_attr(test, mutants::skip)]

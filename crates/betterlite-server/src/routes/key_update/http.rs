@@ -37,7 +37,6 @@ pub(super) const UPDATE_PATH: &str = "/key/update";
 const FUNCTION_NAME: &str = "update_key_fn";
 const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 
-// POST /key/update as update_key_fn runs it: the caller, the resolved key row, then the effects in source order.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn update(
     State(state): State<Arc<UpdateState>>,
@@ -122,7 +121,6 @@ fn authenticate(context: Option<Extension<AuthContext>>) -> Option<(UserAPIKeyAu
     Some((auth, principal))
 }
 
-// FastAPI decodes the required body before the route runs, so a body that is not the model is a 422.
 #[cfg_attr(test, mutants::skip)]
 fn request_from_body(body: &Bytes) -> Result<UpdateKeyRequest, Box<Response>> {
     let value = decode_key_request(body).map_err(|error| {
@@ -137,7 +135,6 @@ fn request_from_body(body: &Bytes) -> Result<UpdateKeyRequest, Box<Response>> {
     })
 }
 
-// The route's except: the ProxyException update_key_fn already raised is the response, logged once.
 #[cfg_attr(test, mutants::skip)]
 fn proxy_response(proxy: Box<ProxyException>) -> Response {
     tracing::error!("Error updating key: {}", proxy.message);

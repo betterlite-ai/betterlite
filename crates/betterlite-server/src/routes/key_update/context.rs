@@ -16,8 +16,10 @@ use tokio_util::task::TaskTracker;
 
 use super::checks::Checks;
 use super::effects::ProductionEffects;
-use super::wiring::{UpdateState, empty_registry, limit_reads, stored_cipher};
+use super::support::NoOrgCache;
+use super::wiring::UpdateState;
 use crate::cost_estimate_route::deployments::DeploymentSet;
+use crate::routes::key_regenerate::wiring::{empty_registry, limit_reads, stored_cipher};
 
 pub(super) struct UpdateCall<'call> {
     pub(super) state: &'call UpdateState,
@@ -72,7 +74,7 @@ pub(super) async fn build_context<'deps>(
     let reads = state
         .database
         .as_deref()
-        .map(|store| limit_reads(state.server.as_ref(), store, tasks));
+        .map(|store| limit_reads(state.server.as_ref(), store, tasks, Arc::new(NoOrgCache)));
     let hooks = state.loaded_hooks().await;
     UpdateContext {
         runtime,

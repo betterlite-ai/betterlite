@@ -80,7 +80,9 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
         python_hooks,
         ..
     } = inputs;
-    let served = serve.run(config, &environment, &host, port).await;
+    let served = serve
+        .run(config, &environment, &host, port, Arc::clone(&python_hooks))
+        .await;
     let stopped = shutdown::run(
         shutdown::ShutdownInputs {
             steps: shutdown.as_ref(),

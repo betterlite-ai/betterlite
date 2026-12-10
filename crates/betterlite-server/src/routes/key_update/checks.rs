@@ -59,7 +59,6 @@ pub(super) struct Checks<'deps> {
     pub(super) max_recurse_depth: i64,
 }
 
-// get_team_object(check_db_only=True) for the target key's team, as the block and member checks read it
 struct Teams<'deps> {
     lookup: &'deps TeamLookup,
 }
@@ -243,7 +242,6 @@ enum LimitScope<'key> {
     Project(&'key str),
     Organization(&'key OrganizationTable),
 }
-// _enforce_upperbound_key_params for the team, project or org the update resolved
 #[cfg_attr(test, mutants::skip)]
 async fn checked_limits(
     reads: Option<&PostgresKeyLimitReads>,
@@ -261,7 +259,6 @@ async fn checked_limits(
     checked.map_err(limit_failure)
 }
 
-// get_team_object(check_db_only=True): a team the key is not in yet is absent, not an error
 #[cfg_attr(test, mutants::skip)]
 async fn fresh_team_row(
     lookup: &TeamLookup,
@@ -279,7 +276,6 @@ async fn fresh_team_row(
     }
 }
 
-// get_org_object: an org the key is not in yet is absent, not an error
 #[cfg_attr(test, mutants::skip)]
 async fn fresh_org_row(
     reads: Option<&PostgresKeyLimitReads>,

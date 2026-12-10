@@ -6,6 +6,7 @@ use betterlite_config::types::Config;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::{self, ServerError};
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -160,6 +161,7 @@ pub trait ProxyServe: Send + Sync {
         environment: &'serve BTreeMap<String, String>,
         host: &'serve str,
         port: u16,
+        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>>;
 }
 
@@ -173,11 +175,12 @@ impl ProxyServe for RealProxyServe {
         environment: &'serve BTreeMap<String, String>,
         host: &'serve str,
         port: u16,
+        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         Box::pin(async move {
             let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
             let chat = chat_executor(&config, environment, random)?;
-            server::run(config, chat, host, port).await?;
+            server::run(config, chat, host, port, python_hooks).await?;
             Ok(())
         })
     }

@@ -7,12 +7,12 @@ use crate::app::inference::native_compaction;
 use crate::middleware::request_root_paths::RootPaths;
 use crate::middleware::request_stack;
 use crate::pre_call::rewrites::resolve_call_id;
+use crate::routes;
 use crate::routes::chat::CallContext;
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::embeddings::embedding_routes;
-use crate::routes::router;
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
@@ -36,6 +36,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
@@ -98,17 +99,43 @@ pub async fn run(
     chat: ChatExecutor,
     host: &str,
     port: u16,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
     let listener = bind(host, port).await?;
     // a taken port stops startup before the application is built
-    Box::pin(run_with_listener(config, chat, listener, host)).await
+    Box::pin(run_with_listener_and_hooks(
+        config,
+        chat,
+        listener,
+        host,
+        python_hooks,
+    ))
+    .await
 }
 
+#[cfg(test)]
 pub async fn run_with_listener(
     config: Config,
     chat: ChatExecutor,
     listener: TcpListener,
     host: &str,
+) -> Result<(), ServerError> {
+    run_with_listener_and_hooks(
+        config,
+        chat,
+        listener,
+        host,
+        Arc::new(PythonHooks::new(None)),
+    )
+    .await
+}
+
+pub async fn run_with_listener_and_hooks(
+    config: Config,
+    chat: ChatExecutor,
+    listener: TcpListener,
+    host: &str,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
     let shutting_down = Arc::new(AtomicBool::new(false));
     let outbound = chat.client.clone();
@@ -124,9 +151,15 @@ pub async fn run_with_listener(
     let intake_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
         pipeline.record(event);
     });
-    let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)?
-        .layer(Extension(intake_recorder))
-        .layer(from_fn_with_state(events, service_events));
+    let app = application(
+        &config,
+        chat,
+        Arc::clone(&shutting_down),
+        &tasks,
+        python_hooks,
+    )?
+    .layer(Extension(intake_recorder))
+    .layer(from_fn_with_state(events, service_events));
     let background = Background { outbound, tasks };
     let served = Box::pin(serve(app, shutting_down, background, host, listener)).await;
     logging.pipeline.stop().await;
@@ -187,6 +220,7 @@ pub(crate) fn application(
     chat: ChatExecutor,
     shutting_down: Arc<AtomicBool>,
     tasks: &TaskTracker,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<Router, ServerError> {
     let shared = shared_state::shared_from_process(&chat)
         .map_err(|source| ServerError::AwsCredentials { source })?;
@@ -212,9 +246,10 @@ pub(crate) fn application(
         azure: &state.azure_runtime.composition,
     };
     let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
-    let routed = router(state, shutting_down, endpoints, embeddings)
-        .layer(Extension(counter))
-        .layer(Extension(tasks.clone()));
+    let routed =
+        routes::router_with_hooks(state, shutting_down, endpoints, embeddings, python_hooks)
+            .layer(Extension(counter))
+            .layer(Extension(tasks.clone()));
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,

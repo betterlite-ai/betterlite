@@ -46,8 +46,8 @@ mod key_delete;
 mod key_info;
 mod key_list;
 mod key_management;
-mod key_regenerate;
-mod key_update;
+pub(super) mod key_regenerate;
+pub(super) mod key_update;
 mod login;
 mod managed_file;
 mod management_v1;
@@ -142,6 +142,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_server_management::python_hooks::PythonHooks;
 use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -151,7 +152,7 @@ use tower::timeout::TimeoutLayer;
 
 // the stub routers merge in one list; splitting them into near-identical halves trips the similarity check
 macro_rules! stub_router {
-    ($state:expr) => {
+    ($state:expr, $python_hooks:expr) => {
         Router::new()
             .merge(access_group_read::routes($state))
             .merge(assistant_runs::routes($state))
@@ -220,7 +221,7 @@ macro_rules! stub_router {
             .merge(customer_create::routes($state))
             .merge(jwt_mapping_api::routes($state))
             .merge(key_info::routes($state))
-            .merge(key_update::routes($state))
+            .merge(key_update::routes($state, $python_hooks))
             .merge(master_key_rotation::routes($state))
             .merge(model_create::routes($state))
             .merge(model_info_v1::routes($state))
@@ -269,11 +270,28 @@ macro_rules! stub_router {
     };
 }
 
+#[cfg(test)]
 pub(crate) fn router(
     state: Arc<ServerState>,
     shutting_down: Arc<AtomicBool>,
     chat: Router,
     embeddings: Router,
+) -> Router {
+    router_with_hooks(
+        state,
+        shutting_down,
+        chat,
+        embeddings,
+        Arc::new(PythonHooks::new(None)),
+    )
+}
+
+pub(crate) fn router_with_hooks(
+    state: Arc<ServerState>,
+    shutting_down: Arc<AtomicBool>,
+    chat: Router,
+    embeddings: Router,
+    python_hooks: Arc<PythonHooks>,
 ) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
@@ -292,7 +310,7 @@ pub(crate) fn router(
         .merge(model_routes(&state.config.model_list))
         .merge(chat)
         .merge(embeddings)
-        .merge(stub_router!(&state))
+        .merge(stub_router!(&state, &python_hooks))
         .merge(scim_router(&state));
     // the extension layer takes the owned handle, so the calls after it reuse a clone
     let public_state = Arc::clone(&state);

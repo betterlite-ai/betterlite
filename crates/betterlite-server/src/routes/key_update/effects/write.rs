@@ -69,7 +69,6 @@ pub(super) async fn perform(
     }
 }
 
-// prisma_client.update_data(token=key, data={**update_values, "token": key})
 #[cfg_attr(test, mutants::skip)]
 async fn ordinary(
     effects: &ProductionEffects<'_>,

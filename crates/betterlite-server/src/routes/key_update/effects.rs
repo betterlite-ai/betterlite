@@ -47,7 +47,6 @@ mod authorize;
 mod cache;
 mod write;
 
-// The collaborators update_key_fn reads once its request and caller are known, all borrowed for the request.
 pub(super) struct ProductionEffects<'deps> {
     pub(super) state: &'deps ServerState,
     pub(super) store: Option<&'deps PostgresStore>,
@@ -238,7 +237,6 @@ impl UpdateEffects for ProductionEffects<'_> {
         _existing: LiteLLMVerificationToken,
         _response: &Option<Row>,
     ) {
-        // async_key_updated_hook runs off the request; no key event sink is wired into this route yet
         tracing::debug!(
             changed_by = self.changed_by.event,
             "no key event sink is configured for an updated key"
