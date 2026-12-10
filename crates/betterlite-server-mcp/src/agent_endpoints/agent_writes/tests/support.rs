@@ -122,6 +122,27 @@ pub(crate) struct StoreRecords {
     pub(crate) deleted: Vec<String>,
 }
 
+enum FakeCall<'a> {
+    Add {
+        agent: &'a AgentConfig,
+        created_by: &'a str,
+        agent_id: Option<&'a str>,
+    },
+    Update {
+        agent_id: &'a str,
+        agent: &'a AgentConfig,
+        updated_by: &'a str,
+    },
+    Patch {
+        agent_id: &'a str,
+        agent: &'a PatchAgentRequest,
+        updated_by: &'a str,
+    },
+    Delete {
+        agent_id: &'a str,
+    },
+}
+
 pub(crate) struct FakeStore {
     records: Mutex<StoreRecords>,
     result: AgentResponse,
@@ -153,78 +174,66 @@ impl FakeStore {
         self.failure
             .map_or_else(|| Ok(()), |failure| Err(failure.error()))
     }
+
+    // The failure switch, the one record and the answer every store call shares.
+    fn recording(&self, call: FakeCall<'_>) -> Result<AgentResponse, AgentPersistenceError> {
+        self.store_failure()?;
+        let mut records = lock(&self.records);
+        match call {
+            FakeCall::Add {
+                agent,
+                created_by,
+                agent_id,
+            } => records.added.push(AddedAgent {
+                agent: agent.clone(),
+                created_by: created_by.to_owned(),
+                agent_id: agent_id.map(str::to_owned),
+            }),
+            FakeCall::Update {
+                agent_id,
+                agent,
+                updated_by,
+            } => records.updated.push(UpdatedAgent {
+                agent_id: agent_id.to_owned(),
+                agent: agent.clone(),
+                updated_by: updated_by.to_owned(),
+            }),
+            FakeCall::Patch {
+                agent_id,
+                agent,
+                updated_by,
+            } => records.patched.push(PatchedAgent {
+                agent_id: agent_id.to_owned(),
+                agent: agent.clone(),
+                updated_by: updated_by.to_owned(),
+            }),
+            FakeCall::Delete { agent_id } => records.deleted.push(agent_id.to_owned()),
+        }
+        drop(records);
+        Ok(self.result.clone())
+    }
 }
 
 impl AgentWriteStore for FakeStore {
-    fn add_agent(
-        &self,
-        agent: &AgentConfig,
-        created_by: &str,
-        agent_id: Option<&str>,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
-        let outcome = match self.store_failure() {
-            Ok(()) => {
-                lock(&self.records).added.push(AddedAgent {
-                    agent: agent.clone(),
-                    created_by: created_by.to_owned(),
-                    agent_id: agent_id.map(str::to_owned),
-                });
-                Ok(self.result.clone())
-            }
-            Err(error) => Err(error),
-        };
-        ready(outcome)
+    #[rustfmt::skip]
+    fn add_agent(&self, agent: &AgentConfig, created_by: &str, agent_id: Option<&str>) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        ready(self.recording(FakeCall::Add { agent, created_by, agent_id }))
     }
 
-    fn update_agent(
-        &self,
-        agent_id: &str,
-        agent: &AgentConfig,
-        updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
-        let outcome = match self.store_failure() {
-            Ok(()) => {
-                lock(&self.records).updated.push(UpdatedAgent {
-                    agent_id: agent_id.to_owned(),
-                    agent: agent.clone(),
-                    updated_by: updated_by.to_owned(),
-                });
-                Ok(self.result.clone())
-            }
-            Err(error) => Err(error),
-        };
-        ready(outcome)
+    #[rustfmt::skip]
+    fn update_agent(&self, agent_id: &str, agent: &AgentConfig, updated_by: &str) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        ready(self.recording(FakeCall::Update { agent_id, agent, updated_by }))
     }
 
-    fn patch_agent(
-        &self,
-        agent_id: &str,
-        agent: &PatchAgentRequest,
-        updated_by: &str,
-    ) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
-        let outcome = match self.store_failure() {
-            Ok(()) => {
-                lock(&self.records).patched.push(PatchedAgent {
-                    agent_id: agent_id.to_owned(),
-                    agent: agent.clone(),
-                    updated_by: updated_by.to_owned(),
-                });
-                Ok(self.result.clone())
-            }
-            Err(error) => Err(error),
-        };
-        ready(outcome)
+    #[rustfmt::skip]
+    fn patch_agent(&self, agent_id: &str, agent: &PatchAgentRequest, updated_by: &str) -> impl Future<Output = Result<AgentResponse, AgentPersistenceError>> + Send {
+        ready(self.recording(FakeCall::Patch { agent_id, agent, updated_by }))
     }
 
-    fn delete_agent(
-        &self,
-        agent_id: &str,
-    ) -> impl Future<Output = Result<(), AgentPersistenceError>> + Send {
-        let outcome = match self.store_failure() {
-            Ok(()) => {
-                lock(&self.records).deleted.push(agent_id.to_owned());
-                Ok(())
-            }
+    #[rustfmt::skip]
+    fn delete_agent(&self, agent_id: &str) -> impl Future<Output = Result<(), AgentPersistenceError>> + Send {
+        let outcome = match self.recording(FakeCall::Delete { agent_id }) {
+            Ok(_stored) => Ok(()),
             Err(error) => Err(error),
         };
         ready(outcome)
