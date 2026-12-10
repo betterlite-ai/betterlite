@@ -166,7 +166,7 @@ async fn v2_projection_reads_the_limiter_spend_counter() {
         spend: Decimal::TWO,
         keys: Mutex::new(Vec::new()),
     });
-    let spend_reader: Arc<dyn JobSpendReader> = reader.clone();
+    let spend_reader: Arc<dyn JobSpendReader> = Arc::clone(&reader);
     let response = application(route_state(spend_reader))
         .oneshot(
             Request::get("/v2/user/info?user_id=u1")
@@ -205,12 +205,12 @@ async fn missing_credentials_answer_unauthorized() {
         keys: Mutex::new(Vec::new()),
     });
     let spend_reader: Arc<dyn JobSpendReader> = reader;
-    let application = Router::new()
+    let gateway = Router::new()
         .route(V1_PATH, get(user_info))
         .route(V2_PATH, get(user_info))
         .with_state(route_state(spend_reader))
         .layer(Extension(TaskTracker::new()));
-    let response = application
+    let response = gateway
         .oneshot(Request::get("/user/info").body(Body::empty()).unwrap())
         .await
         .unwrap();
