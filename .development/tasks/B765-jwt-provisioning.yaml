@@ -109,6 +109,8 @@ description: >-
   B10245 already wires this stage into the shared auth files as `AuthBackend::Credential(CredentialStage::JwtProvisioning)`, after JwtDbTeams and before AuthKeyLookup, and gives it crates/betterlite-server/src/auth/jwt_provisioning.rs with JwtProvisioningStep, a rule.rs holding JwtProvisioningRule and JwtProvisioningStageInput, and an empty tests.rs; until this task fills it, the step hands on its caller and answers a 500 not built once its rule is installed. Fill JwtProvisioningStep's CredentialStep methods (stage_input, prefetched, run_stage), its rule.rs and its tests.rs, keep the JwtProvisioningRule and JwtProvisioningStageInput names with their Clone and Debug derives (CredentialInput names them), take the route, method, headers, query and body from StageRequest::read in auth/stage_request.rs when the stage needs them, and return failures as `StageFailure::Credential(CredentialStage::JwtProvisioning, exception)`; the shared error mapping already answers them. Leave auth.rs, auth_identity.rs, auth_identity/stage_dispatch.rs, carried_context.rs, failures.rs, auth_errors.rs and auth_request_models/tests.rs as they are.
 scope:
   paths:
+    - "tools/oracle/helpers/b780/fixtures/world.py"
+    - "tools/oracle/helpers/b780/fixtures/types.py"
     - "crates/betterlite-server/src/auth/auth_identity/credential_stages/tests.rs"
     - crates/betterlite-auth/src/jwt_provisioning.rs
     - crates/betterlite-auth/src/jwt_provisioning/**
