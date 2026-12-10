@@ -96,5 +96,5 @@ pitfalls:
 - Slot::install builds off the async thread and opens the store's pool; a route that asks for the invalidation before any auth request must go through the same install, never a second build.
 review_level: standard
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 1100
   max_new_expects: 0
