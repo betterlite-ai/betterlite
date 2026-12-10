@@ -46,27 +46,21 @@ impl Slot {
 
     #[must_use]
     pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        let Some(ready) = Self::composed(self) else {
-            return None;
-        };
+        let ready = Self::composed(self)?;
         Some(Arc::clone(&ready.authenticator))
     }
 
     // The shared writer the management routes evict through; None until the server installs the one composition.
     #[must_use]
     pub(crate) fn invalidation(state: &Arc<ServerState>) -> Option<Arc<AuthInvalidation>> {
-        let Some(ready) = Self::composed(&state.auth_key_lookup) else {
-            return None;
-        };
+        let ready = Self::composed(&state.auth_key_lookup)?;
         Some(Arc::clone(&ready.invalidation))
     }
 
     // The gateway cache inside that same composition, which the team and org lookups read through.
     #[must_use]
     pub(crate) fn gateway_cache(state: &Arc<ServerState>) -> Option<Arc<GatewayCache>> {
-        let Some(ready) = Self::composed(&state.auth_key_lookup) else {
-            return None;
-        };
+        let ready = Self::composed(&state.auth_key_lookup)?;
         Some(Arc::clone(&ready.cache))
     }
 
