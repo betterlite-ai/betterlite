@@ -131,7 +131,6 @@ pub mod scim_records;
 pub mod scim_role_settings;
 pub mod scim_user_delete;
 pub mod shared_stream;
-pub mod signup_defaults_routes;
 pub mod sse_data_generator;
 pub mod sso;
 pub mod sso_browser_session;
