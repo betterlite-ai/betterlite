@@ -8,7 +8,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_provider::azure_dispatch::call::Composition;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[test]
@@ -19,8 +19,8 @@ fn stream_probe_is_rejected() {
         composition: Arc::new(Composition::default()),
         anthropic: None,
         catalog: CatalogCapabilities {
-            chat_models: Default::default(),
-            text_models: Default::default(),
+            chat_models: BTreeSet::default(),
+            text_models: BTreeSet::default(),
         },
     };
     let request =

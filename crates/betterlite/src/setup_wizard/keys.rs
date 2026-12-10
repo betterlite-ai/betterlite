@@ -146,7 +146,7 @@ pub(super) fn settings(
         writeln!(
             io.writer,
             "{}",
-            grey("  Enter a valid port number (1–65535).", io.colors)
+            grey("  Enter a valid port number (1\u{2013}65535).", io.colors)
         )?;
     };
     let entered = SecretString::from(io.ask("Master key", "[auto-generate]")?);
@@ -183,14 +183,14 @@ fn connected(io: &mut WizardIo<'_>, provider: &Provider, valid: bool) -> Result<
     let report = if valid {
         format!(
             "  {} {} connected successfully",
-            green("✔", io.colors),
+            green("\u{2714}", io.colors),
             bold(provider.name, io.colors)
         )
     } else {
         format!(
-            "  ✘ {} {}",
+            "  \u{2718} {} {}",
             bold(provider.name, io.colors),
-            grey("— invalid API key", io.colors)
+            grey("\u{2014} invalid API key", io.colors)
         )
     };
     writeln!(io.writer, "{report}")?;

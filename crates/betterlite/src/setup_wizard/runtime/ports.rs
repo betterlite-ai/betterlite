@@ -18,6 +18,7 @@ use betterlite_sdk::completion_request::ports::{
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use std::time::{Duration, Instant};
+use tokio::time::sleep;
 use uuid::Uuid;
 
 pub(super) struct Ports {
@@ -131,7 +132,7 @@ impl ModelFacts for Ports {
 #[async_trait]
 impl Sleeper for Ports {
     async fn sleep(&self, duration: Duration) {
-        tokio::time::sleep(duration).await;
+        sleep(duration).await;
     }
 }
 

@@ -196,7 +196,7 @@ fn deployment(
     declared.model_info.id = Some(resolved.model.clone());
     let credentials = &config.sections.openai_credentials;
     let defaults = OpenAiDefaults {
-        request_timeout: Some(30.0),
+        request_timeout: Some(30.0_f64),
         api_bases: vec![credentials.api_base.clone()],
         api_keys: Vec::new(),
         organization: credentials.organization.clone(),

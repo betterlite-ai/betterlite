@@ -49,20 +49,20 @@ fn parameters(lines: &mut Vec<String>, provider: &Provider, env: &mut Environmen
     if let Some(key) = provider.env_key.filter(|key| env.contains_key(*key)) {
         lines.push(format!("      api_key: os.environ/{key}"));
     }
-    let base = if let Some(fixed) = provider.api_base {
-        Some(SecretString::from(fixed))
-    } else if provider.needs_api_base {
-        env.shift_remove(&format!(
-            "_LITELLM_AZURE_AI_API_BASE_{}",
-            provider.id.as_str().to_uppercase()
-        ))
-    } else {
-        None
-    };
-    if let Some(base) = base {
+    let base = provider.api_base.map(SecretString::from).or_else(|| {
+        if provider.needs_api_base {
+            env.shift_remove(&format!(
+                "_LITELLM_AZURE_AI_API_BASE_{}",
+                provider.id.as_str().to_uppercase()
+            ))
+        } else {
+            None
+        }
+    });
+    if let Some(endpoint) = base {
         lines.push(format!(
             "      api_base: \"{}\"",
-            yaml_escape(base.expose_secret())
+            yaml_escape(endpoint.expose_secret())
         ));
     }
     if let Some(version) = provider.api_version {

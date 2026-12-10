@@ -60,7 +60,7 @@ impl WizardIo<'_> {
     fn ask(&mut self, label: &str, hint: &str) -> Result<String, WizardError> {
         let prompt = format!(
             "  {} {label} {}: ",
-            blue("❯", self.colors),
+            blue("\u{276f}", self.colors),
             grey(hint, self.colors)
         );
         Ok(styled_input(
@@ -74,7 +74,7 @@ impl WizardIo<'_> {
         writeln!(
             self.writer,
             "\n{}\n",
-            dim(&format!("  {}", "╌".repeat(74)), self.colors)
+            dim(&format!("  {}", "\u{254c}".repeat(74)), self.colors)
         )?;
         writeln!(self.writer, "  {}", bold(title, self.colors))
     }
@@ -124,7 +124,7 @@ fn run(io: &mut WizardIo<'_>, deps: &WizardDeps<'_>) -> Result<WizardOutcome, Wi
         writeln!(
             io.writer,
             "\n  {} {error}",
-            bold("✘ Could not write config:", io.colors)
+            bold("\u{2718} Could not write config:", io.colors)
         )?;
         writeln!(
             io.writer,

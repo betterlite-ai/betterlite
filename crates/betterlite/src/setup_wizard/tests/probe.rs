@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use crate::setup_wizard::runtime::{ExecLauncher, SystemRandom, probe::NativeCheck};
-use crate::setup_wizard::{KeyCheck, Launcher, MasterKeySource};
+use crate::setup_wizard::{KeyCheck as _, Launcher as _, MasterKeySource as _};
 use axum::{
     Router,
     body::Bytes,
@@ -13,6 +13,10 @@ use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::future::{Ready, ready};
+#[cfg(unix)]
+use std::io::ErrorKind;
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::{net::TcpListener, runtime::Builder, task::JoinSet};
 
@@ -67,6 +71,7 @@ async fn native_probe_sends_completion(
     let (headers, bytes) = seen.first().unwrap();
     assert_eq!(headers.get("authorization").unwrap(), "Bearer entered-key");
     let body: ChatBody = serde_json::from_slice(bytes).unwrap();
+    drop(seen);
     assert_eq!(body.model, "gpt-4o-mini");
     assert_eq!(body.max_tokens, 10);
     assert_eq!(body.messages.len(), 1);
@@ -89,12 +94,9 @@ fn real_entropy_and_failed_exec() {
     let first = SystemRandom.bytes().unwrap();
     assert_ne!(first, SystemRandom.bytes().unwrap());
     #[cfg(unix)]
-    let error = ExecLauncher.exec(
-        std::path::Path::new("/no/such/betterlite"),
-        &["--config".to_owned()],
-    );
+    let error = ExecLauncher.exec(Path::new("/no/such/betterlite"), &["--config".to_owned()]);
     #[cfg(unix)]
-    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::NotFound);
 }
 
 async fn request(mock: &Mock, base_env: &'static str, model: &'static str) -> bool {
@@ -145,6 +147,7 @@ async fn native_anthropic_sends_completion() {
     let (headers, bytes) = seen.first().unwrap();
     assert_eq!(headers.get("x-api-key").unwrap(), "entered-key");
     let body: TokenBody = serde_json::from_slice(bytes).unwrap();
+    drop(seen);
     assert_eq!(body.model, "claude-haiku-4-5-20251001");
     assert_eq!(body.max_tokens, 10);
 }

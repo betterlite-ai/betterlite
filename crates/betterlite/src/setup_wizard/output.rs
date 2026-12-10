@@ -1,6 +1,7 @@
 use super::{Launcher, WizardError, WizardIo, WizardOutcome};
 use crate::terminal_styling::{bold, dim, green, grey};
 use secrecy::{ExposeSecret as _, SecretString};
+use std::env::current_exe;
 use std::io;
 use std::path::Path;
 
@@ -8,7 +9,7 @@ fn divider(io: &mut WizardIo<'_>) -> io::Result<()> {
     writeln!(
         io.writer,
         "\n{}\n",
-        dim(&format!("  {}", "╌".repeat(74)), io.colors)
+        dim(&format!("  {}", "\u{254c}".repeat(74)), io.colors)
     )?;
     io.writer.flush()
 }
@@ -32,8 +33,8 @@ pub(super) fn success(
     divider(io)?;
     writeln!(
         io.writer,
-        "  {} → {}\n",
-        green("✔ Config saved", io.colors),
+        "  {} \u{2192} {}\n",
+        green("\u{2714} Config saved", io.colors),
         bold(&path.display().to_string(), io.colors)
     )?;
     writeln!(io.writer, "  {}\n", bold("To start your proxy:", io.colors))?;
@@ -52,7 +53,7 @@ pub(super) fn success(
     writeln!(
         io.writer,
         "{}\n",
-        dim(&format!("  {}", "╌".repeat(74)), io.colors)
+        dim(&format!("  {}", "\u{254c}".repeat(74)), io.colors)
     )
 }
 pub(super) fn offer(
@@ -86,14 +87,14 @@ pub(super) fn offer(
         "--port".to_owned(),
         port.to_string(),
     ];
-    let error = match std::env::current_exe() {
+    let error = match current_exe() {
         Ok(executable) => launcher.exec(&executable, &args),
         Err(error) => error,
     };
     writeln!(
         io.writer,
         "\n  {} {error}",
-        bold("✘ Could not start proxy:", io.colors)
+        bold("\u{2718} Could not start proxy:", io.colors)
     )?;
     writeln!(
         io.writer,
@@ -133,8 +134,8 @@ fn starting(io: &mut WizardIo<'_>, port: u16, master: &SecretString) -> io::Resu
     divider(io)?;
     writeln!(
         io.writer,
-        "  {} Starting…  {}\n",
-        green("✔", io.colors),
+        "  {} Starting\u{2026}  {}\n",
+        green("\u{2714}", io.colors),
         grey("(Ctrl+C to stop)", io.colors)
     )?;
     io.writer.flush()

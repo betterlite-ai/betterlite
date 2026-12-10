@@ -62,19 +62,20 @@ fn blank_credentials_are_present() {
 #[cfg(unix)]
 #[test]
 fn config_replaces_symlink_safely() {
+    use std::fs::{metadata, read_to_string, write};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("target");
     let config = directory.path().join("litellm_config.yaml");
-    std::fs::write(&target, "original").unwrap();
+    write(&target, "original").unwrap();
     symlink(&target, &config).unwrap();
     save(&config, "secret").unwrap();
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "secret");
+    assert_eq!(read_to_string(&target).unwrap(), "original");
+    assert_eq!(read_to_string(&config).unwrap(), "secret");
     assert_eq!(
-        std::fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        metadata(&config).unwrap().permissions().mode() & 0o777,
         0o600
     );
     save(&config, "replacement").unwrap();
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "replacement");
+    assert_eq!(read_to_string(&config).unwrap(), "replacement");
 }

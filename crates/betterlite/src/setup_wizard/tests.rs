@@ -1,8 +1,11 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::env::current_exe;
+use std::fs::read_to_string;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Mutex;
 
 use indexmap::IndexMap;
@@ -100,11 +103,11 @@ fn skip_retry_saves_replacement() {
         &Launches::default(),
     );
     assert_eq!(outcome, WizardOutcome::Saved);
-    let config = std::fs::read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
+    let config = read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
     assert!(config.contains("OPENAI_API_KEY: \"good\""));
     assert!(!config.contains("ANTHROPIC_API_KEY"));
     assert!(output.contains("OpenAI connected successfully"));
-    assert!(output.contains("✘ OpenAI — invalid API key"));
+    assert!(output.contains("\u{2718} OpenAI \u{2014} invalid API key"));
     assert!(output.contains("Ollama: no key needed (uses local Ollama)"));
     assert!(output.contains("http://localhost:4000/health"));
     assert_eq!(
@@ -125,14 +128,14 @@ fn invalid_key_is_kept(#[case] retry: &str) {
     let (outcome, _) = drive(&input, directory.path(), &checks, &Launches::default());
     assert_eq!(outcome, WizardOutcome::Saved);
     assert!(
-        std::fs::read_to_string(directory.path().join("litellm_config.yaml"))
+        read_to_string(directory.path().join("litellm_config.yaml"))
             .unwrap()
             .contains("OPENAI_API_KEY: \"bad\"")
     );
 }
 #[rstest]
 #[case::minimum("1", 1)]
-#[case::maximum("65535", 65535)]
+#[case::maximum("65535", u16::MAX)]
 #[case::default("", 4000)]
 fn ports_and_generated_key(#[case] port: &str, #[case] expected: u16) {
     let directory = tempdir().unwrap();
@@ -142,11 +145,11 @@ fn ports_and_generated_key(#[case] port: &str, #[case] expected: u16) {
     assert_eq!(outcome, WizardOutcome::Saved);
     assert_eq!(
         output
-            .matches("Enter a valid port number (1–65535).")
+            .matches("Enter a valid port number (1\u{2013}65535).")
             .count(),
         5
     );
-    let config = std::fs::read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
+    let config = read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
     assert!(config.contains(&format!("master_key: \"sk-{}8\"", "_".repeat(42))));
     assert!(output.contains(&format!("--port {expected}")));
 }
@@ -168,7 +171,7 @@ fn start_reports_exec_failure(#[case] answer: &str) {
     assert_eq!(
         *launch.0.lock().unwrap(),
         [(
-            std::env::current_exe().unwrap(),
+            current_exe().unwrap(),
             vec![
                 "--config".to_owned(),
                 directory
@@ -181,7 +184,7 @@ fn start_reports_exec_failure(#[case] answer: &str) {
             ]
         )]
     );
-    assert!(output.contains("✘ Could not start proxy: launch refused"));
+    assert!(output.contains("\u{2718} Could not start proxy: launch refused"));
     assert!(output.contains("http://localhost:4500/ui  (login with your master key)"));
 }
 #[test]
@@ -196,7 +199,7 @@ fn write_failure_stops_before_launch() {
         &launch,
     );
     assert_eq!(outcome, WizardOutcome::WriteFailed);
-    assert!(output.contains("✘ Could not write config:"));
+    assert!(output.contains("\u{2718} Could not write config:"));
     assert!(output.ends_with("  Try running from a directory you have write access to.\n\n"));
     assert!(launch.0.lock().unwrap().is_empty());
 }
@@ -211,7 +214,7 @@ fn azure_and_bedrock_collect_in_order() {
         &Launches::default(),
     );
     assert_eq!(outcome, WizardOutcome::Saved);
-    let config = std::fs::read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
+    let config = read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
     assert!(config.contains("model_name: azure-my-model"));
     assert!(config.contains("api_base: \"https://azure/\"\n      api_version: 2024-07-01-preview"));
     assert!(config.ends_with("environment_variables:\n  AZURE_AI_API_KEY: \"azure-key\"\n  AWS_SECRET_ACCESS_KEY: \"secret\"\n  AWS_REGION_NAME: \"region\"\n  AWS_ACCESS_KEY_ID: \"access\"\n"));
@@ -244,7 +247,7 @@ fn omitted_extra_keys_are_not_saved() {
         &Launches::default(),
     );
     assert_eq!(outcome, WizardOutcome::Saved);
-    let config = std::fs::read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
+    let config = read_to_string(directory.path().join("litellm_config.yaml")).unwrap();
     assert!(!config.contains("api_base:"));
     assert!(!config.contains("AWS_SECRET_ACCESS_KEY:"));
     assert!(!config.contains("AWS_REGION_NAME:"));
@@ -273,7 +276,7 @@ fn io_failure_is_not_cancellation() {
         launcher: &Launches::default(),
         environment: &environment,
     };
-    let mut broken = std::io::empty();
+    let mut broken = io::empty();
     io.reader = &mut broken;
     // A failing output is not an EOF from the input reader.
     let mut output = FailingWriter;
@@ -281,7 +284,7 @@ fn io_failure_is_not_cancellation() {
     assert_eq!(run_setup_wizard(&mut io, &deps), WizardOutcome::Failed);
 }
 struct FailingWriter;
-impl std::io::Write for FailingWriter {
+impl io::Write for FailingWriter {
     fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
         Err(io::Error::other("broken output"))
     }
@@ -305,7 +308,7 @@ async fn cli_setup_stops_before_server() {
         &CliParts::default(),
     )
     .await;
-    assert_eq!(result, std::process::ExitCode::SUCCESS);
+    assert_eq!(result, ExitCode::SUCCESS);
     assert!(stdout.text().contains("Lets get started."));
     assert!(stdout.text().contains("Setup cancelled."));
     assert!(stderr.text().is_empty());
@@ -325,10 +328,10 @@ fn sections_and_welcome_are_printed() {
     assert_eq!(outcome, WizardOutcome::Saved);
     assert!(output.contains("Welcome to LiteLLM vtest-version"));
     assert!(output.contains("  Lets get started.\n\n"));
-    let divider = format!("  {}", "╌".repeat(74));
+    let divider = format!("  {}", "\u{254c}".repeat(74));
     assert!(output.contains(&format!("\n{divider}\n\n  Enter your API keys\n  Keys are stored only in the generated config file.\n  Tip: add litellm_config.yaml to .gitignore to avoid committing secrets.\n\n")));
     assert!(output.contains(&format!(
-        "\n{divider}\n\n  Proxy settings\n\n  ❯ Port [4000]: "
+        "\n{divider}\n\n  Proxy settings\n\n  \u{276f} Port [4000]: "
     )));
 }
 
