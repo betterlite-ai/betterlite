@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -144,7 +143,13 @@ async fn run_update(
         prisma,
         registry: &registry,
         mcp_rows: mcp_rows.as_ref(),
-        aliases: BTreeMap::new(),
+        aliases: state
+            .server
+            .config
+            .sections
+            .pre_call
+            .model_alias_map
+            .clone(),
         max_recurse_depth: state.server.auth_model_patterns.max_recurse_depth,
     };
     let loaded = state.loaded_hooks().await;

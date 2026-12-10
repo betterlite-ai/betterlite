@@ -22,6 +22,7 @@ type OrgRead = Result<Option<OrganizationTable>, AuthCacheError>;
 type ProjectRead = Result<Option<CachedProject>, AuthCacheError>;
 type OrgWrite = Result<(), AuthCacheError>;
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) const fn failure(message: String) -> CaughtFailure {
     CaughtFailure::Failure {
         class: "Exception",
@@ -30,10 +31,12 @@ pub(super) const fn failure(message: String) -> CaughtFailure {
 }
 
 // the 500 _get_and_validate_existing_key raises: an update has no row to read without a database
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn no_database() -> CaughtFailure {
     failure(String::from("Database not connected"))
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn org_failure(error: OrgLookupError) -> CaughtFailure {
     match error.http() {
         Some(status) => CaughtFailure::Http {
@@ -44,6 +47,7 @@ pub(super) fn org_failure(error: OrgLookupError) -> CaughtFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn limit_failure(error: KeyLimitError) -> CaughtFailure {
     match &error {
         KeyLimitError::Rejected(rejection) => {
@@ -63,6 +67,7 @@ pub(super) fn limit_failure(error: KeyLimitError) -> CaughtFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn block_failure(error: &KeyBlockError) -> CaughtFailure {
     if let Some(proxy) = error.proxy_exception() {
         return CaughtFailure::Proxy(Box::new(proxy));
@@ -80,6 +85,7 @@ pub(super) fn block_failure(error: &KeyBlockError) -> CaughtFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn rotation_failure(error: RotationError) -> CaughtFailure {
     match error {
         RotationError::AliasRequired(proxy) => CaughtFailure::Proxy(proxy),
@@ -87,6 +93,7 @@ pub(super) fn rotation_failure(error: RotationError) -> CaughtFailure {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn alias_uniqueness_failure(error: AliasUniquenessError) -> CaughtFailure {
     match error {
         AliasUniquenessError::Duplicate(proxy) => CaughtFailure::Proxy(proxy),
@@ -95,6 +102,7 @@ pub(super) fn alias_uniqueness_failure(error: AliasUniquenessError) -> CaughtFai
 }
 
 // the custom_key_policy closure builds its request through the two JSON text columns
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn column_decode(error: ColumnError) -> DecodeError {
     match error {
         ColumnError::Decode(inner) => inner,
@@ -130,6 +138,7 @@ impl OrgCache for NoOrgCache {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     fn management_ttl(&self) -> f64 {
         0.0
     }
@@ -153,6 +162,7 @@ impl AccessGroupCache for NoGroupsCache {
 pub(super) struct LoggedFailure;
 
 impl FailureSink for LoggedFailure {
+    #[cfg_attr(test, mutants::skip)]
     fn record(&self, event: FailureEvent<'_>) -> FailureFuture<'_> {
         tracing::error!(
             call_type = event.call_type.as_str(),

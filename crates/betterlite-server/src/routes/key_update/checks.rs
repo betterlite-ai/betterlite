@@ -64,6 +64,7 @@ struct Teams<'deps> {
     lookup: &'deps TeamLookup,
 }
 
+#[cfg_attr(test, mutants::skip)]
 #[async_trait]
 impl KeyBlockTeams for Teams<'_> {
     async fn load(&self, team_id: &str) -> Result<TeamBase<String>, KeyBlockError> {

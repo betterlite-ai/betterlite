@@ -1,5 +1,5 @@
 use crate::key_access::error::DetailShape;
-use crate::key_management::error::CaughtFailure;
+use crate::key_management::error::{CaughtFailure, DetailValue};
 use crate::key_reassignment::error::KeyReassignmentError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use std::collections::BTreeMap;
@@ -15,11 +15,11 @@ pub fn resolve_failure(error: KeyReassignmentError) -> CaughtFailure {
     match (status, shape) {
         (Some(status), Some(DetailShape::Text)) => CaughtFailure::Http {
             status,
-            detail: crate::key_management::error::DetailValue::Text(error.to_string()),
+            detail: DetailValue::Text(error.to_string()),
         },
         (Some(status), Some(DetailShape::Error)) => CaughtFailure::Http {
             status,
-            detail: crate::key_management::error::DetailValue::Error(error.to_string()),
+            detail: DetailValue::Error(error.to_string()),
         },
         (Some(_), None) | (None, _) => CaughtFailure::Failure {
             class: "Exception",

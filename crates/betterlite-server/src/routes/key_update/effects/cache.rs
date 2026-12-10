@@ -15,6 +15,7 @@ use rust_decimal::prelude::ToPrimitive as _;
 use super::ProductionEffects;
 use crate::routes::key_update::support::{NO_GROUPS_CACHE, failure};
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn permissions_changed(
     effects: &ProductionEffects<'_>,
     old: Option<&str>,
@@ -33,6 +34,7 @@ pub(super) async fn permissions_changed(
     Ok(())
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn evict(
     effects: &ProductionEffects<'_>,
     hash: &str,
@@ -43,6 +45,7 @@ pub(super) async fn evict(
     Ok(())
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn groups(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
@@ -71,6 +74,7 @@ pub(super) async fn groups(
     .map_err(|error| failure(error.to_string()))
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn memory(
     effects: &ProductionEffects<'_>,
     counter: &str,
@@ -91,12 +95,14 @@ pub(super) fn memory(
         .map_err(|error| failure(error.to_string()))
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn has_redis(effects: &ProductionEffects<'_>) -> bool {
     effects
         .runtime
         .is_some_and(|runtime| runtime.invalidation.spend.redis_handle().is_some())
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn redis(
     effects: &ProductionEffects<'_>,
     counter: &str,

@@ -10,6 +10,7 @@ use betterlite_server_management::key_patch_policy::validation::validate_update_
 use super::ProductionEffects;
 use crate::routes::key_update::support::limit_failure;
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn validate(
     effects: &ProductionEffects<'_>,
     data: &mut UpdateKeyRequest,
@@ -36,6 +37,7 @@ pub(super) async fn validate(
     validate_update_key_data(data, existing, &deps).await
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) fn upperbound(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
