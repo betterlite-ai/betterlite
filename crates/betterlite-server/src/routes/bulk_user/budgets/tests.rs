@@ -33,9 +33,9 @@ impl RosterTransaction for Roster {
     async fn locked_roster(&self, _team: &str) -> Result<Option<Vec<Member>>, BulkWriteError> {
         Ok(None)
     }
-    async fn find_budget(&self, id: &str) -> Result<Option<BudgetRow>, BulkWriteError> {
-        Ok((id == "shared").then(|| BudgetRow {
-            budget_id: id.to_owned(),
+    async fn find_budget(&self, budget_id: &str) -> Result<Option<BudgetRow>, BulkWriteError> {
+        Ok((budget_id == "shared").then(|| BudgetRow {
+            budget_id: budget_id.to_owned(),
         }))
     }
     async fn create_budget(
@@ -111,6 +111,7 @@ fn verify_budget_writes(roster: &Roster, max: Option<Amount>) {
     } else {
         assert!(written.is_empty());
     }
+    drop(written);
 }
 
 #[tokio::test]

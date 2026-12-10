@@ -83,7 +83,7 @@ async fn verify_rows(client: &Client) {
     let organization = client.query_one(r#"SELECT user_id FROM "LiteLLM_OrganizationMembership" WHERE user_id='created' AND organization_id='org'"#, &[]).await.unwrap();
     assert_eq!(organization.get::<_, String>(0), "created");
     let budget = client.query_one(r#"SELECT b.max_budget FROM "LiteLLM_TeamMembership" m JOIN "LiteLLM_BudgetTable" b ON m.budget_id=b.budget_id WHERE m.user_id='created'"#, &[]).await.unwrap();
-    assert_eq!(budget.get::<_, f64>(0), 12.0_f64);
+    assert!((budget.get::<_, f64>(0) - 12.0_f64).abs() < f64::EPSILON);
     let shared = client
         .query_one(
             r#"SELECT budget_id FROM "LiteLLM_TeamMembership" WHERE user_id='no-key'"#,
@@ -109,14 +109,14 @@ fn verify_response(response: &BulkNewUserResponse) {
     assert_eq!(response.meta.failed, 3);
     let id_failure = response.data.first().unwrap().error.as_deref().unwrap();
     assert!(id_failure.contains("already exists"));
-    let email_failure = response.data.get(1).unwrap().error.as_deref().unwrap();
+    let email_failure = response.data[1].error.as_deref().unwrap();
     assert!(email_failure.contains("already exists"));
-    let created = response.data.get(2).unwrap();
+    let created = &response.data[2];
     assert!(created.success);
     assert_eq!(created.teams.as_ref().unwrap(), &["team"]);
     assert!(created.key.is_some());
     assert!(created.error.is_none());
-    assert!(response.data.get(3).unwrap().key.is_none());
-    let generated = response.data.get(4).unwrap().user_id.as_deref().unwrap();
+    assert!(response.data[3].key.is_none());
+    let generated = response.data[4].user_id.as_deref().unwrap();
     assert_ne!(generated, "00000000-0000-0000-0000-000000000000");
 }

@@ -87,7 +87,7 @@ impl Collaborators for Creation<'_> {
     fn new_id(&self) -> Uuid {
         (self.backend.dependencies.new_id)()
     }
-    fn error_kind(_error: &Self::Error) -> &str {
+    fn error_kind(_error: &Self::Error) -> &'static str {
         "BulkUserCollaborator"
     }
     fn http_detail(_error: &Self::Error) -> Option<&JsonData> {
@@ -150,7 +150,7 @@ impl Collaborators for Creation<'_> {
     }
 
     async fn generate_key(&self, input: KeyInput<'_>) -> Result<KeyResponse, Self::Error> {
-        generate(self, input).await
+        generate(self, &input).await
     }
 
     async fn add_organization(&self, call: OrganizationCall<'_>) -> Result<(), Self::Error> {

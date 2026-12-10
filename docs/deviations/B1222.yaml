@@ -40,17 +40,14 @@ deviations:
       OTEL state, and task line 65 forbids editing state.rs. B865 owns the wrapper and its span effects.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/management_v1/users.py#L34-L35
   - what: >-
-      Bulk user and key audit events reach PostgreSQL but not configured audit_log_callbacks or the dedicated S3 audit
-      logger. The adapter installs an Unconfigured AuditCallbackRegistry and passes an empty callback list to
-      ConfiguredAuditSettings while keeping the audit_events section and its s3_audit_callback_params.
+      With litellm_settings.audit_log_callbacks configured and audit logging enabled, bulk create and bulk delete
+      answer a 500 internal-server-error problem before writing anything instead of delivering the audit event to
+      those callbacks. PostgreSQL audit rows are unchanged.
     why: >-
-      betterlite composes no production AuditCallbackRegistry and no AuditService. install_audit_callbacks in
-      crates/betterlite-server/src/app/callbacks/audit_startup.rs has no non-test caller, ServerState has no audit
-      service or PythonHooks, and the only registry implementations are per-route test doubles plus the local
-      Unconfigured in crates/betterlite-server/src/routes/bulk_user/audit.rs:75-86. The settings, the audit_log_callbacks
-      names and the S3 parameters stay in the ConfiguredAuditSettings value, so a composed registry picks them up
-      unchanged; delivering to callbacks needs the wiring B2330 owns, and both crates that hold it are outside this
-      task's scope.paths.
+      betterlite composes no production AuditCallbackRegistry or AuditService (install_audit_callbacks in
+      crates/betterlite-server/src/app/callbacks/audit_startup.rs has no non-test caller, and ServerState carries no
+      audit service or PythonHooks), so the routes refuse the configuration rather than silently dropping it.
+      Delivering to the callbacks needs the wiring B2330 owns, outside this task's scope.paths.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L140-L147
   - what: >-
       A successful bulk create or delete leaves litellm_team_members_metric unchanged. Both routes pass gauge None to

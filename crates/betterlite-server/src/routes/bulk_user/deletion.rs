@@ -28,7 +28,7 @@ pub(super) struct Deletion<'call> {
 }
 
 impl Deletion<'_> {
-    pub async fn run(
+    pub(super) async fn run(
         &self,
         data: &BulkDeleteUserRequest,
         call: &Call<'_>,

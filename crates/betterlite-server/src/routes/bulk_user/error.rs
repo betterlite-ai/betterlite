@@ -1,4 +1,3 @@
-use betterlite_db::migration_ledger::lock::LockError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::user_repository::RowDecodeError;
@@ -33,7 +32,7 @@ pub(crate) enum CollaboratorError {
     #[error("organization membership failed with status {status}")]
     Organization { status: u16 },
     #[error("key generation could not initialize its random source")]
-    Random(#[from] LockError),
+    Random,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +41,8 @@ pub(crate) enum BackendError {
     Create(#[from] CreateError<CollaboratorError>),
     #[error(transparent)]
     Delete(#[from] UserBatchError),
+    #[error("the configured audit log callbacks cannot be delivered")]
+    AuditCallbacks,
     #[error("the bulk user dependencies are unavailable")]
     Unavailable,
 }

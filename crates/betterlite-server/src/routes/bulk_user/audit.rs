@@ -8,8 +8,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
+    AuditCallbackConfig, AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry,
+    AuditLogCallback, AuditTaskSpawner, TrackerSpawner,
 };
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
@@ -39,7 +39,16 @@ pub(super) struct Users(Arc<AuditEventSink>);
 pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
     let settings: Arc<dyn AuditSettings> = Arc::new(ConfiguredAuditSettings {
         config: backend.server.config.sections.audit_events.clone(),
-        callbacks: Vec::new(),
+        callbacks: backend
+            .server
+            .config
+            .sections
+            .audit_events
+            .audit_log_callbacks
+            .iter()
+            .cloned()
+            .map(AuditCallbackConfig::Named)
+            .collect(),
     });
     let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
         tasks: tasks.clone(),

@@ -4,9 +4,7 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::key_user_writes::WritePorts;
-use betterlite_db::key_user_writes::retry::{
-    FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
-};
+use betterlite_db::key_user_writes::retry::{FailureEvent, FailureFuture, FailureSink};
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secrets::secret_codec::StoredCipher;
@@ -26,21 +24,23 @@ use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceSta
 
 pub(super) async fn generate(
     context: &Creation<'_>,
-    input: KeyInput<'_>,
+    input: &KeyInput<'_>,
 ) -> Result<KeyResponse, CollaboratorError> {
-    let jitter = SystemJitter::try_new()?;
+    let Some(jitter) = context.backend.dependencies.jitter.as_deref() else {
+        return Err(CollaboratorError::Random);
+    };
     let availability = Availability::default();
     let prisma = PrismaClient {
         writer: context.backend.store.as_ref(),
         reader: context.backend.store.as_ref(),
         availability: &availability,
     };
-    persist(context, input, prisma, &jitter).await
+    persist(context, input, prisma, jitter).await
 }
 
 async fn persist(
     context: &Creation<'_>,
-    input: KeyInput<'_>,
+    input: &KeyInput<'_>,
     prisma: PrismaClient<'_>,
     jitter: &SystemJitter,
 ) -> Result<KeyResponse, CollaboratorError> {
@@ -62,7 +62,7 @@ async fn persist(
         cache: context.invalidation,
         settings: &settings,
         ports: WritePorts {
-            clock: &SystemWriteClock,
+            clock: &context.backend.dependencies.write_clock,
             jitter,
             pause: &TokioPause,
             sink: &KeyFailures,
@@ -94,7 +94,7 @@ impl FailureSink for KeyFailures {
     }
 }
 
-fn key_input(input: KeyInput<'_>) -> GenerateKeyInput {
+fn key_input(input: &KeyInput<'_>) -> GenerateKeyInput {
     let defaults = GenerateKeyInput::default();
     let mut result = GenerateKeyInput {
         table_name: Some(TableName::Key),
@@ -109,8 +109,8 @@ fn key_input(input: KeyInput<'_>) -> GenerateKeyInput {
         object_permission_id: input.object_permission_id.map(str::to_owned),
         ..defaults
     };
-    fill_limits(&mut result, &input);
-    fill_maps(&mut result, &input);
+    fill_limits(&mut result, input);
+    fill_maps(&mut result, input);
     result
 }
 

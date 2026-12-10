@@ -35,7 +35,7 @@ async fn production_permissions_and_audit(#[case] user: &str, #[case] expected: 
     if expected == StatusCode::OK {
         let deleted: BulkDeleteUsersResponse = serde_json::from_str(&body).unwrap();
         assert!(deleted.data.first().unwrap().success);
-        assert!(!deleted.data.get(1).unwrap().success);
+        assert!(!deleted.data[1].success);
         let audit = client.query_one(r#"SELECT changed_by FROM "LiteLLM_AuditLog" WHERE object_id='inside' AND action='deleted'"#, &[]).await.unwrap();
         assert_eq!(audit.get::<_, String>(0), "delegate");
     } else {

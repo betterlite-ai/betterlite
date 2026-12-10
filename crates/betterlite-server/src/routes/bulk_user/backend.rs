@@ -10,6 +10,8 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
+use betterlite_db::key_user_writes::retry::SystemWriteClock;
+use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{NonceSource, OsNonces, StoredCipher};
@@ -44,17 +46,29 @@ pub(super) struct Dependencies {
     pub(super) new_id: fn() -> Uuid,
     pub(super) nonces: SharedNonces,
     pub(super) timezone: TimeZoneDatabase,
+    pub(super) write_clock: SystemWriteClock,
+    pub(super) jitter: Option<Arc<SystemJitter>>,
 }
 
 impl Dependencies {
-    pub(super) fn from_environment() -> Self {
+    pub(super) fn from_environment(environment: &BTreeMap<String, String>) -> Self {
         Self {
             now: Utc::now,
             new_id: Uuid::new_v4,
             nonces: SharedNonces(Arc::new(OsNonces)),
-            timezone: TimeZoneDatabase::from_env(),
+            timezone: timezone(environment),
+            write_clock: SystemWriteClock,
+            jitter: SystemJitter::try_new().ok().map(Arc::new),
         }
     }
+}
+
+// TZDIR is the only environment input jiff's database lookup reads; without it the bundled IANA data stands in.
+fn timezone(environment: &BTreeMap<String, String>) -> TimeZoneDatabase {
+    let Some(directory) = environment.get("TZDIR") else {
+        return TimeZoneDatabase::bundled();
+    };
+    TimeZoneDatabase::from_dir(directory).unwrap_or_else(|_| TimeZoneDatabase::bundled())
 }
 
 // StoredCipher takes its nonce source by value, so one shared source is wrapped instead of cloned.
@@ -68,6 +82,16 @@ impl NonceSource for SharedNonces {
 }
 
 impl Backend {
+    // betterlite composes no production audit callback registry, so configured destinations are refused, never dropped.
+    fn reject_configured_audit(&self) -> Result<(), Failure<BackendError>> {
+        let settings = &self.server.config.sections.audit_events;
+        if settings.audit_log_callbacks.is_empty() || !settings.is_audit_logging_enabled(None) {
+            return Ok(());
+        }
+        tracing::error!(callbacks = ?settings.audit_log_callbacks, "unsupported audit callbacks");
+        Err(Failure::Exception(BackendError::AuditCallbacks))
+    }
+
     async fn invalidation(&self) -> Result<Arc<AuthInvalidation>, Failure<BackendError>> {
         Slot::install(&self.server)
             .await
@@ -90,6 +114,7 @@ impl BulkUsers for Backend {
         users: &[BulkNewUserItem],
         call: &Call<'_>,
     ) -> Result<BulkNewUserResponse, Failure<Self::Error>> {
+        self.reject_configured_audit()?;
         let invalidation = self.invalidation().await?;
         let context = Creation {
             backend: self,
@@ -110,6 +135,7 @@ impl BulkUsers for Backend {
         call: &Call<'_>,
         changed_by: Option<&str>,
     ) -> Result<Vec<UserDeleteResult>, Failure<Self::Error>> {
+        self.reject_configured_audit()?;
         let invalidation = self.invalidation().await?;
         let audits = build(self, call.tasks);
         let jwt = DatabaseJwtMappings {

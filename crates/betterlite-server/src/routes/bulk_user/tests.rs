@@ -62,14 +62,38 @@ async fn bulk_delete_evicts_live_auth_cache() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"success\":true"));
     assert!(auth.authenticate(token).await.is_err());
+    state
+        .identity_store
+        .store()
+        .unwrap()
+        .resolve(&hash)
+        .await
+        .unwrap_err();
+    drop(client);
+    drop(connections);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_audit_callbacks_are_rejected() {
+    let (fixture, client, connections) = database().await;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  master_key: master\n  database_url: {}\nlitellm_settings:\n  audit_log_callbacks:\n    - otel\n",
+        fixture.options.url.expose_secret()
+    ))
+    .unwrap();
+    let state = state_for(&config);
+    let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(
-        state
-            .identity_store
-            .store()
-            .unwrap()
-            .resolve(&hash)
-            .await
-            .is_err()
+        body.contains("urn:litellm:error:internal-server-error"),
+        "{body}"
     );
     drop(client);
     drop(connections);

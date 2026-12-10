@@ -29,7 +29,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         store,
         organizations: super::organization_members::routes(state),
-        dependencies: backend::Dependencies::from_environment(),
+        dependencies: backend::Dependencies::from_environment(&state.shared.environment),
     });
     bulk_user_routes::routes(backend)
 }

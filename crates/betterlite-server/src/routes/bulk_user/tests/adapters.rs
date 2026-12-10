@@ -31,7 +31,7 @@ async fn production_collaborators() {
         server: Arc::clone(&state),
         store: cli_writer_store(&state).unwrap(),
         organizations: Router::new(),
-        dependencies: Dependencies::from_environment(),
+        dependencies: Dependencies::from_environment(&state.shared.environment),
     };
     let creation = Creation {
         backend: &backend,
@@ -50,8 +50,8 @@ struct Broadcast(Mutex<Vec<String>>);
 #[async_trait]
 impl InvalidationTransport for Broadcast {
     async fn publish(&self, _key: &str, _value: Option<f64>, _ttl: Option<f64>) {}
-    async fn evict_and_broadcast(&self, keys: &[String], _local: &dyn LocalEviction) {
-        self.0.lock().unwrap().extend_from_slice(keys);
+    async fn evict_and_broadcast(&self, cache_keys: &[String], _local: &dyn LocalEviction) {
+        self.0.lock().unwrap().extend_from_slice(cache_keys);
     }
 }
 
@@ -77,6 +77,7 @@ async fn invalidate_membership(backend: &Backend, live: &AuthInvalidation) {
             .iter()
             .all(|key| key.contains("one") && key.contains("team"))
     );
+    drop(messages);
 }
 
 async fn verify_collaborators(creation: &Creation<'_>) {
@@ -116,6 +117,13 @@ async fn verify_permission(creation: &Creation<'_>) {
     creation.set_permission(&mut fields).await.unwrap();
     assert!(fields.contains_key("object_permission_id"));
     assert!(!fields.contains_key("object_permission"));
+}
+
+#[test]
+fn injected_timezone_uses_the_bundled_database() {
+    let dependencies = Dependencies::from_environment(&BTreeMap::new());
+    let zone = dependencies.timezone.get("America/New_York").unwrap();
+    assert_eq!(zone.iana_name(), Some("America/New_York"));
 }
 
 #[test]

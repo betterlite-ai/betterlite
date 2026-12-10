@@ -24,7 +24,7 @@ fn key_fields_preserve_explicit_values() {
     }"#,
     )
     .unwrap();
-    let input = key_input(KeyInput::from(&row));
+    let input = key_input(&KeyInput::from(&row));
     assert_eq!(input.table_name, Some(TableName::Key));
     assert_eq!(input.user_id.as_deref(), Some("owner"));
     assert_eq!(input.team_id.as_deref(), Some("team"));
@@ -99,7 +99,7 @@ fn key_defaults_do_not_become_user_budget() {
     let row: UserRow =
         serde_json::from_str(r#"{"user_id":"owner","max_budget":20,"budget_duration":"1d"}"#)
             .unwrap();
-    let input = key_input(KeyInput::from(&row));
+    let input = key_input(&KeyInput::from(&row));
     assert_eq!(input.spend, Decimal::ZERO);
     assert!(input.duration.is_none());
     assert!(input.key_max_budget.is_none());
