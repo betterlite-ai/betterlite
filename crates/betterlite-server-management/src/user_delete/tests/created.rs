@@ -90,7 +90,7 @@ fn email_alerting() -> Vec<String> {
 
 fn created_hook<'deps>(
     alerting: &'deps [String],
-    mailer: Arc<dyn KeyCreatedMailer>,
+    mailer: Arc<RecordingMailer>,
     directory: Option<&'deps dyn CreatedUserDirectory>,
     audit: &'deps dyn UserAudit,
     tasks: &'deps TaskTracker,

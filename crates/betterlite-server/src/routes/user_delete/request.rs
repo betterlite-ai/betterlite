@@ -42,9 +42,10 @@ fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -
 pub(super) fn decode(body: &[u8]) -> Result<DeleteUserRequest, Box<Response>> {
     let Ok(value) = serde_json::from_slice::<Json>(body) else {
         let invalid = issue("json_invalid", &BODY_JSON, "JSON decode error", Json::Null);
-        return Err(unprocessable(invalid));
+        return Err(Box::new(unprocessable(invalid)));
     };
-    DeleteUserRequest::from_value(&value).map_or_else(|_| Err(unprocessable(issue_for(&value))), Ok)
+    DeleteUserRequest::from_value(&value)
+        .map_or_else(|_| Err(Box::new(unprocessable(issue_for(&value)))), Ok)
 }
 
 // the pydantic issue for whichever part of user_ids the loader refused
@@ -90,12 +91,7 @@ fn issue_for(value: &Json) -> ValidationIssue {
     )
 }
 
-fn unprocessable(problem: ValidationIssue) -> Box<Response> {
-    Box::new(
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            AxumJson(ValidationBody { detail: [problem] }),
-        )
-            .into_response(),
-    )
+fn unprocessable(problem: ValidationIssue) -> Response {
+    let body = ValidationBody { detail: [problem] };
+    (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
 }
