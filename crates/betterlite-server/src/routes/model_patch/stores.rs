@@ -212,5 +212,4 @@ fn scalar_json(value: &Scalar) -> Option<Json> {
     }
 }
 
-#[cfg(test)]
 mod tests;
