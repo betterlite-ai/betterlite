@@ -37,7 +37,7 @@ use crate::user_update::effects::UserUpdateEffects;
 use crate::user_update::error::UserUpdateError;
 use crate::user_update::fixtures::Scripted;
 use crate::user_update::service::{UpdateCaller, UpdateSettings, update_single_user};
-use crate::user_update::store::PostgresUserUpdates;
+use crate::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 
 pub fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
@@ -194,7 +194,13 @@ impl AuditTaskSpawner for NoSpawner {
 }
 
 // The server's user-write mapping, rebuilt here because the binary crate is not a test dependency.
-fn test_write(row: &Row) -> Result<UserWrite, String> {
+fn test_write(row: &Row) -> Result<UserWrite, WriteFieldsError> {
+    project_user_write(row).map_err(|error| WriteFieldsError::Mapping {
+        source: Box::from(error),
+    })
+}
+
+fn project_user_write(row: &Row) -> Result<UserWrite, String> {
     let mut fields = BTreeMap::new();
     for (name, value) in row {
         let column = user_column(name).ok_or_else(|| format!("unknown user field {name}"))?;

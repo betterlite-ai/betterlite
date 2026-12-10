@@ -137,6 +137,7 @@ async fn permission_upsert_before_user_write() {
             "prepare_metadata",
             "upsert_permission",
             "update",
+            "reread",
             "delete_key",
             "delete_key",
             "delete_key",
