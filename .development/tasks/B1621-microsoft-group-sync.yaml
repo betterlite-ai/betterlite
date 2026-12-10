@@ -27,6 +27,9 @@ description: >-
   lines allow 290 production, 200 tests, 80 adapters and 110 config/fuzz lines, budget 750.
 scope:
   paths:
+    - "tools/oracle/helpers/b780.py"
+    - "tools/oracle/helpers/b780/fixtures/harness.py"
+    - "crates/betterlite-config/tests/fixtures/unsupported/**"
     - "tools/oracle/helpers/b780/fixtures/world.py"
     - "tools/oracle/helpers/b780/fixtures/types.py"
     - crates/betterlite-server-management/Cargo.toml
