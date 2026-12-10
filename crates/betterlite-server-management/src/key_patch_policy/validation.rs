@@ -80,7 +80,8 @@ fn validate_request_values(
         deps.reset,
         deps.clocks,
         deps.timezones,
-    )
+    )?;
+    Ok(())
 }
 
 fn metadata_views(
@@ -129,7 +130,8 @@ fn validate_delegation_guards(
         Some(&stored),
         "key",
     )?;
-    validate_ownership_change(Some(&delegation), existing.user_id.as_deref(), caller)
+    validate_ownership_change(Some(&delegation), existing.user_id.as_deref(), caller)?;
+    Ok(())
 }
 
 fn validate_project_change(

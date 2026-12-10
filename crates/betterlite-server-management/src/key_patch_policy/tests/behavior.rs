@@ -723,7 +723,7 @@ async fn omitted_project_on_a_project_key_skips_the_admin_route() {
 
 #[tokio::test]
 async fn proxy_admin_with_a_team_key_does_not_act_as_team_admin() {
-    let harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    let mut harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
     harness
         .script
         .teams
@@ -744,7 +744,7 @@ async fn proxy_admin_with_a_team_key_does_not_act_as_team_admin() {
 
 #[tokio::test]
 async fn key_without_user_id_does_not_act_as_team_admin() {
-    let harness = Harness::new(Some("caller"), None);
+    let mut harness = Harness::new(Some("caller"), None);
     harness
         .script
         .teams
