@@ -81,6 +81,7 @@ pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
     }
 }
 
+// Bulk create and delete refuse configured callbacks before this sink is built, so this registry only serves audit-disabled requests.
 struct Unconfigured;
 impl AuditCallbackRegistry for Unconfigured {
     fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
