@@ -7,6 +7,8 @@ mod sync;
 mod team_mapping;
 mod user_info;
 
+use std::sync::Arc;
+
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_settings::records::UserRole as ConfiguredRole;
 
@@ -24,7 +26,7 @@ async fn postgres_pinned_rows() {
     let database = Pg::start(vec![pinned_schema(), pinned_seed()]).await;
     let log = log();
     let writes = PgWrites::new(database.pool.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = sync_settings();
     let auth_settings = team_auth();
     let token = claims(
@@ -67,7 +69,7 @@ async fn postgres_failure_effects() {
     let database = Pg::start(vec![pinned_schema(), pinned_seed()]).await;
     let log = log();
     let writes = PgWrites::new(database.pool.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = sync_settings();
     let auth_settings = team_auth();
     let token = claims(

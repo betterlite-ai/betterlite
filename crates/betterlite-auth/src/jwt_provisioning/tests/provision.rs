@@ -17,19 +17,19 @@ use crate::jwt_provisioning::{ProvisioningDeps, ProvisioningRequest, provision};
 #[tokio::test]
 async fn provision_runs_the_whole_half() {
     let log = log();
-    let world = IdentityWorld::new(log.clone())
+    let world = IdentityWorld::new(Arc::clone(&log))
         .with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))))
         .with_membership(Ok(None));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
         identity: &resolver,
         end_users: &end_users,
     };
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let sync = provision_settings();
     let auth = claim_settings();
     let token = claims(r#"{"sub":"user-1","team_ids":["team-1"]}"#, &auth);

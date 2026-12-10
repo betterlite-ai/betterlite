@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_settings::records::UserRole as ConfiguredRole;
 
@@ -14,8 +16,8 @@ use crate::jwt_provisioning::sync::{SyncContext, sync_user_role_and_teams};
 #[tokio::test]
 async fn sync_disabled_no_writes() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = jwt_settings(None);
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"],"team_ids":["team-1"]}"#, &auth);
@@ -39,8 +41,8 @@ async fn sync_disabled_no_writes() {
 #[tokio::test]
 async fn missing_database_skips_sync() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = role_settings();
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"],"team_ids":["team-1"]}"#, &auth);
@@ -61,8 +63,8 @@ async fn missing_database_skips_sync() {
 #[tokio::test]
 async fn no_user_skips_sync() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = role_settings();
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"],"team_ids":["team-1"]}"#, &auth);
@@ -83,8 +85,8 @@ async fn no_user_skips_sync() {
 #[tokio::test]
 async fn unchanged_role_no_write() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = role_settings();
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"]}"#, &auth);
@@ -107,8 +109,8 @@ async fn unchanged_role_no_write() {
 #[tokio::test]
 async fn role_before_roster() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = role_settings();
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"],"team_ids":["new-team"]}"#, &auth);
@@ -133,17 +135,17 @@ async fn role_before_roster() {
             "cache:user-1:60:new-team:proxy_admin",
         ]
     );
-    let user = user.unwrap();
-    assert_eq!(user.user_role.as_deref(), Some("proxy_admin"));
-    assert_eq!(user.teams, ["new-team"]);
+    let updated = user.unwrap();
+    assert_eq!(updated.user_role.as_deref(), Some("proxy_admin"));
+    assert_eq!(updated.teams, ["new-team"]);
 }
 
 // Without the fallback only the plural claim counts, so a singular claim is dropped and DB teams removed.
 #[tokio::test]
 async fn plural_claim_removes_team() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let mut settings = jwt_settings(None);
     settings.sync.sync_user_role_and_teams = true;
     let auth = team_auth();
@@ -177,8 +179,8 @@ async fn plural_claim_removes_team() {
 #[tokio::test]
 async fn singular_claim_fallback() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let mut settings = jwt_settings(None);
     settings.sync.sync_user_role_and_teams = true;
     settings.routing.fallback_to_db_teams = true;
@@ -211,8 +213,8 @@ async fn singular_claim_fallback() {
 #[tokio::test]
 async fn no_claim_preserves_db() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let mut settings = jwt_settings(None);
     settings.sync.sync_user_role_and_teams = true;
     settings.routing.fallback_to_db_teams = true;
@@ -236,8 +238,8 @@ async fn no_claim_preserves_db() {
 #[tokio::test]
 async fn no_fallback_removes_db() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let mut settings = jwt_settings(None);
     settings.sync.sync_user_role_and_teams = true;
     let auth = team_auth();
@@ -263,8 +265,8 @@ async fn no_fallback_removes_db() {
 #[tokio::test]
 async fn cache_ttl_from_owner() {
     let log = log();
-    let writes = RecordingWrites::new(log.clone());
-    let cache = RecordingCache::new(log.clone(), 42.5_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log));
+    let cache = RecordingCache::new(Arc::clone(&log), 42.5_f64);
     let mut settings = jwt_settings(None);
     settings.sync.sync_user_role_and_teams = true;
     let auth = team_auth();
@@ -292,9 +294,9 @@ async fn cache_ttl_from_owner() {
 #[tokio::test]
 async fn role_write_failure_propagates() {
     let log = log();
-    let writes =
-        RecordingWrites::new(log.clone()).failing_role(proxy_error("internal_server_error", 500));
-    let cache = RecordingCache::new(log.clone(), 60.0_f64);
+    let writes = RecordingWrites::new(Arc::clone(&log))
+        .failing_role(proxy_error("internal_server_error", 500));
+    let cache = RecordingCache::new(Arc::clone(&log), 60.0_f64);
     let settings = role_settings();
     let auth = team_auth();
     let token = claims(r#"{"roles":["admin"],"team_ids":["new-team"]}"#, &auth);

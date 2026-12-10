@@ -15,11 +15,12 @@ use crate::jwt_provisioning::objects::{ObjectReads, ObjectRequest, get_objects};
 #[tokio::test]
 async fn org_id_before_alias() {
     let log = log();
-    let store =
-        Arc::new(RecordingOrgStore::new(log.clone()).with_org(Some(organization_row("org-1"))));
+    let store = Arc::new(
+        RecordingOrgStore::new(Arc::clone(&log)).with_org(Some(organization_row("org-1"))),
+    );
     let lookup = org_lookup(store);
-    let world = IdentityWorld::new(log.clone());
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -36,7 +37,7 @@ async fn org_id_before_alias() {
         valid_user_email: None,
         user_id_upsert: None,
     };
-    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let objects = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap();
     assert_eq!(
@@ -51,11 +52,11 @@ async fn org_id_before_alias() {
 async fn alias_used_when_id_absent() {
     let log = log();
     let store = Arc::new(
-        RecordingOrgStore::new(log.clone()).with_alias_rows(vec![organization_row("org-2")]),
+        RecordingOrgStore::new(Arc::clone(&log)).with_alias_rows(vec![organization_row("org-2")]),
     );
     let lookup = org_lookup(store);
-    let world = IdentityWorld::new(log.clone());
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -72,7 +73,7 @@ async fn alias_used_when_id_absent() {
         valid_user_email: None,
         user_id_upsert: None,
     };
-    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let objects = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap();
     assert_eq!(
@@ -86,11 +87,12 @@ async fn alias_used_when_id_absent() {
 #[tokio::test]
 async fn domain_denied() {
     let log = log();
-    let store =
-        Arc::new(RecordingOrgStore::new(log.clone()).with_org(Some(organization_row("org-1"))));
+    let store = Arc::new(
+        RecordingOrgStore::new(Arc::clone(&log)).with_org(Some(organization_row("org-1"))),
+    );
     let lookup = org_lookup(store);
-    let world = IdentityWorld::new(log.clone());
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -107,7 +109,7 @@ async fn domain_denied() {
         valid_user_email: Some(false),
         user_id_upsert: None,
     };
-    let exception = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let exception = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap_err()
         .into_proxy_exception();
@@ -124,11 +126,12 @@ async fn domain_denied() {
 #[tokio::test]
 async fn domain_after_org_before_user() {
     let log = log();
-    let store =
-        Arc::new(RecordingOrgStore::new(log.clone()).with_org(Some(organization_row("org-1"))));
+    let store = Arc::new(
+        RecordingOrgStore::new(Arc::clone(&log)).with_org(Some(organization_row("org-1"))),
+    );
     let lookup = org_lookup(store);
-    let world = IdentityWorld::new(log.clone());
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -145,7 +148,7 @@ async fn domain_after_org_before_user() {
         valid_user_email: Some(false),
         user_id_upsert: None,
     };
-    let error = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let error = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap_err();
     assert_eq!(error.into_proxy_exception().code, "403");
@@ -156,9 +159,9 @@ async fn domain_after_org_before_user() {
 #[tokio::test]
 async fn explicit_upsert_override() {
     let log = log();
-    let world = IdentityWorld::new(log.clone()).with_user(Ok(None));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log)).with_user(Ok(None));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -187,9 +190,9 @@ async fn explicit_upsert_override() {
 #[tokio::test]
 async fn user_upsert_disabled() {
     let log = log();
-    let world = IdentityWorld::new(log.clone()).with_user(Ok(None));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log)).with_user(Ok(None));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -218,9 +221,9 @@ async fn user_upsert_disabled() {
 #[tokio::test]
 async fn upsert_setting_enables() {
     let log = log();
-    let world = IdentityWorld::new(log.clone()).with_user(Ok(None));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log)).with_user(Ok(None));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -249,9 +252,9 @@ async fn upsert_setting_enables() {
 #[tokio::test]
 async fn rejected_email_never_upserts() {
     let log = log();
-    let world = IdentityWorld::new(log.clone());
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let world = IdentityWorld::new(Arc::clone(&log));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -270,7 +273,7 @@ async fn rejected_email_never_upserts() {
     };
     let settings =
         jwt_auth_settings(r#"{"user_allowed_email_domain":"example.com","user_id_upsert":true}"#);
-    assert!(get_objects(&request, &reads, &settings).await.is_err());
+    get_objects(&request, &reads, &settings).await.unwrap_err();
     assert!(recorded(&log).is_empty());
 }
 
@@ -278,13 +281,13 @@ async fn rejected_email_never_upserts() {
 #[tokio::test]
 async fn canonical_user_lookup() {
     let log = log();
-    let world = IdentityWorld::new(log.clone())
+    let world = IdentityWorld::new(Arc::clone(&log))
         .with_user(Ok(Some(user_row(r#"{"user_id":"canonical-1"}"#))))
         .with_membership(Ok(Some(membership_row(
             r#"{"user_id":"canonical-1","team_id":"team-9"}"#,
         ))));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone());
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log));
     let resolver = world.resolver();
     let reads = ObjectReads {
         orgs: &lookup,
@@ -301,7 +304,7 @@ async fn canonical_user_lookup() {
         valid_user_email: None,
         user_id_upsert: None,
     };
-    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let objects = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap();
     assert_eq!(objects.effective_user_id.as_deref(), Some("canonical-1"));
@@ -319,10 +322,10 @@ async fn canonical_user_lookup() {
 #[tokio::test]
 async fn end_user_after_identity() {
     let log = log();
-    let world =
-        IdentityWorld::new(log.clone()).with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone())
+    let world = IdentityWorld::new(Arc::clone(&log))
+        .with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log))
         .with_row(end_user_row(r#"{"user_id":"eu-1","blocked":false}"#));
     let resolver = world.resolver();
     let reads = ObjectReads {
@@ -340,7 +343,7 @@ async fn end_user_after_identity() {
         valid_user_email: None,
         user_id_upsert: None,
     };
-    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let objects = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap();
     assert_eq!(objects.end_user.unwrap().user_id, "eu-1");
@@ -354,10 +357,10 @@ async fn end_user_after_identity() {
 #[tokio::test]
 async fn empty_end_user_id_skips_read() {
     let log = log();
-    let world =
-        IdentityWorld::new(log.clone()).with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))));
-    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(log.clone())));
-    let end_users = RecordingEndUsers::new(log.clone())
+    let world = IdentityWorld::new(Arc::clone(&log))
+        .with_user(Ok(Some(user_row(r#"{"user_id":"user-1"}"#))));
+    let lookup = org_lookup(Arc::new(RecordingOrgStore::new(Arc::clone(&log))));
+    let end_users = RecordingEndUsers::new(Arc::clone(&log))
         .with_row(end_user_row(r#"{"user_id":"eu-1","blocked":false}"#));
     let resolver = world.resolver();
     let reads = ObjectReads {
@@ -375,7 +378,7 @@ async fn empty_end_user_id_skips_read() {
         valid_user_email: None,
         user_id_upsert: None,
     };
-    let objects = get_objects(&request, &reads, &jwt_auth_settings(r#"{}"#))
+    let objects = get_objects(&request, &reads, &jwt_auth_settings("{}"))
         .await
         .unwrap();
     assert!(objects.end_user.is_none());

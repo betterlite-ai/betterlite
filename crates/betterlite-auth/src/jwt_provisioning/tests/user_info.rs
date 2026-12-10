@@ -13,8 +13,8 @@ fn email_id_fallback() {
 
     let configured =
         jwt_auth_settings(r#"{"user_id_jwt_field":"sub","user_email_jwt_field":"email"}"#);
-    let info = get_user_info(&claims(document, &configured)).unwrap();
-    assert_eq!(info.user_id.as_deref(), Some("subject-1"));
+    let configured_info = get_user_info(&claims(document, &configured)).unwrap();
+    assert_eq!(configured_info.user_id.as_deref(), Some("subject-1"));
 }
 
 // An enforced domain with no email claim is invalid, and the id stays absent with no email to copy.
