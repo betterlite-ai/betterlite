@@ -1,5 +1,6 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
+use crate::sections::Section;
 use crate::sections::{
     agent_host_settings, cometapi_embedding_credentials, compatible_embedding_settings,
     deepseek_identity, gdc_settings, host_identity_settings, hosted_chat_settings,
