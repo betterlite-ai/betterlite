@@ -216,14 +216,15 @@ fn env_number<T>(environment: &BTreeMap<String, String>, name: &str) -> Result<O
 where
     T: FromStr,
 {
-    environment
-        .get(name)
-        .map(|text| {
-            betterlite_env::number::<T>(name, text).map_err(|_source| RunError::Usage {
-                message: format!("environment variable {name} is not a valid value"),
-            })
-        })
-        .transpose()
+    let Some(text) = environment.get(name) else {
+        return Ok(None);
+    };
+    match betterlite_env::number::<T>(name, text) {
+        Ok(value) => Ok(Some(value)),
+        Err(_source) => Err(RunError::Usage {
+            message: format!("environment variable {name} is not a valid value"),
+        }),
+    }
 }
 
 fn env_bool(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, RunError> {
