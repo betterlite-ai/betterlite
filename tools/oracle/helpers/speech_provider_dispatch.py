@@ -109,7 +109,7 @@ def run(input_value: Input) -> Output:
         async def invoke_async() -> TranscriptionResponse:
             pending = invoke(True)
             if inspect.isawaitable(pending):
-                return await pending
+                return TypeAdapter(TranscriptionResponse).validate_python(await pending)
             return pending
 
         result = asyncio.run(invoke_async())
