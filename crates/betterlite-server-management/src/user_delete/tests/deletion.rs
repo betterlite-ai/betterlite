@@ -156,12 +156,12 @@ async fn delete_forbidden() {
     assert_eq!(rig.entries(), lines(&["org_admin_org_ids:plain-user"]));
 
     // a caller key with no user id cannot hold an organization membership at all
-    let error = rig
+    let without_caller = rig
         .service()
         .delete_users(Some(&ids(&["victim"])), &auth(None, "internal_user"), None)
         .await
         .expect_err("a caller key with no user id cannot hold an organization membership");
-    assert_eq!(rejection(&error).0, FailureStatus::Forbidden);
+    assert_eq!(rejection(&without_caller).0, FailureStatus::Forbidden);
 }
 
 #[tokio::test]
@@ -182,12 +182,12 @@ async fn no_database() {
     assert_eq!(status, FailureStatus::Internal);
     assert_eq!(message, "No db connected");
     // the database check runs before the null body check
-    let error = rig
+    let without_body = rig
         .service()
         .delete_users(None, &auth(Some("admin-user"), "proxy_admin"), None)
         .await
         .expect_err("the database check runs before the null body check");
-    assert_eq!(rejection(&error).0, FailureStatus::Internal);
+    assert_eq!(rejection(&without_body).0, FailureStatus::Internal);
     assert!(rig.entries().is_empty());
 }
 

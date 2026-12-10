@@ -58,7 +58,7 @@ pub(crate) fn team(team_id: &str, roster: &[&str]) -> LiteLLMTeamTable {
     let members: Vec<MemberJson<'_>> = roster
         .iter()
         .map(|user_id| MemberJson {
-            user_id: *user_id,
+            user_id,
             role: "user",
         })
         .collect();
