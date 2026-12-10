@@ -1,0 +1,26 @@
+# An ordinary exception becomes 400 auth_error with the "Authentication Error, " message prefix.
+name: user-update-ordinary-error-400
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_id: '', user_email: ''}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording after the shared "Authentication Error, " prefix

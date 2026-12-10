@@ -1,0 +1,43 @@
+# A failure in patch preparation happens before the write: the rejected alias never lands, and the
+# next read of the row shows the earlier value.
+name: user-update-failure-write-order
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: target-user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_id: target-user, user_alias: overwritten, budget_duration: not-a-duration}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the invalid duration
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_id: target-user, metadata: {probe: after-failure}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /data/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /data/updated_at
+          why: each server stamps the row with its own clock

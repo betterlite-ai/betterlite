@@ -1,0 +1,84 @@
+# A self-update rejects the first protected field among max_budget, model_max_budget, soft_budget, spend and object_permission.
+name: user-update-self-protected-fields
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: target-user}
+    keys:
+      - {token: sk-target, user_id: target-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_id: target-user, max_budget: 10}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the self-escalation guard
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_id: target-user, model_max_budget: {gpt-4: 1}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the self-escalation guard
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_id: target-user, soft_budget: 1, max_budget: 2}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the self-escalation guard
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_id: target-user, spend: 0}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the self-escalation guard
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_id: target-user, object_permission: {}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the self-escalation guard

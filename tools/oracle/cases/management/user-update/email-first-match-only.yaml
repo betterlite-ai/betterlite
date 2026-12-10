@@ -1,0 +1,29 @@
+# Two rows share an email; the email update writes only the first list row.
+name: user-update-email-first-match-only
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: first-match, user_email: shared@example.com}
+      - {user_id: second-match, user_email: shared@example.com}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_email: shared@example.com, user_alias: by-email}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /data/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /data/updated_at
+          why: each server stamps the row with its own clock

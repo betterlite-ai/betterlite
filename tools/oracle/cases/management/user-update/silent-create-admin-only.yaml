@@ -1,0 +1,47 @@
+# An unknown selector is a 404 for non-admins; the admin's same request creates the user.
+name: user-update-silent-create-admin-only
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+      - {user_id: target-user}
+    keys:
+      - {token: sk-target, user_id: target-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body: {user_email: missing@example.com, user_alias: denied-create}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the silent-create guard
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {user_email: created@example.com, user_alias: created-by-admin}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /user_id
+          why: each server generates its own new UUID
+        - pointer: /created_at
+          why: each server stamps the row with its own clock
+        - pointer: /updated_at
+          why: each server stamps the row with its own clock
