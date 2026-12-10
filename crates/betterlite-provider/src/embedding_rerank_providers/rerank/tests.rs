@@ -2,11 +2,16 @@ use std::collections::BTreeMap;
 use std::error::Error as _;
 
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
+use betterlite_core::embedding_rerank_providers::RerankConfig;
+use betterlite_models::decisions::Json;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::deepinfra::rerank::RerankError;
 
 use super::{FamilyRerankConfig, deepinfra_failure, deepinfra_response};
+use crate::api::rerank_contracts::{
+    BaseRerankConfig, EnvironmentRequest, HeaderMap, MapCohereRerankParams, Params,
+};
 use crate::embedding_rerank_providers::error::FamilyError;
-use betterlite_core::embedding_rerank_providers::RerankConfig;
 
 #[test]
 fn deepinfra_rerank_failure_keeps_its_typed_source() {
@@ -57,4 +62,92 @@ fn deepinfra_response_projects_scores_and_request_identity() {
             "deepinfra/reranker"
         )))
     );
+}
+
+#[test]
+fn deepinfra_family_config_maps_requests_and_errors() {
+    let cohere = cohere_rerank_settings::Settings::default();
+    let host = jina_infinity_rerank::Settings::default();
+    let environment =
+        BTreeMap::from([(String::from("DEEPINFRA_API_KEY"), String::from("env-key"))]);
+    let family = FamilyRerankConfig {
+        config: RerankConfig::Deepinfra,
+        cohere: &cohere,
+        host: &host,
+        environment: &environment,
+    };
+    let empty_headers: crate::api::rerank_contracts::Headers = BTreeMap::new();
+    let headers = family
+        .validate_environment(EnvironmentRequest {
+            headers: &empty_headers,
+            model: "reranker",
+            api_key: None,
+            optional_params: None,
+            litellm_params: None,
+        })
+        .unwrap();
+    assert_eq!(
+        headers.get("Authorization").map(String::as_str),
+        Some("Bearer env-key")
+    );
+
+    let documents = [RerankDocument::Text(String::from("doc"))];
+    let mut params = Params::new();
+    let mapped = family
+        .map_cohere_rerank_params(MapCohereRerankParams {
+            non_default_params: &mut params,
+            model: "reranker",
+            drop_params: false,
+            query: "query",
+            documents: &documents,
+            custom_llm_provider: Some("deepinfra"),
+            top_n: None,
+            rank_fields: None,
+            return_documents: None,
+            max_chunks_per_doc: None,
+            max_tokens_per_doc: None,
+            instruction: None,
+        })
+        .unwrap();
+    assert_eq!(
+        mapped.get("queries"),
+        Some(&Json::List(vec![Json::Text(String::from("query"))]))
+    );
+    assert_eq!(
+        family.supported_rerank_params("reranker"),
+        [String::from("query"), String::from("documents")]
+    );
+    assert_eq!(
+        family
+            .get_error_class(
+                "{\"detail\":{\"error\":\"bad key\"}}",
+                401,
+                HeaderMap::new()
+            )
+            .message,
+        "bad key"
+    );
+
+    let request = Params::from([(String::from("query"), Json::Text(String::from("query")))]);
+    assert_eq!(
+        family
+            .transform_rerank_request("reranker", &request, &headers, None)
+            .unwrap(),
+        request
+    );
+    let prepared = super::prepare(
+        RerankConfig::Deepinfra,
+        "https://api.deepinfra.com/v1/inference/reranker",
+        &headers,
+        &mapped,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.0.url.as_str(),
+        "https://api.deepinfra.com/v1/inference/reranker"
+    );
+    assert_eq!(prepared.0.client_model, None);
+    let decoded = super::decode(RerankConfig::Deepinfra, 200, br#"{"scores":[0.8]}"#).unwrap();
+    assert_eq!(decoded.results.as_ref().map(Vec::len), Some(1));
 }
