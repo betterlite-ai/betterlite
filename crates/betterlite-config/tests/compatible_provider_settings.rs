@@ -21,10 +21,6 @@ fn settings(source: &str, environment: &[(&str, &str)]) -> Settings {
         .compatible_provider_settings
 }
 
-fn secret(text: &str) -> SecretString {
-    SecretString::from(text.to_owned())
-}
-
 fn key(value: Option<&SecretString>) -> Option<&str> {
     value.map(ExposeSecret::expose_secret)
 }
@@ -56,16 +52,13 @@ fn reads_every_litellm_global() {
 }
 
 #[test]
-fn reads_every_environment_alias() {
+fn reads_comet_compactifai_environment_aliases() {
     let loaded = settings(
         "",
         &[
             ("COMETAPI_KEY", "sk-comet-env"),
             ("COMETAPI_API_BASE", "https://comet-env.example/v1"),
             ("COMPACTIFAI_API_KEY", "sk-compact"),
-            ("GDC_API_KEY", "sk-gdc-env"),
-            ("GDC_API_BASE", "https://gdc-env.example"),
-            ("BYTEZ_API_KEY", "sk-bytez-env"),
         ],
     );
     assert_eq!(
@@ -79,6 +72,18 @@ fn reads_every_environment_alias() {
     assert_eq!(
         key(loaded.host_identity.compactifai_api_key.as_ref()),
         Some("sk-compact")
+    );
+}
+
+#[test]
+fn reads_gdc_and_bytez_environment_aliases() {
+    let loaded = settings(
+        "",
+        &[
+            ("GDC_API_KEY", "sk-gdc-env"),
+            ("GDC_API_BASE", "https://gdc-env.example"),
+            ("BYTEZ_API_KEY", "sk-bytez-env"),
+        ],
     );
     assert_eq!(
         key(loaded.gdc_api_key_environment.as_ref()),
@@ -205,7 +210,7 @@ fn cometapi_follows_the_dispatcher_chain() {
     let (explicit_base, explicit_key) = loaded.resolve_identity(
         CompatibleIdentity::Cometapi,
         Some("https://explicit.example/v1"),
-        Some(&secret("sk-explicit")),
+        Some(&SecretString::from(String::from("sk-explicit"))),
     );
     assert_eq!(
         explicit_base.as_deref(),

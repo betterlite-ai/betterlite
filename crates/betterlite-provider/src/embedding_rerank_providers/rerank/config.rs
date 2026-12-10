@@ -115,7 +115,9 @@ impl BaseRerankConfig for FamilyRerankConfig<'_> {
                 host_rerank::transform_request(HostProvider::Jina, model, optional_rerank_params)?
             }
             RerankConfig::Deepinfra => {
-                rerank::transform_rerank_request(Some(optional_rerank_params))
+                rerank::transform_rerank_request(Some(&indexmap_params(optional_rerank_params)))
+                    .into_iter()
+                    .collect()
             }
             // LiteLLM's Voyage transform adds the model to the mapped parameters and nothing else
             RerankConfig::Voyage => {
