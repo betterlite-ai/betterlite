@@ -18,6 +18,25 @@ pub(crate) struct Outcome {
     pub(crate) environment: BTreeMap<String, String>,
 }
 
+pub(crate) fn empty_parts() -> CliParts {
+    CliParts {
+        health: None,
+        processes: None,
+        prober: None,
+        random: None,
+        xai_login: None,
+        kms: None,
+        tokens: None,
+        database: None,
+        metrics: None,
+        backends: None,
+        lifespan: None,
+        startup: None,
+        shutdown: None,
+        serve: None,
+    }
+}
+
 pub(crate) fn run(args: &[&str], env: &[(&str, &str)], parts: &CliParts) -> Outcome {
     let (io, output, stderr) = CliIo::buffered();
     let mut environment: BTreeMap<String, String> = env
@@ -39,25 +58,24 @@ pub(crate) fn run(args: &[&str], env: &[(&str, &str)], parts: &CliParts) -> Outc
 }
 
 pub(crate) fn serving_parts(recorder: &Recorder) -> CliParts {
-    CliParts {
-        prober: Some(Arc::new(RecordingProber {
-            busy: false,
-            recorder: recorder.clone(),
-        })),
-        startup: Some(Arc::new(RecordingStartup {
-            recorder: recorder.clone(),
-        })),
-        shutdown: Some(Arc::new(RecordingShutdown {
-            recorder: recorder.clone(),
-        })),
-        serve: Some(Arc::new(RecordingServe {
-            recorder: recorder.clone(),
-        })),
-        lifespan: Some(Arc::new(RecordingRunner {
-            recorder: recorder.clone(),
-        })),
-        ..CliParts::default()
-    }
+    let mut parts = empty_parts();
+    parts.prober = Some(Arc::new(RecordingProber {
+        busy: false,
+        recorder: recorder.clone(),
+    }));
+    parts.startup = Some(Arc::new(RecordingStartup {
+        recorder: recorder.clone(),
+    }));
+    parts.shutdown = Some(Arc::new(RecordingShutdown {
+        recorder: recorder.clone(),
+    }));
+    parts.serve = Some(Arc::new(RecordingServe {
+        recorder: recorder.clone(),
+    }));
+    parts.lifespan = Some(Arc::new(RecordingRunner {
+        recorder: recorder.clone(),
+    }));
+    parts
 }
 
 pub(crate) fn positions(entries: &[String], prefix: &str) -> Option<usize> {

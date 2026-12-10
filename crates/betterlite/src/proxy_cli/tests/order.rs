@@ -14,7 +14,7 @@ use super::doubles::{
     FakeDatabase, MigrationOutcome, Recorder, RecordingDatabaseFactory, RecordingHealth,
     RecordingKms, RecordingProber, RecordingProcesses, RecordingTokens, RecordingXaiLogin,
 };
-use super::support::{positions, run};
+use super::support::{empty_parts, positions, run};
 
 const DATABASE_URL: &str = "postgresql://user:secret@localhost:5432/proxy";
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
@@ -65,13 +65,12 @@ struct WorkerConfigView {
 }
 
 fn skipping_parts(recorder: &Recorder) -> CliParts {
-    CliParts {
-        prober: Some(Arc::new(RecordingProber {
-            busy: false,
-            recorder: recorder.clone(),
-        })),
-        ..CliParts::default()
-    }
+    let mut parts = empty_parts();
+    parts.prober = Some(Arc::new(RecordingProber {
+        busy: false,
+        recorder: recorder.clone(),
+    }));
+    parts
 }
 
 fn database_parts(recorder: &Recorder) -> CliParts {

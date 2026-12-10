@@ -8,7 +8,7 @@ use rand::rngs::StdRng;
 use crate::proxy_cli::deps::CliParts;
 
 use super::doubles::{Recorder, RecordingBackends, RecordingMetrics, RecordingProber};
-use super::support::{positions, run, serving_parts};
+use super::support::{empty_parts, positions, run, serving_parts};
 
 const FALLBACK_LOW: u16 = 1_024;
 const FALLBACK_HIGH: u16 = 49_152;
@@ -360,13 +360,11 @@ fn reload_turns_on_the_dev_env_variable() {
 #[test]
 fn serving_needs_the_lifecycle_parts() {
     let recorder = Recorder::default();
-    let parts = CliParts {
-        prober: Some(Arc::new(RecordingProber {
-            busy: false,
-            recorder,
-        })),
-        ..CliParts::default()
-    };
+    let mut parts = empty_parts();
+    parts.prober = Some(Arc::new(RecordingProber {
+        busy: false,
+        recorder,
+    }));
     let outcome = run(&[], &[], &parts);
     assert_eq!(outcome.code, ExitCode::from(1));
     assert!(
