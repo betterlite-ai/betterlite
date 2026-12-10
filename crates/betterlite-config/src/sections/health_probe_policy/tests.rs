@@ -293,6 +293,17 @@ model_list:
 }
 
 #[rstest]
+#[case::zero("0", 0.0)]
+#[case::negative("-3.5", -3.5)]
+fn health_check_timeouts_keep_the_configured_value(#[case] declared: &str, #[case] expected: f64) {
+    let source = format!(
+        "model_list:\n  - model_name: first\n    model_info: {{health_check_timeout: {declared}}}\n"
+    );
+    let settings = loaded(&source, &[]);
+    assert_eq!(settings.deployments[0].timeout, Some(expected));
+}
+
+#[rstest]
 fn replays_the_config_yaml_corpus(
     #[files("fuzz/corpus/config_yaml/health-probe-model-info-*")] path: PathBuf,
 ) {
