@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::audit_events::Settings as AuditPolicy;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
@@ -39,6 +40,7 @@ use self::state::{RouteCache, UserUpdateRouteState, update_effects};
 mod error;
 mod request;
 mod state;
+mod tests;
 
 const UPDATE_PATH: &str = "/user/update";
 
@@ -60,6 +62,10 @@ async fn update_user_handler(
     let Some(Extension(context)) = authenticated else {
         return unauthenticated();
     };
+    let audit_settings = &state.server.config.sections.audit_events;
+    if let Some(error) = audit_callback_rejection(audit_settings) {
+        return denial_response(&error.route_exception());
+    }
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
         Err(response) => return *response,
@@ -177,6 +183,20 @@ async fn update_future(
                 error,
             })
         })
+}
+
+// audit_log_callbacks needs the proxy's loaded callback registry, which this route does not own.
+#[cfg_attr(test, mutants::skip)]
+fn audit_callback_rejection(settings: &AuditPolicy) -> Option<UserUpdateError> {
+    let configured = &settings.audit_log_callbacks;
+    if configured.is_empty() || !settings.is_audit_logging_enabled(None) {
+        return None;
+    }
+    let message = format!(
+        "litellm_settings.audit_log_callbacks is configured ({}) but this route cannot deliver audit callbacks",
+        configured.join(", ")
+    );
+    Some(UserUpdateError::http_error(500, &message))
 }
 
 #[cfg_attr(test, mutants::skip)]
