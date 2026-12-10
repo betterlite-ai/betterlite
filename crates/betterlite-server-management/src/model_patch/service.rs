@@ -107,9 +107,9 @@ where
         )
         .await?;
         Ok(Prepared {
+            member,
             existing,
             effective,
-            member,
         })
     }
 

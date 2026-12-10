@@ -9,10 +9,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use deadpool_postgres::Transaction as PooledTransaction;
-use serde::de::DeserializeOwned;
 use tokio::time::timeout;
+use tokio_postgres::Transaction;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Row, Transaction};
 
 pub struct PostgresSlot<'db> {
     pub store: &'db PostgresStore,
@@ -82,23 +81,27 @@ impl SlotTransaction for Pinned<'_, '_> {
             "SELECT (to_jsonb(t) || jsonb_build_object('litellm_model_table', (to_jsonb(m) - 'aliases') || jsonb_build_object('model_aliases', m.aliases)))::text FROM \"LiteLLM_TeamTable\" t LEFT JOIN \"LiteLLM_ModelTable\" m ON m.id = t.model_id WHERE t.team_id = $1",
             &[&team_id],
         ).await.map_err(backend)?;
-        row.as_ref().map(decode_row).transpose()
+        let Some(record) = row else {
+            return Ok(None);
+        };
+        let text: String = record.try_get(0).map_err(backend)?;
+        Ok(Some(serde_json::from_str(&text)?))
     }
     async fn models(&self, model_id: Option<&str>) -> Result<Vec<ProxyModelTable>, SlotError> {
         let rows = self.transaction.query("SELECT row_to_json(t)::text FROM \"LiteLLM_ProxyModelTable\" t WHERE $1::text IS NULL OR model_id = $1", &[&model_id]).await.map_err(backend)?;
-        rows.iter().map(decode_row).collect()
+        rows.iter()
+            .map(|row| {
+                serde_json::from_str(&row.try_get::<_, String>(0).map_err(backend)?)
+                    .map_err(SlotError::Row)
+            })
+            .collect()
     }
     async fn write(&self, mutation: &Mutation<'_>) -> Result<ProxyModelTable, SlotError> {
         let bound = bind_write(mutation);
         let query = self.transaction.query_one(bound.sql, &bound.values);
-        decode_row(&query.await.map_err(backend)?)
+        let row = query.await.map_err(backend)?;
+        serde_json::from_str(&row.try_get::<_, String>(0).map_err(backend)?).map_err(SlotError::Row)
     }
-}
-
-fn decode_row<T: DeserializeOwned>(row: &Row) -> Result<T, SlotError> {
-    row.try_get::<_, String>(0)
-        .map_err(|error| SlotError::Database(backend(error)))
-        .and_then(|text| serde_json::from_str(&text).map_err(SlotError::Row))
 }
 
 async fn settle(

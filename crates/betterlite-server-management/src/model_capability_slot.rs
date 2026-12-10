@@ -14,6 +14,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_models::model_registration::JsonObject;
 use member::{MemberWrite, check_identity, check_names};
 use std::sync::Mutex;
+use tokio::sync::AcquireError;
 use tokio::time::error::Elapsed;
 
 pub const LOCK_KEY: i64 = 5_872_301;
@@ -32,6 +33,8 @@ pub enum SlotError {
     Refused { status: u16, message: String },
     #[error("the capability transaction exceeded 30 seconds")]
     Timeout(#[from] Elapsed),
+    #[error("the capability slot is closed")]
+    Acquire(#[from] AcquireError),
     #[error(transparent)]
     Database(#[from] DbError),
     #[error("the database row does not decode")]
@@ -47,7 +50,11 @@ impl SlotError {
             Self::Unavailable | Self::Ownership => 403,
             Self::Stale | Self::NameConflict => 409,
             Self::Refused { status, .. } => *status,
-            Self::Timeout(_) | Self::Database(_) | Self::Row(_) | Self::Write(_) => 500,
+            Self::Timeout(_)
+            | Self::Acquire(_)
+            | Self::Database(_)
+            | Self::Row(_)
+            | Self::Write(_) => 500,
         }
     }
 }

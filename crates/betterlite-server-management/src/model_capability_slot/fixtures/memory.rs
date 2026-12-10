@@ -92,10 +92,10 @@ impl Memory {
                 updated_by: "actor".to_owned(),
             };
             if self.scenario == Scenario::ForeignOwner {
-                prepared.created_by = "someone-else".to_owned();
+                "someone-else".clone_into(&mut prepared.created_by);
             }
             if self.scenario == Scenario::ForeignTeam {
-                prepared.model_info = "{\"team_id\":\"other\"}".to_owned();
+                "{\"team_id\":\"other\"}".clone_into(&mut prepared.model_info);
             }
             let mut row = row_of(&prepared)?;
             if self.scenario == Scenario::Stale {
@@ -138,11 +138,7 @@ impl SlotBackend for Memory {
         member: &MemberWrite<'_>,
         mutation: &Mutation<'_>,
     ) -> Result<ProxyModelTable, SlotError> {
-        let permit = self
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|_| SlotError::Unavailable)?;
+        let permit = self.semaphore.acquire().await?;
         self.event("begin");
         let before = self
             .rows
@@ -229,10 +225,10 @@ impl MemberPolicy for Memory {
 impl ModelTable for Memory {
     async fn create(
         &self,
-        prepared: &PreparedModel,
+        model: &PreparedModel,
     ) -> Result<StoredDeployment, ModelTeamAssignmentError> {
         self.event("write");
-        let row = row_of(prepared).map_err(|source| ModelTeamAssignmentError::Row { source })?;
+        let row = row_of(model).map_err(|source| ModelTeamAssignmentError::Row { source })?;
         self.rows
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

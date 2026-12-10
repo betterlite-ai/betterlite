@@ -1,7 +1,39 @@
 #![cfg(test)]
 
+use super::fixtures::memory::Memory;
 use super::fixtures::scenario::{Input, Scenario, run};
 use super::fixtures::{coverage, patch};
+use super::member::Catalog;
+use std::error::Error as _;
+
+#[tokio::test]
+async fn closed_slot_preserves_cause() {
+    let memory = Memory::seeded(Scenario::Success).unwrap();
+    memory.semaphore.close();
+    let catalog = Catalog {
+        models: Vec::new(),
+        router_aliases: Vec::new(),
+        global_aliases: Vec::new(),
+    };
+    let member = memory.member(&catalog).unwrap();
+    let prepared = PreparedModel {
+        model_id: "router-1".to_owned(),
+        model_name: "router".to_owned(),
+        litellm_params: "{}".to_owned(),
+        model_info: "{}".to_owned(),
+        created_by: "actor".to_owned(),
+        updated_by: "actor".to_owned(),
+    };
+    let error = memory
+        .transact(&member, &Mutation::Create(&prepared))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SlotError::Acquire(_)));
+    assert_eq!(error.status(), 500);
+    assert_eq!(error.source().unwrap().to_string(), "semaphore closed");
+    assert!(memory.events.lock().unwrap().is_empty());
+    assert!(memory.rows.lock().unwrap().is_empty());
+}
 
 #[tokio::test]
 async fn slot_lock() {

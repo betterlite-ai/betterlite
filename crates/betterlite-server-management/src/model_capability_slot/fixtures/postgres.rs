@@ -28,7 +28,7 @@ pub struct Database {
     pub publishes: AtomicUsize,
     pub team_checks: AtomicUsize,
     pub catalog: Catalog,
-    postgres: Option<PostgresFixture>,
+    pub postgres: Option<PostgresFixture>,
 }
 
 impl Database {

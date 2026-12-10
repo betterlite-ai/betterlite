@@ -59,15 +59,16 @@ impl SlotPatchStore<'_> {
         &self,
         result: Result<StoredDeployment, PatchFailure>,
     ) -> Result<StoredDeployment, PatchFailure> {
-        if let Some(error) = self
+        let failure = self
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(error) = failure {
             if matches!(
                 error,
                 SlotError::Timeout(_)
+                    | SlotError::Acquire(_)
                     | SlotError::Database(_)
                     | SlotError::Row(_)
                     | SlotError::Write(_)
