@@ -1,11 +1,11 @@
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_config::types::Config;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use tokio_util::task::TaskTracker;
 
 use self::compose::compose;
@@ -22,13 +22,8 @@ mod tests;
 pub struct Slot {
     pub(crate) tasks: TaskTracker,
     installed: Mutex<Installed>,
-    pub(crate) invalidation: OnceLock<Arc<AuthInvalidation>>,
+    pub(crate) invalidation: OnceCell<Arc<AuthInvalidation>>,
     building: AsyncMutex<()>,
-}
-
-pub(crate) struct InstalledPorts {
-    pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
-    pub(crate) invalidation: Arc<AuthInvalidation>,
 }
 
 enum Installed {
@@ -43,7 +38,7 @@ impl Slot {
         Self {
             tasks: TaskTracker::new(),
             installed: Mutex::new(Installed::Unbuilt),
-            invalidation: OnceLock::new(),
+            invalidation: OnceCell::new(),
             building: AsyncMutex::new(()),
         }
     }
@@ -70,24 +65,18 @@ impl Slot {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match &*installed {
-                Installed::Ready(authenticator) => {
-                    return Some(Arc::clone(authenticator));
-                }
+                Installed::Ready(authenticator) => return Some(Arc::clone(authenticator)),
                 Installed::Failed => return None,
                 Installed::Unbuilt => {}
             }
         }
-        let server = Arc::clone(state);
-        let tasks = slot.tasks.clone();
+        let (server, tasks) = (Arc::clone(state), slot.tasks.clone());
         let built = slot
             .tasks
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
         let outcome = match built {
-            Ok(Ok(ports)) => {
-                slot.invalidation.get_or_init(|| ports.invalidation);
-                Some(ports.authenticator)
-            }
+            Ok(Ok(authenticator)) => Some(authenticator),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
                 None
