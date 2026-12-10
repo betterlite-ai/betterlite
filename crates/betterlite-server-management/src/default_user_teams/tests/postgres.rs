@@ -185,7 +185,7 @@ async fn enrollment_persists_through_the_membership_service() {
     let harness = Harness::open().await;
     harness.exec(INSERT_TEAM, &[&"team-ok", &"[]"]).await;
     let settings = support::load(
-        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-ok\n        user_role: admin\n        max_budget_in_team: 0\n      - team-missing\n",
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-ok\n        user_role: admin\n        max_budget_in_team: 0\n      - team_id: team-missing\n",
     );
     let budget = Arc::new(RecordingBudget::default());
     let adder = Arc::new(ServiceAdder {

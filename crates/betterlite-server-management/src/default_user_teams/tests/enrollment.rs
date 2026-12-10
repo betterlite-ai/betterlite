@@ -20,13 +20,29 @@ use crate::user_fields::membership::{TeamAddCall, TeamAddError, TeamMemberAdder}
 #[tokio::test]
 async fn enrollment_forwards_email_and_auth() {
     let recorder = Arc::new(RecordingAdder::default());
-    let settings = support::load(
-        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-string\n      - team_id: team-record\n        user_role: admin\n        max_budget_in_team: 0\n",
-    );
     let auth = support::auth(&[("user_id", "enrolling-admin"), ("user_role", "proxy_admin")]);
-    let adder = Arc::clone(&recorder);
-    let port = ConfiguredDefaultTeams { settings, adder };
-    port.enroll("user-1", Some("user-1@example.com"), &auth)
+    let string_settings = support::load(
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team-string\n",
+    );
+    let string_adder = Arc::clone(&recorder);
+    let string_port = ConfiguredDefaultTeams {
+        settings: string_settings,
+        adder: string_adder,
+    };
+    string_port
+        .enroll("user-1", Some("user-1@example.com"), &auth)
+        .await
+        .unwrap();
+    let record_settings = support::load(
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-record\n        user_role: admin\n        max_budget_in_team: 0\n",
+    );
+    let record_adder = Arc::clone(&recorder);
+    let record_port = ConfiguredDefaultTeams {
+        settings: record_settings,
+        adder: record_adder,
+    };
+    record_port
+        .enroll("user-1", Some("user-1@example.com"), &auth)
         .await
         .unwrap();
     let calls = recorder.recorded();
