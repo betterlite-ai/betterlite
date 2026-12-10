@@ -175,23 +175,29 @@ async fn persist<S>(
     priced: &DeploymentSpec,
     writer: &ModelWriter<'_>,
     teams: &TeamAssignment<'_, S>,
-) -> Result<StoredDeployment, CreateFailure>
+) -> Result<Option<StoredDeployment>, ModelTeamAssignmentError>
 where
     S: TeamModelStore + ?Sized,
 {
     let record = priced.to_json();
-    let written = match priced.model_info.get("team_id") {
-        Some(Json::Text(_)) => match add_team_model_to_db(&record, writer, teams).await {
-            Ok(Some(row)) => Ok(row),
-            Ok(None) => Err(ModelTeamAssignmentError::Failure {
-                message: "the team deployment has no team_id".to_owned(),
-            }),
-            Err(error) => Err(error),
-        },
+    match priced.model_info.get("team_id") {
+        Some(Json::Text(_)) => add_team_model_to_db(&record, writer, teams).await,
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => add_model_to_db(&record, writer).await,
-    };
-    let mut row = written.map_err(|error| write_failure(&error))?;
+        | None => add_model_to_db(&record, writer).await.map(Some),
+    }
+}
+
+fn normalize_row(
+    priced: &DeploymentSpec,
+    written: Result<Option<StoredDeployment>, ModelTeamAssignmentError>,
+) -> Result<StoredDeployment, CreateFailure> {
+    let mut row = written
+        .and_then(|row| {
+            row.ok_or_else(|| ModelTeamAssignmentError::Failure {
+                message: "the team deployment has no team_id".to_owned(),
+            })
+        })
+        .map_err(|error| write_failure(&error))?;
     for field in MIRRORED_PRICING_FIELDS {
         if !priced.model_info.contains_key(field) {
             row.model_info.shift_remove(field);
@@ -263,10 +269,13 @@ where
     slot.failure
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner)
-        .map_or(result, |error| {
-            Err(CreateFailure::http(
-                i64::from(error.status()),
-                error.to_string(),
-            ))
-        })
+        .map_or_else(
+            || normalize_row(priced, result),
+            |error| {
+                Err(CreateFailure::http(
+                    i64::from(error.status()),
+                    error.to_string(),
+                ))
+            },
+        )
 }

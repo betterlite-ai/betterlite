@@ -11,6 +11,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use deadpool_postgres::Transaction as PooledTransaction;
 use serde::de::DeserializeOwned;
 use tokio::time::timeout;
+use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
 
 pub struct PostgresSlot<'db> {
@@ -88,17 +89,9 @@ impl SlotTransaction for Pinned<'_, '_> {
         rows.iter().map(decode_row).collect()
     }
     async fn write(&self, mutation: &Mutation<'_>) -> Result<ProxyModelTable, SlotError> {
-        let row = match mutation {
-            Mutation::Create(model) => self.transaction.query_one(
-                "INSERT INTO \"LiteLLM_ProxyModelTable\" AS t (model_id, model_name, litellm_params, model_info, created_by, updated_by) VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5, $6) RETURNING row_to_json(t)::text",
-                &[&model.model_id, &model.model_name, &model.litellm_params, &model.model_info, &model.created_by, &model.updated_by],
-            ).await,
-            Mutation::Update { model_id, update, updated_by, updated_at } => self.transaction.query_one(
-                "UPDATE \"LiteLLM_ProxyModelTable\" AS t SET model_name = $2, litellm_params = $3::text::jsonb, model_info = $4::text::jsonb, blocked = COALESCE($5, blocked), updated_by = COALESCE($6, updated_by), updated_at = COALESCE($7::text::timestamp, CURRENT_TIMESTAMP) WHERE model_id = $1 RETURNING row_to_json(t)::text",
-                &[model_id, &update.model_name, &update.litellm_params, &update.model_info, &update.blocked, updated_by, updated_at],
-            ).await,
-        }.map_err(backend)?;
-        decode_row(&row)
+        let bound = bind_write(mutation);
+        let query = self.transaction.query_one(bound.sql, &bound.values);
+        decode_row(&query.await.map_err(backend)?)
     }
 }
 
@@ -118,4 +111,42 @@ async fn settle(
         transaction.commit().await.map_err(backend)?;
     }
     outcome
+}
+
+struct BoundWrite<'values> {
+    sql: &'static str,
+    values: Vec<&'values (dyn ToSql + Sync)>,
+}
+
+fn bind_write<'mutation>(mutation: &'mutation Mutation<'_>) -> BoundWrite<'mutation> {
+    match mutation {
+        Mutation::Create(model) => BoundWrite {
+            sql: "INSERT INTO \"LiteLLM_ProxyModelTable\" AS t (model_id, model_name, litellm_params, model_info, created_by, updated_by) VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5, $6) RETURNING row_to_json(t)::text",
+            values: vec![
+                &model.model_id,
+                &model.model_name,
+                &model.litellm_params,
+                &model.model_info,
+                &model.created_by,
+                &model.updated_by,
+            ],
+        },
+        Mutation::Update {
+            model_id,
+            update,
+            updated_by,
+            updated_at,
+        } => BoundWrite {
+            sql: "UPDATE \"LiteLLM_ProxyModelTable\" AS t SET model_name = $2, litellm_params = $3::text::jsonb, model_info = $4::text::jsonb, blocked = COALESCE($5, blocked), updated_by = COALESCE($6, updated_by), updated_at = COALESCE($7::text::timestamp, CURRENT_TIMESTAMP) WHERE model_id = $1 RETURNING row_to_json(t)::text",
+            values: vec![
+                model_id,
+                &update.model_name,
+                &update.litellm_params,
+                &update.model_info,
+                &update.blocked,
+                updated_by,
+                updated_at,
+            ],
+        },
+    }
 }
