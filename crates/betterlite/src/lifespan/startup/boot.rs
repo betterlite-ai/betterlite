@@ -55,14 +55,14 @@ pub(super) async fn run(
         },
     };
     let verdict = boot_verdict(input);
-    let verdict = match runner.inputs.stored_secret_counter.as_ref() {
+    let counted = match runner.inputs.stored_secret_counter.as_ref() {
         Some(counter) => with_stored_secrets_counted(verdict, counter.as_ref()).await,
         None => verdict,
     };
     let mut reporter = StderrReporter {
         output: &mut *runner.inputs.output,
     };
-    enforce_boot_verdict(&verdict, &mut reporter)?;
+    enforce_boot_verdict(&counted, &mut reporter)?;
     Ok(())
 }
 

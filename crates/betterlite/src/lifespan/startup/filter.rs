@@ -5,6 +5,7 @@ const SETTINGS_SECTION: &str = "litellm_settings";
 const FILTER_SETTING: &str = "mcp_semantic_tool_filter";
 const ENABLED_SETTING: &str = "enabled";
 
+#[must_use]
 pub fn block(config: &Config) -> Option<&ConfigValue> {
     let section = config.document.values.get(SETTINGS_SECTION)?;
     match section {
@@ -17,6 +18,7 @@ pub fn block(config: &Config) -> Option<&ConfigValue> {
     }
 }
 
+#[must_use]
 pub fn enabled(block: Option<&ConfigValue>) -> bool {
     let Some(ConfigValue::Object(fields)) = block else {
         return false;

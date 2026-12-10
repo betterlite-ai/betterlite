@@ -121,7 +121,9 @@ async fn proxy_budget_seeding_needs_a_database_and_a_positive_budget() {
 
 #[tokio::test]
 async fn tracing_session_starts_after_model_info_and_closes_after_langfuse() {
-    let outcome = Harness::new(TRACING_CONFIG).run().await;
+    let mut harness = Harness::new(TRACING_CONFIG);
+    harness.startup.tracing = Answer::Yes;
+    let outcome = harness.run().await;
     let entries = &outcome.entries;
     assert!(position(entries, "model_info_refresh") < position(entries, "start_tracing"));
     assert!(position(entries, "flush_langfuse") < position(entries, "tracing_close"));
@@ -132,6 +134,7 @@ async fn tracing_session_starts_after_model_info_and_closes_after_langfuse() {
 #[tokio::test]
 async fn a_failed_tracing_close_fails_shutdown() {
     let mut harness = Harness::new(TRACING_CONFIG);
+    harness.startup.tracing = Answer::Yes;
     harness.startup.tracing_close = Answer::No;
     let outcome = harness.run().await;
     let error = outcome.result.unwrap_err();
@@ -162,6 +165,7 @@ async fn a_tolerated_shutdown_failure_is_logged_and_shutdown_continues() {
 async fn a_fatal_shutdown_step_stops_the_sequence_but_closes_tracing() {
     let mut harness = Harness::new(TRACING_CONFIG);
     harness.startup.model_info = Answer::Yes;
+    harness.startup.tracing = Answer::Yes;
     *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StopConfigSync);
     let outcome = harness.run().await;
     assert!(!called(&outcome, "step StopAuthInvalidation"));
@@ -177,6 +181,7 @@ async fn a_serve_failure_wins_over_a_shutdown_failure() {
     let (logs, _guard) = capture_logs();
     let mut harness = Harness::new(TRACING_CONFIG);
     harness.startup.model_info = Answer::Yes;
+    harness.startup.tracing = Answer::Yes;
     harness.startup.tracing_close = Answer::No;
     harness.serve.outcome = Answer::No;
     *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StopConfigSync);

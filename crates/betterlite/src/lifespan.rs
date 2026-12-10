@@ -66,8 +66,7 @@ pub struct LifespanInputs {
     pub serve: Arc<dyn ProxyServe>,
 }
 
-pub async fn run_proxy(inputs: LifespanInputs) -> Result<(), LifespanError> {
-    let mut inputs = inputs;
+pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> {
     let started = startup::run(&mut inputs).await?;
     let LifespanInputs {
         config,

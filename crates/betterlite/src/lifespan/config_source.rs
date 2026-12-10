@@ -97,11 +97,11 @@ pub fn load(path: &str, environment: &BTreeMap<String, String>) -> Result<Config
 
 #[must_use]
 pub fn redact_worker_config(raw: Option<&str>) -> Option<String> {
-    let raw = raw?;
-    match serde_json::from_str::<Payload>(raw) {
+    let text = raw?;
+    match serde_json::from_str::<Payload>(text) {
         Ok(payload @ Payload::Object(_)) => match dump_redacted_config(Some(&payload), false) {
             Some(redacted) => Some(redacted),
-            None => Some(raw.to_owned()),
+            None => Some(text.to_owned()),
         },
         Ok(
             Payload::Null
@@ -110,7 +110,7 @@ pub fn redact_worker_config(raw: Option<&str>) -> Option<String> {
             | Payload::String(_)
             | Payload::Array(_),
         )
-        | Err(_) => Some(raw.to_owned()),
+        | Err(_) => Some(text.to_owned()),
     }
 }
 
