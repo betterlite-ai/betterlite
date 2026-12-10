@@ -1,6 +1,9 @@
+use self::configuration::{Prepared, prepare};
 use super::{DebugFlow, error::Error, projection::Claims};
+
+mod configuration;
 use crate::generic_sso_callback::{
-    GenericSsoCallback, GenericSsoConfig, SsoExchangeResult, get_generic_sso_response,
+    GenericSsoCallback, SsoExchangeResult, get_generic_sso_response,
 };
 use crate::google_sso::{
     GoogleCallback, GoogleSsoConfig, GoogleSsoResponse, get_google_callback_response,
@@ -9,7 +12,7 @@ use crate::microsoft_group_sync::defaults::TeamDefaults;
 use crate::microsoft_group_sync::service::GraphSync;
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::microsoft_login::{LoginConfig, LoginContext, LoginResponse, microsoft_callback};
-use crate::sso_callback_input::{query::decode_oauth_callback_query, sso_jwt_handler};
+use crate::sso_callback_input::{groups::sso_jwt_handler, query::decode_oauth_callback_query};
 use crate::sso_login_entry::oauth::{LoginProvider, authorize};
 use crate::sso_login_entry::state::SsoLoginEntryState;
 use crate::sso_pkce::verifier_cache::{PkceCaches, VerifierCache};
@@ -114,19 +117,17 @@ where
     Redis: VerifierCache,
     User: VerifierCache,
 {
-    async fn google(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
+    async fn google(
+        &self,
+        config: &GoogleSsoConfig,
+        callback: CallbackRequest<'_>,
+    ) -> Result<Claims, Error> {
         match get_google_callback_response(
             &self.login.transport,
-            &GoogleSsoConfig {
-                client_id: exchange.client_id.to_owned(),
-                redirect_url: exchange.redirect.to_owned(),
-                client_secret: self.login.settings.google.client_secret.clone(),
-                discovery_url: self.login.google.discovery_url.clone(),
-                allow_insecure_http: self.login.google.allow_insecure_http,
-            },
+            config,
             &GoogleCallback {
-                url: exchange.callback.url,
-                sso_state_cookie: exchange.callback.sso_state_cookie,
+                url: callback.url,
+                sso_state_cookie: callback.sso_state_cookie,
             },
             true,
         )
@@ -137,7 +138,11 @@ where
         }
     }
 
-    async fn microsoft(&self, exchange: Exchange<'_>) -> Result<Claims, Error> {
+    async fn microsoft(
+        &self,
+        config: &LoginConfig<'_>,
+        callback: CallbackRequest<'_>,
+    ) -> Result<Claims, Error> {
         let graph = GraphSync {
             transport: &self.login.transport,
             settings: &self.graph,
@@ -148,20 +153,9 @@ where
                 .map(TeamDefaults::Dictionary),
             teams: self.teams.as_ref(),
         };
-        let config = LoginConfig {
-            sso: &self.login.settings.microsoft,
-            attributes: &self.microsoft,
-            client_id: exchange.client_id,
-            redirect_url: exchange.redirect,
-        };
-        let result = microsoft_callback(
-            &graph,
-            &config,
-            exchange.callback,
-            &mut LoginContext::default(),
-            true,
-        )
-        .await?;
+        let result =
+            microsoft_callback(&graph, config, callback, &mut LoginContext::default(), true)
+                .await?;
         match result {
             LoginResponse::Raw(raw) => raw_claims(&raw),
             LoginResponse::Converted(identity) => raw_claims(&identity),
@@ -173,38 +167,31 @@ where
         provider: LoginProvider,
         exchange: Exchange<'_>,
     ) -> Result<Claims, Error> {
-        match provider {
-            LoginProvider::Google => return self.google(exchange).await,
-            LoginProvider::Microsoft => return self.microsoft(exchange).await,
-            LoginProvider::Generic => {}
-        }
-        let handler = sso_jwt_handler(&self.groups);
-        let config = GenericSsoConfig {
-            client_id: exchange.client_id,
-            redirect_url: exchange.redirect,
-            sources: &self.login.settings.mappings,
-            pkce: &self.login.settings.pkce,
-            callback_settings: &self.callback_settings,
-            attributes: &self.attributes,
-            jwt_handler: &self.jwt,
-            sso_jwt_handler: handler.as_ref(),
+        let handler = if matches!(provider, LoginProvider::Generic) {
+            sso_jwt_handler(&self.groups)
+        } else {
+            None
         };
-        get_generic_sso_response(
-            &self.login.transport,
-            &GenericSsoCallback {
-                url: exchange.callback.url,
-                sso_state_cookie: exchange.callback.sso_state_cookie,
-            },
-            &config,
-            &self.rows,
-            &PkceCaches {
-                redis: self.redis.as_ref(),
-                user: &self.user,
-            },
-        )
-        .await
-        .map_err(Error::from)
-        .and_then(generic_claims)
+        match prepare(self, provider, &exchange, handler.as_ref()) {
+            Prepared::Google(config) => self.google(&config, exchange.callback).await,
+            Prepared::Microsoft(config) => self.microsoft(&config, exchange.callback).await,
+            Prepared::Generic(config) => get_generic_sso_response(
+                &self.login.transport,
+                &GenericSsoCallback {
+                    url: exchange.callback.url,
+                    sso_state_cookie: exchange.callback.sso_state_cookie,
+                },
+                &config,
+                &self.rows,
+                &PkceCaches {
+                    redis: self.redis.as_ref(),
+                    user: &self.user,
+                },
+            )
+            .await
+            .map_err(Error::from)
+            .and_then(generic_claims),
+        }
     }
 }
 
