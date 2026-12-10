@@ -99,9 +99,9 @@ async fn enrollment_waits_for_all() {
         adder: Arc::clone(&adder),
     };
     let auth = support::proxy_admin();
-    let enrollment = Box::pin(port.enroll("user-1", None, &auth));
-    let started_recv = Box::pin(started.recv());
-    let Either::Right((team, enrollment)) = select(enrollment, started_recv).await else {
+    let pending = Box::pin(port.enroll("user-1", None, &auth));
+    let next_started = Box::pin(started.recv());
+    let Either::Right((team, enrollment)) = select(pending, next_started).await else {
         panic!("enrollment finished before team-slow was released");
     };
     assert_eq!(team, Some("team-slow".to_owned()));
