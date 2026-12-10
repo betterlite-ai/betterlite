@@ -111,13 +111,15 @@ impl Settings {
             None,
         ])
         .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned());
-        let key = first_secret([
-            api_key,
-            self.cometapi_key.as_ref(),
-            self.cometapi_credentials.api_key.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (Some(base), key)
+        resolved_identity(
+            Some(base),
+            [
+                api_key,
+                self.cometapi_key.as_ref(),
+                self.cometapi_credentials.api_key.as_ref(),
+                self.api_key.as_ref(),
+            ],
+        )
     }
 
     fn resolve_compactifai(
@@ -126,8 +128,10 @@ impl Settings {
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
         let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
-        let key = first_secret([Some(&host_key), self.api_key.as_ref(), None, None]);
-        (Some(base), key)
+        resolved_identity(
+            Some(base),
+            [Some(&host_key), self.api_key.as_ref(), None, None],
+        )
     }
 
     fn resolve_gdc(
@@ -145,26 +149,30 @@ impl Settings {
             self.gdc_api_base_environment.as_deref(),
             self.api_base.as_deref(),
         ]);
-        let key = first_secret([
-            api_key,
-            self.gdc_key.as_ref(),
-            self.gdc_api_key_environment.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (base, key)
+        resolved_identity(
+            base,
+            [
+                api_key,
+                self.gdc_key.as_ref(),
+                self.gdc_api_key_environment.as_ref(),
+                self.api_key.as_ref(),
+            ],
+        )
     }
 
     fn resolve_bytez(
         &self,
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
-        let key = first_secret([
-            api_key,
-            self.bytez_key.as_ref(),
-            self.bytez_api_key_environment.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (None, key)
+        resolved_identity(
+            None,
+            [
+                api_key,
+                self.bytez_key.as_ref(),
+                self.bytez_api_key_environment.as_ref(),
+                self.api_key.as_ref(),
+            ],
+        )
     }
 }
 
@@ -182,6 +190,14 @@ fn first_secret(values: [Option<&SecretString>; 4]) -> Option<SecretString> {
         .flatten()
         .find(|key| !key.expose_secret().is_empty())
         .cloned()
+}
+
+fn resolved_identity(
+    base: Option<String>,
+    keys: [Option<&SecretString>; 4],
+) -> (Option<String>, Option<SecretString>) {
+    let key = first_secret(keys);
+    (base, key)
 }
 
 impl Section for Raw {
