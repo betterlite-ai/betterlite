@@ -173,8 +173,8 @@ class ListedTeams:
         memberships: list[LiteLLM_TeamMembership] = []
         keys: list[JsonValue] = []
         return [
-            TeamListResponseObject.model_validate(
-                {**entry, "team_memberships": memberships, "keys": keys}
+            TeamListResponseObject.model_validate(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4879-L4881
+                {**entry, "team_memberships": memberships, "keys": keys}  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/team_membership.py#L12
             )
             for entry in self.entries
         ]
@@ -194,9 +194,9 @@ def request_for(query: str | None) -> Request:
 def client_for(call: Call) -> FakePrismaClient | None:
     if not call["database"]:
         return None
-    users = [LiteLLM_UserTable.model_validate(row) for row in call["users"]]
-    keys = [LiteLLM_VerificationToken.model_validate(row) for row in call["keys"]]
-    teams = [LiteLLM_TeamTable.model_validate(row) for row in call["teams"]]
+    users = [LiteLLM_UserTable.model_validate(row) for row in call["users"]]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/user.py#L19
+    keys = [LiteLLM_VerificationToken.model_validate(row) for row in call["keys"]]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/verification_token.py#L16
+    teams = [LiteLLM_TeamTable.model_validate(row) for row in call["teams"]]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/team.py#L86
     wrapper = FakeWrapper(UserTable(users), TeamTable(teams), call["admin_rows"])
     return FakePrismaClient(wrapper, users, keys, teams)
 
@@ -240,14 +240,12 @@ async def call_answer(call: Call) -> JsonValue:
             response = await USER_INFO(request, bound, auth)
         else:
             response = await USER_INFO_V2(request, bound, auth)
-    except ProxyException as error:
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return raised(error)
     return JSON.validate_json(response.model_dump_json())
 
 
 def run(input_value: Input) -> JsonValue:
-    answers: list[JsonValue] = []
     with contextlib.redirect_stdout(io.StringIO()):
-        for call in input_value["calls"]:
-            answers.append(asyncio.run(call_answer(call)))
+        answers = [asyncio.run(call_answer(call)) for call in input_value["calls"]]
     return JSON.validate_python(answers)

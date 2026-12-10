@@ -216,11 +216,14 @@ impl UserInfoStore for FakeStore {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        Ok(self
-            .users
-            .iter()
-            .find(|row| row.user_id == user_id)
-            .cloned())
+        let mut found = None;
+        for row in &self.users {
+            if row.user_id == user_id {
+                found = Some(row.clone());
+                break;
+            }
+        }
+        Ok(found)
     }
 
     async fn keys(

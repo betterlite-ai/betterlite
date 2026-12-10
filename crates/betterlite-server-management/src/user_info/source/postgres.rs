@@ -28,8 +28,8 @@ use tokio::time::sleep;
 
 use crate::user_info::source::{AdminRows, UserInfoStore, UserInfoStoreError, decode_admin_rows};
 
-// find_unique(wher={"user_id": target}, include={"object_permission": True})
-const USER_WITH_OBJECT_PERMISSION_SQL: &str = r#"SELECT row_to_json(x)::text FROM (SELECT u.*, CASE WHEN o."object_permission_id" IS NULL THEN NULL ELSE to_jsonb(o.*) END AS object_permission FROM "LiteLLM_UserTable" u LEFT JOIN "LiteLLM_ObjectPermissionTable" o ON u."object_permission_id" = o."object_permission_id" WHERE u."user_id" = $1) x"#;
+// find_unique(where={"user_id": target}, include={"object_permission": True})
+const USER_PERMISSION_SQL: &str = r#"SELECT row_to_json(x)::text FROM (SELECT u.*, CASE WHEN o."object_permission_id" IS NULL THEN NULL ELSE to_jsonb(o.*) END AS object_permission FROM "LiteLLM_UserTable" u LEFT JOIN "LiteLLM_ObjectPermissionTable" o ON u."object_permission_id" = o."object_permission_id" WHERE u."user_id" = $1) x"#;
 // the one admin query for all teams and all non-dashboard keys, still shaped like query_raw's row list
 const ADMIN_SQL: &str = r#"SELECT COALESCE(json_agg(x), '[]'::json)::text FROM (SELECT (SELECT json_agg(t.*) FROM "LiteLLM_TeamTable" t) AS teams, (SELECT json_agg(k.*) FROM "LiteLLM_VerificationToken" k WHERE k."team_id" != 'litellm-dashboard' OR k."team_id" IS NULL) AS keys) x"#;
 
@@ -87,10 +87,7 @@ impl UserInfoStore for PostgresUserInfoStore<'_> {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        let Some(text) = self
-            .text_row(USER_WITH_OBJECT_PERMISSION_SQL, user_id)
-            .await?
-        else {
+        let Some(text) = self.text_row(USER_PERMISSION_SQL, user_id).await? else {
             return Ok(None);
         };
         Ok(Some(LiteLLMUserTable::decode_row(&text)?))

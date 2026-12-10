@@ -10,8 +10,7 @@ use tokio_postgres::NoTls;
 use crate::user_info::source::UserInfoStore as _;
 use crate::user_info::source::postgres::PostgresUserInfoStore;
 
-// One admin's view of the four tables the projections read: a user with an object permission, two keys
-// (one UI session), and the team both belong to.
+// One admin's four tables: a user with object permission, two keys (one UI session), and their team.
 const SEED: &str = r#"
 INSERT INTO "LiteLLM_ObjectPermissionTable" ("object_permission_id", "mcp_servers") VALUES ('op-1', ARRAY['server-a']);
 INSERT INTO "LiteLLM_UserTable" ("user_id", "teams", "models", "metadata", "spend", "password", "object_permission_id")
