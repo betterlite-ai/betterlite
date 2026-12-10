@@ -6,6 +6,7 @@ use std::sync::Arc;
 use self::wiring::UpdateState;
 
 mod checks;
+mod context;
 mod effects;
 mod grants;
 mod http;

@@ -25,7 +25,7 @@ use betterlite_server_management::python_hooks::slots::{HookSlot, LoadedHook};
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use betterlite_server_management::team_logging_controls::access::team_access;
 use jiff::tz::TimeZoneDatabase;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 
 use crate::app::spend::cli_writer_store;
@@ -42,7 +42,7 @@ pub(super) struct UpdateState {
     pub(super) general: GeneralSettingsMap,
     pub(super) zones: TimeZoneDatabase,
     python: PythonHooks,
-    hooks: AsyncMutex<Option<Arc<LoadedHooks>>>,
+    hooks: OnceCell<Arc<LoadedHooks>>,
 }
 
 pub(super) struct LoadedHooks {
@@ -80,18 +80,18 @@ impl UpdateState {
             general: GeneralSettingsMap { entries },
             zones: TimeZoneDatabase::from_env(),
             python: PythonHooks::new(config_file_path()),
-            hooks: AsyncMutex::new(None),
+            hooks: OnceCell::new(),
         }
     }
 
     pub(super) async fn loaded_hooks(&self) -> Arc<LoadedHooks> {
-        let mut cell = self.hooks.lock().await;
-        if let Some(loaded) = cell.as_ref() {
-            return Arc::clone(loaded);
-        }
-        let loaded = Arc::new(load_hooks(self.server.as_ref(), &self.python).await);
-        *cell = Some(Arc::clone(&loaded));
-        loaded
+        Arc::clone(
+            self.hooks
+                .get_or_init(|| async {
+                    Arc::new(load_hooks(self.server.as_ref(), &self.python).await)
+                })
+                .await,
+        )
     }
 }
 

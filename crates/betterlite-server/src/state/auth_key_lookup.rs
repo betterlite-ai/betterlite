@@ -51,7 +51,7 @@ impl Slot {
     #[must_use]
     pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
         match self.runtime() {
-            Some(runtime) => Some(runtime.authenticator.clone()),
+            Some(runtime) => Some(Arc::clone(&runtime.authenticator)),
             None => None,
         }
     }

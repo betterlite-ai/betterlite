@@ -86,7 +86,7 @@ impl UpdateEffects for ProductionEffects<'_> {
         let alias = data.base.base.key_alias.as_ref().and_then(Option::as_deref);
         get_and_validate_existing_key(token, alias, self.prisma)
             .await
-            .map_err(resolve_failure)
+            .map_err(|error| resolve_failure(&error))
     }
 
     async fn authorize(

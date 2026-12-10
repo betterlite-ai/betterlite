@@ -196,7 +196,7 @@ impl PatchPolicyChecks for Checks<'_> {
     ) -> Result<(), CaughtFailure> {
         validate_budget_change(requested, existing, caller, self.prisma)
             .await
-            .map_err(resolve_failure)
+            .map_err(|error| resolve_failure(&error))
     }
 
     async fn team_change(
@@ -220,7 +220,7 @@ impl PatchPolicyChecks for Checks<'_> {
         };
         validate_key_team_change(key, team, caller, &deps)
             .await
-            .map_err(resolve_failure)
+            .map_err(|error| resolve_failure(&error))
     }
 
     fn access_groups(

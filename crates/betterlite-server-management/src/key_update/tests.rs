@@ -274,7 +274,7 @@ fn http_error_to_auth() {
 fn proxy_error_passthrough() {
     let proxy = bad_request_for_alias("invalid alias".to_owned());
     let error = super::error::caught(CaughtFailure::Proxy(proxy.clone()));
-    assert_eq!(error, *proxy);
+    assert_eq!(*error, *proxy);
 }
 
 #[test]
@@ -325,14 +325,17 @@ async fn update_by_alias() {
 async fn missing_key() {
     // a request with neither identifier never reaches the update body
     let decoded = decode_key_request(br#"{"spend":0}"#).unwrap();
-    let error = UpdateKeyRequest::read(&decoded).unwrap_err();
+    let error = match UpdateKeyRequest::read(&decoded) {
+        Ok(_request) => panic!("a request without a key or alias must fail"),
+        Err(error) => error,
+    };
     assert_eq!(
         error.to_string(),
         "either key or key_alias must be provided"
     );
     // a token that matches no row is the source's 404 carried on the key param
     let failure =
-        super::error::resolve_failure(KeyReassignmentError::from(KeyPatchError::KeyNotFound));
+        super::error::resolve_failure(&KeyReassignmentError::from(KeyPatchError::KeyNotFound));
     let error = super::error::caught(failure);
     assert_eq!(error.code, "404");
     assert_eq!(error.param.as_deref(), Some("key"));
@@ -342,7 +345,7 @@ async fn missing_key() {
 
 #[test]
 fn ambiguous_alias() {
-    let failure = super::error::resolve_failure(KeyReassignmentError::AliasAmbiguous {
+    let failure = super::error::resolve_failure(&KeyReassignmentError::AliasAmbiguous {
         alias: "duplicated".to_owned(),
     });
     let error = super::error::caught(failure);
@@ -434,10 +437,7 @@ async fn postgres_pinned_rows() {
     .await
     .unwrap();
     assert_eq!(
-        existing
-            .token
-            .as_ref()
-            .map(|token| token.expose_secret().as_str()),
+        existing.token.as_ref().map(|token| token.expose_secret()),
         Some(hashed.as_str())
     );
     assert_eq!(existing.key_alias.as_deref(), Some("pinned"));

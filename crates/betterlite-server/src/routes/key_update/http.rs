@@ -9,30 +9,23 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::mcp::table_access::store::McpTableStore;
-use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::error_body::denial_response;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_patch_fields::Row;
-use betterlite_server_management::key_update::changed_by::changed_by;
 use betterlite_server_management::key_update::error::caught;
 use betterlite_server_management::key_update::run;
-use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
-use super::checks::Checks;
+use super::context::{UpdateCall, build_checks, build_context, build_effects};
 use super::effects::ProductionEffects;
 use super::support::failure;
-use super::wiring::{UpdateState, empty_registry, limit_reads, stored_cipher};
+use super::wiring::UpdateState;
 use crate::auth::auth_identity::AuthContext;
-use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::error_body::{AuthenticationFailure, ModelError, authentication_error};
 use crate::key_fields::decode::decode_key_request;
 use crate::management_effects::wrapper::{
@@ -70,89 +63,35 @@ pub(super) async fn update(
         Ok(caller) => caller,
         Err(error) => return proxy_response(caught(failure(error.to_string()))),
     };
-    match run_update(&state, &auth, &principal, &caller, &tasks, header, data).await {
+    let call = UpdateCall {
+        state: &state,
+        auth: &auth,
+        principal: &principal,
+        caller: &caller,
+        tasks: &tasks,
+        changed_by: header,
+    };
+    match run_update(call, data).await {
         Ok(row) => Json(row).into_response(),
         Err(response) => response,
     }
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn run_update(
-    state: &Arc<UpdateState>,
+async fn run_update(call: UpdateCall<'_>, data: UpdateKeyRequest) -> Result<Row, Response> {
+    let availability = Availability::default();
+    let context = build_context(call.state, call.tasks, &availability).await;
+    let checks = build_checks(call.state, &context);
+    let effects = build_effects(&call, &context, &checks);
+    run_wrapped(call.auth, &effects, data).await
+}
+
+#[cfg_attr(test, mutants::skip)]
+async fn run_wrapped(
     auth: &UserAPIKeyAuth,
-    principal: &Principal,
-    caller: &CreateCaller,
-    tasks: &TaskTracker,
-    header: Option<&str>,
+    effects: &ProductionEffects<'_>,
     data: UpdateKeyRequest,
 ) -> Result<Row, Response> {
-    let runtime = state.server.auth_key_lookup.runtime();
-    let availability = Availability::default();
-    let prisma = state.database.as_deref().map(|store| PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    });
-    let cipher = stored_cipher(state.server.as_ref());
-    let registry = empty_registry();
-    let mcp_rows = prisma.and_then(|client| {
-        McpTableStore::new(Some(client), redis_config_change_publisher(None)).ok()
-    });
-    let models = prisma.map(|client| {
-        ModelRepository::new(
-            Some(client),
-            redis_config_change_publisher(None),
-            None,
-            stored_cipher(state.server.as_ref()),
-        )
-    });
-    let deployments = DeploymentSet::from_config(&state.server.config)
-        .inspect_err(|error| {
-            tracing::warn!(%error, "the configured deployments could not be indexed for a key update");
-        })
-        .ok();
-    let reads = state
-        .database
-        .as_deref()
-        .map(|store| limit_reads(state.server.as_ref(), store, tasks));
-    let checks = Checks {
-        store: state.database.as_deref(),
-        teams: &state.teams,
-        access: state.access.as_ref(),
-        reads: reads.as_ref(),
-        prisma,
-        registry: &registry,
-        mcp_rows: mcp_rows.as_ref(),
-        aliases: state
-            .server
-            .config
-            .sections
-            .pre_call
-            .model_alias_map
-            .clone(),
-        max_recurse_depth: state.server.auth_model_patterns.max_recurse_depth,
-    };
-    let loaded = state.loaded_hooks().await;
-    let effects = ProductionEffects {
-        state: state.server.as_ref(),
-        store: state.database.as_deref(),
-        prisma,
-        caller,
-        auth,
-        principal,
-        checks: &checks,
-        hooks: &loaded.hooks,
-        hook_error: loaded.error.as_deref(),
-        runtime: runtime.as_deref(),
-        cipher: &cipher,
-        models: models.as_ref(),
-        deployments: deployments.as_ref(),
-        general: &state.general,
-        now: Utc::now(),
-        changed_by: changed_by(auth.user_id.as_deref(), header),
-        zones: &state.zones,
-        alias_rule: state.server.config.sections.key_policy_fields.alias_rule(),
-    };
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
     let no_effects = NoEffects;
@@ -203,7 +142,7 @@ fn request_from_body(body: &Bytes) -> Result<UpdateKeyRequest, Box<Response>> {
 
 // The route's except: the ProxyException update_key_fn already raised is the response, logged once.
 #[cfg_attr(test, mutants::skip)]
-fn proxy_response(proxy: ProxyException) -> Response {
+fn proxy_response(proxy: Box<ProxyException>) -> Response {
     tracing::error!("Error updating key: {}", proxy.message);
     denial_response(&proxy)
 }
