@@ -19,5 +19,4 @@ impl FailureSink for SilentSink {
     }
 }
 
-#[cfg(test)]
 mod tests;

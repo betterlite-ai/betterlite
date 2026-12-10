@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_db::migration_ledger::lock::JitterSource as _;
 
 use super::NoJitter;
