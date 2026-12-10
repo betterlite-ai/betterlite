@@ -38,7 +38,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::usage::{BudgetCounters, CountersSource};
-use super::{RouteState, SpanTransport, V1_PATH, V2_PATH, user_info};
+use super::{ErasedManagementSpan, RouteState, SpanTransport, V1_PATH, V2_PATH, user_info};
 use crate::app::callbacks::telemetry;
 use crate::auth_context::testing::master_caller;
 use crate::budget_services::tests::support::{cache, disabled_services, seed_spend};
@@ -186,8 +186,7 @@ fn recording_transport() -> (Arc<RecordingSpanTransport>, Arc<SpanTransport>) {
         sent: FixtureJournal::default(),
         fails: false,
     });
-    let erased: Arc<dyn ManagementSpanTransport<Error = Infallible> + Send + Sync> =
-        Arc::new(RecordingTelemetry(Arc::clone(&recorder)));
+    let erased: Arc<ErasedManagementSpan> = Arc::new(RecordingTelemetry(Arc::clone(&recorder)));
     (recorder, Arc::new(SpanTransport(erased)))
 }
 

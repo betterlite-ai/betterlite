@@ -13,9 +13,39 @@ use super::reservation::NoSettlement;
 use crate::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
 use crate::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
 
+// a clean Redis miss is final, while a value it cannot read falls through to the in-memory copy
+enum RedisAnswer {
+    Read(Option<Decimal>),
+    Unusable,
+}
+
 // without a settlement backend the projection still reads the limiter's one spend counter cache
 pub(crate) struct SpendCounterCache<Memory: MemoryCacheOps> {
     pub(crate) cache: Arc<DualCache<Memory>>,
+}
+
+impl<Memory: MemoryCacheOps + 'static> SpendCounterCache<Memory> {
+    // Redis holds the window total across replicas, the in-memory copy one replica's share
+    async fn redis_amount(&self, counter_key: &str) -> RedisAnswer {
+        if !self.cache.redis_configured() {
+            return RedisAnswer::Unusable;
+        }
+        let stored = match self.cache.redis_get(counter_key).await {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return RedisAnswer::Read(None),
+            Err(error) => {
+                tracing::debug!(counter_key, %error, "the Redis spend read failed");
+                return RedisAnswer::Unusable;
+            }
+        };
+        match cache_amount(&stored) {
+            Ok(amount) => RedisAnswer::Read(Some(amount)),
+            Err(error) => {
+                tracing::debug!(counter_key, %error, "the Redis spend is not a number");
+                RedisAnswer::Unusable
+            }
+        }
+    }
 }
 
 impl<Memory: MemoryCacheOps + 'static> JobSpendReader for SpendCounterCache<Memory> {
@@ -26,20 +56,8 @@ impl<Memory: MemoryCacheOps + 'static> JobSpendReader for SpendCounterCache<Memo
         _max_budget: Decimal,
     ) -> JobSpendFuture<'reader> {
         Box::pin(async move {
-            // Redis holds the window total across replicas, the in-memory copy one replica's share
-            if self.cache.redis_configured() {
-                match self.cache.redis_get(counter_key).await {
-                    Ok(Some(stored)) => match cache_amount(&stored) {
-                        Ok(amount) => return Ok(amount),
-                        Err(error) => {
-                            tracing::debug!(counter_key, %error, "the Redis spend is not a number");
-                        }
-                    },
-                    Ok(None) => return Ok(fallback_spend),
-                    Err(error) => {
-                        tracing::debug!(counter_key, %error, "the Redis spend read failed");
-                    }
-                }
+            if let RedisAnswer::Read(amount) = self.redis_amount(counter_key).await {
+                return Ok(amount.unwrap_or(fallback_spend));
             }
             match self.cache.memory_get(counter_key).await {
                 Ok(Some(stored)) => cache_amount(&stored).map_err(CurrentSpendError::Value),

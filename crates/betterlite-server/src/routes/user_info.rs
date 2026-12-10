@@ -80,7 +80,9 @@ enum RouteResponse {
 }
 
 // the B865 span port, erased so a test can carry a recording transport
-struct SpanTransport(Arc<dyn ManagementSpanTransport<Error = Infallible> + Send + Sync>);
+type ErasedManagementSpan = dyn ManagementSpanTransport<Error = Infallible> + Send + Sync;
+
+struct SpanTransport(Arc<ErasedManagementSpan>);
 
 #[async_trait]
 impl ManagementSpanTransport for SpanTransport {
@@ -135,11 +137,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             counters: Arc::new(BudgetCounters {
                 budget: Arc::clone(&state.virtual_key_auth.central_ports.budget),
             }),
-            management: state
-                .callback_loggers
-                .management
-                .as_ref()
-                .map(|telemetry| Arc::new(SpanTransport(Arc::clone(telemetry)))),
+            management: state.callback_loggers.management.as_ref().map(|telemetry| {
+                let erased: Arc<ErasedManagementSpan> = Arc::clone(telemetry);
+                Arc::new(SpanTransport(erased))
+            }),
             clock: Arc::new(InvalidationSystemClock),
             durations: Arc::new(OwnedDurations {
                 zones: timezone_database(
