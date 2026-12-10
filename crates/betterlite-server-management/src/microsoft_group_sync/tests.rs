@@ -873,6 +873,6 @@ fn replays_the_microsoft_graph_corpus(#[files("fuzz/corpus/microsoft_graph/*")] 
 
 #[test]
 fn the_graph_constants_match_the_source() {
-    assert_eq!(super::MAX_GRAPH_API_PAGES, 200);
+    assert_eq!(MAX_GRAPH_API_PAGES, 200);
     assert_eq!(super::GRAPH_API_RESPONSE_KEY, "graph_api_user_groups");
 }

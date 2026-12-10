@@ -87,7 +87,7 @@ async fn create_team_inside_catch(
 }
 
 // UserAPIKeyAuth(token="", key_alias=f"litellm.{MicrosoftSSOHandler.__name__}") with no other field
-fn sso_handler_caller() -> Result<UserAPIKeyAuth, GraphSyncError> {
+pub(super) fn sso_handler_caller() -> Result<UserAPIKeyAuth, GraphSyncError> {
     let mut fields = BTreeMap::new();
     fields.insert("token".to_owned(), JsonData::String(String::new()));
     fields.insert(

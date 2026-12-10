@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -39,7 +38,7 @@ impl SsoTeamService for TeamCreateSsoService<'_, '_> {
         request: &NewTeamRequest,
         caller: &UserAPIKeyAuth,
     ) -> Result<(), GraphSyncError> {
-        let principal: Principal = principal_from_key(
+        let principal = principal_from_key(
             caller,
             Projection {
                 auth_method: AuthMethod::ApiKey,

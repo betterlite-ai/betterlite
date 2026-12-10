@@ -308,39 +308,37 @@ async fn assert_created_teams(
 #[tokio::test]
 async fn partial_team_writes_survive_a_later_membership_failure() {
     let database = Database::open().await;
-    let server = peer_with_groups_then_failure().await;
-    let fakes = sso_fakes();
-    let values = settings_values();
-    let backend = backend_of(&database, &fakes.budget);
-    let ports = ports_of(&backend, &fakes);
-    let settings = TeamCreateSettings {
-        team_limits: &values.team_limits,
-        legacy_defaults: &values.legacy,
-        budget_reset: &values.budget_reset,
-        clocks: ResetClocks {
-            reset_now: values.now,
-            calendar_now: values.now,
-            calendar_timezone: None,
-        },
-        timezone_database: &values.zones,
-        models: None,
-        configured: None,
-        metadata_validators: &values.metadata_validators,
-        metadata_settings: &values.metadata_settings,
-        proxy_admin_name: "litellm_proxy_admin",
-        now: values.now,
-    };
-    let service = TeamCreateSsoService {
-        ports: &ports,
-        settings: &settings,
-    };
-    let groups = run_assigned_membership(&server.base, &service).await;
-    assert!(groups.is_empty());
-    assert_eq!(server.handle.seen.lock().unwrap().len(), 2);
-    assert_created_teams(&backend, &service).await;
-    drop(service);
-    drop(ports);
-    drop(backend);
-    drop(fakes);
+    {
+        let server = peer_with_groups_then_failure().await;
+        let fakes = sso_fakes();
+        let values = settings_values();
+        let backend = backend_of(&database, &fakes.budget);
+        let ports = ports_of(&backend, &fakes);
+        let settings = TeamCreateSettings {
+            team_limits: &values.team_limits,
+            legacy_defaults: &values.legacy,
+            budget_reset: &values.budget_reset,
+            clocks: ResetClocks {
+                reset_now: values.now,
+                calendar_now: values.now,
+                calendar_timezone: None,
+            },
+            timezone_database: &values.zones,
+            models: None,
+            configured: None,
+            metadata_validators: &values.metadata_validators,
+            metadata_settings: &values.metadata_settings,
+            proxy_admin_name: "litellm_proxy_admin",
+            now: values.now,
+        };
+        let service = TeamCreateSsoService {
+            ports: &ports,
+            settings: &settings,
+        };
+        let groups = run_assigned_membership(&server.base, &service).await;
+        assert!(groups.is_empty());
+        assert_eq!(server.handle.seen.lock().unwrap().len(), 2);
+        assert_created_teams(&backend, &service).await;
+    }
     database.close().await;
 }
