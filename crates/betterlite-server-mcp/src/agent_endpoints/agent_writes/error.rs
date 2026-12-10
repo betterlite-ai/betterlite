@@ -45,7 +45,7 @@ struct WriteErrorBody {
 }
 
 impl AgentWriteError {
-    pub(crate) fn status(&self) -> StatusCode {
+    pub(crate) const fn status(&self) -> StatusCode {
         match self {
             Self::Persistence(error) => persistence_status(error),
             Self::Card(error) => card_status(error),
