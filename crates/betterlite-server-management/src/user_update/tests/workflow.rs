@@ -1,4 +1,5 @@
 use betterlite_db::budget_permission_rows::JsonData;
+use rstest::rstest;
 
 use crate::key_patch_fields::Row;
 use crate::proxy_request_contracts::ContractError;
@@ -46,23 +47,24 @@ fn update_count(effects: &Scripted) -> usize {
         .count()
 }
 
+#[rstest]
+#[case::absent(r#"{}"#)]
+#[case::explicit_null(r#"{"user_id":null,"user_email":null}"#)]
 #[tokio::test]
-async fn selectors_absent_vs_empty() {
-    for body in [r#"{}"#, r#"{"user_id":null,"user_email":null}"#] {
-        let failure = UpdateUserRequest::from_value(&json(body))
-            .expect_err("both selectors null fails the contract");
-        let ContractError::Validation { message } = failure else {
-            panic!("expected a value error");
-        };
-        assert_eq!(message, "Either user id or user email must be provided");
-    }
+async fn selectors_absent_vs_empty(#[case] body: &str) {
+    let failure = UpdateUserRequest::from_value(&json(body))
+        .expect_err("both selectors null fails the contract");
+    let ContractError::Validation { message } = failure else {
+        panic!("expected a value error");
+    };
+    assert_eq!(message, "Either user id or user email must be provided");
 
     let effects = Scripted::connected();
-    let failure = run(r#"{"user_id":"","user_email":""}"#, &admin(), &effects)
+    let helper_failure = run(r#"{"user_id":"","user_email":""}"#, &admin(), &effects)
         .await
         .expect_err("empty selectors reach the helper");
     assert!(matches!(
-        failure,
+        helper_failure,
         UserUpdateError::Plain(message)
             if message == "Either user id or user email must be provided"
     ));
@@ -166,39 +168,40 @@ async fn permission_upsert_before_user_write() {
     );
 }
 
+#[rstest]
+#[case::null(r#"{"user_id":"u-1","object_permission":null}"#)]
+#[case::empty_object(r#"{"user_id":"u-1","object_permission":{}}"#)]
 #[tokio::test]
-async fn permission_omit_clear_empty_list() {
+async fn permission_omit_clear_empty_list(#[case] body: &str) {
     let mut omitted = Scripted::connected();
     omitted.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
     run(r#"{"user_id":"u-1","user_alias":"A"}"#, &admin(), &omitted)
         .await
         .expect("an omitted permission is preserved");
     assert!(!omitted.executed("upsert_permission"));
-    let values = omitted.values().expect("the update payload");
-    assert!(!values.contains_key("object_permission_id"));
+    let omitted_values = omitted.values().expect("the update payload");
+    assert!(!omitted_values.contains_key("object_permission_id"));
     assert!(deleted_keys(&omitted).is_empty());
 
-    for body in [
-        r#"{"user_id":"u-1","object_permission":null}"#,
-        r#"{"user_id":"u-1","object_permission":{}}"#,
-    ] {
-        let mut cleared = Scripted::connected();
-        cleared.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
-        run(body, &admin(), &cleared)
-            .await
-            .expect("an explicit empty grant set clears the link");
-        assert!(!cleared.executed("upsert_permission"));
-        let values = cleared.values().expect("the update payload");
-        assert_eq!(values.get("object_permission_id"), Some(&JsonData::Null));
-        assert_eq!(
-            deleted_keys(&cleared),
-            vec![
-                String::from("object_permission_id:perm-1"),
-                String::from("user_object_permission_id:u-1"),
-                String::from("u-1"),
-            ]
-        );
-    }
+    let mut cleared = Scripted::connected();
+    cleared.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
+    run(body, &admin(), &cleared)
+        .await
+        .expect("an explicit empty grant set clears the link");
+    assert!(!cleared.executed("upsert_permission"));
+    let cleared_values = cleared.values().expect("the update payload");
+    assert_eq!(
+        cleared_values.get("object_permission_id"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(
+        deleted_keys(&cleared),
+        vec![
+            String::from("object_permission_id:perm-1"),
+            String::from("user_object_permission_id:u-1"),
+            String::from("u-1"),
+        ]
+    );
 
     let mut listed = Scripted::connected();
     listed.rows = vec![row(r#"{"user_id":"u-1","object_permission_id":"perm-1"}"#)];
@@ -211,9 +214,9 @@ async fn permission_omit_clear_empty_list() {
     .await
     .expect("an explicit empty list is not an empty model dump");
     assert!(listed.executed("upsert_permission"));
-    let values = listed.values().expect("the update payload");
+    let listed_values = listed.values().expect("the update payload");
     assert_eq!(
-        values.get("object_permission_id"),
+        listed_values.get("object_permission_id"),
         Some(&JsonData::String(String::from("perm-2")))
     );
     assert_eq!(

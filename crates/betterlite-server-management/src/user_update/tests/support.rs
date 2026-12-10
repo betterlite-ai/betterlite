@@ -61,7 +61,15 @@ pub fn admin() -> CreateCaller {
     CreateCaller {
         user_id: Some(String::from("admin")),
         user_role: Some(UserRole::ProxyAdmin),
-        ..CreateCaller::default()
+        team_id: None,
+        is_session_token: false,
+        max_budget: None,
+        user_max_budget: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
+        team_service_account: false,
     }
 }
 
@@ -69,7 +77,15 @@ pub fn internal(user_id: &str) -> CreateCaller {
     CreateCaller {
         user_id: Some(user_id.to_owned()),
         user_role: Some(UserRole::InternalUser),
-        ..CreateCaller::default()
+        team_id: None,
+        is_session_token: false,
+        max_budget: None,
+        user_max_budget: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
+        team_service_account: false,
     }
 }
 
@@ -105,8 +121,7 @@ pub async fn run(
     caller: &CreateCaller,
     effects: &Scripted,
 ) -> Result<JsonData, UserUpdateError> {
-    let config = Defaults::default();
-    execute(parse(text), caller, &config, None, effects).await
+    run_changed_by(text, caller, effects, None).await
 }
 
 pub async fn run_changed_by(

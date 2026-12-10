@@ -21,16 +21,28 @@ use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
+use deadpool_postgres::Client;
 
+use crate::key_patch_fields::Row;
 use crate::ui_sessions::ports::{BreachScreening, PasswordHashing};
 use crate::ui_sessions::postgres::PostgresUiSessions;
-use crate::user_update::effects::UserUpdateEffects;
+use crate::user_update::effects::{UserSelector, UserUpdateEffects};
 use crate::user_update::error::UserUpdateError;
 
 mod effects;
 mod silent;
 
 use silent::{NoJitter, SilentSink};
+
+// A host row-mapping failure, boxed so this crate carries the cause without the host's error type.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteFieldsError {
+    #[error("{source}")]
+    Mapping {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
 
 // The concrete collaborators one /user/update call reaches, resolved per request by the route.
 pub struct PostgresUserUpdates {
@@ -52,12 +64,14 @@ pub struct PostgresUserUpdates {
     pub spend_layers: Option<Arc<DualCache<LocalMemoryOps>>>,
     pub spend_batch: Arc<SpendCounterScope>,
     // The host's own request-row-to-user-column mapping, so this crate never copies it.
-    pub write_fields: fn(&crate::key_patch_fields::Row) -> Result<UserWrite, String>,
+    pub write_fields: fn(&Row) -> Result<UserWrite, WriteFieldsError>,
 }
 
 impl PostgresUserUpdates {
     fn database(&self) -> Result<&Arc<PostgresStore>, UserUpdateError> {
-        self.store.as_ref().ok_or_else(not_connected)
+        self.store
+            .as_ref()
+            .ok_or_else(|| UserUpdateError::Plain(String::from("Not connected to DB!")))
     }
 
     fn ports(&self) -> WritePorts<'_> {
@@ -69,37 +83,30 @@ impl PostgresUserUpdates {
         }
     }
 
-    async fn row_by_id(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserUpdateError> {
-        let session = self.database()?.session().await.map_err(plain)?;
-        let repository = UserRepository {
-            db: Some(&session),
-            writer_db: None,
-            use_writer: false,
-        };
-        repository.find_by_id(user_id).await.map_err(plain)
-    }
-
-    async fn rows_by_email(&self, email: &str) -> Result<Vec<LiteLLMUserTable>, UserUpdateError> {
-        let session = self.database()?.session().await.map_err(plain)?;
-        let repository = UserRepository {
-            db: Some(&session),
-            writer_db: None,
-            use_writer: false,
-        };
-        repository
-            .find_by_emails(&[email.to_owned()])
+    async fn session(&self) -> Result<Client, UserUpdateError> {
+        self.database()?
+            .session()
             .await
-            .map_err(plain)
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))
     }
-}
 
-fn not_connected() -> UserUpdateError {
-    UserUpdateError::Plain(String::from("Not connected to DB!"))
-}
-
-fn plain<E>(error: E) -> UserUpdateError
-where
-    E: std::fmt::Display,
-{
-    UserUpdateError::Plain(error.to_string())
+    async fn users(
+        &self,
+        selector: UserSelector<'_>,
+    ) -> Result<Vec<LiteLLMUserTable>, UserUpdateError> {
+        let session = self.session().await?;
+        let repository = UserRepository {
+            db: Some(&session),
+            writer_db: None,
+            use_writer: false,
+        };
+        match selector {
+            UserSelector::UserId(user_id) => repository
+                .find_by_id(user_id)
+                .await
+                .map(|row| row.into_iter().collect::<Vec<LiteLLMUserTable>>()),
+            UserSelector::Email(email) => repository.find_by_emails(&[email.to_owned()]).await,
+        }
+        .map_err(|error| UserUpdateError::Plain(error.to_string()))
+    }
 }

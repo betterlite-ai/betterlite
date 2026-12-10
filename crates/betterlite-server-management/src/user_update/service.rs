@@ -40,8 +40,11 @@ pub async fn update_single_user(
     if !effects.database_connected() {
         return Err(UserUpdateError::Plain(String::from("Not connected to DB!")));
     }
-    let target_id = truthy(request.user_id.as_deref());
-    let target_email = truthy(request.user_email.as_deref());
+    let target_id = request.user_id.as_deref().filter(|text| !text.is_empty());
+    let target_email = request
+        .user_email
+        .as_deref()
+        .filter(|text| !text.is_empty());
     let selector = match (target_id, target_email) {
         (Some(user_id), _) => UserSelector::UserId(user_id),
         (None, Some(email)) => UserSelector::Email(email),
@@ -89,10 +92,6 @@ pub async fn update_single_user(
         effects,
     )
     .await
-}
-
-fn truthy(value: Option<&str>) -> Option<&str> {
-    value.filter(|text| !text.is_empty())
 }
 
 fn existing_metadata(existing: Option<&LiteLLMUserTable>) -> Row {

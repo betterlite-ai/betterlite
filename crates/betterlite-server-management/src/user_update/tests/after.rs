@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use rstest::rstest;
 
 use crate::user_update::entitlement::entitlement_cache_keys;
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
@@ -224,36 +225,23 @@ async fn spend_zero_invalidates() {
     assert_eq!(key, Some(String::from("u-1")));
 }
 
+#[rstest]
+#[case::max_budget(r#"{"user_id":"u-1","max_budget":5}"#, true)]
+#[case::model_max_budget(r#"{"user_id":"u-1","model_max_budget":{"gpt-4":1}}"#, true)]
+#[case::metadata(r#"{"user_id":"u-1","metadata":{"team":"x"}}"#, true)]
+#[case::alias_only(r#"{"user_id":"u-1","user_alias":"A"}"#, false)]
+#[case::duration_only(r#"{"user_id":"u-1","budget_duration":"30d"}"#, false)]
 #[tokio::test]
-async fn budget_metadata_broadcast_predicate() {
-    for body in [
-        r#"{"user_id":"u-1","max_budget":5}"#,
-        r#"{"user_id":"u-1","model_max_budget":{"gpt-4":1}}"#,
-        r#"{"user_id":"u-1","metadata":{"team":"x"}}"#,
-    ] {
-        let effects = Scripted::connected();
-        run(body, &admin(), &effects)
-            .await
-            .expect("the update succeeds");
-        assert!(
-            effects.executed("evict"),
-            "the user id is broadcast for {body}"
-        );
-    }
-
-    for body in [
-        r#"{"user_id":"u-1","user_alias":"A"}"#,
-        r#"{"user_id":"u-1","budget_duration":"30d"}"#,
-    ] {
-        let effects = Scripted::connected();
-        run(body, &admin(), &effects)
-            .await
-            .expect("the update succeeds");
-        assert!(
-            !effects.executed("evict"),
-            "the user id stays cached for {body}"
-        );
-    }
+async fn budget_metadata_broadcast_predicate(#[case] body: &str, #[case] evicts: bool) {
+    let effects = Scripted::connected();
+    run(body, &admin(), &effects)
+        .await
+        .expect("the update succeeds");
+    assert_eq!(
+        effects.executed("evict"),
+        evicts,
+        "the eviction decision for {body}"
+    );
 }
 
 #[tokio::test]

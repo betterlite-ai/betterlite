@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +21,6 @@ use betterlite_config::sections::password_policy::Settings as PolicySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::key_user_writes::columns::UserWrite;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_http::proxy::ProxiedClient;
@@ -42,13 +42,13 @@ use betterlite_server_management::password_policy::breach::{
 use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHasher};
 use betterlite_server_management::ui_sessions::ports::{BreachScreening, PasswordHashing};
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
-use betterlite_server_management::user_update::store::PostgresUserUpdates;
+use betterlite_server_management::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::app::spend::cli_writer_store;
-use crate::key_patch_fields::Row;
+use crate::key_persistence::writes::user_write;
 use crate::state::ServerState;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -158,13 +158,13 @@ pub(super) fn update_effects(
         invalidation: state.invalidation.clone(),
         spend_layers: state.spend_layers.clone(),
         spend_batch: Arc::clone(&state.counters),
-        write_fields,
+        // The binary's own row-to-column mapping, carrying the host's cause across the crate boundary.
+        write_fields: |row| {
+            user_write(row).map_err(|error| WriteFieldsError::Mapping {
+                source: Box::new(error),
+            })
+        },
     }
-}
-
-// The binary's own row-to-column mapping, wrapped in the plain error the effects carry.
-fn write_fields(row: &Row) -> Result<UserWrite, String> {
-    crate::key_persistence::writes::user_write(row).map_err(|error| error.to_string())
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -239,10 +239,7 @@ fn build_cache(
 
 // B899's construction: one HIBP client for the route; a building failure leaves the check failing open.
 #[cfg_attr(test, mutants::skip)]
-fn breach_checker(
-    environment: &std::collections::BTreeMap<String, String>,
-    enabled: bool,
-) -> Option<BreachChecker> {
+fn breach_checker(environment: &BTreeMap<String, String>, enabled: bool) -> Option<BreachChecker> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
         .inspect_err(|error| {
             tracing::warn!("HIBP client: the proxy environment is invalid: {error}");

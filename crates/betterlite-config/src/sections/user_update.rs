@@ -40,12 +40,15 @@ impl Section for Raw {
 
 impl Settings {
     // The explicit role fills only omitted budget keys, and the default duration skips the explicit-field validator.
-    pub fn apply_update_defaults<E>(
+    pub fn apply_update_defaults<E, F>(
         &self,
         values: &mut BTreeMap<String, JsonData>,
         user_role: Option<&str>,
-        budget_reset_at: impl FnOnce(&str) -> Result<JsonData, E>,
-    ) -> Result<(), E> {
+        budget_reset_at: F,
+    ) -> Result<(), E>
+    where
+        F: FnOnce(&str) -> Result<JsonData, E>,
+    {
         if user_role != Some(INTERNAL_USER_ROLE) {
             return Ok(());
         }

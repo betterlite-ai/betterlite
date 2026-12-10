@@ -26,7 +26,7 @@ use betterlite_server_management::user_update::service::{
 use chrono::Utc;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::error_body::unauthenticated;
+use crate::error_body::{denial_response, unauthenticated};
 use crate::state::ServerState;
 
 use self::state::{RouteCache, UserUpdateRouteState, update_effects};
@@ -70,15 +70,15 @@ async fn respond(
     let presented = context.principal.source_key.0.clone();
     let Ok(auth) = default_management_auth(presented.as_ref()) else {
         tracing::error!("the user update caller cannot be read");
-        return internal_error();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let Ok(caller) = CreateCaller::from_auth(&auth) else {
         tracing::error!("the user update caller fields cannot be read");
-        return internal_error();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let Ok(identity) = caller_identity(&context.principal) else {
         tracing::error!("the user update audit identity cannot be read");
-        return internal_error();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let effects = update_effects(state, &auth, identity);
     let settings = UpdateSettings {
@@ -135,10 +135,6 @@ async fn respond(
     .await
     {
         Ok(response) => Json(response).into_response(),
-        Err(error) => error::failure(&error),
+        Err(error) => denial_response(&error.route_exception()),
     }
-}
-
-fn internal_error() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }

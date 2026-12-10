@@ -5,11 +5,14 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 
+use crate::key_access::error::DetailShape;
+use crate::key_patch_fields::error::KeyPatchError;
 use crate::object_permissions::error::ObjectPermissionError;
 use crate::password_policy::error::PasswordError;
 use crate::password_policy::error::{ERROR_TYPE as PASSWORD_ERROR_TYPE, PARAM, STATUS};
 use crate::ui_sessions::error::UiSessionError;
 use crate::user_fields::password::PasswordFieldError;
+use crate::user_update::store::WriteFieldsError;
 
 // The two shapes FastAPI's HTTPException detail takes: the string itself, or {"error": message}.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,8 +25,7 @@ impl UpdateDetail {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Text(text) => text.clone(),
-            Self::Error(message) => python_dict_repr(message),
+            Self::Text(text) | Self::Error(text) => text.clone(),
         }
     }
 }
@@ -84,46 +86,24 @@ impl UserUpdateError {
     }
 }
 
-// Python's str() of the {"error": ...} detail ProxyException stores: the dict repr with the inner string repr'd.
-fn python_dict_repr(message: &str) -> String {
-    format!("{{'error': {}}}", python_string_repr(message))
-}
-
-fn python_string_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut repr = String::from(quote);
-    for character in text.chars() {
-        match character {
-            _ if character == quote => repr.extend(['\\', quote]),
-            _ if character == '\\' || character.is_control() => {
-                repr.extend(character.escape_default());
-            }
-            _ => repr.push(character),
-        }
-    }
-    repr.push(quote);
-    repr
-}
-
 impl From<DecodeError> for UserUpdateError {
     fn from(error: DecodeError) -> Self {
         Self::Plain(error.to_string())
     }
 }
 
+impl From<WriteFieldsError> for UserUpdateError {
+    fn from(error: WriteFieldsError) -> Self {
+        Self::Plain(error.to_string())
+    }
+}
+
 impl From<PasswordFieldError> for UserUpdateError {
     fn from(error: PasswordFieldError) -> Self {
-        match error {
-            PasswordFieldError::Check(policy) => Self::Proxy(password_exception(&policy)),
-            PasswordFieldError::Hash(cause) => Self::Plain(cause.to_string()),
-            PasswordFieldError::NotText => {
-                Self::Plain(String::from("the password field must be a string"))
-            }
+        if let PasswordFieldError::Check(policy) = &error {
+            return Self::Proxy(password_exception(policy));
         }
+        Self::Plain(error.to_string())
     }
 }
 
@@ -141,90 +121,42 @@ fn password_exception(policy: &PasswordError) -> ProxyException {
 
 impl From<ManagementGuardError> for UserUpdateError {
     fn from(error: ManagementGuardError) -> Self {
-        match &error {
-            ManagementGuardError::BudgetDuration { status, .. } => {
-                Self::http_error(u16::from(*status), &error.to_string())
-            }
-            ManagementGuardError::NonFiniteSpend { .. }
-            | ManagementGuardError::EmptyModelName
-            | ManagementGuardError::ModelMaxBudget { .. }
-            | ManagementGuardError::ModelBudgetDuration { .. }
-            | ManagementGuardError::ModelRateLimit { .. }
-            | ManagementGuardError::ServiceAccountAnalytics
-            | ManagementGuardError::PassthroughRoutes { .. }
-            | ManagementGuardError::PassthroughRoutesMetadata { .. }
-            | ManagementGuardError::GuardrailsDisabled { .. } => {
-                let status = error.status_code().map_or(400, |code| code.as_u16());
-                Self::http_error(status, &error.to_string())
-            }
-            ManagementGuardError::MetadataNotAnObject { .. } => Self::Plain(error.to_string()),
+        match error.status_code() {
+            Some(code) => Self::http_error(code.as_u16(), &error.to_string()),
+            None => Self::Plain(error.to_string()),
         }
     }
 }
 
 impl From<UiSessionError> for UserUpdateError {
     fn from(error: UiSessionError) -> Self {
-        match error {
-            UiSessionError::Password(policy) => Self::Proxy(password_exception(&policy)),
-            cause @ (UiSessionError::DatabaseNotConnected
-            | UiSessionError::NotPasswordSession
-            | UiSessionError::NotUiSession
-            | UiSessionError::MissingIdentity
-            | UiSessionError::MissingPassword
-            | UiSessionError::WrongCurrentPassword
-            | UiSessionError::SamePassword
-            | UiSessionError::InvalidMetadata
-            | UiSessionError::Body(_)
-            | UiSessionError::Fields(_)
-            | UiSessionError::Store(_)
-            | UiSessionError::Caller(_)) => Self::Plain(cause.to_string()),
+        if let UiSessionError::Password(policy) = &error {
+            return Self::Proxy(password_exception(policy));
         }
+        Self::Plain(error.to_string())
     }
 }
 
 impl From<ObjectPermissionError> for UserUpdateError {
     fn from(error: ObjectPermissionError) -> Self {
-        match &error {
-            ObjectPermissionError::Ambiguous(_) => {
-                let status = error.status_code().map_or(400, |code| code.as_u16());
-                Self::http_error(status, &error.to_string())
-            }
-            ObjectPermissionError::PrismaClientMissing
-            | ObjectPermissionError::Database(_)
-            | ObjectPermissionError::Serialization(_)
-            | ObjectPermissionError::Document(_)
-            | ObjectPermissionError::MissingObjectPermissionId => Self::Plain(error.to_string()),
+        if matches!(&error, ObjectPermissionError::Ambiguous(_)) {
+            let status = error.status_code().map_or(400, |code| code.as_u16());
+            return Self::http_error(status, &error.to_string());
         }
+        Self::Plain(error.to_string())
     }
 }
 
-impl From<crate::key_patch_fields::error::KeyPatchError> for UserUpdateError {
-    fn from(error: crate::key_patch_fields::error::KeyPatchError) -> Self {
-        match &error {
-            crate::key_patch_fields::error::KeyPatchError::ImmutableMetadata { .. } => {
-                Self::http(400, &error.to_string())
+impl From<KeyPatchError> for UserUpdateError {
+    fn from(error: KeyPatchError) -> Self {
+        match error.response() {
+            (Some(status), Some(DetailShape::Error)) => {
+                Self::http_error(status, &error.to_string())
             }
-            crate::key_patch_fields::error::KeyPatchError::LoggingMetadata(_) => {
-                Self::http_error(400, &error.to_string())
+            (Some(status), None | Some(DetailShape::Text)) => {
+                Self::http(status, &error.to_string())
             }
-            crate::key_patch_fields::error::KeyPatchError::ServiceAccountTeamRequired
-            | crate::key_patch_fields::error::KeyPatchError::NonFiniteBudget { .. }
-            | crate::key_patch_fields::error::KeyPatchError::KeyNotFound
-            | crate::key_patch_fields::error::KeyPatchError::DatabaseNotConnected
-            | crate::key_patch_fields::error::KeyPatchError::RouterWeights(_)
-            | crate::key_patch_fields::error::KeyPatchError::ModelBudget(_)
-            | crate::key_patch_fields::error::KeyPatchError::ObjectPermission(_)
-            | crate::key_patch_fields::error::KeyPatchError::Clock(_)
-            | crate::key_patch_fields::error::KeyPatchError::Column(_)
-            | crate::key_patch_fields::error::KeyPatchError::Request(_)
-            | crate::key_patch_fields::error::KeyPatchError::StoredRow(_)
-            | crate::key_patch_fields::error::KeyPatchError::StoredRowShape
-            | crate::key_patch_fields::error::KeyPatchError::UnknownColumn { .. }
-            | crate::key_patch_fields::error::KeyPatchError::GeneralSettings
-            | crate::key_patch_fields::error::KeyPatchError::Database(_)
-            | crate::key_patch_fields::error::KeyPatchError::Json(_) => {
-                Self::Plain(error.to_string())
-            }
+            (None, _) => Self::Plain(error.to_string()),
         }
     }
 }

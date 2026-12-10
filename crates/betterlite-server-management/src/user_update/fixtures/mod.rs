@@ -6,6 +6,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use crate::key_patch_fields::Row;
 use crate::user_update::effects::UserSelector;
+use crate::user_update::error::UserUpdateError;
 
 mod effects;
 
@@ -88,9 +89,9 @@ pub struct Scripted {
     pub reread: Option<LiteLLMUserTable>,
     pub reread_error: bool,
     pub permission_id: Option<String>,
-    pub permission_error: Option<crate::user_update::error::UserUpdateError>,
-    pub hash_error: Option<crate::user_update::error::UserUpdateError>,
-    pub metadata_error: Option<crate::user_update::error::UserUpdateError>,
+    pub permission_error: Option<UserUpdateError>,
+    pub hash_error: Option<UserUpdateError>,
+    pub metadata_error: Option<UserUpdateError>,
     pub update_response: Option<JsonData>,
     pub insert_response: Option<JsonData>,
     pub revoke_error: bool,

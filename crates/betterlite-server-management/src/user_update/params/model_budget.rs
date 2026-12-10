@@ -40,7 +40,7 @@ pub(super) fn normalize_model_budget(value: JsonData) -> JsonData {
 
 fn validate_model_budget_entry(model: &str, entry: &JsonData) -> Result<(), UserUpdateError> {
     match entry {
-        JsonData::Number(number) => finite_number(number)
+        JsonData::Number(number) => finite_number_text(&number.to_string())
             .map(|_amount| ())
             .ok_or_else(|| invalid_model_budget(model)),
         JsonData::String(text) => finite_number_text(text)
@@ -62,7 +62,7 @@ fn validate_budget_config(
         let accepted = match (key.as_str(), value) {
             ("max_budget" | "budget_limit", JsonData::Null) => true,
             ("max_budget" | "budget_limit", JsonData::Number(number)) => {
-                finite_number(number).is_some()
+                finite_number_text(&number.to_string()).is_some()
             }
             ("budget_duration" | "time_period", JsonData::Null | JsonData::String(_)) => true,
             ("tpm_limit" | "rpm_limit", JsonData::Null) => true,
@@ -94,10 +94,6 @@ fn validate_budget_config(
         }
     }
     Ok(())
-}
-
-fn finite_number(number: &serde_json::Number) -> Option<Decimal> {
-    finite_number_text(&number.to_string())
 }
 
 fn finite_number_text(text: &str) -> Option<Decimal> {

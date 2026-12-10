@@ -1,4 +1,5 @@
 use betterlite_db::budget_permission_rows::JsonData;
+use rstest::rstest;
 
 use crate::user_update::error::{UpdateDetail, UserUpdateError};
 use crate::user_update::fixtures::Scripted;
@@ -156,38 +157,35 @@ async fn silent_create_admin_only() {
     assert!(allowed.executed("update"));
 }
 
+#[rstest]
+#[case::max_budget(r#"{"user_id":"u-1","max_budget":10}"#, "max_budget")]
+#[case::spend_null(r#"{"user_id":"u-1","spend":null}"#, "spend")]
+#[case::empty_permission(r#"{"user_id":"u-1","object_permission":{}}"#, "object_permission")]
+#[case::empty_mcp_list(
+    r#"{"user_id":"u-1","object_permission":{"mcp_servers":[]}}"#,
+    "object_permission"
+)]
 #[tokio::test]
-async fn self_protected_fields() {
-    let cases = [
-        (r#"{"user_id":"u-1","max_budget":10}"#, "max_budget"),
-        (r#"{"user_id":"u-1","spend":null}"#, "spend"),
-        (
-            r#"{"user_id":"u-1","object_permission":{}}"#,
-            "object_permission",
-        ),
-        (
-            r#"{"user_id":"u-1","object_permission":{"mcp_servers":[]}}"#,
-            "object_permission",
-        ),
-    ];
-    for (request, field) in cases {
-        let mut effects = Scripted::connected();
-        effects.rows = vec![row(r#"{"user_id":"u-1"}"#)];
-        let failure = run(request, &internal("u-1"), &effects)
-            .await
-            .expect_err("a non-admin cannot touch a protected own field");
+async fn self_protected_fields(#[case] request: &str, #[case] field: &str) {
+    let mut effects = Scripted::connected();
+    effects.rows = vec![row(r#"{"user_id":"u-1"}"#)];
+    let failure = run(request, &internal("u-1"), &effects)
+        .await
+        .expect_err("a non-admin cannot touch a protected own field");
 
-        let (status, detail) = http_failure(failure);
-        assert_eq!(status, 403);
-        assert_eq!(
-            detail,
-            UpdateDetail::Error(format!(
-                "Non-admin users cannot modify '{field}' on their own record. Contact your proxy admin."
-            ))
-        );
-        assert!(!effects.executed("update"));
-    }
+    let (status, detail) = http_failure(failure);
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        UpdateDetail::Error(format!(
+            "Non-admin users cannot modify '{field}' on their own record. Contact your proxy admin."
+        ))
+    );
+    assert!(!effects.executed("update"));
+}
 
+#[tokio::test]
+async fn self_protected_fields_admin_self() {
     let mut admin_self = Scripted::connected();
     admin_self.rows = vec![row(r#"{"user_id":"admin"}"#)];
     run(

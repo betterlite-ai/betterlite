@@ -66,7 +66,7 @@ pub fn prepare_params(
     apply_explicit_duration(&mut values, clock)?;
     let role = request.fields.user_role.map(|role| role.to_string());
     settings.apply_update_defaults(&mut values, role.as_deref(), |duration| {
-        default_reset_at(duration, clock)
+        reset_at(duration, clock)
     })?;
     Ok(values)
 }
@@ -173,11 +173,6 @@ fn apply_explicit_duration(
     };
     values.insert("budget_reset_at".to_owned(), reset);
     Ok(())
-}
-
-fn default_reset_at(duration: &str, clock: &ParamsClock<'_>) -> Result<JsonData, UserUpdateError> {
-    // the default duration skips the explicit-field validator, as the source does
-    reset_at(duration, clock).map_err(|error| UserUpdateError::Plain(error.to_string()))
 }
 
 fn reset_at(spec: &str, clock: &ParamsClock<'_>) -> Result<JsonData, UserUpdateError> {

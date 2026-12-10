@@ -58,19 +58,13 @@ pub fn check_target_authz(
         }
         return Ok(());
     };
-    if can_user_call_user_update(caller, &existing.user_id) {
+    if caller.is_proxy_admin() || caller.user_id.as_deref() == Some(existing.user_id.as_str()) {
         return Ok(());
     }
     Err(UserUpdateError::http_error(
         403,
         "User does not have permission to update this user. Only PROXY_ADMIN can update other users.",
     ))
-}
-
-// can_user_call_user_update: the exact proxy admin role or the exact self id.
-#[must_use]
-pub fn can_user_call_user_update(caller: &CreateCaller, user_id: &str) -> bool {
-    caller.is_proxy_admin() || caller.user_id.as_deref() == Some(user_id)
 }
 
 // The GHSA-wvg4-6222-3q4r guard: a non-admin self-write may not name any protected field, even as a no-op.

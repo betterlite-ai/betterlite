@@ -15,10 +15,10 @@ use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::sink::ObjectAuditLog;
 use betterlite_server_base::key_fields::decode::to_json;
 
-use super::{PostgresUserUpdates, plain};
+use super::PostgresUserUpdates;
 use crate::key_patch_fields::Row;
 use crate::key_patch_fields::metadata::{MetadataContext, prepare_metadata_fields};
-use crate::object_permissions::update::handle_update_object_permission_common;
+use crate::object_permissions::update::handle_update_object_permission_common as update_object_permission; // ast-grep-ignore: no-long-names
 use crate::ui_sessions::revoke::{Revocation, revoke_ui_session_keys};
 use crate::user_fields::password::{PasswordDeps, hash_password_in_dict};
 use crate::user_update::effects::{UserSelector, UserUpdateAudit, UserUpdateEffects};
@@ -34,14 +34,12 @@ impl UserUpdateEffects for PostgresUserUpdates {
         &self,
         selector: UserSelector<'_>,
     ) -> Result<Option<LiteLLMUserTable>, UserUpdateError> {
-        match selector {
-            UserSelector::UserId(user_id) => self.row_by_id(user_id).await,
-            UserSelector::Email(email) => Ok(self.rows_by_email(email).await?.into_iter().next()),
-        }
+        let rows = self.users(selector).await?;
+        Ok(rows.into_iter().next())
     }
 
     async fn email_matches(&self, email: &str) -> Result<Vec<LiteLLMUserTable>, UserUpdateError> {
-        self.rows_by_email(email).await
+        self.users(UserSelector::Email(email)).await
     }
 
     async fn hash_password(
@@ -95,7 +93,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             reader: store.as_ref(),
             availability: &self.availability,
         };
-        handle_update_object_permission_common(values, existing_id, Some(client), &registry)
+        update_object_permission(values, existing_id, Some(client), &registry)
             .await
             .map_err(UserUpdateError::from)
     }
@@ -105,8 +103,12 @@ impl UserUpdateEffects for PostgresUserUpdates {
         user_id: &str,
         values: &Row,
     ) -> Result<Option<JsonData>, UserUpdateError> {
-        let fields = (self.write_fields)(values).map_err(UserUpdateError::Plain)?;
-        let session = self.database()?.session().await.map_err(plain)?;
+        let fields = (self.write_fields)(values).map_err(UserUpdateError::from)?;
+        let session = self
+            .database()?
+            .session()
+            .await
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let writes = KeyUserWrites {
             client: &session,
             ports: self.ports(),
@@ -117,7 +119,10 @@ impl UserUpdateEffects for PostgresUserUpdates {
             update_fields: None,
             custom_update_fields: None,
         };
-        let updated = writes.update_user(&request).await.map_err(plain)?;
+        let updated = writes
+            .update_user(&request)
+            .await
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let data = to_json(&updated.data).map_err(UserUpdateError::from)?;
         let mut response = Row::new();
         response.insert("user_id".to_owned(), JsonData::String(updated.user_id));
@@ -126,13 +131,20 @@ impl UserUpdateEffects for PostgresUserUpdates {
     }
 
     async fn insert_user(&self, values: &Row) -> Result<Option<JsonData>, UserUpdateError> {
-        let fields = (self.write_fields)(values).map_err(UserUpdateError::Plain)?;
-        let session = self.database()?.session().await.map_err(plain)?;
+        let fields = (self.write_fields)(values).map_err(UserUpdateError::from)?;
+        let session = self
+            .database()?
+            .session()
+            .await
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let writes = KeyUserWrites {
             client: &session,
             ports: self.ports(),
         };
-        let inserted = writes.insert_user(&fields).await.map_err(plain)?;
+        let inserted = writes
+            .insert_user(&fields)
+            .await
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))?;
         let row = to_json(&inserted).map_err(UserUpdateError::from)?;
         Ok(Some(row))
     }
@@ -141,7 +153,8 @@ impl UserUpdateEffects for PostgresUserUpdates {
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserUpdateError> {
-        self.row_by_id(user_id).await
+        let rows = self.users(UserSelector::UserId(user_id)).await?;
+        Ok(rows.into_iter().next())
     }
 
     async fn revoke_ui_sessions(&self, user_id: &str) -> Result<usize, UserUpdateError> {
@@ -188,22 +201,20 @@ impl UserUpdateEffects for PostgresUserUpdates {
     }
 
     async fn invalidate_spend(&self, user_id: &str) -> Result<(), UserUpdateError> {
-        let Some(layers) = self.spend_layers.as_deref() else {
-            return Ok(());
-        };
-        let counter_key = format!("spend:user:{user_id}");
-        invalidate_spend_counter(layers, self.spend_batch.as_ref(), &counter_key).await;
+        if let Some(layers) = self.spend_layers.as_deref() {
+            let counter_key = format!("spend:user:{user_id}");
+            invalidate_spend_counter(layers, self.spend_batch.as_ref(), &counter_key).await;
+        }
         Ok(())
     }
 
     async fn evict_user(&self, user_id: &str) -> Result<(), UserUpdateError> {
-        let Some(invalidation) = self.invalidation.as_ref() else {
-            return Ok(());
-        };
-        invalidation
-            .transport
-            .evict_and_broadcast(&[user_id.to_owned()], invalidation)
-            .await;
+        if let Some(invalidation) = self.invalidation.as_ref() {
+            invalidation
+                .transport
+                .evict_and_broadcast(&[user_id.to_owned()], invalidation)
+                .await;
+        }
         Ok(())
     }
 
@@ -211,6 +222,10 @@ impl UserUpdateEffects for PostgresUserUpdates {
         let Some(invalidation) = self.invalidation.as_ref() else {
             return Ok(());
         };
-        invalidation.auth.delete_async(key).await.map_err(plain)
+        invalidation
+            .auth
+            .delete_async(key)
+            .await
+            .map_err(|error| UserUpdateError::Plain(error.to_string()))
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -62,7 +64,7 @@ async fn insert_user(pool: &Pool, user_id: &str, email: &str, metadata: &str) {
 
 struct StoredUser {
     alias: Option<String>,
-    max_budget: Option<f64>,
+    max_budget: Option<String>,
     object_permission_id: Option<String>,
     metadata: Option<String>,
     max_parallel_requests: Option<String>,
@@ -72,7 +74,7 @@ async fn stored_user(pool: &Pool, user_id: &str) -> StoredUser {
     let client = pool.get().await.expect("a connection");
     let row = client
         .query_opt(
-            r#"SELECT "user_alias", "max_budget", "object_permission_id", "metadata"::text, "max_parallel_requests"::text FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
+            r#"SELECT "user_alias", "max_budget"::text, "object_permission_id", "metadata"::text, "max_parallel_requests"::text FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
             &[&user_id],
         )
         .await
@@ -89,14 +91,14 @@ async fn stored_user(pool: &Pool, user_id: &str) -> StoredUser {
 
 async fn user_id_by_email(pool: &Pool, email: &str) -> String {
     let client = pool.get().await.expect("a connection");
-    client
+    let row = client
         .query_one(
             r#"SELECT "user_id" FROM "LiteLLM_UserTable" WHERE "user_email" = $1"#,
             &[&email],
         )
         .await
-        .expect("the email query")
-        .get("user_id")
+        .expect("the email query");
+    row.get("user_id")
 }
 
 async fn permission_servers(pool: &Pool, object_permission_id: &str) -> Option<Vec<String>> {
@@ -168,7 +170,7 @@ async fn postgres_pinned_rows() {
 
     let stored = stored_user(&pool, "u-1").await;
     assert_eq!(stored.alias.as_deref(), Some("Renamed"));
-    assert_eq!(stored.max_budget, Some(12.5_f64));
+    assert_eq!(stored.max_budget, Some(String::from("12.5")));
     let permission_id = stored
         .object_permission_id
         .expect("the fresh permission row is linked");

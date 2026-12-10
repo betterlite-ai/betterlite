@@ -1,7 +1,6 @@
 use betterlite_auth::auth_cache::keys::CacheKey;
 
-// _invalidate_cached_user_entitlement's key list: the outgoing and incoming permission ids deduplicated,
-// then the user-to-permission link and the bare user row when a user id is known.
+// _invalidate_cached_user_entitlement: the permission ids, then the user link and the bare user id.
 #[must_use]
 pub fn entitlement_cache_keys(
     existing_id: Option<&str>,

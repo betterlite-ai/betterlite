@@ -120,9 +120,7 @@ impl UserUpdateEffects for Scripted {
         self.record(Step::Reread {
             user_id: user_id.to_owned(),
         });
-        if self.reread_error {
-            return Err(UserUpdateError::Plain(String::from("the reread failed")));
-        }
+        fail(self.reread_error, "the reread failed")?;
         Ok(self.reread.clone())
     }
 
@@ -130,11 +128,7 @@ impl UserUpdateEffects for Scripted {
         self.record(Step::Revoke {
             user_id: user_id.to_owned(),
         });
-        if self.revoke_error {
-            return Err(UserUpdateError::Plain(String::from(
-                "the revocation failed",
-            )));
-        }
+        fail(self.revoke_error, "the revocation failed")?;
         Ok(1)
     }
 
@@ -145,11 +139,7 @@ impl UserUpdateEffects for Scripted {
             before_value: audit.before_value,
             after_value: audit.after_value,
         });
-        if self.audit_error {
-            return Err(UserUpdateError::Plain(String::from(
-                "the audit sink failed",
-            )));
-        }
+        fail(self.audit_error, "the audit sink failed")?;
         Ok(())
     }
 
@@ -157,11 +147,7 @@ impl UserUpdateEffects for Scripted {
         self.record(Step::InvalidateSpend {
             user_id: user_id.to_owned(),
         });
-        if self.spend_error {
-            return Err(UserUpdateError::Plain(String::from(
-                "the spend counter failed",
-            )));
-        }
+        fail(self.spend_error, "the spend counter failed")?;
         Ok(())
     }
 
@@ -169,9 +155,7 @@ impl UserUpdateEffects for Scripted {
         self.record(Step::Evict {
             user_id: user_id.to_owned(),
         });
-        if self.evict_error {
-            return Err(UserUpdateError::Plain(String::from("the eviction failed")));
-        }
+        fail(self.evict_error, "the eviction failed")?;
         Ok(())
     }
 
@@ -179,11 +163,14 @@ impl UserUpdateEffects for Scripted {
         self.record(Step::DeleteKey {
             key: key.to_owned(),
         });
-        if self.failing_keys.contains(key) {
-            return Err(UserUpdateError::Plain(String::from(
-                "the cache delete failed",
-            )));
-        }
+        fail(self.failing_keys.contains(key), "the cache delete failed")?;
         Ok(())
     }
+}
+
+fn fail(failed: bool, message: &str) -> Result<(), UserUpdateError> {
+    if failed {
+        return Err(UserUpdateError::Plain(message.to_owned()));
+    }
+    Ok(())
 }
