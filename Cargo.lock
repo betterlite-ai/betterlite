@@ -1599,7 +1599,6 @@ name = "betterlite-config"
 version = "0.1.0"
 dependencies = [
  "aws-credential-types",
- "betterlite-core",
  "betterlite-db",
  "betterlite-env",
  "betterlite-interactions",
@@ -1617,7 +1616,6 @@ dependencies = [
  "fancy-regex 0.19.2",
  "indexmap 2.14.2",
  "insta",
- "jiff",
  "mutants",
  "netrc-rs",
  "percent-encoding",
