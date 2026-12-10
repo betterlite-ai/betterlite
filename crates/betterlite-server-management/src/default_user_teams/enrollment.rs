@@ -6,12 +6,11 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::default_user_teams::{DefaultTeam, Settings};
 use futures_util::future::join_all;
 
-use crate::member_request_contracts::members::TeamMemberAddRequest;
 use crate::user_fields::membership::{TeamAddCall, TeamMemberAdder};
 
 use super::requests::team_request;
 
-// add_new_user_to_default_team: build every request first, then wait for all of them and discard the results
+// add_new_user_to_default_team: build every request, then wait for all of them and discard the results
 pub async fn add_new_user_to_default_team(
     adder: &dyn TeamMemberAdder,
     user_id: &str,
@@ -19,19 +18,16 @@ pub async fn add_new_user_to_default_team(
     auth: &UserAPIKeyAuth,
     teams: &[DefaultTeam],
 ) {
-    let requests: Vec<TeamMemberAddRequest> = teams
-        .iter()
-        .map(|team| team_request(user_id, user_email, team))
-        .collect();
-    // the calls outlive the gather, since each add borrows its call for the whole future
-    let calls: Vec<TeamAddCall<'_>> = requests
-        .iter()
-        .map(|request| TeamAddCall {
-            request,
-            caller: auth,
-        })
-        .collect();
-    let adds = calls.iter().map(|call| adder.add_member(call));
+    let adds = teams.iter().map(|team| {
+        let request = team_request(user_id, user_email, team);
+        async move {
+            let call = TeamAddCall {
+                request: &request,
+                caller: auth,
+            };
+            adder.add_member(&call).await
+        }
+    });
     join_all(adds).await;
 }
 

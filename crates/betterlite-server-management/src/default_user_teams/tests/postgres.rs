@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::DefaultTeamEnrollment as _;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::member_row_write::Settings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
@@ -20,7 +19,6 @@ use tokio_postgres::{Config, NoTls};
 
 use crate::default_user_teams::enrollment::ConfiguredDefaultTeams;
 use crate::default_user_teams::tests::support;
-use crate::member_request_contracts::members::TeamMemberAddRequest;
 use crate::member_row_write::error::MemberRowWriteError;
 use crate::member_row_write::ports::{MemberBudgetRequest, MemberBudgetSelection};
 use crate::team_member_add_service::MEMBER_ADD_TX_TIMEOUT;
@@ -185,8 +183,7 @@ impl TeamMemberAdder for ServiceAdder {
 #[tokio::test]
 async fn enrollment_persists_through_the_membership_service() {
     let harness = Harness::open().await;
-    let seeded = "[]".to_owned();
-    harness.exec(INSERT_TEAM, &[&"team-ok", &seeded]).await;
+    harness.exec(INSERT_TEAM, &[&"team-ok", &"[]"]).await;
     let settings = support::load(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-ok\n        user_role: admin\n        max_budget_in_team: 0\n      - team-missing\n",
     );
@@ -198,24 +195,20 @@ async fn enrollment_persists_through_the_membership_service() {
         budget: budget.clone(),
     });
     let port = ConfiguredDefaultTeams { settings, adder };
-    let auth: UserAPIKeyAuth =
-        support::auth(&[("user_id", "enroll-admin"), ("user_role", "proxy_admin")]);
+    let auth = support::auth(&[("user_id", "enroll-admin"), ("user_role", "proxy_admin")]);
     port.enroll("user-1", Some("user-1@example.com"), &auth)
         .await
         .expect("the partial enrollment reports no failure");
-    assert!(
-        harness
-            .flag(SELECT_MEMBERSHIP, &[&"team-ok", &"user-1"])
-            .await
-    );
+    let member_exists = harness
+        .flag(SELECT_MEMBERSHIP, &[&"team-ok", &"user-1"])
+        .await;
+    assert!(member_exists);
     assert!(harness.flag(SELECT_USER, &[&"user-1"]).await);
     let roster = harness.roster("team-ok").await;
     assert_eq!(roster.len(), 1);
     assert_eq!(roster[0].base.user_id.as_deref(), Some("user-1"));
-    assert_eq!(
-        roster[0].base.user_email.as_deref(),
-        Some("user-1@example.com")
-    );
+    let email = roster[0].base.user_email.as_deref();
+    assert_eq!(email, Some("user-1@example.com"));
     assert_eq!(roster[0].role, MemberRole::Admin);
     let calls = budget.calls.lock().unwrap().clone();
     assert_eq!(

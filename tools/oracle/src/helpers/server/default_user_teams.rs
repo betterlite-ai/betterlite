@@ -41,10 +41,10 @@ fn default_params(source: &BTreeMap<String, JsonData>) -> DefaultUserParams {
 
 // check_if_default_team_set on the wire: no teams, or each team as its id or a record with a normalized budget
 fn answer(teams: Option<&[DefaultTeam]>) -> Value {
-    let Some(teams) = teams else {
+    let Some(default_teams) = teams else {
         return Value::Null;
     };
-    Value::Array(teams.iter().map(entry).collect())
+    Value::Array(default_teams.iter().map(entry).collect())
 }
 
 fn entry(team: &DefaultTeam) -> Value {
