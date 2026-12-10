@@ -1,0 +1,46 @@
+{
+  "kind": "helper",
+  "name": "insert-roster-detach-publish-order",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "teams": [
+            "good",
+            "bad"
+          ],
+          "auto_create_key": true
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [
+        {
+          "team_id": "good"
+        },
+        {
+          "team_id": "bad"
+        }
+      ],
+      "failures": {
+        "roster": [
+          "bad"
+        ]
+      },
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/response/data/0/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      }
+    ]
+  }
+}

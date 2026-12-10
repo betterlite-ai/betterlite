@@ -7,6 +7,7 @@ use betterlite_config::sections::user_fields::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::key_fields::decode::decode_group;
 
+use crate::bulk_user_write::ports::UserTableActions as _;
 use crate::bulk_user_write::user_row::UserRow;
 use crate::user_fields::new_user::update_new_user_params;
 
@@ -662,6 +663,11 @@ async fn postgres_pinned_rows() {
             INSERT INTO "LiteLLM_TeamTable" (team_id) VALUES ('t');
             INSERT INTO "LiteLLM_UserTable" (user_id,user_email,user_role,teams,models,metadata,model_max_budget)
             VALUES ('expected',' A@X ','custom_internal_role',ARRAY['t'],ARRAY[]::TEXT[],to_jsonb('{}'::TEXT),to_jsonb('{}'::TEXT));"#).await.unwrap();
+        let conflict = World { input: serde_json::from_str(r#"{"users":[{"user_id":"old"},{"user_id":"email-conflict","user_email":"A@X"}]}"#).unwrap(), state: Arc::new(Mutex::new(State::default())), database: Some(PostgresStore { pool: Some(pool.clone()) }) };
+        let conflicts = conflict.run().await.unwrap().response.unwrap();
+        assert_eq!(conflicts.meta.failed, 2);
+        assert_eq!(conflicts.data[0].error.as_deref(), Some("User id=old already exists"));
+        assert_eq!(conflicts.data[1].error.as_deref(), Some("User email=A@X already exists"));
         let input = serde_json::from_str(r#"{"users":[{"user_id":"new","user_email":" A@X ","teams":["t"],"object_permission":{}}],"teams":[{"team_id":"t"}],"defaults":{"user_role":"custom_internal_role"}}"#).unwrap();
         let world = World { input, state: Arc::new(Mutex::new(State::default())), database: Some(PostgresStore { pool: Some(pool.clone()) }) };
         let answer = world.run().await.unwrap();
@@ -673,6 +679,9 @@ async fn postgres_pinned_rows() {
         let member_count: i64 = client.query_one(r#"SELECT count(*) FROM "LiteLLM_TeamMembership" WHERE user_id='new' AND team_id='t'"#, &[]).await.unwrap().get(0);
         let permission_count: i64 = client.query_one(r#"SELECT count(*) FROM "LiteLLM_ObjectPermissionTable" p JOIN "LiteLLM_UserTable" u USING (object_permission_id) WHERE u.user_id='new'"#, &[]).await.unwrap().get(0);
         assert_eq!((member_count, permission_count), (1, 1));
+        let budget: Option<String> = client.query_one(r#"SELECT budget_id FROM "LiteLLM_TeamMembership" WHERE user_id='new' AND team_id='t'"#, &[]).await.unwrap().get(0);
+        assert_eq!(budget, None);
+        assert_eq!(answer.events.last().unwrap(), "audit:new:created:caller");
     }).await;
 }
 
@@ -773,4 +782,30 @@ async fn http_detail_errors_use_the_shared_extractor() {
         Some("Failed to create key: detail only; Failed to add user to organizations: detail only")
     );
     assert_eq!(result.warnings[0].class, "HTTPException");
+}
+
+#[tokio::test]
+async fn non_admin_outside_the_organization_is_denied() {
+    let result = answer(r#"{"caller_role":"internal_user","users":[{"user_id":"a","teams":["t"]}],"teams":[{"team_id":"t","organization_id":"org"}]}"#).await;
+    assert_eq!(result.response.unwrap().meta.failed, 1);
+    assert!(result.persisted.is_empty());
+}
+
+#[tokio::test]
+async fn insert_fallback_lands_and_finds_the_created_id() {
+    let world = World {
+        input: serde_json::from_str(r#"{"users":[{"user_id":"a"}],"failures":{"insert":[""]}}"#)
+            .unwrap(),
+        state: Arc::new(Mutex::new(State::default())),
+        database: None,
+    };
+    let result = world.run().await.unwrap();
+    assert_eq!(result.response.unwrap().meta.created, 1);
+    assert_eq!(result.persisted, ["a"]);
+    assert!(result.events.contains(&"insert-one:a".to_owned()));
+    let found = world
+        .find_user_ids(&["a".to_owned(), "missing".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(found, BTreeSet::from(["a".to_owned()]));
 }

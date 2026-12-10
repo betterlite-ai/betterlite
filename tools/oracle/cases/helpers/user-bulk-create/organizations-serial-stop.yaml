@@ -1,0 +1,46 @@
+{
+  "kind": "helper",
+  "name": "organizations-serial-stop",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "organizations": [
+            "first",
+            "first",
+            "fail",
+            "last"
+          ]
+        },
+        {
+          "user_id": "b",
+          "organizations": [
+            "last"
+          ]
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [],
+      "failures": {
+        "organization": [
+          "fail"
+        ]
+      },
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/response/data/0/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      }
+    ]
+  }
+}

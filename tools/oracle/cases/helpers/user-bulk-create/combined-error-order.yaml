@@ -1,0 +1,52 @@
+{
+  "kind": "helper",
+  "name": "combined-error-order",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "teams": [
+            "t",
+            "t"
+          ],
+          "auto_create_key": true,
+          "organizations": [
+            "o"
+          ]
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [
+        {
+          "team_id": "t"
+        }
+      ],
+      "failures": {
+        "roster": [
+          "t"
+        ],
+        "key": [
+          "a"
+        ],
+        "organization": [
+          "o"
+        ]
+      },
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/response/data/0/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      }
+    ]
+  }
+}

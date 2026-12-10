@@ -1,0 +1,47 @@
+{
+  "kind": "helper",
+  "name": "invalid-first-reserves-identity",
+  "call": {
+    "user_bulk_create": {
+      "users": [
+        {
+          "user_id": "a",
+          "user_email": "a@x",
+          "budget_duration": "broken"
+        },
+        {
+          "user_id": "a"
+        },
+        {
+          "user_id": "b",
+          "user_email": " A@X "
+        }
+      ],
+      "caller_role": "proxy_admin",
+      "defaults": null,
+      "stored": [],
+      "teams": [],
+      "failures": {},
+      "prepare_extra": {},
+      "billable": 0,
+      "key_response": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/response/data/0/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      },
+      {
+        "pointer": "/response/data/1/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      },
+      {
+        "pointer": "/response/data/2/error",
+        "why": "Error message text belongs to the implementation; native tests pin error ordering and classification."
+      }
+    ]
+  }
+}
