@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -24,7 +26,7 @@ mod params;
 mod support;
 mod workflow;
 
-const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "metadata") VALUES ($1, $2, $3::jsonb)"#;
+const INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "metadata") VALUES ($1, $2, $3::text::jsonb)"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -65,6 +67,53 @@ async fn insert_user(pool: &Pool, user_id: &str, email: &str, metadata: &str) {
         .execute(INSERT_USER, &[&user_id, &email, &metadata])
         .await
         .expect("the seeded user");
+}
+
+async fn delete_user(pool: &Pool, user_id: &str) {
+    let client = pool.get().await.expect("a connection");
+    client
+        .execute(
+            r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#,
+            &[&user_id],
+        )
+        .await
+        .expect("the row deletes");
+}
+
+// LiteLLM_UserTable's relations, which a Prisma row dumps as null because the query includes none.
+const PRISMA_RELATIONS: [&str; 5] = [
+    "invitations_created",
+    "invitations_updated",
+    "invitations_user",
+    "litellm_organization_table",
+    "verified_subjects",
+];
+
+fn nested_row(response: &JsonData) -> &BTreeMap<String, JsonData> {
+    let JsonData::Object(fields) = response else {
+        panic!("the response is an object");
+    };
+    let Some(JsonData::Object(data)) = fields.get("data") else {
+        panic!("the update response carries the row under data");
+    };
+    data
+}
+
+fn bare_row(response: &JsonData) -> &BTreeMap<String, JsonData> {
+    let JsonData::Object(fields) = response else {
+        panic!("the response is the bare row");
+    };
+    fields
+}
+
+fn assert_prisma_relations(fields: &BTreeMap<String, JsonData>) {
+    for name in PRISMA_RELATIONS {
+        assert_eq!(
+            fields.get(name),
+            Some(&JsonData::Null),
+            "the {name} relation is null"
+        );
+    }
 }
 
 struct StoredUser {
@@ -213,9 +262,15 @@ async fn pinned_update_links_and_seals(
     let update = parse(
         r#"{"user_id":"u-1","user_alias":"Renamed","max_budget":12.5,"object_permission":{"mcp_servers":["github"]},"metadata":{"logging":[{"callback_vars":{"api_key":"sk-secret"}}]}}"#,
     );
-    execute(&update, caller, config, None, effects)
+    let response = execute(&update, caller, config, None, effects)
         .await
         .expect("the user update succeeds");
+    let data = nested_row(&response);
+    assert_prisma_relations(data);
+    assert!(
+        !data.contains_key("password"),
+        "the nested row strips the password"
+    );
 
     let stored = stored_user(pool, "u-1").await;
     assert_eq!(stored.alias.as_deref(), Some("Renamed"));
@@ -268,10 +323,30 @@ async fn pinned_email_insert(
     config: &Defaults,
     effects: &dyn UserUpdateEffects,
 ) {
+    let secret = parse(r#"{"user_email":"secret-new@example.com","password":"N3w!Passw0rd"}"#);
+    let secret_response = execute(&secret, caller, config, None, effects)
+        .await
+        .expect("the missing email inserts a user with a password");
+    let secret_row = bare_row(&secret_response);
+    assert_prisma_relations(secret_row);
+    assert_eq!(
+        secret_row.get("password"),
+        Some(&JsonData::Null),
+        "the stored password hash is not returned"
+    );
+    delete_user(pool, "00000000-0000-4000-8000-000000000002").await;
+
     let insert = parse(r#"{"user_email":"brand-new@example.com","user_alias":"New"}"#);
-    execute(&insert, caller, config, None, effects)
+    let response = execute(&insert, caller, config, None, effects)
         .await
         .expect("the missing email inserts a user");
+    let row = bare_row(&response);
+    assert_prisma_relations(row);
+    assert_eq!(
+        row.get("password"),
+        Some(&JsonData::Null),
+        "the bare row keeps a null password"
+    );
     let inserted = user_id_by_email(pool, "brand-new@example.com").await;
     assert_eq!(
         inserted, "00000000-0000-4000-8000-000000000002",

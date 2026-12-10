@@ -266,8 +266,9 @@ async fn spend_nonfinite_before_write() {
     let mut values = Row::new();
     values.insert("spend".to_owned(), value.clone());
     let failure = check_finite_spend(&values).expect_err("the guard rejects the overflowing spend");
+    // serde_json keeps the arbitrary-precision literal and writes the exponent with its sign
     assert!(
-        matches!(&failure, UserUpdateError::SpendRange { received } if received == "1e400"),
+        matches!(&failure, UserUpdateError::SpendRange { received } if received == "1e+400"),
         "the overflowing spend keeps its literal in a range failure"
     );
     let exception = failure.route_exception();
@@ -275,7 +276,7 @@ async fn spend_nonfinite_before_write() {
     assert_eq!(exception.code, "400");
     assert_eq!(
         exception.message,
-        "{'error': 'spend is outside the range betterlite can represent. Received: 1e400'}"
+        "{'error': 'spend is outside the range betterlite can represent. Received: 1e+400'}"
     );
 
     let mut effects = Scripted::connected();
@@ -286,7 +287,7 @@ async fn spend_nonfinite_before_write() {
     let UserUpdateError::SpendRange { received } = write_failure else {
         panic!("expected a spend range failure");
     };
-    assert_eq!(received, "1e400");
+    assert_eq!(received, "1e+400");
     assert!(!effects.executed("upsert_permission"));
     assert!(!effects.executed("update"));
 }

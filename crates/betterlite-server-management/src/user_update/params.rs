@@ -88,35 +88,20 @@ pub fn sent_field(request: &UpdateUserRequest, field: &str) -> bool {
 // _clears_object_permission: only a sent null or a sent model whose exclude_unset/exclude_none dump is empty.
 #[must_use]
 pub fn clears_object_permission(request: &UpdateUserRequest) -> bool {
-    if request.fields.base.object_permission.is_none() {
-        return false;
+    match request.fields.base.object_permission.as_ref() {
+        None => false,
+        Some(None) => true,
+        Some(Some(permission)) => to_object(permission)
+            .is_ok_and(|fields| fields.values().all(|value| matches!(value, JsonData::Null))),
     }
-    request
-        .fields
-        .base
-        .object_permission
-        .as_ref()
-        .and_then(Option::as_ref)
-        .is_none_or(|permission| {
-            to_object(permission)
-                .is_ok_and(|fields| fields.values().all(|value| matches!(value, JsonData::Null)))
-        })
 }
 
 // validate_finite_spend(non_default_values.get("spend")) over the raw patch value.
 pub fn check_finite_spend(values: &Row) -> Result<(), UserUpdateError> {
-    let amount = match values.get("spend") {
-        Some(JsonData::Number(number)) => Some(guard_amount(number)?),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::String(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
+    let Some(JsonData::Number(number)) = values.get("spend") else {
+        return Ok(validate_finite_spend(None)?);
     };
-    Ok(validate_finite_spend(amount)?)
+    Ok(validate_finite_spend(Some(guard_amount(number)?))?)
 }
 
 // A number outside Decimal's range is refused here rather than dropped or narrowed through a float.

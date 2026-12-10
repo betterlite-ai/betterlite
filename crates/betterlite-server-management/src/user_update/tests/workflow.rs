@@ -49,10 +49,11 @@ async fn empty_selectors_rejected_by_helper() {
     let helper_failure = run(r#"{"user_id":"","user_email":""}"#, &admin(), &effects)
         .await
         .expect_err("empty selectors reach the helper");
+    // the helper raises ValueError("Either user_id or user_email must be provided")
     assert!(matches!(
         helper_failure,
         UserUpdateError::Plain(message)
-            if message == "Either user id or user email must be provided"
+            if message == "Either user_id or user_email must be provided"
     ));
     assert!(effects.order().is_empty());
 }

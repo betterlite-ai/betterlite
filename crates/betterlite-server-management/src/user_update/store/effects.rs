@@ -21,6 +21,27 @@ use crate::user_fields::password::{PasswordDeps, hash_password_in_dict};
 use crate::user_update::effects::{UserSelector, UserUpdateAudit, UserUpdateEffects};
 use crate::user_update::error::UserUpdateError;
 
+// update_data answers with the Prisma record, whose relation fields serialize as null.
+const PRISMA_USER_RELATIONS: [&str; 5] = [
+    "invitations_created",
+    "invitations_updated",
+    "invitations_user",
+    "litellm_organization_table",
+    "verified_subjects",
+];
+
+fn prisma_row(row: &LiteLLMUserTable, with_password: bool) -> Result<JsonData, UserUpdateError> {
+    let mut data = to_json(row).map_err(UserUpdateError::from)?;
+    let JsonData::Object(fields) = &mut data else {
+        return Ok(data);
+    };
+    let password_relation = with_password.then_some("password");
+    for name in PRISMA_USER_RELATIONS.into_iter().chain(password_relation) {
+        fields.insert(name.to_owned(), JsonData::Null);
+    }
+    Ok(data)
+}
+
 #[async_trait]
 impl UserUpdateEffects for PostgresUserUpdates {
     fn database_connected(&self) -> bool {
@@ -105,11 +126,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
         values: &Row,
     ) -> Result<Option<JsonData>, UserUpdateError> {
         let fields = (self.write_fields)(values).map_err(UserUpdateError::from)?;
-        let session = self
-            .database()?
-            .session()
-            .await
-            .map_err(|error| UserUpdateError::Database(Arc::new(error)))?;
+        let session = self.session().await?;
         let writes = KeyUserWrites {
             client: &session,
             ports: Self::ports(),
@@ -124,7 +141,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .update_user(&request)
             .await
             .map_err(|error| UserUpdateError::UserWrite(Arc::new(error)))?;
-        let data = to_json(&updated.data).map_err(UserUpdateError::from)?;
+        let data = prisma_row(&updated.data, false)?;
         let mut response = Row::new();
         response.insert("user_id".to_owned(), JsonData::String(updated.user_id));
         response.insert("data".to_owned(), data);
@@ -133,11 +150,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
 
     async fn insert_user(&self, values: &Row) -> Result<Option<JsonData>, UserUpdateError> {
         let fields = (self.write_fields)(values).map_err(UserUpdateError::from)?;
-        let session = self
-            .database()?
-            .session()
-            .await
-            .map_err(|error| UserUpdateError::Database(Arc::new(error)))?;
+        let session = self.session().await?;
         let writes = KeyUserWrites {
             client: &session,
             ports: Self::ports(),
@@ -146,8 +159,7 @@ impl UserUpdateEffects for PostgresUserUpdates {
             .insert_user(&fields)
             .await
             .map_err(|error| UserUpdateError::UserWrite(Arc::new(error)))?;
-        let row = to_json(&inserted).map_err(UserUpdateError::from)?;
-        Ok(Some(row))
+        Ok(Some(prisma_row(&inserted, true)?))
     }
 
     async fn reread_user(
