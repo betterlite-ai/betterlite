@@ -107,22 +107,8 @@ impl ChatExecutor {
         if request.stream {
             return Err(ChatError::Streaming);
         }
-        // a mock_timeout deployment waits its resolved timeout and answers the timeout before any mock response or provider
-        if self.mock.mock_timeouts.contains(&deployment.model_id) {
-            sleep(deployment.timeout).await;
-            return Err(mock_failure(MockError::Timeout));
-        }
-        let (client_response, client_tool_calls) =
-            client_mock(&request.passthrough, self.mock.permission)
-                .map_err(|source| ChatError::from(RequestError::Body { source }))?;
-        let resolved = resolve_mock(
-            self.mock.responses.get(&deployment.model_id),
-            client_response.as_ref(),
-            client_tool_calls.as_deref(),
-            request.choice_count,
-        );
-        if let Some(plan) = resolved {
-            return self.mocked_outcome(&plan, deployment, request);
+        if let Some(outcome) = self.mocked(deployment, request).await? {
+            return Ok(outcome);
         }
         let outbound = self.outbound(deployment, request, "application/json")?;
         let started = Instant::now();
@@ -147,6 +133,31 @@ impl ChatExecutor {
             upstream,
             upstream_time,
         })
+    }
+
+    // a mock_timeout deployment waits its resolved timeout and answers the timeout before any mock response or provider
+    async fn mocked(
+        &self,
+        deployment: &ChatDeployment,
+        request: &ChatRequest,
+    ) -> Result<Option<ChatOutcome>, ChatError> {
+        if self.mock.mock_timeouts.contains(&deployment.model_id) {
+            sleep(deployment.timeout).await;
+            return Err(mock_failure(MockError::Timeout));
+        }
+        let (client_response, client_tool_calls) =
+            client_mock(&request.passthrough, self.mock.permission)
+                .map_err(|source| ChatError::from(RequestError::Body { source }))?;
+        let resolved = resolve_mock(
+            self.mock.responses.get(&deployment.model_id),
+            client_response.as_ref(),
+            client_tool_calls.as_deref(),
+            request.choice_count,
+        );
+        let Some(plan) = resolved else {
+            return Ok(None);
+        };
+        self.mocked_outcome(&plan, deployment, request).map(Some)
     }
 
     fn mocked_outcome(
