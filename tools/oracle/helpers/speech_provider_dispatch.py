@@ -63,10 +63,11 @@ def captured_response(
     client_kind: Literal["sync", "async", "none"],
     headers: dict[str, str],
 ) -> TranscriptionResponse:
+    config_name: Literal["soniox"] = "soniox"
     payload: Capture = {
         "client": client_kind,
         "headers": headers,
-        "config": "soniox",
+        "config": config_name,
     }
     return TranscriptionResponse(text=json.dumps(payload))
 
@@ -86,7 +87,7 @@ class CapturingHandler(LiteLLMHandler):
         api_base: str | None,
         client: HTTPHandler | None,
         headers: dict[str, str],
-        provider_config: SonioxAudioTranscriptionConfig,
+        _provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
         client_kind: Literal["sync", "none"] = "sync" if client is not None else "none"
         return captured_response(client_kind, headers)
@@ -105,10 +106,12 @@ class CapturingHandler(LiteLLMHandler):
         api_base: str | None,
         client: AsyncHTTPHandler | None,
         headers: dict[str, str],
-        provider_config: SonioxAudioTranscriptionConfig,
+        _provider_config: SonioxAudioTranscriptionConfig,
     ) -> TranscriptionResponse:
-        client_kind: Literal["async", "none"] = "async" if client is not None else "none"
-        return captured_response(client_kind, headers)
+        return captured_response(
+            "async" if client else "none",
+            headers,
+        )
 
 
 def run(input_value: Input) -> Output:
@@ -128,7 +131,7 @@ def run(input_value: Input) -> Output:
 
     headers = input_value["headers"]
     provider_config = (
-        SonioxAudioTranscriptionConfig()
+        TypeAdapter(SonioxAudioTranscriptionConfig).validate_json("{}")
         if input_value["config"] == "soniox"
         else None
     )
