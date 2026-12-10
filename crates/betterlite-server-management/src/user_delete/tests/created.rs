@@ -437,6 +437,10 @@ async fn created_audit_values() {
 async fn disabled_sink_stores_nothing() {
     // the sink itself is disabled: the same scheduling call stores nothing
     let disabled = sink_harness(false);
+    assert!(
+        !disabled.audit.enabled(),
+        "the user delete hook reads the sink's own setting"
+    );
     disabled
         .audit
         .schedule_created(&UserAuditSubject {

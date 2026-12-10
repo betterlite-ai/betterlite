@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -20,10 +21,13 @@ use super::support::audit::{FixedClock, NoCallbacks, StaticAuditSettings};
 use super::support::fakes::{FakeJwt, Log, RecordingAudit, RecordingInvalidation, key_event_audit};
 use super::support::rows::auth;
 use crate::audit::repository::PostgresAuditLogRepository;
+use crate::key_events::audit::KeyEventAudit;
 use crate::user_delete::audit::{SinkUserAudit, UserAudit};
 use crate::user_delete::error::UserDeleteError;
-use crate::user_delete::postgres::PostgresUserDelete;
+use crate::user_delete::hook::CreatedUserDirectory;
+use crate::user_delete::postgres::{PostgresCreatedUserDirectory, PostgresUserDelete};
 use crate::user_delete::service::UserDelete;
+use crate::user_delete::session::UserDeleteSession;
 
 const ROSTER_U1_U2: &str = r#"[{"user_id":"u1","role":"user"},{"user_id":"u2","role":"user"}]"#;
 
@@ -47,6 +51,8 @@ const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "member
 const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "key_name") VALUES ($1, $2, $1)"#;
 const INSERT_MEMBERSHIP: &str =
     r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id") VALUES ($1, $2)"#;
+const INSERT_ORG_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, $3)"#;
+const SELECT_ORG_MEMBERSHIP_EXISTS: &str = r#"SELECT EXISTS (SELECT 1 FROM "LiteLLM_OrganizationMembership" WHERE "user_id" = $1 AND "organization_id" = $2)"#;
 const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW() + INTERVAL '1 day', NOW(), $3, NOW(), $4)"#;
 const SELECT_ROSTER: &str =
     r#"SELECT ("members_with_roles" #>> '{}') FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
@@ -154,6 +160,11 @@ impl Harness {
         self.exec(INSERT_MEMBERSHIP, &[&user_id, &team_id]).await;
     }
 
+    async fn seed_org_membership(&self, user_id: &str, organization_id: &str, role: &str) {
+        self.exec(INSERT_ORG_MEMBERSHIP, &[&user_id, &organization_id, &role])
+            .await;
+    }
+
     async fn seed_invitation(&self, id: &str, user_id: &str, created_by: &str, updated_by: &str) {
         self.exec(
             INSERT_INVITATION,
@@ -190,6 +201,11 @@ impl Harness {
             .await
     }
 
+    async fn has_org_membership(&self, user_id: &str, organization_id: &str) -> bool {
+        self.flag(SELECT_ORG_MEMBERSHIP_EXISTS, &[&user_id, &organization_id])
+            .await
+    }
+
     async fn invitations(&self) -> Vec<String> {
         self.texts(SELECT_INVITATIONS, &[]).await
     }
@@ -203,30 +219,41 @@ fn ids(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-async fn delete(
+async fn delete_with(
     store: &PostgresStore,
     audit: &dyn UserAudit,
+    key_audit: &KeyEventAudit,
+    caller: &UserAPIKeyAuth,
     user_ids: &[String],
 ) -> Result<u64, UserDeleteError> {
     let session = PostgresUserDelete { store: Some(store) };
     let log = Log::default();
-    let invalidation = RecordingInvalidation { log: log.clone() };
+    let invalidation = RecordingInvalidation { log };
     let jwt = FakeJwt;
-    let key_audit = key_event_audit(&log, false);
     let service = UserDelete {
         session: &session,
         invalidation: &invalidation,
         jwt: &jwt,
         audit,
-        key_audit: &key_audit,
+        key_audit,
     };
-    service
-        .delete_users(
-            Some(user_ids),
-            &auth(Some("admin-user"), "proxy_admin"),
-            None,
-        )
-        .await
+    service.delete_users(Some(user_ids), caller, None).await
+}
+
+async fn delete(
+    store: &PostgresStore,
+    audit: &dyn UserAudit,
+    user_ids: &[String],
+) -> Result<u64, UserDeleteError> {
+    let key_audit = key_event_audit(&Log::default(), false);
+    delete_with(
+        store,
+        audit,
+        &key_audit,
+        &auth(Some("admin-user"), "proxy_admin"),
+        user_ids,
+    )
+    .await
 }
 
 fn postgres_audit(store: &PostgresStore) -> (SinkUserAudit, TaskTracker) {
@@ -336,6 +363,101 @@ async fn invitation_related_actors() {
     assert_eq!(harness.invitations().await, ids(&["unrelated"]));
     assert!(!harness.user_exists("u1").await);
     assert!(harness.user_exists("u2").await);
+    harness.close().await;
+}
+
+#[test]
+fn a_missing_store_is_not_connected() {
+    let session = PostgresUserDelete { store: None };
+    assert!(!session.database_connected());
+}
+
+#[test]
+fn a_present_store_is_connected() {
+    let store = PostgresStore { pool: None };
+    let session = PostgresUserDelete {
+        store: Some(&store),
+    };
+    assert!(session.database_connected());
+}
+
+#[tokio::test]
+async fn created_user_directory_reads_the_seeded_row() {
+    let harness = Harness::open().await;
+    harness.seed_user("u1", &[]).await;
+    let directory = PostgresCreatedUserDirectory {
+        store: &harness.store,
+    };
+    let found = directory
+        .find_by_id("u1")
+        .await
+        .expect("the directory read succeeds")
+        .expect("the seeded user is found");
+    assert_eq!(found.user_id, "u1");
+    assert_eq!(found.user_email.as_deref(), Some("u1@example.com"));
+    assert!(
+        directory
+            .find_by_id("u2")
+            .await
+            .expect("the directory read succeeds")
+            .is_none()
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn org_admin_deletes_a_member_of_its_organization() {
+    let harness = Harness::open().await;
+    harness.seed_user("u1", &[]).await;
+    harness
+        .seed_org_membership("org-admin", "org-a", "org_admin")
+        .await;
+    harness
+        .seed_org_membership("u1", "org-a", "internal_user")
+        .await;
+    let log = Log::default();
+    let audit = RecordingAudit {
+        log,
+        enabled: false,
+    };
+    let caller = auth(Some("org-admin"), "org_admin");
+    let key_audit = key_event_audit(&Log::default(), false);
+    let count = delete_with(&harness.store, &audit, &key_audit, &caller, &ids(&["u1"]))
+        .await
+        .expect("an org admin deletes a member of its own organization");
+    assert_eq!(count, 1);
+    assert!(!harness.user_exists("u1").await);
+    assert!(!harness.has_org_membership("u1", "org-a").await);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn deleted_keys_are_audited() {
+    let harness = Harness::open().await;
+    harness.seed_user("u1", &[]).await;
+    harness.seed_key("sk-u1", "u1").await;
+    let log = Log::default();
+    let audit = RecordingAudit {
+        log: log.clone(),
+        enabled: false,
+    };
+    let key_audit = key_event_audit(&log, true);
+    let count = delete_with(
+        &harness.store,
+        &audit,
+        &key_audit,
+        &auth(Some("admin-user"), "proxy_admin"),
+        &ids(&["u1"]),
+    )
+    .await
+    .expect("the proxy admin deletes the key's owner");
+    assert_eq!(count, 1);
+    assert_eq!(harness.key_count().await, 0);
+    assert!(
+        log.entries().iter().any(|entry| entry == "key_audit:sk-u1"),
+        "the deleted key is audited: {:?}",
+        log.entries()
+    );
     harness.close().await;
 }
 
