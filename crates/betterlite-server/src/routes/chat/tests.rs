@@ -904,6 +904,7 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
+    .await
     .unwrap();
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();

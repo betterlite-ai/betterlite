@@ -37,6 +37,7 @@ use super::fetches::{EndUserRows, ProductionFetches};
 use super::{CentralPorts, PortsInstall};
 use crate::auth::auth_common_checks::ports::CoreMetadata;
 use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
 use crate::state::end_user_identity::{
     ResolverSettings, production_cache, production_end_users, user_lookup, wall_clock,
 };
@@ -72,7 +73,8 @@ pub(super) fn build(
     tasks: &TaskTracker,
 ) -> Option<CentralPorts> {
     let settings = &state.end_user_identity.validation.settings;
-    let cache = production_cache(&settings.cache)?;
+    // The auth path reads the slot's cache, and the management routes evict it, so the readers here share it.
+    let cache = Slot::gateway_cache(state).or_else(|| production_cache(&settings.cache))?;
     let parts = BuildParts {
         state,
         slot,
