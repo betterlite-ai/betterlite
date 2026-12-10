@@ -354,7 +354,7 @@ async fn generic_chat_without_a_base_rejects_the_placeholder_endpoint() {
     use betterlite_config::sections::compatible_provider_settings::Settings;
     let selected = chat_deployment("openai_like", &[]);
     let compatible = Compatible::from_slug("openai_like").unwrap();
-    let effective = execution::effective_deployment(&compatible, &selected).unwrap();
+    let effective = execution::effective_deployment(compatible, &selected).unwrap();
     assert_eq!(effective.endpoint, selected.endpoint);
     assert!(effective.api_base.is_empty());
     assert!(matches!(

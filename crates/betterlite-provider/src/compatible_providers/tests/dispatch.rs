@@ -28,16 +28,21 @@ impl Handler<u8, u8, u8> for Port {
         context: Context<u8, u8, u8>,
         prepared: PreparedRequest,
     ) -> Result<Self::Pending, Self::Error> {
-        assert_eq!(
-            (
-                context.client,
-                context.provider_config,
-                context.shared_session
-            ),
-            self.expected
+        let ports = (
+            context.client,
+            context.provider_config,
+            context.shared_session,
         );
-        assert!(matches!(prepared, PreparedRequest::Compatible(_)));
-        self.order.lock().unwrap().push(String::from("begin"));
+        if ports != self.expected {
+            return Err(String::from("the forwarded ports must be preserved"));
+        }
+        if !matches!(prepared, PreparedRequest::Compatible(_)) {
+            return Err(String::from("the prepared request must be compatible"));
+        }
+        let Ok(mut begun) = self.order.lock() else {
+            return Err(String::from("the order lock was poisoned"));
+        };
+        begun.push(String::from("begin"));
         if self.failure {
             return Err(String::from("original failure"));
         }

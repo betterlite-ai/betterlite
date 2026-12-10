@@ -14,7 +14,7 @@ use betterlite_openai::deepinfra::rerank::RerankError;
 use super::config::map_family_params;
 use super::{FamilyRerankConfig, deepinfra_response};
 use crate::api::rerank_contracts::{
-    BaseRerankConfig, EnvironmentRequest, HeaderMap, Headers, MapCohereRerankParams, Params,
+    BaseRerankConfig as _, EnvironmentRequest, HeaderMap, Headers, MapCohereRerankParams, Params,
 };
 use crate::embedding_rerank_providers::error::FamilyError;
 

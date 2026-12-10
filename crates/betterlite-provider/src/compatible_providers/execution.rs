@@ -73,7 +73,7 @@ pub(super) fn cometapi_embedding(
 }
 
 pub(super) fn effective_deployment(
-    compatible: &Compatible,
+    compatible: Compatible,
     deployment: &Deployment,
 ) -> Result<Deployment, OperationError> {
     let fallback = Settings::default();
@@ -148,9 +148,10 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         let resolved = settings.resolve_json_provider(provider, base, key);
         return (resolved.api_base, resolved.api_key);
     }
-    native_identity(provider, base, key, settings)
-        .map(|(resolved_base, resolved_key)| (Some(resolved_base), resolved_key))
-        .unwrap_or_else(|| default_identity(request, settings))
+    native_identity(provider, base, key, settings).map_or_else(
+        || default_identity(request, settings),
+        |(resolved_base, resolved_key)| (Some(resolved_base), resolved_key),
+    )
 }
 
 fn native_identity(

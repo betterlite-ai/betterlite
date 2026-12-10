@@ -101,7 +101,7 @@ fn prepare_context<Client, Config, Session>(
     context: &mut Context<Client, Config, Session>,
 ) -> Result<PreparedRequest, OperationError> {
     let compatible = Compatible { provider };
-    context.deployment = super::execution::effective_deployment(&compatible, &context.deployment)?;
+    context.deployment = super::execution::effective_deployment(compatible, &context.deployment)?;
     if provider == ProviderId::GradientAi {
         context.client = None;
         context.provider_config = None;

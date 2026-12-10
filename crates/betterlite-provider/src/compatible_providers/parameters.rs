@@ -30,7 +30,7 @@ pub(super) struct Parameters<'call> {
 }
 
 impl Parameters<'_> {
-    pub fn supported(&self) -> Vec<&'static str> {
+    pub(super) fn supported(&self) -> Vec<&'static str> {
         let parent = self.parent.supported_params(self.model, self.catalog);
         if let Some(json) = self.json {
             let supported = json.supported_params(&parent, self.capabilities);
@@ -66,7 +66,7 @@ impl Parameters<'_> {
             .map_or(parent, <[&str]>::to_vec)
     }
 
-    pub fn map(&self, listed: &StandardParameters) -> Result<Object, BindingError> {
+    pub(super) fn map(&self, listed: &StandardParameters) -> Result<Object, BindingError> {
         let requested: Object = convert(&listed.standard)?;
         let mut mapped = Object::new();
         if let Some(json) = self.json {

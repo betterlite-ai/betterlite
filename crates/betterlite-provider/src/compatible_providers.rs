@@ -96,7 +96,7 @@ impl Adapter for Compatible {
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
-        let effective = execution::effective_deployment(self, deployment)?;
+        let effective = execution::effective_deployment(*self, deployment)?;
         let mut inner = match request.kind() {
             RequestKind::Embedding(embedding) if self.provider == ProviderId::Cometapi => {
                 cometapi_embedding(embedding, &effective)?

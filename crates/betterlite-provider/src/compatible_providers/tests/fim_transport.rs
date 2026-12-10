@@ -24,6 +24,8 @@ use futures_util::stream;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -36,19 +38,24 @@ impl TextCompletionSdk for Port {
     fn kind(&self) -> ClientKind {
         ClientKind::Sync
     }
-    async fn create(&self, data: &Object) -> Result<RawCompletion, SdkError> {
+    fn create(
+        &self,
+        data: &Object,
+    ) -> impl Future<Output = Result<RawCompletion, SdkError>> + Send {
         self.order.lock().unwrap().push("send");
         assert_eq!(data.get("model").unwrap().as_str(), Some("mercury"));
         assert_eq!(data.get("max_tokens").unwrap().as_i64(), Some(8));
         assert!(data.contains_key("prompt"));
-        if self.streaming {
-            return Ok(RawCompletion::Stream {
+        let reply = if self.streaming {
+            RawCompletion::Stream {
                 status: 200,
                 headers: HeaderMap::new(),
                 body: Box::pin(stream::empty()),
-            });
-        }
-        Ok(RawCompletion::Buffered { status: 200, headers: HeaderMap::new(), body: br#"{"id":"completion","object":"text_completion","created":1,"model":"mercury","choices":[{"text":"hello","index":0,"finish_reason":"stop"}]}"#.to_vec() })
+            }
+        } else {
+            RawCompletion::Buffered { status: 200, headers: HeaderMap::new(), body: br#"{"id":"completion","object":"text_completion","created":1,"model":"mercury","choices":[{"text":"hello","index":0,"finish_reason":"stop"}]}"#.to_vec() }
+        };
+        std::future::ready(Ok(reply))
     }
 }
 impl ClientConstructor for Port {
@@ -58,13 +65,24 @@ impl ClientConstructor for Port {
         _arguments: &SdkArguments,
         _kind: ClientKind,
     ) -> Result<Option<Self>, SdkError> {
-        panic!("the supplied client must be preserved")
+        Err(SdkError::Other {
+            message: String::from("the supplied client must be preserved"),
+        })
     }
 }
 impl CompletionLogger for Port {
     fn pre_call(&mut self, record: PreCallRecord) -> Result<(), PrePostError> {
-        assert_eq!(record.api_base.as_deref(), Some("https://mock.test/fim"));
-        self.order.lock().unwrap().push("pre");
+        if record.api_base.as_deref() != Some("https://mock.test/fim") {
+            return Err(PrePostError::CallbackFailed {
+                message: String::from("the FIM base must be preserved"),
+            });
+        }
+        let Ok(mut calls) = self.order.lock() else {
+            return Err(PrePostError::CallbackFailed {
+                message: String::from("the call order lock was poisoned"),
+            });
+        };
+        calls.push("pre");
         Ok(())
     }
     fn post_call(&mut self, _record: PostCallRecord) {
@@ -75,7 +93,7 @@ impl CompletionLogger for Port {
             stream_options: None,
             merge_reasoning_in_choices: false,
             is_function_call: false,
-            base_hidden_params: Default::default(),
+            base_hidden_params: BTreeMap::default(),
         }
     }
 }
@@ -89,22 +107,22 @@ impl OpenAiLogger for Port {
 }
 
 #[rstest]
-#[case::sync_chat(false, false, false, "chat", vec!["pre", "send", "inner-post"])]
-#[case::sync_text(false, false, true, "text", vec!["pre", "send", "inner-post"])]
-#[case::async_text(true, false, false, "text", vec!["pre", "outer-post", "send", "inner-post"])]
-#[case::sync_stream(false, true, false, "stream", vec!["pre", "send", "outer-post"])]
-#[case::async_stream(true, true, false, "stream", vec!["pre", "outer-post", "send"])]
+#[case::sync_chat(Awaiting::Sync, Streaming::Off, false, "chat", vec!["pre", "send", "inner-post"])]
+#[case::sync_text(Awaiting::Sync, Streaming::Off, true, "text", vec!["pre", "send", "inner-post"])]
+#[case::async_text(Awaiting::Async, Streaming::Off, false, "text", vec!["pre", "outer-post", "send", "inner-post"])]
+#[case::sync_stream(Awaiting::Sync, Streaming::On, false, "stream", vec!["pre", "send", "outer-post"])]
+#[case::async_stream(Awaiting::Async, Streaming::On, false, "stream", vec!["pre", "outer-post", "send"])]
 #[tokio::test]
 async fn fim_dispatch_keeps_client_projection_and_hook_order(
-    #[case] asynchronous: bool,
-    #[case] streaming: bool,
+    #[case] awaiting: Awaiting,
+    #[case] streaming: Streaming,
     #[case] text_completion: bool,
     #[case] expected: &str,
     #[case] order: Vec<&str>,
 ) {
     let mut port = Port {
         order: Arc::new(Mutex::new(Vec::new())),
-        streaming,
+        streaming: matches!(streaming, Streaming::On),
     };
     let transport = TextCompletionTransport {
         constructor: port.clone(),
@@ -115,7 +133,7 @@ async fn fim_dispatch_keeps_client_projection_and_hook_order(
     let client = port.clone();
     let settings = Settings::default();
     let call = FimCall {
-        request: request(asynchronous, streaming),
+        request: request(awaiting, streaming),
         settings: &settings,
         text_completion,
         supplied: Some(&client),
@@ -136,8 +154,23 @@ async fn fim_dispatch_keeps_client_projection_and_hook_order(
     assert_eq!(*port.order.lock().unwrap(), order);
 }
 
-fn request(asynchronous: bool, streaming: bool) -> TextCompletionRequest {
-    let options = format!(r#"{{"max_completion_tokens":8,"stream":{streaming}}}"#);
+#[derive(Clone, Copy)]
+enum Awaiting {
+    Sync,
+    Async,
+}
+
+#[derive(Clone, Copy)]
+enum Streaming {
+    Off,
+    On,
+}
+
+fn request(awaiting: Awaiting, streaming: Streaming) -> TextCompletionRequest {
+    let options = format!(
+        r#"{{"max_completion_tokens":8,"stream":{}}}"#,
+        matches!(streaming, Streaming::On)
+    );
     TextCompletionRequest {
         model: Some(String::from("mercury")),
         messages: Some(serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap()),
@@ -147,7 +180,7 @@ fn request(asynchronous: bool, streaming: bool) -> TextCompletionRequest {
         organization: None,
         optional_params: serde_json::from_str(&options).unwrap(),
         headers: None,
-        acompletion: asynchronous,
+        acompletion: matches!(awaiting, Awaiting::Async),
     }
 }
 

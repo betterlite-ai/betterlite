@@ -4,7 +4,6 @@ use super::super::fim::resolve;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::text_completion_transport::call::TextCompletionRequest;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 
 #[rstest]
@@ -67,7 +66,10 @@ fn fim_short_circuits_aliases_and_isolates_keys(
     .unwrap();
     assert_eq!(request.api_base.as_deref(), Some(endpoint));
     assert_eq!(
-        request.api_key.as_ref().map(|key| key.expose_secret()),
+        request
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
         inherits.then_some("global-key")
     );
     assert_eq!(
