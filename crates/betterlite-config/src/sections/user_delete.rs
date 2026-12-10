@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
@@ -17,7 +18,15 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     #[serde(default)]
-    alerting: Option<Vec<String>>,
+    alerting: Option<Vec<RawDestination>>,
+}
+
+// a destination is a string, so YAML's plain 1 or true is refused instead of read as its text
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawDestination {
+    Text(String),
+    Other(IgnoredAny),
 }
 
 // general_settings.alerting, the list the user invitation email fallback checks for "email"
@@ -38,11 +47,11 @@ impl Section for Raw {
         };
         let mut alerting = Vec::with_capacity(destinations.len());
         for (index, destination) in destinations.into_iter().enumerate() {
-            alerting.push(resolve_string(
-                destination,
-                &format!("{ALERTING_PATH}.{index}"),
-                lookup,
-            )?);
+            let path = format!("{ALERTING_PATH}.{index}");
+            let RawDestination::Text(text) = destination else {
+                return Err(ConfigError::InvalidScalar { path, value: false });
+            };
+            alerting.push(resolve_string(text, &path, lookup)?);
         }
         Ok(Settings { alerting })
     }
