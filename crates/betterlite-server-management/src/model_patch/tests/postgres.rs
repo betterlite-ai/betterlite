@@ -503,10 +503,18 @@ async fn audit_event_fields() {
 }
 
 pub(crate) async fn pinned_rows() {
+    pinned_preflight().await;
+    pinned_write_effects().await;
+}
+
+async fn pinned_preflight() {
     patch_preserves_secret().await;
     clear_credential().await;
     actor_and_updated_at().await;
     admin_name_fallback().await;
+}
+
+async fn pinned_write_effects() {
     rename_sync_in_order().await;
     no_op_rename_skips_sync().await;
     rewritten_team_name_skips_sync().await;
@@ -728,10 +736,18 @@ async fn no_client_gate() {
 }
 
 pub(crate) async fn failure_effects() {
+    failure_preflight().await;
+    failure_reload().await;
+}
+
+async fn failure_preflight() {
     no_client_gate().await;
     preflight_no_write().await;
     grant_failure_keeps_row().await;
     rename_sync_failure_keeps_row().await;
+}
+
+async fn failure_reload() {
     clear_cache_failure_before_audit().await;
     degraded_reload_after_audit().await;
     collateral_serving_loss().await;
