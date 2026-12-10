@@ -9,6 +9,9 @@ use betterlite_auth::auth_user_lookup::error::{UserLookupError, UserReadFailure}
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_faults::DbError as DatabaseFault;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_rows::team::TeamBase;
@@ -89,6 +92,7 @@ pub enum UserMode {
     NotFound,
     MissingValue,
     Unavailable,
+    UnavailableFault(DatabaseFault),
     NoDatabase,
 }
 
@@ -134,6 +138,9 @@ impl ScopeUsers for FakeUsers {
                 io::ErrorKind::ConnectionRefused,
                 "connection refused",
             )))),
+            UserMode::UnavailableFault(fault) => Err(UserLookupError::Unavailable(Box::new(
+                DbLookupError::Database(fault.clone()),
+            ))),
             UserMode::NoDatabase => Err(UserLookupError::NoDatabase),
         }
     }
@@ -148,6 +155,25 @@ pub fn user_in(organizations: &[&str]) -> ScopeUser {
             })
             .collect(),
     }
+}
+
+pub fn user_table_with_memberships(user_id: &str, organizations: &[&str]) -> LiteLLMUserTable {
+    let memberships = organizations
+        .iter()
+        .map(|organization_id| {
+            serde_json::json!({
+                "user_id": user_id,
+                "organization_id": organization_id,
+                "created_at": "2024-01-01T00:00:00",
+                "updated_at": "2024-01-01T00:00:00",
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::from_value(serde_json::json!({
+        "user_id": user_id,
+        "organization_memberships": memberships,
+    }))
+    .unwrap()
 }
 
 pub enum TeamMode {
@@ -295,6 +321,17 @@ pub fn params_with_team(team_id: &str) -> SearchParams {
         user_email: None,
         search: None,
         team_id: Some(team_id.to_owned()),
+        page: DEFAULT_PAGE,
+        page_size: UI_DEFAULT_PAGE_SIZE,
+    }
+}
+
+pub fn params_with_user_id(user_id: &str) -> SearchParams {
+    SearchParams {
+        user_id: Some(user_id.to_owned()),
+        user_email: None,
+        search: None,
+        team_id: None,
         page: DEFAULT_PAGE,
         page_size: UI_DEFAULT_PAGE_SIZE,
     }

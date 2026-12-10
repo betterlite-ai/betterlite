@@ -15,8 +15,8 @@ use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{
     DbError as DatabaseFault, ErrorType, is_database_transport_error, is_permanent_database_fault,
 };
-use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
+use tokio_postgres::error::DbError as ServerDbError;
 
 use super::error::UserSearchError;
 use crate::ui_settings_state::cache::UiSettingsReadError;
@@ -75,11 +75,15 @@ fn native_failure(native: &NativeDbError) -> Option<Failure> {
     let fault = match native {
         NativeDbError::Pool { source } => fault_of(ErrorType::Connect, source.to_string()),
         NativeDbError::Backend { source } | NativeDbError::SqlState { source, .. } => {
-            let outage = is_native_transport_error(native) || driver_marks_outage(source);
-            if !outage {
+            let outage = backend_marks_outage(
+                is_native_transport_error(native),
+                source.driver.as_db_error().map(ServerDbError::message),
+            );
+            if outage {
+                fault_of(ErrorType::Read, native.to_string())
+            } else {
                 return None;
             }
-            fault_of(ErrorType::Read, native.to_string())
         }
         NativeDbError::NoDbConnected
         | NativeDbError::InvalidRecord { .. }
@@ -94,13 +98,14 @@ fn native_failure(native: &NativeDbError) -> Option<Failure> {
     })
 }
 
-// LiteLLM reads its outage words out of the server message too, and the stale prepared plan is one of them.
-fn driver_marks_outage(source: &DriverError) -> bool {
-    let Some(database) = source.driver.as_db_error() else {
-        return false;
+// A pool or a native transport fault is the outage; otherwise LiteLLM reads its words out of the server message, the stale prepared plan included.
+pub(crate) fn backend_marks_outage(transport: bool, message: Option<&str>) -> bool {
+    let Some(message) = message else {
+        return transport;
     };
-    let message = database.message().to_ascii_lowercase();
-    message.contains(STALE_PLAN_MARKER)
+    let message = message.to_ascii_lowercase();
+    transport
+        || message.contains(STALE_PLAN_MARKER)
         || is_database_transport_error(&fault_of(ErrorType::Prisma, message))
 }
 

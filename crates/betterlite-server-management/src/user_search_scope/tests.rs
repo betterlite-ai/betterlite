@@ -11,7 +11,9 @@ use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
 use betterlite_config::sections::settings::settings_rules::JsonValue;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
+use betterlite_db::database_faults::{DbError as DatabaseFault, ErrorType};
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::postgres_store::errors::DbError;
 
 use crate::key_query_plan::sql::SqlValue;
 use crate::ui_settings_state::cache::UI_SETTINGS_CACHE_KEY;
@@ -21,15 +23,20 @@ use crate::user_contracts::search::UserSearchTerm;
 use crate::user_search_predicate::{user_search_sql, user_search_where, user_term_sql};
 use crate::user_search_scope::answer::answer;
 use crate::user_search_scope::error::{ScopeRejection, UserSearchError};
-use crate::user_search_scope::postgres::{CachedScopeSettings, PostgresScopeSearch};
+use crate::user_search_scope::outage::{backend_marks_outage, class_name};
+use crate::user_search_scope::ports::{ScopeMembership, ScopeUser, ScopeUsers as _};
+use crate::user_search_scope::postgres::{
+    CachedScopeSettings, LookupScopeUsers, PostgresScopeSearch, scope_user,
+};
 use crate::user_search_scope::search::UserQuery;
 use crate::user_search_scope::{FilteredUser, SearchDeps, SearchParams, ui_search};
 use betterlite_server_base::key_fields::values::{InsensitiveContains, MatchMode};
 use rstest::rstest;
 use support::{
     FakeSearch, FakeSettings, FakeTeams, FakeUsers, SearchMode, SettingsMode, TeamMode, UserMode,
-    default_params, filtered_user, params_for, params_with_filters, params_with_team, principal,
-    settings_with_flag, team_row, user_in,
+    default_params, filtered_user, params_for, params_with_filters, params_with_team,
+    params_with_user_id, principal, settings_with_flag, team_row, user_in,
+    user_table_with_memberships,
 };
 
 mod postgres_support;
@@ -583,6 +590,124 @@ async fn non_boolean_scope_setting_is_500(#[case] value: JsonValue) {
             "detail": "Error searching users: scope_user_search_to_org must be a boolean"
         })
     );
+}
+
+#[test]
+fn class_name_marks_database_failures() {
+    assert_eq!(
+        class_name(&UserSearchError::Search(DbError::CreateNull)),
+        "DBAPIError"
+    );
+    assert_eq!(
+        class_name(&UserSearchError::from(ScopeRejection::OnlyAdmins)),
+        "Exception"
+    );
+}
+
+#[test]
+fn backend_outage_needs_transport_or_a_marked_server_message() {
+    assert!(backend_marks_outage(true, None));
+    assert!(backend_marks_outage(
+        false,
+        Some("cached plan must not change result type")
+    ));
+    assert!(backend_marks_outage(false, Some("connection refused")));
+    assert!(!backend_marks_outage(false, None));
+    assert!(!backend_marks_outage(
+        false,
+        Some("syntax error at or near \"x\"")
+    ));
+}
+
+#[tokio::test]
+async fn permanent_fault_uses_the_deployment_message() {
+    let permanent = DatabaseFault {
+        error_type: ErrorType::Prisma,
+        message: String::from("syntax error at or near \"x\""),
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    };
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::failing(UserMode::UnavailableFault(permanent));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
+    let error = run(
+        &settings,
+        &users,
+        &teams,
+        &FakeSearch::rows(Vec::new()),
+        &caller,
+        &SearchParams::default(),
+    )
+    .await
+    .unwrap_err();
+    let response = answer(Err(error));
+    assert_eq!(response.status, 503);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        serde_json::json!({
+            "error": {
+                "message": "Service Unavailable, the authentication database reported a Prisma fault, which is not a transient outage and will clear by retrying. The proxy deployment needs attention.",
+                "type": "no_db_connection",
+                "param": "None",
+                "code": "503",
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn scope_user_lookup_without_a_source_is_no_database() {
+    let users = LookupScopeUsers { lookup: None };
+    let error = users.get_user("someone").await.unwrap_err();
+    assert!(matches!(error, UserLookupError::NoDatabase));
+}
+
+#[test]
+fn scope_user_keeps_every_membership_in_order() {
+    let row = user_table_with_memberships("caller", &["org-a", "org-b", "org-a"]);
+    assert_eq!(
+        scope_user(row),
+        ScopeUser {
+            memberships: vec![
+                ScopeMembership {
+                    organization_id: String::from("org-a"),
+                },
+                ScopeMembership {
+                    organization_id: String::from("org-b"),
+                },
+                ScopeMembership {
+                    organization_id: String::from("org-a"),
+                },
+            ],
+        }
+    );
+    let bare = user_table_with_memberships("caller", &[]);
+    assert_eq!(
+        scope_user(bare),
+        ScopeUser {
+            memberships: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn one_filter_still_renders_the_user_term() {
+    let query = UserQuery::from_params(&params_with_user_id("Ab"), None);
+    let mut params_sql = Vec::new();
+    let predicate = query.predicate_sql(&mut params_sql);
+    let mut expected_params = Vec::new();
+    let term = UserSearchTerm {
+        user_id: Some(InsensitiveContains {
+            contains: String::from("Ab"),
+            mode: MatchMode::Insensitive,
+        }),
+        user_email: None,
+    };
+    assert_eq!(predicate, user_term_sql(&term, &mut expected_params));
+    assert_eq!(params_sql, expected_params);
 }
 
 #[tokio::test]

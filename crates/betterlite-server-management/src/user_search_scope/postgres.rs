@@ -64,7 +64,7 @@ impl ScopeUsers for LookupScopeUsers<'_> {
     }
 }
 
-fn scope_user(user: LiteLLMUserTable) -> ScopeUser {
+pub(crate) fn scope_user(user: LiteLLMUserTable) -> ScopeUser {
     let memberships = user
         .organization_memberships
         .unwrap_or_default()

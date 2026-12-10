@@ -43,6 +43,7 @@ fn page_minimum_is_one(#[case] raw: &str) {
             }]
         })
     );
+    assert_eq!(decode_query(Some("page=1")).unwrap().page, 1);
 }
 
 #[test]
@@ -105,6 +106,12 @@ fn overflowing_page_saturates_and_both_fields_report_together() {
             .unwrap()
             .page,
         i64::MAX
+    );
+    assert_eq!(
+        decode_query(Some("page=-999999999999999999999999"))
+            .unwrap()
+            .page,
+        i64::MIN
     );
     assert_eq!(
         body("page=0&page_size=101"),
