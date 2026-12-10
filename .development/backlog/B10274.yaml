@@ -1,0 +1,13 @@
+id: B10274
+milestone: R2 bug fixes
+title: The loader accepts realtime_protocol in a deployment's litellm_params
+status: todo
+depends_on: [B1011, B1127]
+file: tasks/B10274-deployment-realtime-protocol.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

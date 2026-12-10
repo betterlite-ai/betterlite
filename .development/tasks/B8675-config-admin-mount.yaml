@@ -1,6 +1,9 @@
 id: B8675
 title: Mount the config admin, admin settings and plugin routes and back ProxyUrls
 description: >-
+  B1657 handed over its gateway auth case tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml, since it answers only once settings_api is mounted: with general_settings.master_key set, PATCH /update/internal_user_settings with a non-admin key (Bearer sk-signup-user) and an invalid body (teams mixing a string and an object, user_role org_admin) gets LiteLLM's 401 before any body validation, where an unmounted route answers 404.
+
+
   Five finished route modules answer 404 today because nothing merges them into the app. B8594 built POST
   /config/update in config_update.rs, B8595 built POST /config/field/update, GET /config/field/info, GET /config/list
   and POST /config/field/delete in config_fields.rs, B8596 built POST /config/callback/delete, GET
@@ -86,6 +89,7 @@ scope:
     - tools/oracle/cases/management/callback-metadata/**
     - tools/oracle/cases/management/user-banner/**
     - tools/oracle/fuzz/corpus/http_case/user-banner-*
+    - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19309-L19320
@@ -110,6 +114,7 @@ checks:
       why: a config admin or plugin router is not merged, merged outside the auth layers or built with a second registry
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::/)'
 oracle_cases:
+  - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
   - tools/oracle/cases/config-admin/update-no-key.yaml
   - tools/oracle/cases/config-admin/update-unknown-router-setting.yaml
   - tools/oracle/cases/config-admin/update-no-database.yaml

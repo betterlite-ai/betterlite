@@ -1,0 +1,13 @@
+id: B10276
+milestone: R2 bug fixes
+title: Deployment region_name loads and the router's pre-call region check filters on it
+status: todo
+depends_on: [B364, B8630]
+file: tasks/B10276-deployment-region-check.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

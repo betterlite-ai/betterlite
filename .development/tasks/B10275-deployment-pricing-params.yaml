@@ -1,0 +1,102 @@
+id: B10275
+title: The loader accepts the custom pricing keys in a deployment's litellm_params
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.5.litellm_params.cost_per_second, a sagemaker deployment priced at 0.000420 a second
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). cost_per_second is one of LiteLLM's
+  per-deployment price keys, CustomPricingLiteLLMParams (types/utils.py L3727-L3742) on top of MirroredPricingParams
+  (L3711): input_cost_per_token, output_cost_per_token, cost_per_second, tiered_pricing and the rest. The router
+  registers them for the deployment's model (router.py L10032-L10155) and the cost calculator prices a call by them,
+  cost_per_second times the response time for a per-second deployment (cost_calculator.py L204-L249).
+
+
+  betterlite reads them from the deployment's litellm_params map: crates/betterlite-models/src/token_rates/deployment.rs
+  builds DeploymentPricing from them and crates/betterlite-router/src/deployment_pricing registers them. No config
+  section claims any of them, so a priced deployment never boots. The adaptive_router_example_yaml fixture under
+  crates/betterlite-config/tests/fixtures/unsupported records model_list.1 and model_list.2's
+  litellm_params.input_cost_per_token for the same reason.
+
+
+  The field list exists once, in the deployment_pricing! invocation in crates/betterlite-models/src/token_rates/deployment.rs,
+  each field with its LiteLLM wire name in LiteLLM's order. Don't write a second list in betterlite-config. Extend the
+  macro so it also generates a Deserialize input struct with the same fields under their wire names, generic over the
+  field value type (`DeploymentPricingInput<V>`, each price field an `Option<V>`), so betterlite-config instantiates it
+  with its own RawNumber and betterlite-models needs no config type; tiered_pricing, a list of tables in LiteLLM, stays
+  Json. Don't use tiered_pricing.rs's Scalar for it: its IgnoredAny arms would make serde_ignored report a wrong-typed
+  price as an unsupported key instead of a type error.
+  Then add the config section `deployment_pricing_params` in crates/betterlite-config/src/sections/deployment_pricing_params.rs,
+  with its tests in sections/deployment_pricing_params/tests.rs, and add its `pub mod` line and its entry in the
+  sections! list in sections.rs yourself. Its Raw view is model_list with each entry's litellm_params typed as that
+  input struct directly, with no flatten and no map, so every other litellm_params key stays unclaimed. Convert each
+  price with crate::resolve's resolve_number and parse_money into Decimal, so a number, a numeric string and an
+  os.environ/ reference work; absent and null are None; any other value is a ConfigError naming the path, such as
+  model_list.5.litellm_params.cost_per_second. Settings holds `deployments: Vec<DeploymentPricing>`, one per model_list
+  item in file order, reusing betterlite-models' DeploymentPricing. sections/quality_router.rs also declares
+  input_cost_per_token; both views may claim it. Delete the two adaptive_router_example_yaml input_cost_per_token
+  fixture files.
+
+
+  Tests in `sections::deployment_pricing_params::tests`: cost_per_second, input_cost_per_token and output_cost_per_token
+  read as exact Decimals (0.000420 stays 0.000420) for two deployments in file order; a numeric string and an
+  os.environ/ reference; null; a word and a list as errors naming the path; tiered_pricing kept; and a config with the
+  shipped sagemaker deployment loading through `ConfigLoader::load` without ConfigError::Unsupported. In
+  `token_rates::tests`, check that the generated input struct names every DeploymentPricing field by the same wire
+  name. Add config_yaml corpus seeds named deployment-pricing-params-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-models/src/token_rates/deployment.rs
+    - crates/betterlite-models/src/token_rates/tests.rs
+    - crates/betterlite-models/src/token_rates/tests/**
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/deployment-pricing-params-*"
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.cost_per_second.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3711-L3742
+    why: The per-deployment price keys and their float type.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10032-L10155
+    why: The router registers a deployment's prices for its model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L204-L249
+    why: cost_per_second prices a call by its response time.
+dod:
+  - text: Every price key of the deployment_pricing! list is claimed in litellm_params per deployment as an exact Decimal, null and absent are None, and another value stops loading with an error naming the path.
+    proof: [settings-tests]
+  - text: The claim reuses the single field list in betterlite-models, and the input struct and DeploymentPricing agree on every wire name.
+    proof: [token-rates-tests]
+  - text: A config with the shipped sagemaker cost_per_second deployment loads without the unsupported-keys error, and the two input_cost_per_token fixtures are gone.
+    proof: [settings-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: a price key, its Decimal value or the unsupported-key claim is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::deployment_pricing_params::/) - test(replays_the_config_yaml_corpus)'
+    - id: token-rates-tests
+      why: the generated input struct or DeploymentPricing broke
+      run: >-
+        cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^token_rates::/)'
+    - id: config-corpus
+      why: the new deployment-pricing-params config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/deployment-pricing-params-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Registering the prices and costing a call: B9710 and B10259's deployment pricing, and the token_rates cost code."
+  - "The same price keys under model_info, which MirroredPricingParams mirrors there."
+pitfalls:
+  - Money stays Decimal end to end; let resolve_number hand parse_money the value's text and never do arithmetic on an f64, or 0.000420 picks up binary noise.
+  - "A flattened struct or a map for litellm_params would claim every key there and hide unsupported ones; type the field as the input struct itself."
+review_level: standard
+budget:
+  max_changed_lines: 900
+  max_new_expects: 0
