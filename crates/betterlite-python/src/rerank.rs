@@ -12,7 +12,6 @@ pub(crate) mod convert;
 pub(crate) mod error;
 mod native;
 mod operations;
-mod options;
 mod session;
 
 // main.py's rerank entry points: one session, its two call methods and the exception every failure carries.

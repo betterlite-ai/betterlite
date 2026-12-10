@@ -5,27 +5,15 @@ use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
-use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::Utc;
-use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
-use uuid::Uuid;
 
 pub(crate) struct RerankSession {
     pub(crate) environment: BTreeMap<String, String>,
@@ -105,48 +93,6 @@ impl RerankSession {
             policies: ProviderPolicies::default(),
             globals: globals.clone(),
         }
-    }
-
-    // LiteLLM's logging object, built before the provider runs so update_from_kwargs sees the call's kwargs
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn logging(
-        &self,
-        call_type: &str,
-        model: &str,
-        call_id: &str,
-        kwargs: &IndexMap<String, Json>,
-    ) -> Result<LoggingState, SessionError> {
-        let init = LoggingInit {
-            model: model.to_owned(),
-            call_type: call_type.to_owned(),
-            start_time: Utc::now().fixed_offset(),
-            litellm_call_id: call_id.to_owned(),
-            function_id: String::new(),
-            messages: None,
-            stream: None,
-            litellm_trace_id: None,
-            kwargs: kwargs.clone(),
-            litellm_params: IndexMap::new(),
-            callback_dynamic_params: IndexMap::new(),
-            trusted_callback_vars: Vec::new(),
-            standard_built_in_tools_params: IndexMap::new(),
-            dynamic_callbacks: DynamicCallbacks::default(),
-            applied_guardrails: None,
-            request_logging: RequestLoggingFlags::default(),
-            callback_policy: CallbackPolicy::default(),
-        };
-        let mut context = CorrelationContext::default();
-        LoggingState::new(
-            init,
-            CorrelationSetup {
-                context: &mut context,
-                settings: CorrelationSettings::default(),
-            },
-            &self.redactor,
-            || Uuid::new_v4().to_string(),
-            Duration::default,
-        )
-        .map_err(SessionError::from)
     }
 }
 

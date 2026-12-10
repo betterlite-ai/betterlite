@@ -1,0 +1,131 @@
+# One hundred and one tools by spend: the response keeps statically the top hundred, and the daily rows of the tool outside it stay out. The viewer role reads the same projection and the internal user is refused.
+kind: helper
+name: tool-reports-spend-admin-top-hundred
+call:
+  b1607:
+    operation: spend
+    scenarios:
+      - role: proxy_admin
+        query: "start_date=2026-11-01&end_date=2026-11-30"
+        by_tool:
+          - {tool_name: tool-001, spend: 101.0, total_tokens: 1010, request_count: 1}
+          - {tool_name: tool-002, spend: 100.0, total_tokens: 1000, request_count: 2}
+          - {tool_name: tool-003, spend: 99.0, total_tokens: 990, request_count: 3}
+          - {tool_name: tool-004, spend: 98.0, total_tokens: 980, request_count: 4}
+          - {tool_name: tool-005, spend: 97.0, total_tokens: 970, request_count: 5}
+          - {tool_name: tool-006, spend: 96.0, total_tokens: 960, request_count: 6}
+          - {tool_name: tool-007, spend: 95.0, total_tokens: 950, request_count: 7}
+          - {tool_name: tool-008, spend: 94.0, total_tokens: 940, request_count: 8}
+          - {tool_name: tool-009, spend: 93.0, total_tokens: 930, request_count: 9}
+          - {tool_name: tool-010, spend: 92.0, total_tokens: 920, request_count: 10}
+          - {tool_name: tool-011, spend: 91.0, total_tokens: 910, request_count: 11}
+          - {tool_name: tool-012, spend: 90.0, total_tokens: 900, request_count: 12}
+          - {tool_name: tool-013, spend: 89.0, total_tokens: 890, request_count: 13}
+          - {tool_name: tool-014, spend: 88.0, total_tokens: 880, request_count: 14}
+          - {tool_name: tool-015, spend: 87.0, total_tokens: 870, request_count: 15}
+          - {tool_name: tool-016, spend: 86.0, total_tokens: 860, request_count: 16}
+          - {tool_name: tool-017, spend: 85.0, total_tokens: 850, request_count: 17}
+          - {tool_name: tool-018, spend: 84.0, total_tokens: 840, request_count: 18}
+          - {tool_name: tool-019, spend: 83.0, total_tokens: 830, request_count: 19}
+          - {tool_name: tool-020, spend: 82.0, total_tokens: 820, request_count: 20}
+          - {tool_name: tool-021, spend: 81.0, total_tokens: 810, request_count: 21}
+          - {tool_name: tool-022, spend: 80.0, total_tokens: 800, request_count: 22}
+          - {tool_name: tool-023, spend: 79.0, total_tokens: 790, request_count: 23}
+          - {tool_name: tool-024, spend: 78.0, total_tokens: 780, request_count: 24}
+          - {tool_name: tool-025, spend: 77.0, total_tokens: 770, request_count: 25}
+          - {tool_name: tool-026, spend: 76.0, total_tokens: 760, request_count: 26}
+          - {tool_name: tool-027, spend: 75.0, total_tokens: 750, request_count: 27}
+          - {tool_name: tool-028, spend: 74.0, total_tokens: 740, request_count: 28}
+          - {tool_name: tool-029, spend: 73.0, total_tokens: 730, request_count: 29}
+          - {tool_name: tool-030, spend: 72.0, total_tokens: 720, request_count: 30}
+          - {tool_name: tool-031, spend: 71.0, total_tokens: 710, request_count: 31}
+          - {tool_name: tool-032, spend: 70.0, total_tokens: 700, request_count: 32}
+          - {tool_name: tool-033, spend: 69.0, total_tokens: 690, request_count: 33}
+          - {tool_name: tool-034, spend: 68.0, total_tokens: 680, request_count: 34}
+          - {tool_name: tool-035, spend: 67.0, total_tokens: 670, request_count: 35}
+          - {tool_name: tool-036, spend: 66.0, total_tokens: 660, request_count: 36}
+          - {tool_name: tool-037, spend: 65.0, total_tokens: 650, request_count: 37}
+          - {tool_name: tool-038, spend: 64.0, total_tokens: 640, request_count: 38}
+          - {tool_name: tool-039, spend: 63.0, total_tokens: 630, request_count: 39}
+          - {tool_name: tool-040, spend: 62.0, total_tokens: 620, request_count: 40}
+          - {tool_name: tool-041, spend: 61.0, total_tokens: 610, request_count: 41}
+          - {tool_name: tool-042, spend: 60.0, total_tokens: 600, request_count: 42}
+          - {tool_name: tool-043, spend: 59.0, total_tokens: 590, request_count: 43}
+          - {tool_name: tool-044, spend: 58.0, total_tokens: 580, request_count: 44}
+          - {tool_name: tool-045, spend: 57.0, total_tokens: 570, request_count: 45}
+          - {tool_name: tool-046, spend: 56.0, total_tokens: 560, request_count: 46}
+          - {tool_name: tool-047, spend: 55.0, total_tokens: 550, request_count: 47}
+          - {tool_name: tool-048, spend: 54.0, total_tokens: 540, request_count: 48}
+          - {tool_name: tool-049, spend: 53.0, total_tokens: 530, request_count: 49}
+          - {tool_name: tool-050, spend: 52.0, total_tokens: 520, request_count: 50}
+          - {tool_name: tool-051, spend: 51.0, total_tokens: 510, request_count: 51}
+          - {tool_name: tool-052, spend: 50.0, total_tokens: 500, request_count: 52}
+          - {tool_name: tool-053, spend: 49.0, total_tokens: 490, request_count: 53}
+          - {tool_name: tool-054, spend: 48.0, total_tokens: 480, request_count: 54}
+          - {tool_name: tool-055, spend: 47.0, total_tokens: 470, request_count: 55}
+          - {tool_name: tool-056, spend: 46.0, total_tokens: 460, request_count: 56}
+          - {tool_name: tool-057, spend: 45.0, total_tokens: 450, request_count: 57}
+          - {tool_name: tool-058, spend: 44.0, total_tokens: 440, request_count: 58}
+          - {tool_name: tool-059, spend: 43.0, total_tokens: 430, request_count: 59}
+          - {tool_name: tool-060, spend: 42.0, total_tokens: 420, request_count: 60}
+          - {tool_name: tool-061, spend: 41.0, total_tokens: 410, request_count: 61}
+          - {tool_name: tool-062, spend: 40.0, total_tokens: 400, request_count: 62}
+          - {tool_name: tool-063, spend: 39.0, total_tokens: 390, request_count: 63}
+          - {tool_name: tool-064, spend: 38.0, total_tokens: 380, request_count: 64}
+          - {tool_name: tool-065, spend: 37.0, total_tokens: 370, request_count: 65}
+          - {tool_name: tool-066, spend: 36.0, total_tokens: 360, request_count: 66}
+          - {tool_name: tool-067, spend: 35.0, total_tokens: 350, request_count: 67}
+          - {tool_name: tool-068, spend: 34.0, total_tokens: 340, request_count: 68}
+          - {tool_name: tool-069, spend: 33.0, total_tokens: 330, request_count: 69}
+          - {tool_name: tool-070, spend: 32.0, total_tokens: 320, request_count: 70}
+          - {tool_name: tool-071, spend: 31.0, total_tokens: 310, request_count: 71}
+          - {tool_name: tool-072, spend: 30.0, total_tokens: 300, request_count: 72}
+          - {tool_name: tool-073, spend: 29.0, total_tokens: 290, request_count: 73}
+          - {tool_name: tool-074, spend: 28.0, total_tokens: 280, request_count: 74}
+          - {tool_name: tool-075, spend: 27.0, total_tokens: 270, request_count: 75}
+          - {tool_name: tool-076, spend: 26.0, total_tokens: 260, request_count: 76}
+          - {tool_name: tool-077, spend: 25.0, total_tokens: 250, request_count: 77}
+          - {tool_name: tool-078, spend: 24.0, total_tokens: 240, request_count: 78}
+          - {tool_name: tool-079, spend: 23.0, total_tokens: 230, request_count: 79}
+          - {tool_name: tool-080, spend: 22.0, total_tokens: 220, request_count: 80}
+          - {tool_name: tool-081, spend: 21.0, total_tokens: 210, request_count: 81}
+          - {tool_name: tool-082, spend: 20.0, total_tokens: 200, request_count: 82}
+          - {tool_name: tool-083, spend: 19.0, total_tokens: 190, request_count: 83}
+          - {tool_name: tool-084, spend: 18.0, total_tokens: 180, request_count: 84}
+          - {tool_name: tool-085, spend: 17.0, total_tokens: 170, request_count: 85}
+          - {tool_name: tool-086, spend: 16.0, total_tokens: 160, request_count: 86}
+          - {tool_name: tool-087, spend: 15.0, total_tokens: 150, request_count: 87}
+          - {tool_name: tool-088, spend: 14.0, total_tokens: 140, request_count: 88}
+          - {tool_name: tool-089, spend: 13.0, total_tokens: 130, request_count: 89}
+          - {tool_name: tool-090, spend: 12.0, total_tokens: 120, request_count: 90}
+          - {tool_name: tool-091, spend: 11.0, total_tokens: 110, request_count: 91}
+          - {tool_name: tool-092, spend: 10.0, total_tokens: 100, request_count: 92}
+          - {tool_name: tool-093, spend: 9.0, total_tokens: 90, request_count: 93}
+          - {tool_name: tool-094, spend: 8.0, total_tokens: 80, request_count: 94}
+          - {tool_name: tool-095, spend: 7.0, total_tokens: 70, request_count: 95}
+          - {tool_name: tool-096, spend: 6.0, total_tokens: 60, request_count: 96}
+          - {tool_name: tool-097, spend: 5.0, total_tokens: 50, request_count: 97}
+          - {tool_name: tool-098, spend: 4.0, total_tokens: 40, request_count: 98}
+          - {tool_name: tool-099, spend: 3.0, total_tokens: 30, request_count: 99}
+          - {tool_name: tool-100, spend: 2.0, total_tokens: 20, request_count: 100}
+          - {tool_name: tool-101, spend: 1.0, total_tokens: 10, request_count: 101}
+        daily:
+          - {date: "2026-11-01", tool_name: tool-001, spend: 12.5, request_count: 3}
+          - {date: "2026-11-01", tool_name: tool-002, spend: 9.0, request_count: 2}
+          - {date: "2026-11-02", tool_name: tool-101, spend: 999.0, request_count: 9}
+          - {date: "2026-11-02", tool_name: tool-001, spend: 7.0, request_count: 1}
+          - {date: "2026-11-03", tool_name: tool-100, spend: 4.0, request_count: 1}
+      - role: proxy_admin_viewer
+        query: "start_date=2026-12-01&end_date=2026-12-01"
+        by_tool:
+          - {tool_name: viewer-a, spend: 2.0, total_tokens: 20, request_count: 2}
+          - {tool_name: viewer-b, spend: 1.0, total_tokens: 10, request_count: 1}
+        daily:
+          - {date: "2026-12-01", tool_name: viewer-a, spend: 2.0, request_count: 2}
+      - role: internal_user
+        query: "start_date=2026-11-01&end_date=2026-11-30"
+        by_tool: []
+        daily: []
+env: {}
+compare:
+  ignore: []

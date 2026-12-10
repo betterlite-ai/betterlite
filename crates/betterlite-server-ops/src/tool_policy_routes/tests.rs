@@ -548,9 +548,13 @@ async fn composed_paths_are_unique() {
         overrides.detail(),
         CommonProxyErrors::DbNotConnectedError.as_str()
     );
+    // The dispatcher serves the reads now, so the bare name reaches the tool table with no database behind it.
     let report = send(router, Method::GET, "/v1/tool/get_weather", None, None).await;
-    assert_eq!(report.status, StatusCode::NOT_FOUND);
-    assert_eq!(report.detail(), "Not Found");
+    assert_eq!(report.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        report.detail(),
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
 }
 
 #[rstest]

@@ -1,0 +1,120 @@
+# The options are static and need no database; every other read answers the not-connected text once authenticated, and the query validation runs before the database check.
+name: tool-reports-options-without-db
+config: |
+  general_settings:
+    master_key: oracle-b1607-options
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/tool/policy/options
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/policy/options
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/list
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/spend
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/spend
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/detail
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/tool/weather_tool/logs?page=0
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (a bound or the expected literals), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.
+  - request:
+      method: GET
+      path: /v1/tool/list?input_policy=bogus
+      headers: {authorization: Bearer oracle-b1607-options}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/0/input
+          why: FastAPI's validation issue also carries the rejected input, and betterlite's decoder omits it.
+        - pointer: /detail/0/ctx
+          why: FastAPI's detail also carries the context pydantic attaches to the check (a bound or the expected literals), and betterlite's issue carries only type, loc and msg.
+        - pointer: /detail/0/url
+          why: FastAPI's detail also carries the issue's documentation url, and betterlite's issue carries only type, loc and msg.

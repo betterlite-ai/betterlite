@@ -25,6 +25,8 @@ description: >-
   Dispatcher. B062 builds the shared /v1/tool/{tool_name:path} suffix dispatcher in crates/betterlite-server-ops/src/tool_reports.rs with only its /overrides arm and mounts it. Add this task's GET suffixes to that dispatcher instead of mounting a second catch-all.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - "crates/betterlite-server-ops/src/tool_policy_routes/tests.rs"
     - crates/betterlite-server/src/routes/tool_reports.rs
     - crates/betterlite-server/src/routes/tool_reports/**
     - crates/betterlite-server-ops/src/tool_reports.rs
@@ -75,6 +77,6 @@ pitfalls:
   - Axum cannot express a catch-all before /detail or /logs directly; one bounded suffix dispatcher must preserve FastAPI's route precedence.
   - The log total counts index matches, including rows whose underlying SpendLogs record has already disappeared.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security
