@@ -545,11 +545,11 @@ async fn response_envelopes() {
         detail: HttpDetail::Message(String::from("Authentication Error, boom")),
     }));
     assert_eq!(message.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(message.into_body(), usize::MAX)
+    let message_bytes = to_bytes(message.into_body(), usize::MAX)
         .await
         .expect("the detail body reads");
-    let body: Json = serde_json::from_slice(&bytes).expect("the detail is JSON");
-    let Json::Object(fields) = body else {
+    let message_body: Json = serde_json::from_slice(&message_bytes).expect("the detail is JSON");
+    let Json::Object(fields) = message_body else {
         panic!("the detail body is an object");
     };
     assert_eq!(
@@ -562,14 +562,14 @@ async fn response_envelopes() {
         detail: HttpDetail::Error(String::from(DB_NOT_CONNECTED)),
     }));
     assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = to_bytes(error.into_body(), usize::MAX)
+    let error_bytes = to_bytes(error.into_body(), usize::MAX)
         .await
         .expect("the error body reads");
-    let body: Json = serde_json::from_slice(&bytes).expect("the error body is JSON");
-    let Json::Object(fields) = body else {
+    let error_body: Json = serde_json::from_slice(&error_bytes).expect("the error body is JSON");
+    let Json::Object(error_fields) = error_body else {
         panic!("the error body is an object");
     };
-    let Some(Json::Object(detail)) = fields.get("detail") else {
+    let Some(Json::Object(detail)) = error_fields.get("detail") else {
         panic!("the error detail is an object");
     };
     assert_eq!(detail.get("error"), Some(&text(DB_NOT_CONNECTED)));
