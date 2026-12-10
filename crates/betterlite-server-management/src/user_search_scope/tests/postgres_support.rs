@@ -11,6 +11,8 @@ const INSERT_USER: &str =
     r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email") VALUES ($1, $2)"#;
 const INSERT_USER_AT: &str =
     r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "created_at") VALUES ($1, $2::text::timestamp)"#;
+const INSERT_BUDGET: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ($1, 'test', 'test') ON CONFLICT ("budget_id") DO NOTHING"#;
+const INSERT_ORGANIZATION: &str = r#"INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by") VALUES ($1, $1, $1, 'test', 'test') ON CONFLICT ("organization_id") DO NOTHING"#;
 const INSERT_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, 'internal_user')"#;
 const WRITE_SCOPE_FLAG: &str = r#"INSERT INTO "LiteLLM_UISettings" ("ui_settings", "updated_at") VALUES ($1::text::jsonb, CURRENT_TIMESTAMP) ON CONFLICT ("id") DO UPDATE SET "ui_settings" = EXCLUDED."ui_settings", "updated_at" = CURRENT_TIMESTAMP"#;
 
@@ -70,6 +72,8 @@ impl Harness {
     }
 
     pub(super) async fn seed_membership(&self, user_id: &str, organization_id: &str) {
+        self.exec(INSERT_BUDGET, &[&organization_id]).await;
+        self.exec(INSERT_ORGANIZATION, &[&organization_id]).await;
         self.exec(INSERT_MEMBERSHIP, &[&user_id, &organization_id])
             .await;
     }

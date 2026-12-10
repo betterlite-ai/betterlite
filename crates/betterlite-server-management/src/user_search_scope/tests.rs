@@ -21,7 +21,7 @@ use crate::ui_settings_state::cache::UI_SETTINGS_CACHE_KEY;
 use crate::ui_settings_state::repository::DatabaseUiSettingsRepository;
 use crate::ui_settings_state::values::decision_object;
 use crate::user_contracts::search::UserSearchTerm;
-use crate::user_search_predicate::{user_search_sql, user_search_where, user_term_sql};
+use crate::user_search_predicate::user_term_sql;
 use crate::user_search_scope::answer::{DetailError, ProxyError, SearchBody, answer};
 use crate::user_search_scope::error::{ScopeRejection, UserSearchError};
 use crate::user_search_scope::outage::{backend_marks_outage, class_name};
@@ -384,28 +384,19 @@ async fn contains_insensitive_and_combined_or() {
     let query = UserQuery::from_params(&params, None);
     let mut params_sql = Vec::new();
     let predicate = query.predicate_sql(&mut params_sql);
-    let mut expected_params = Vec::new();
-    let term = UserSearchTerm {
-        user_id: Some(InsensitiveContains {
-            contains: "Ab".to_owned(),
-            mode: MatchMode::Insensitive,
-        }),
-        user_email: Some(InsensitiveContains {
-            contains: "cd".to_owned(),
-            mode: MatchMode::Insensitive,
-        }),
-    };
-    let term_sql = user_term_sql(&term, &mut expected_params);
-    let search_where = user_search_where(Some("xy"));
-    let search_sql = search_where
-        .as_ref()
-        .map(|search| user_search_sql(search, &mut expected_params))
-        .unwrap();
-    assert_eq!(predicate, format!("{term_sql} AND {search_sql}"));
-    assert_eq!(params_sql, expected_params);
-    assert!(search_sql.starts_with('('));
-    assert!(search_sql.contains(" OR "));
-    assert!(search_sql.matches("%xy%").count() >= 2);
+    assert_eq!(
+        predicate,
+        r#""user_id" ILIKE $1 AND "user_email" ILIKE $2 AND ("user_id" ILIKE $3 OR "user_email" ILIKE $4)"#
+    );
+    assert_eq!(
+        params_sql,
+        vec![
+            SqlValue::Text("%Ab%".to_owned()),
+            SqlValue::Text("%cd%".to_owned()),
+            SqlValue::Text("%xy%".to_owned()),
+            SqlValue::Text("%xy%".to_owned()),
+        ]
+    );
     let empty = filtered_params("", "", None);
     let empty_query = UserQuery::from_params(&empty, None);
     assert_eq!(empty_query.user_id, None);
