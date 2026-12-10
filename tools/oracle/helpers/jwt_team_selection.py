@@ -24,7 +24,7 @@ UNAUTHORIZED: Final = 401
 ENDPOINT: Final = "p1"
 
 
-# LiteLLM's team model rejects a None list, so the fake client hands it [] like the real engine
+# a NULL list column reaches LiteLLM as [] through Prisma, so the fake client hands the row over the same way
 def prisma_row(row: JsonRow) -> JsonRow:
     nulls = ("admins", "members", "models")
     return {key: [] if key in nulls and value is None else value for key, value in row.items()}
