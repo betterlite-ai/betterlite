@@ -1,0 +1,86 @@
+id: B10271
+title: The loader accepts the model_info keys the health probe reads
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.6.model_info.mode and the health_check_timeout of model_list.16 and model_list.17
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). LiteLLM's model_info allows extra keys, and
+  its health check reads these per deployment: _run_model_health_check (health_check.py L514-L536) waits
+  `model_info.get("health_check_timeout") or HEALTH_CHECK_TIMEOUT_SECONDS` for the probe, and
+  _resolve_health_check_mode (L75-L93) prefers an explicit model_info.mode over the model map's mode. The same probe
+  reads disable_background_health_check (L241), health_check_params and health_check_model (L754-L805),
+  health_check_max_tokens, health_check_max_tokens_reasoning, health_check_max_tokens_non_reasoning,
+  health_check_supports_max_tokens, health_check_reasoning_effort and health_check_voice.
+
+
+  B4441 and B4443 built that behavior. crates/betterlite-server-management/src/health_cycle/probe.rs (probe_timeout)
+  and health_probe_settings/model_settings.rs (ModelHealthSettings::parse) read these keys from each deployment's
+  model_info map at probe time, which covers models stored in the database too. No config section claims them, so a
+  config file that sets any of them doesn't boot. Two unsupported fixtures record it today:
+  crates/betterlite-config/tests/fixtures/unsupported/_health_check_test_config_yaml/model_list.0.model_info.mode and
+  oai_misc_config_yaml/model_list.4.model_info.mode.
+
+
+  Extend B4441's section crates/betterlite-config/src/sections/health_probe_policy.rs. Its Raw view gains model_list
+  with each entry's model_info declaring the eleven keys, and Settings gains `deployments`, one entry per model_list
+  item in file order, the way sections/model_info_v1.rs keeps its deployments. The types follow what the probe reads:
+  mode, health_check_reasoning_effort, health_check_model and health_check_voice are strings; health_check_timeout is a
+  number, integer or float; the three max_tokens keys are integers; disable_background_health_check and
+  health_check_supports_max_tokens are booleans; health_check_params is a mapping kept as Json. Absent and null are
+  None. Any other type is a ConfigError naming the path, such as model_list.6.model_info.health_check_timeout. Keep the
+  values as configured: probe_timeout gives zero and negative timeouts a meaning, so don't clamp them. The probe keeps
+  reading the deployment's model_info map; betterlite-server-management depends on betterlite-config, so don't move
+  ModelHealthSettings::parse or restate its rules beyond the serde types. Delete the two fixture files above.
+
+
+  Tests in `sections::health_probe_policy::tests`: every key read for two deployments in file order; null as None; a
+  deployment without model_info; a string health_check_timeout and a numeric mode as errors naming their path; and a
+  config with `model_info: {mode: embedding}` on one deployment and `health_check_timeout: 1` on another loading through
+  `ConfigLoader::load` without ConfigError::Unsupported. Add config_yaml corpus seeds named health-probe-model-info-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/health_probe_policy.rs
+    - crates/betterlite-config/src/sections/health_probe_policy/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/health-probe-model-info-*"
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused model_info.mode and health_check_timeout.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L514-L536
+    why: The per-deployment probe timeout.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L75-L93
+    why: model_info.mode picks the probe's mode before the model map does.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L754-L805
+    why: health_check_params and health_check_model shape the probe request.
+dod:
+  - text: The section reads the eleven model_info keys per deployment in file order, null and absent are None, and a wrong type stops loading with an error naming the path.
+    proof: [settings-tests]
+  - text: A config with model_info.mode and health_check_timeout loads without the unsupported-keys error, and the two mode fixtures are gone.
+    proof: [settings-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: a model_info key, its type or the unsupported-key claim is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::health_probe_policy::/) - test(replays_the_config_yaml_corpus)'
+    - id: config-corpus
+      why: the new health-probe-model-info config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/health-probe-model-info-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The probe and its use of these keys: B4441 and B4443, done. The /health routes and their oracle cases: B130."
+  - Other model_info keys, such as the pricing keys MirroredPricingParams mirrors there.
+pitfalls:
+  - "mode on model_info is a plain string in LiteLLM; don't turn it into an enum, since the probe accepts modes the model map adds later."
+  - health_check_timeout 0 keeps the default in probe_timeout because LiteLLM's `or` treats it as unset; that is the probe's rule, so the section keeps the 0.
+review_level: standard
+budget:
+  max_changed_lines: 700
+  max_new_expects: 0

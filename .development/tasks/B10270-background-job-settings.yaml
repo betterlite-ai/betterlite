@@ -1,0 +1,95 @@
+id: B10270
+title: The loader accepts the background job timing keys in general_settings
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, a copy of LiteLLM's sample proxy
+  config, and the loader refused it (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704) partly
+  because no section claims general_settings.proxy_budget_rescheduler_min_time, proxy_budget_rescheduler_max_time and
+  proxy_batch_write_at. LiteLLM reads them in load_config (proxy_server.py L6831-L6843), and
+  initialize_scheduled_background_jobs turns them into the budget reset interval, min_time plus randint(0, min(30,
+  max_time minus min_time)), and the spend batch write interval, write_at plus randint(0, 5) (L10603-L10614).
+  disable_reset_budget (L10629) turns the budget reset job off and is unclaimed too.
+
+
+  B8372 already built that behavior. crates/betterlite/src/background_jobs/register/startup.rs reads the four keys from
+  the merged general_settings SettingsStore with setting_integer and setting_flag (register.rs), with the env fallbacks
+  PROXY_BUDGET_RESCHEDULER_MIN_TIME, PROXY_BUDGET_RESCHEDULER_MAX_TIME and PROXY_BATCH_WRITE_AT and the defaults 597, 605
+  and 10 (constants.py L1814, L1844-L1845). Keep it reading the store, since database general_settings rows override
+  the file there. This task makes the loader accept and type the keys, nothing more.
+
+
+  Add the config section `background_job_settings` in crates/betterlite-config/src/sections/background_job_settings.rs,
+  with its tests in sections/background_job_settings/tests.rs, and add its `pub mod` line and its entry in the sections!
+  list in sections.rs yourself. Its Raw view reads general_settings only. Settings holds
+  `proxy_budget_rescheduler_min_time: Option<i64>`, `proxy_budget_rescheduler_max_time: Option<i64>`,
+  `proxy_batch_write_at: Option<i64>` and `disable_reset_budget: Option<bool>`, each None when absent or null. A value of
+  another type (a string, a float, a list) is a ConfigError naming the field, as docs/compatibility.md says for every
+  section; setting_integer refuses the same values at startup, so such a file now fails at load. Don't apply the env
+  fallbacks or the defaults here and don't compare max with min: startup.rs owns those, and a database row may still
+  change the values.
+
+
+  Tests in `sections::background_job_settings::tests`: an empty config gives four Nones; each key is read; null is None;
+  a string interval and a string flag are errors naming their field; and a config file with the shipped file's
+  general_settings values (min 60, max 64, write_at 1) and disable_reset_budget loads through `ConfigLoader::load`
+  (loader.rs) without ConfigError::Unsupported. In crates/betterlite/src/background_jobs/tests, add a case that loads
+  that file, fills the SettingsStore from the loaded document's general_settings the way
+  crates/betterlite/src/db_config_overlay/reload.rs L52 does, and checks with a seeded rng that the budget job is
+  scheduled every 60 to 64 seconds and the batch writer every 1 to 6 seconds. Add config_yaml corpus seeds named
+  background-job-settings-*.yaml, one with every key and one with nulls.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/background_job_settings.rs
+    - crates/betterlite-config/src/sections/background_job_settings/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/background-job-settings-*"
+    - crates/betterlite/src/background_jobs/tests.rs
+    - crates/betterlite/src/background_jobs/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused these keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6831-L6843
+    why: load_config reads the three timing keys from general_settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10603-L10629
+    why: The budget and batch intervals and the disable_reset_budget switch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1844-L1845
+    why: The env-backed defaults startup.rs already applies.
+dod:
+  - text: The section reads the four keys from general_settings, null and absent are None, and a wrong type stops loading with an error naming the field.
+    proof: [settings-tests]
+  - text: A config with the shipped general_settings timing values loads without the unsupported-keys error.
+    proof: [settings-tests]
+  - text: Values loaded from a config file reach B8372's job registration as the budget and batch intervals.
+    proof: [jobs-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: a key, the null handling, the type error or the unsupported-key claim is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::background_job_settings::/) - test(replays_the_config_yaml_corpus)'
+    - id: jobs-tests
+      why: a background job is missing, has the wrong interval or condition, or the file values do not reach it
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/)'
+    - id: config-corpus
+      why: the new background-job-settings config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/background-job-settings-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building BackgroundJobInputs and starting the scheduler at startup: B8613. The budget reset job itself: B071."
+  - "Other general_settings keys the background jobs read, such as disable_model_info_refresh, spend_report_frequency and proxy_config_reload_interval_seconds."
+pitfalls:
+  - The env variables are the fallback for a missing or null key, never an override, and startup.rs applies them already; reading them here would make a second copy.
+  - disable_reset_budget true removes the budget reset job only; the batch writer still runs.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0
