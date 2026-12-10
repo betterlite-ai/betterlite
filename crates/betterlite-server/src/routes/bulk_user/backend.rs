@@ -10,8 +10,9 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
+use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
+use betterlite_secrets::secret_codec::{NonceSource, OsNonces, StoredCipher};
 use betterlite_server_management::bulk_team_removal::error::BulkRemovalError;
 use betterlite_server_management::bulk_user_routes::{BulkUsers, Call, Failure};
 use betterlite_server_management::bulk_user_write::error::BulkWriteError;
@@ -27,14 +28,44 @@ use betterlite_server_management::user_contracts::bulk_new::{
 };
 
 use betterlite_server_management::key_policy_fields::KeyClock;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
+use uuid::Uuid;
 
 use super::Backend;
 use super::collaborators::Creation;
 use super::error::BackendError;
 use crate::key_persistence::metadata::{MetadataLimits as KeyLimits, metadata_json_with_limits};
 use crate::state::auth_key_lookup::Slot;
+
+// The environment inputs the bulk routes resolve once at mount instead of reading them per request.
+pub(super) struct Dependencies {
+    pub(super) now: fn() -> DateTime<Utc>,
+    pub(super) new_id: fn() -> Uuid,
+    pub(super) nonces: SharedNonces,
+    pub(super) timezone: TimeZoneDatabase,
+}
+
+impl Dependencies {
+    pub(super) fn from_environment() -> Self {
+        Self {
+            now: Utc::now,
+            new_id: Uuid::new_v4,
+            nonces: SharedNonces(Arc::new(OsNonces)),
+            timezone: TimeZoneDatabase::from_env(),
+        }
+    }
+}
+
+// StoredCipher takes its nonce source by value, so one shared source is wrapped instead of cloned.
+#[derive(Clone)]
+pub(super) struct SharedNonces(pub(super) Arc<dyn NonceSource + Send + Sync>);
+
+impl NonceSource for SharedNonces {
+    fn fill(&self, nonce: &mut [u8]) -> Result<(), SecretError> {
+        self.0.fill(nonce)
+    }
+}
 
 impl Backend {
     async fn invalidation(&self) -> Result<Arc<AuthInvalidation>, Failure<BackendError>> {
@@ -64,11 +95,10 @@ impl BulkUsers for Backend {
             backend: self,
             invalidation: &invalidation,
         };
-        let timezone = TimeZoneDatabase::from_env();
         let clock = KeyClock {
-            now: Utc::now(),
+            now: (self.dependencies.now)(),
             reset: &self.server.config.sections.budget_reset,
-            database: &timezone,
+            database: &self.dependencies.timezone,
         };
         let creation = context.prepare(call, clock)?;
         creation.run(users).await
@@ -131,7 +161,7 @@ impl MetadataFold for Creation<'_> {
     ) -> Result<String, BulkWriteError> {
         let cipher = StoredCipher {
             settings: self.backend.server.config.general_settings.cipher.clone(),
-            nonces: OsNonces,
+            nonces: self.backend.dependencies.nonces.clone(),
             diagnostics: TracingDiagnostics,
         };
         metadata_json_with_limits(

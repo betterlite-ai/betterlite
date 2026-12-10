@@ -85,7 +85,7 @@ impl Creation<'_> {
 impl Collaborators for Creation<'_> {
     type Error = CollaboratorError;
     fn new_id(&self) -> Uuid {
-        Uuid::new_v4()
+        (self.backend.dependencies.new_id)()
     }
     fn error_kind(_error: &Self::Error) -> &str {
         "BulkUserCollaborator"

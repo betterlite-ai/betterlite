@@ -26,7 +26,6 @@ use betterlite_server_management::user_bulk_delete::audit::{
     UserAuditFailure, UserDeletionAudit, user_row_dump,
 };
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use super::Backend;
 
@@ -45,6 +44,7 @@ pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
     let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
         tasks: tasks.clone(),
     });
+    let new_id = backend.dependencies.new_id;
     let sink = Arc::new(AuditEventSink {
         settings: Arc::clone(&settings),
         callbacks: Arc::new(AuditCallbackDispatcher::new(
@@ -55,13 +55,13 @@ pub(super) fn build(backend: &Backend, tasks: &TaskTracker) -> Audits {
             store: backend.store.as_ref().clone(),
         }),
         clock: Arc::new(SystemAuditClock),
-        new_id: Arc::new(|| Uuid::new_v4().to_string()),
+        new_id: Arc::new(move || new_id().to_string()),
     });
     Audits {
         keys: KeyEventAudit {
             settings,
             clock: Arc::new(SystemAuditClock),
-            new_id: Arc::new(|| Uuid::new_v4().to_string()),
+            new_id: Arc::new(move || new_id().to_string()),
             scheduler: Arc::new(SinkScheduler {
                 sink: Arc::clone(&sink),
                 spawner,

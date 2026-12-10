@@ -7,12 +7,15 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
 use betterlite_auth::auth_pubsub::eviction::LocalEviction;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_secrets::error::SecretError;
+use betterlite_secrets::secret_codec::NonceSource;
 use betterlite_server_management::bulk_user_write::ports::MemberSpendInvalidation as _;
 use betterlite_server_management::user_bulk_create::ports::Collaborators as _;
 
 use super::{application, database};
 use crate::app::spend::cli_writer_store;
 use crate::routes::bulk_user::Backend;
+use crate::routes::bulk_user::backend::{Dependencies, SharedNonces};
 use crate::routes::bulk_user::collaborators::Creation;
 use crate::routes::bulk_user::error::CollaboratorError;
 use crate::state::auth_key_lookup::Slot;
@@ -28,6 +31,7 @@ async fn production_collaborators() {
         server: Arc::clone(&state),
         store: cli_writer_store(&state).unwrap(),
         organizations: Router::new(),
+        dependencies: Dependencies::from_environment(),
     };
     let creation = Creation {
         backend: &backend,
@@ -112,4 +116,21 @@ async fn verify_permission(creation: &Creation<'_>) {
     creation.set_permission(&mut fields).await.unwrap();
     assert!(fields.contains_key("object_permission_id"));
     assert!(!fields.contains_key("object_permission"));
+}
+
+#[test]
+fn shared_nonces_delegate_to_the_injected_source() {
+    let nonces = SharedNonces(Arc::new(FilledNonces));
+    let mut buffer = [0_u8; 4];
+    nonces.fill(&mut buffer).unwrap();
+    assert_eq!(buffer, [9_u8; 4]);
+}
+
+struct FilledNonces;
+
+impl NonceSource for FilledNonces {
+    fn fill(&self, nonce: &mut [u8]) -> Result<(), SecretError> {
+        nonce.fill(9);
+        Ok(())
+    }
 }

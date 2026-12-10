@@ -9,15 +9,13 @@ use betterlite_db::key_user_writes::retry::{
 };
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_secrets::secret_codec::StoredCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use betterlite_server_base::key_fields::decode::decode_group;
 use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
 use betterlite_server_management::key_policy_fields::KeyClock;
 use betterlite_server_management::user_bulk_create::key::KeyInput;
 use betterlite_server_management::user_bulk_create::ports::KeyResponse;
-use chrono::Utc;
-use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use super::collaborators::Creation;
@@ -48,13 +46,12 @@ async fn persist(
 ) -> Result<KeyResponse, CollaboratorError> {
     let config = &context.backend.server.config;
     let settings = KeyPersistenceSettings::from_config(config);
-    let timezone = TimeZoneDatabase::from_env();
     let membership = PostgresKeyMembership {
         client: Some(prisma),
     };
     let cipher = StoredCipher {
         settings: config.general_settings.cipher.clone(),
-        nonces: OsNonces,
+        nonces: context.backend.dependencies.nonces.clone(),
         diagnostics: TracingDiagnostics,
     };
     let state = KeyPersistenceState {
@@ -71,12 +68,18 @@ async fn persist(
             sink: &KeyFailures,
         },
         clock: KeyClock {
-            now: Utc::now(),
+            now: (context.backend.dependencies.now)(),
             reset: &config.sections.budget_reset,
-            database: &timezone,
+            database: &context.backend.dependencies.timezone,
         },
     };
-    let row = generate_key_helper_fn(&state, &key_input(input), &cipher, &OsNonces).await?;
+    let row = generate_key_helper_fn(
+        &state,
+        &key_input(input),
+        &cipher,
+        &context.backend.dependencies.nonces,
+    )
+    .await?;
     Ok(decode_group(&row)?)
 }
 

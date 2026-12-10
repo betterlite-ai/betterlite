@@ -21,6 +21,7 @@ pub(super) struct Backend {
     server: Arc<ServerState>,
     store: Arc<PostgresStore>,
     organizations: Router,
+    dependencies: backend::Dependencies,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -28,6 +29,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         store,
         organizations: super::organization_members::routes(state),
+        dependencies: backend::Dependencies::from_environment(),
     });
     bulk_user_routes::routes(backend)
 }
