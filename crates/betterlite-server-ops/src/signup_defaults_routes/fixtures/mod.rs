@@ -24,7 +24,7 @@ use betterlite_server_mcp::proxy_config_state::{
     error::ConfigStateError,
     snapshot::ConfigWithBaseline,
 };
-use serde_json::json;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
@@ -47,6 +47,16 @@ pub struct Observations {
     pub runtime: Mutex<Option<JsonValue>>,
     pub saved: Mutex<Option<BTreeMap<String, JsonValue>>>,
     pub audits: Mutex<Vec<ConfigAuditEntry>>,
+}
+
+#[derive(Serialize)]
+pub struct ObservationResponse {
+    status: u16,
+    body: JsonValue,
+    runtime: Option<JsonValue>,
+    budgets: BTreeMap<String, Option<String>>,
+    reloads: usize,
+    team_reads: usize,
 }
 
 #[async_trait]
@@ -224,7 +234,7 @@ impl Fixture {
 }
 
 #[mutants::skip]
-fn reference_failure<E>(failure: Option<ConfigOverlayPortError>) -> Result<(), DbError<E>> {
+const fn reference_failure<E>(failure: Option<ConfigOverlayPortError>) -> Result<(), DbError<E>> {
     match failure {
         None => Ok(()),
         Some(ConfigOverlayPortError::DatabaseUnavailable) => Err(DbError::NoDbConnected),
@@ -237,7 +247,7 @@ fn reference_failure<E>(failure: Option<ConfigOverlayPortError>) -> Result<(), D
 #[mutants::skip]
 impl Observations {
     #[must_use]
-    pub fn response(&self, status: u16, body: JsonValue) -> JsonValue {
+    pub fn response(&self, status: u16, body: JsonValue) -> ObservationResponse {
         let runtime = self
             .runtime
             .lock()
@@ -254,6 +264,14 @@ impl Observations {
             .iter()
             .filter(|event| event.starts_with("teams:"))
             .count();
-        json!({"status":status,"body":body,"runtime":runtime,"budgets":budgets,"reloads":reloads,"team_reads":team_reads})
+        drop(events);
+        ObservationResponse {
+            status,
+            body,
+            runtime,
+            budgets,
+            reloads,
+            team_reads,
+        }
     }
 }

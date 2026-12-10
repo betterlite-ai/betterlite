@@ -77,7 +77,7 @@ async fn observe(input: &Input) -> HelperResult {
         audit: Arc::<Fixture>::clone(&fake),
     };
     let (status, body) = send(input, state, Arc::clone(&fake)).await?;
-    Ok(fake.observed.response(status, body))
+    serde_json::to_value(fake.observed.response(status, body)).or_config_error()
 }
 
 async fn send(
