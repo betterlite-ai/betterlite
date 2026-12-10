@@ -113,14 +113,16 @@ fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, 
 }
 
 fn load_config(cli: &Cli, environment: &BTreeMap<String, String>) -> Result<Config, RunError> {
-    match cli.config.as_deref() {
-        Some(path) => config_source::load(path, environment).map_err(RunError::Lifespan),
-        None => ConfigLoader {
-            lookup: environment.clone(),
-        }
-        .load("")
-        .map_err(failure),
-    }
+    cli.config.as_deref().map_or_else(
+        || {
+            ConfigLoader {
+                lookup: environment.clone(),
+            }
+            .load("")
+            .map_err(failure)
+        },
+        |path| config_source::load(path, environment).map_err(RunError::from),
+    )
 }
 
 fn apply_writer_url(
@@ -161,7 +163,7 @@ fn build_database(
     parts: &CliParts,
 ) -> Result<Arc<dyn StartupDatabase>, RunError> {
     if let Some(factory) = &parts.database {
-        return factory.build(settings.clone()).map_err(RunError::Port);
+        return factory.build(settings.clone()).map_err(RunError::from);
     }
     let native = NativeStartup::packaged(settings.clone()).map_err(failure)?;
     Ok(Arc::new(native))

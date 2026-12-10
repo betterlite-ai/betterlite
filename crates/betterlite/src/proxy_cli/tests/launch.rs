@@ -360,11 +360,13 @@ fn reload_turns_on_the_dev_env_variable() {
 #[test]
 fn serving_needs_the_lifecycle_parts() {
     let recorder = Recorder::default();
-    let mut parts = CliParts::default();
-    parts.prober = Some(Arc::new(RecordingProber {
-        busy: false,
-        recorder: recorder.clone(),
-    }));
+    let parts = CliParts {
+        prober: Some(Arc::new(RecordingProber {
+            busy: false,
+            recorder,
+        })),
+        ..CliParts::default()
+    };
     let outcome = run(&[], &[], &parts);
     assert_eq!(outcome.code, ExitCode::from(1));
     assert!(

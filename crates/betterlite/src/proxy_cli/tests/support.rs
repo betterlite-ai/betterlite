@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use tokio::runtime::Builder;
+
 use crate::proxy_cli::deps::{CliIo, CliParts};
 use crate::proxy_cli::run_cli;
 
@@ -26,10 +28,7 @@ pub(crate) fn run(args: &[&str], env: &[(&str, &str)], parts: &CliParts) -> Outc
         .entry("NO_COLOR".to_owned())
         .or_insert_with(|| "1".to_owned());
     let command_line: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let code = runtime.block_on(run_cli(&command_line, &mut environment, &io, parts));
     Outcome {
         code,
@@ -40,24 +39,25 @@ pub(crate) fn run(args: &[&str], env: &[(&str, &str)], parts: &CliParts) -> Outc
 }
 
 pub(crate) fn serving_parts(recorder: &Recorder) -> CliParts {
-    let mut parts = CliParts::default();
-    parts.prober = Some(Arc::new(RecordingProber {
-        busy: false,
-        recorder: recorder.clone(),
-    }));
-    parts.startup = Some(Arc::new(RecordingStartup {
-        recorder: recorder.clone(),
-    }));
-    parts.shutdown = Some(Arc::new(RecordingShutdown {
-        recorder: recorder.clone(),
-    }));
-    parts.serve = Some(Arc::new(RecordingServe {
-        recorder: recorder.clone(),
-    }));
-    parts.lifespan = Some(Arc::new(RecordingRunner {
-        recorder: recorder.clone(),
-    }));
-    parts
+    CliParts {
+        prober: Some(Arc::new(RecordingProber {
+            busy: false,
+            recorder: recorder.clone(),
+        })),
+        startup: Some(Arc::new(RecordingStartup {
+            recorder: recorder.clone(),
+        })),
+        shutdown: Some(Arc::new(RecordingShutdown {
+            recorder: recorder.clone(),
+        })),
+        serve: Some(Arc::new(RecordingServe {
+            recorder: recorder.clone(),
+        })),
+        lifespan: Some(Arc::new(RecordingRunner {
+            recorder: recorder.clone(),
+        })),
+        ..CliParts::default()
+    }
 }
 
 pub(crate) fn positions(entries: &[String], prefix: &str) -> Option<usize> {

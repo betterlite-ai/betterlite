@@ -65,12 +65,13 @@ struct WorkerConfigView {
 }
 
 fn skipping_parts(recorder: &Recorder) -> CliParts {
-    let mut parts = CliParts::default();
-    parts.prober = Some(Arc::new(RecordingProber {
-        busy: false,
-        recorder: recorder.clone(),
-    }));
-    parts
+    CliParts {
+        prober: Some(Arc::new(RecordingProber {
+            busy: false,
+            recorder: recorder.clone(),
+        })),
+        ..CliParts::default()
+    }
 }
 
 fn database_parts(recorder: &Recorder) -> CliParts {
@@ -216,7 +217,7 @@ fn health_probe_uses_the_injected_transport() {
 }
 
 #[test]
-fn test_probe_reports_the_invalid_test_value() {
+fn probe_reports_the_invalid_test_value() {
     let recorder = Recorder::default();
     let outcome = run(&["--test", "--model", "m"], &[], &skipping_parts(&recorder));
     assert_eq!(outcome.code, ExitCode::from(1));
@@ -269,7 +270,7 @@ fn worker_config_carries_the_model_arguments() {
     args.push("--skip_server_startup");
     let outcome = run(&args, &[("DEBUG", "true")], &skipping_parts(&recorder));
     assert_eq!(outcome.code, ExitCode::from(0));
-    let raw = outcome.environment.get("WORKER_CONFIG").unwrap();
+    let raw = &outcome.environment["WORKER_CONFIG"];
     assert!(!raw.contains("telemetry"));
     let view: WorkerConfigView = serde_json::from_str(raw).unwrap();
     assert_eq!(view.model.as_deref(), Some("m"));
@@ -304,7 +305,7 @@ fn worker_config_carries_the_boolean_flags_and_headers() {
         &skipping_parts(&recorder),
     );
     assert_eq!(outcome.code, ExitCode::from(0));
-    let raw = outcome.environment.get("WORKER_CONFIG").unwrap();
+    let raw = &outcome.environment["WORKER_CONFIG"];
     assert!(!raw.contains("telemetry"));
     let view: WorkerConfigView = serde_json::from_str(raw).unwrap();
     assert!(view.drop_params.0);
@@ -326,7 +327,7 @@ fn environment_flags_fill_the_worker_config() {
         &skipping_parts(&recorder),
     );
     assert_eq!(outcome.code, ExitCode::from(0));
-    let raw = outcome.environment.get("WORKER_CONFIG").unwrap();
+    let raw = &outcome.environment["WORKER_CONFIG"];
     let view: WorkerConfigView = serde_json::from_str(raw).unwrap();
     assert!(view.debug.0);
     assert!(view.detailed_debug.0);

@@ -38,5 +38,5 @@ pub(super) async fn launch(
     let launcher = parts.backends.as_deref().ok_or(RunError::Unavailable {
         feature: "the alternate server launchers",
     })?;
-    launcher.launch(plan).await.map_err(RunError::Port)
+    launcher.launch(plan).await.map_err(RunError::from)
 }

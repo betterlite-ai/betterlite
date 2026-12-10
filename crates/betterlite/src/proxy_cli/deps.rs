@@ -30,12 +30,12 @@ impl SharedWriter {
 }
 
 impl Write for SharedWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut writer = self
             .inner
             .lock()
             .map_err(|_error| io::Error::other("the CLI output lock is poisoned"))?;
-        writer.write(buffer)
+        writer.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -63,12 +63,12 @@ impl OutputBuffer {
 }
 
 impl Write for OutputBuffer {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let Ok(mut bytes) = self.bytes.lock() else {
             return Err(io::Error::other("the CLI output lock is poisoned"));
         };
-        bytes.extend_from_slice(buffer);
-        Ok(buffer.len())
+        bytes.extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

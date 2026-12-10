@@ -166,7 +166,7 @@ fn validate_config(
             message: DiagnosticError::ConfigRequired.to_string(),
         }),
         Err(DiagnosticError::ConfigInvalid { .. }) => Ok(1),
-        Err(error) => Err(RunError::Diagnostic(error)),
+        Err(error) => Err(RunError::from(error)),
     }
 }
 

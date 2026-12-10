@@ -206,10 +206,7 @@ fn flag_then_env<T>(
 where
     T: FromStr,
 {
-    match flag {
-        Some(value) => Ok(Some(value)),
-        None => env_number(environment, name),
-    }
+    flag.map_or_else(|| env_number(environment, name), |value| Ok(Some(value)))
 }
 
 fn env_number<T>(environment: &BTreeMap<String, String>, name: &str) -> Result<Option<T>, RunError>

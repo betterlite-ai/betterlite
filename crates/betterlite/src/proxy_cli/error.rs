@@ -30,15 +30,39 @@ pub(crate) enum RunError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    Port(#[from] PortError),
+    Port(Box<PortError>),
     #[error(transparent)]
-    StartupInput(#[from] StartupInputError),
+    StartupInput(Box<StartupInputError>),
     #[error(transparent)]
-    Diagnostic(#[from] DiagnosticError),
+    Diagnostic(Box<DiagnosticError>),
     #[error(transparent)]
-    Lifespan(#[from] LifespanError),
+    Lifespan(Box<LifespanError>),
     #[error("{feature} is configured but no implementation is installed for it")]
     Unavailable { feature: &'static str },
+}
+
+impl From<PortError> for RunError {
+    fn from(error: PortError) -> Self {
+        Self::Port(Box::new(error))
+    }
+}
+
+impl From<StartupInputError> for RunError {
+    fn from(error: StartupInputError) -> Self {
+        Self::StartupInput(Box::new(error))
+    }
+}
+
+impl From<DiagnosticError> for RunError {
+    fn from(error: DiagnosticError) -> Self {
+        Self::Diagnostic(Box::new(error))
+    }
+}
+
+impl From<LifespanError> for RunError {
+    fn from(error: LifespanError) -> Self {
+        Self::Lifespan(Box::new(error))
+    }
 }
 
 impl RunError {
@@ -48,7 +72,7 @@ impl RunError {
             Self::Usage { .. } => 2,
             Self::StartupInput(error) => {
                 if matches!(
-                    error,
+                    error.as_ref(),
                     StartupInputError::UnknownCommand { .. } | StartupInputError::MetricsPortClash
                 ) {
                     2
@@ -57,7 +81,7 @@ impl RunError {
                 }
             }
             Self::Diagnostic(error) => {
-                if matches!(error, DiagnosticError::ConfigRequired) {
+                if matches!(error.as_ref(), DiagnosticError::ConfigRequired) {
                     2
                 } else {
                     1

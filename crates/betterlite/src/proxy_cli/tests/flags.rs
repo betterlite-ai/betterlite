@@ -1,3 +1,4 @@
+use std::iter::once;
 use std::path::PathBuf;
 
 use clap::Parser as _;
@@ -168,7 +169,7 @@ fn positional_args_keep_click_order() {
 
 #[test]
 fn click_bool_flags_parse() {
-    let cli = Cli::try_parse_from(["litellm"].into_iter().chain(BOOL_FLAGS)).unwrap();
+    let cli = Cli::try_parse_from(once("litellm").chain(BOOL_FLAGS)).unwrap();
     assert_eq!(counts(&cli), [1_u8; 24]);
 }
 
@@ -178,10 +179,10 @@ fn short_flags_are_the_click_ones() {
     assert_eq!(cli.model.as_deref(), Some("gpt"));
     assert_eq!(cli.config.as_deref(), Some("config.yaml"));
     assert_eq!(cli.version, 1);
-    let error = Cli::try_parse_from(["litellm", "--model"]).unwrap_err();
-    assert_eq!(error.exit_code(), 2);
-    let error = Cli::try_parse_from(["litellm", "--num-workers", "2"]).unwrap_err();
-    assert_eq!(error.exit_code(), 2);
+    let missing_value = Cli::try_parse_from(["litellm", "--model"]).unwrap_err();
+    assert_eq!(missing_value.exit_code(), 2_i32);
+    let dashed_name = Cli::try_parse_from(["litellm", "--num-workers", "2"]).unwrap_err();
+    assert_eq!(dashed_name.exit_code(), 2_i32);
 }
 
 #[test]

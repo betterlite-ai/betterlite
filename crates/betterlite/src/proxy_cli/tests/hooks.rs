@@ -31,8 +31,8 @@ impl LifespanRunner for HookLoadingRunner {
         let expected = self.expected.clone();
         let startup_spec = self.startup_spec;
         Box::pin(async move {
-            if let (Some(startup_hooks), Some(spec)) = (startup_hooks, startup_spec) {
-                startup_hooks.run(&[spec.to_owned()]).await.unwrap();
+            if let (Some(runner), Some(spec)) = (startup_hooks, startup_spec) {
+                runner.run(&[spec.to_owned()]).await.unwrap();
             }
             let hook = hooks
                 .load_hook(HookSlot::CustomAuth, &format!("{module}.recorded"))

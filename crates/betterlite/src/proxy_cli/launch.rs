@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::Settings as ConfiguredCallbacks;
 use betterlite_config::types::Config;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::worker_options::callback_settings::CallbackSettings;
 use betterlite_server_ops::worker_options::dev_reload::configure_dev_reload;
 use betterlite_server_ops::worker_options::uvicorn_settings::{
@@ -23,14 +24,22 @@ use super::deps::{Ports, SharedWriter};
 use super::error::RunError;
 use super::options::{Resolved, ServerKind, server_kind};
 use super::style::{GREEN, YELLOW};
+use crate::lifespan::LifespanInputs;
+use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
+use crate::startup_hooks_py::adapter::PyStartupHooks;
 use crate::startup_input::{LocalPortProber, PortProber, check_metrics_port, choose_port};
 use crate::terminal_styling::{color, supports_color};
 
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
 
+type LifecycleParts = (
+    Arc<dyn StartupSteps>,
+    Arc<dyn ShutdownSteps>,
+    Arc<dyn ProxyServe>,
+);
+
 mod backends;
-mod inputs;
 
 pub(crate) struct Launch<'run> {
     pub(crate) cli: &'run Cli,
@@ -73,8 +82,8 @@ impl Launch<'_> {
             writeln!(output, "{SKIP_MESSAGE}")?;
             return Ok(0);
         }
-        if let (Some(metrics_port), Some(directory)) = (metrics_port, directory.as_deref()) {
-            self.start_metrics(metrics_port, directory, &mut output)?;
+        if let Some((endpoint, folder)) = metrics_port.zip(directory.as_deref()) {
+            self.start_metrics(endpoint, folder, &mut output)?;
         }
         match server_kind(self.cli) {
             ServerKind::Uvicorn => self.serve_uvicorn(config, port, &mut output).await?,
@@ -86,27 +95,27 @@ impl Launch<'_> {
         Ok(0)
     }
 
-    fn chosen_port(&mut self) -> Result<u16, RunError> {
+    fn chosen_port(&self) -> Result<u16, RunError> {
         let prober: Arc<dyn PortProber + Send + Sync> = match &self.ports.parts.prober {
             Some(prober) => Arc::clone(prober),
             None => Arc::new(LocalPortProber),
         };
         let port = self.resolved.server.port;
-        match &self.ports.parts.random {
-            Some(random) => {
-                let mut rng = random.lock().map_err(|_error| RunError::Failure {
-                    message: "the CLI random generator lock is poisoned".to_owned(),
-                })?;
-                Ok(choose_port(port, prober.as_ref(), &mut *rng))
-            }
-            None => {
+        self.ports.parts.random.as_ref().map_or_else(
+            || {
                 let mut rng =
                     StdRng::try_from_rng(&mut SysRng).map_err(|_error| RunError::Failure {
                         message: "the OS random source is unavailable".to_owned(),
                     })?;
                 Ok(choose_port(port, prober.as_ref(), &mut rng))
-            }
-        }
+            },
+            |random| {
+                let mut rng = random.lock().map_err(|_error| RunError::Failure {
+                    message: "the CLI random generator lock is poisoned".to_owned(),
+                })?;
+                Ok(choose_port(port, prober.as_ref(), &mut *rng))
+            },
+        )
     }
 
     fn prepare_prometheus(
@@ -119,7 +128,7 @@ impl Launch<'_> {
         } else {
             None
         };
-        let prepared = prometheus_directory(
+        let Some(preparation) = prometheus_directory(
             self.resolved.server.num_workers,
             callbacks.as_ref(),
             self.resolved.server.prometheus_metrics_port,
@@ -128,23 +137,23 @@ impl Launch<'_> {
         )
         .map_err(|source| RunError::Failure {
             message: source.to_string(),
-        })?;
-        let Some(prepared) = prepared else {
+        })?
+        else {
             return Ok(None);
         };
-        let path = prepared.path.display().to_string();
+        let path = preparation.path.display().to_string();
         self.environment
             .insert("PROMETHEUS_MULTIPROC_DIR".to_owned(), path.clone());
         writeln!(
             output,
             "LiteLLM: {} PROMETHEUS_MULTIPROC_DIR={path}",
-            prepared.action
+            preparation.action
         )?;
-        Ok(Some(prepared.path))
+        Ok(Some(preparation.path))
     }
 
     fn start_metrics(
-        &mut self,
+        &self,
         port: u16,
         directory: &Path,
         output: &mut SharedWriter,
@@ -186,11 +195,11 @@ impl Launch<'_> {
             Some(runner) => Arc::clone(runner),
             None => Arc::new(RealLifespanRunner),
         };
-        runner.run(inputs).await.map_err(RunError::Lifespan)
+        runner.run(inputs).await.map_err(RunError::from)
     }
 
     fn configure_worker_options(
-        &mut self,
+        &self,
         config: &mut Config,
         port: u16,
         output: &mut SharedWriter,
@@ -253,5 +262,49 @@ impl Launch<'_> {
         self.environment
             .insert("LITELLM_DEV_ENV_HOT_RELOAD".to_owned(), "True".to_owned());
         Ok(())
+    }
+
+    fn hooks_path(&self) -> Option<PathBuf> {
+        self.environment
+            .get(CONFIG_FILE_PATH_VARIABLE)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.cli.config.as_deref().map(PathBuf::from))
+    }
+
+    fn lifecycle_parts(&self) -> Result<LifecycleParts, RunError> {
+        let (Some(startup), Some(shutdown), Some(serve)) = (
+            &self.ports.parts.startup,
+            &self.ports.parts.shutdown,
+            &self.ports.parts.serve,
+        ) else {
+            return Err(RunError::Unavailable {
+                feature: "the proxy startup, shutdown or serve part",
+            });
+        };
+        Ok((Arc::clone(startup), Arc::clone(shutdown), Arc::clone(serve)))
+    }
+
+    fn inputs(&self, config: Config, port: u16) -> Result<LifespanInputs, RunError> {
+        let (startup, shutdown, serve) = self.lifecycle_parts()?;
+        let python_hooks = Arc::new(PythonHooks::new(self.hooks_path()));
+        Ok(LifespanInputs {
+            config,
+            environment: self.environment.clone(),
+            host: self.resolved.server.host.clone(),
+            port,
+            output: Box::new(self.ports.io.output.clone()),
+            stderr: Box::new(self.ports.io.stderr.clone()),
+            python_hooks: Arc::clone(&python_hooks),
+            startup_hooks: Some(Arc::new(PyStartupHooks {
+                hooks: python_hooks,
+            })),
+            semantic_filter: None,
+            semantic_filter_router: None,
+            stored_secret_counter: None,
+            startup,
+            shutdown,
+            serve,
+        })
     }
 }
