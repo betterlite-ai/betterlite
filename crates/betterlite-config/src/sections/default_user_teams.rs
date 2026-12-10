@@ -143,7 +143,7 @@ fn array_teams(items: &[JsonData]) -> Result<Teams, ConfigError> {
             | JsonData::String(_)
             | JsonData::Array(_) => None,
         })
-        .collect::<Option<Vec<&BTreeMap<String, JsonData>>>>();
+        .collect::<Option<Vec<_>>>();
     if let Some(objects) = objects {
         let mut teams = Vec::with_capacity(objects.len());
         for (index, fields) in objects.iter().enumerate() {
