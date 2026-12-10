@@ -612,8 +612,7 @@ async fn assert_master_reaches_handler(application: &Router) {
     assert_eq!(error_field(&reply, "message"), text(REQUIRED_PROVIDER));
 }
 
-// the non-object body never reaches the endpoint: the shared auth body read answers first
-// docs/deviations/B1085.yaml records the 400 in place of LiteLLM's unhandled 500
+// the shared auth body read answers 400; docs/deviations/B1085.yaml records LiteLLM's 500
 #[tokio::test]
 async fn assistant_non_object_body_rejected() {
     let server = state_for(&load_config(MASTER_CONFIG));
