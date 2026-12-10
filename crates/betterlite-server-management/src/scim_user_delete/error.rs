@@ -122,14 +122,14 @@ impl ScimUserDeleteError {
             },
             Self::MemberDelete {
                 source, location, ..
-            } => self.member_delete_caught(source, *location),
+            } => self.member_delete_caught(source, location),
             Self::UserRead { location, .. }
             | Self::TeamRead { location, .. }
             | Self::LegacyMembers { location, .. }
             | Self::Principal { location, .. }
             | Self::KeyBlock { location, .. }
             | Self::Cleanup { location, .. }
-            | Self::UserDelete { location, .. } => self.failure(*location),
+            | Self::UserDelete { location, .. } => self.failure(location),
         }
     }
 

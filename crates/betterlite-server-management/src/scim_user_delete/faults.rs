@@ -18,8 +18,8 @@ pub(super) fn database_fault(error: &ScimUserDeleteError) -> Option<DatabaseFaul
         | ScimUserDeleteError::UserNotFound { .. }
         | ScimUserDeleteError::Principal { .. } => None,
         ScimUserDeleteError::UserRead { source, .. } => match source.as_ref() {
-            ProjectionError::Database { source } => Some(fault(source)),
-            ProjectionError::UserQuery { source } => Some(fault(source)),
+            ProjectionError::Database { source: database } => Some(fault(database)),
+            ProjectionError::UserQuery { source: query } => Some(fault(query)),
             ProjectionError::TeamQuery { source: team } => team_fault(team),
             ProjectionError::NoDatabase
             | ProjectionError::UserNotFound { .. }
@@ -34,7 +34,7 @@ pub(super) fn database_fault(error: &ScimUserDeleteError) -> Option<DatabaseFaul
         ScimUserDeleteError::LegacyMembers { source, .. } => Some(legacy_members_fault(source)),
         ScimUserDeleteError::MemberDelete { source, .. } => member_delete_fault(source),
         ScimUserDeleteError::KeyBlock { source, .. } => key_block_fault(source),
-        ScimUserDeleteError::Cleanup { source, .. } => cleanup_fault(source),
+        ScimUserDeleteError::Cleanup { source, .. } => Some(cleanup_fault(source)),
         ScimUserDeleteError::UserDelete { source, .. } => Some(user_row_fault(source)),
     }
 }
@@ -79,7 +79,7 @@ fn key_row_fault(error: &ScimKeyRowError) -> Option<DatabaseFault> {
     }
 }
 
-fn cleanup_fault(error: &ScimCleanupError) -> Option<DatabaseFault> {
+fn cleanup_fault(error: &ScimCleanupError) -> DatabaseFault {
     match error {
         ScimCleanupError::Invitations(reference)
         | ScimCleanupError::OrganizationMemberships(reference)
@@ -87,10 +87,10 @@ fn cleanup_fault(error: &ScimCleanupError) -> Option<DatabaseFault> {
     }
 }
 
-fn reference_fault(error: &ScimReferenceError) -> Option<DatabaseFault> {
+fn reference_fault(error: &ScimReferenceError) -> DatabaseFault {
     match error {
-        ScimReferenceError::Session(session) => Some(fault(session)),
-        ScimReferenceError::Statement(statement) => Some(driver_fault(statement)),
+        ScimReferenceError::Session(session) => fault(session),
+        ScimReferenceError::Statement(statement) => driver_fault(statement),
     }
 }
 

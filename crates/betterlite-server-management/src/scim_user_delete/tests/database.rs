@@ -45,13 +45,7 @@ async fn the_user_leaves_every_named_team_and_missing_team_ids_are_skipped() {
     assert!(metadata_admin.get("scim_blocked").is_none());
     assert!(!harness.user_exists("scim-user-a").await);
     assert!(harness.user_exists("scim-user-b").await);
-    assert_eq!(
-        harness.events(),
-        vec![
-            String::from("evict:scim-user-a"),
-            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
-        ]
-    );
+    assert_one_eviction(&harness);
     harness.close().await;
 }
 
@@ -82,13 +76,7 @@ async fn the_referencing_rows_go_before_the_user_row() {
     assert!(!harness.invitation_exists("inv-c").await);
     assert!(!harness.org_membership_exists("scim-user-a").await);
     assert!(!harness.team_membership_exists("scim-user-a").await);
-    assert_eq!(
-        harness.events(),
-        vec![
-            String::from("evict:scim-user-a"),
-            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
-        ]
-    );
+    assert_one_eviction(&harness);
     harness.close().await;
 }
 
@@ -116,13 +104,7 @@ async fn keys_outside_a_team_end_blocked_while_an_admin_blocked_key_keeps_its_me
         Some(&JsonValue::String(String::from("admin")))
     );
     assert!(metadata_admin.get("scim_blocked").is_none());
-    assert_eq!(
-        harness.events(),
-        vec![
-            String::from("evict:scim-user-a"),
-            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
-        ]
-    );
+    assert_one_eviction(&harness);
     harness.close().await;
 }
 
@@ -147,13 +129,7 @@ async fn a_legacy_member_who_is_the_only_member_leaves_the_array_empty() {
 
     assert!(harness.members("team-solo").await.is_empty());
     assert!(harness.updated_at_moved("team-solo").await);
-    assert_eq!(
-        harness.events(),
-        vec![
-            String::from("evict:scim-user-a"),
-            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
-        ]
-    );
+    assert_one_eviction(&harness);
     harness.close().await;
 }
 
@@ -172,4 +148,14 @@ async fn the_debug_log_names_the_user() {
         "{output}"
     );
     harness.close().await;
+}
+
+fn assert_one_eviction(harness: &Harness) {
+    assert_eq!(
+        harness.events(),
+        vec![
+            String::from("evict:scim-user-a"),
+            String::from(r#"publish:{"cache_key":"scim-user-a"}"#),
+        ]
+    );
 }

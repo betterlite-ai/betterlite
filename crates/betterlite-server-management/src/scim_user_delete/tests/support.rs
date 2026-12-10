@@ -427,13 +427,13 @@ impl AuthPubSub for RecordingPubSub {
         String::from("scim-user-delete-tests")
     }
 
-    async fn publish(&self, message: &str) -> Result<(), TransportError> {
+    fn publish(&self, message: &str) -> impl Future<Output = Result<(), TransportError>> + Send {
         self.log.push(format!("publish:{message}"));
-        Ok(())
+        ready(Ok(()))
     }
 
-    async fn subscribe(&self) -> Result<Self::Subscription, TransportError> {
-        Ok(NeverSubscription)
+    fn subscribe(&self) -> impl Future<Output = Result<Self::Subscription, TransportError>> + Send {
+        ready(Ok(NeverSubscription))
     }
 }
 
@@ -705,6 +705,10 @@ impl Harness {
         .await;
         self.seed_membership("team-roster", "scim-user-a").await;
         self.seed_membership("team-both", "scim-user-a").await;
+        self.seed_roster_keys().await;
+    }
+
+    async fn seed_roster_keys(&self) {
         self.seed_key("key-roster", Some("team-roster"), "scim-user-a")
             .await;
         self.seed_key("key-blocked", None, "scim-user-a").await;

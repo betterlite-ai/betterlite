@@ -14,16 +14,16 @@ async fn an_unknown_user_is_a_failure_with_the_scim_404() {
 
     let error = delete(&harness, "scim-user-missing").await.unwrap_err();
 
-    match error.caught() {
-        ScimUserDeleteCaught::Http {
-            status_code,
-            detail,
-        } => {
-            assert_eq!(status_code, 404);
-            assert_eq!(detail, "User not found with ID: scim-user-missing");
-        }
-        other => panic!("expected the SCIM 404, got {other:?}"),
-    }
+    let caught = error.caught();
+    let ScimUserDeleteCaught::Http {
+        status_code,
+        detail,
+    } = caught
+    else {
+        panic!("expected the SCIM 404, got {caught:?}");
+    };
+    assert_eq!(status_code, 404);
+    assert_eq!(detail, "User not found with ID: scim-user-missing");
     let (blocked, metadata) = harness.key("key-missing").await;
     assert!(blocked.is_none());
     assert!(metadata.get("scim_blocked").is_none());
@@ -42,16 +42,16 @@ async fn a_missing_database_is_a_failure_before_any_write() {
         .await
         .unwrap_err();
 
-    match error.caught() {
-        ScimUserDeleteCaught::Http {
-            status_code,
-            detail,
-        } => {
-            assert_eq!(status_code, 500);
-            assert_eq!(detail, "No database connected");
-        }
-        other => panic!("expected the no-database 500, got {other:?}"),
-    }
+    let caught = error.caught();
+    let ScimUserDeleteCaught::Http {
+        status_code,
+        detail,
+    } = caught
+    else {
+        panic!("expected the no-database 500, got {caught:?}");
+    };
+    assert_eq!(status_code, 500);
+    assert_eq!(detail, "No database connected");
     assert!(harness.user_exists("scim-user-a").await);
     let (blocked, metadata) = harness.key("key-open").await;
     assert!(blocked.is_none());
@@ -72,10 +72,10 @@ async fn a_team_read_failure_leaves_every_team_unwritten() {
 
     let error = delete(&harness, "scim-user-a").await.unwrap_err();
 
-    match &error {
-        ScimUserDeleteError::TeamRead { team_id, .. } => assert_eq!(team_id.as_str(), "team-b"),
-        other => panic!("expected the team read failure, got {other:?}"),
-    }
+    let ScimUserDeleteError::TeamRead { team_id, .. } = &error else {
+        panic!("expected the team read failure, got {error:?}");
+    };
+    assert_eq!(team_id.as_str(), "team-b");
     assert!(matches!(
         error.caught(),
         ScimUserDeleteCaught::Failure { .. }
@@ -102,22 +102,17 @@ async fn a_second_teams_member_delete_failure_keeps_the_first_teams_writes_and_b
     harness
         .seed_team("team-a", &["scim-user-a", "scim-user-b"], "[]")
         .await;
-    harness
-        .seed_team(
-            "team-b",
-            &[],
-            r#"[{"user_id":"scim-user-a","role":"user"}]"#,
-        )
-        .await;
+    let roster = r#"[{"user_id":"scim-user-a","role":"user"}]"#;
+    harness.seed_team("team-b", &[], roster).await;
     harness.seed_key("key-open", None, "scim-user-a").await;
     harness.fail("team-b").await;
 
     let error = delete(&harness, "scim-user-a").await.unwrap_err();
 
-    match &error {
-        ScimUserDeleteError::MemberDelete { team_id, .. } => assert_eq!(team_id.as_str(), "team-b"),
-        other => panic!("expected the roster removal failure, got {other:?}"),
-    }
+    let ScimUserDeleteError::MemberDelete { team_id, .. } = &error else {
+        panic!("expected the roster removal failure, got {error:?}");
+    };
+    assert_eq!(team_id.as_str(), "team-b");
     let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
         panic!("expected the roster removal failure to be a 500");
     };
@@ -271,10 +266,10 @@ async fn a_team_read_database_failure_leaves_every_team_unwritten() {
 
     let error = delete(&harness, "scim-user-a").await.unwrap_err();
 
-    match &error {
-        ScimUserDeleteError::TeamRead { team_id, .. } => assert_eq!(team_id.as_str(), "team-a"),
-        other => panic!("expected the team read failure, got {other:?}"),
-    }
+    let ScimUserDeleteError::TeamRead { team_id, .. } = &error else {
+        panic!("expected the team read failure, got {error:?}");
+    };
+    assert_eq!(team_id.as_str(), "team-a");
     let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
         panic!("expected the team read failure to be a 500");
     };
@@ -299,12 +294,10 @@ async fn a_legacy_members_write_failure_keeps_the_roster_untouched() {
 
     let error = delete(&harness, "scim-user-a").await.unwrap_err();
 
-    match &error {
-        ScimUserDeleteError::LegacyMembers { team_id, .. } => {
-            assert_eq!(team_id.as_str(), "team-b");
-        }
-        other => panic!("expected the legacy members failure, got {other:?}"),
-    }
+    let ScimUserDeleteError::LegacyMembers { team_id, .. } = &error else {
+        panic!("expected the legacy members failure, got {error:?}");
+    };
+    assert_eq!(team_id.as_str(), "team-b");
     let ScimUserDeleteCaught::Failure { database_error, .. } = error.caught() else {
         panic!("expected the legacy members failure to be a 500");
     };
