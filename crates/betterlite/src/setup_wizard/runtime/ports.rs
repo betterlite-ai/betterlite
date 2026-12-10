@@ -98,12 +98,9 @@ impl PromptManagement for Ports {
     }
     async fn async_completion_prompt(
         &self,
-        _request: PromptRequest,
+        request: PromptRequest,
     ) -> Result<PromptOutcome, PromptManagementError> {
-        Err(PromptManagementError {
-            status_code: 400,
-            message: "wizard probes have no managed prompt".to_owned(),
-        })
+        self.get_chat_completion_prompt(request).await
     }
 }
 #[async_trait]

@@ -20,7 +20,9 @@ pub fn build_config(providers: &[&Provider], env: &Environment, master: &SecretS
         {
             continue;
         }
-        models(&mut lines, provider, &mut remaining);
+        for model in models(provider, &mut remaining) {
+            append_model(&mut lines, provider, &model, &mut remaining);
+        }
     }
     lines.extend([
         String::new(),
@@ -79,32 +81,39 @@ pub(super) fn save(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn models(lines: &mut Vec<String>, provider: &Provider, remaining: &mut Environment) {
-    let models = if provider.id == ProviderId::Azure {
+fn models(provider: &Provider, remaining: &mut Environment) -> Vec<String> {
+    if provider.id == ProviderId::Azure {
         let deployment = remaining.shift_remove("_LITELLM_AZURE_DEPLOYMENT_AZURE");
-        let Some(name) = deployment.filter(|value| !value.expose_secret().is_empty()) else {
-            return;
-        };
-        vec![format!("azure/{}", name.expose_secret())]
+        deployment
+            .filter(|value| !value.expose_secret().is_empty())
+            .map(|name| format!("azure/{}", name.expose_secret()))
+            .into_iter()
+            .collect()
     } else {
         provider
             .models
             .iter()
             .map(|model| (*model).to_owned())
             .collect()
-    };
-    for model in models {
-        let tail = model.rsplit('/').next().unwrap_or(&model);
-        let display = if provider.id == ProviderId::Azure {
-            format!("azure-{tail}")
-        } else {
-            tail.to_owned()
-        };
-        lines.extend([
-            format!("  - model_name: {display}"),
-            "    litellm_params:".to_owned(),
-            format!("      model: {model}"),
-        ]);
-        parameters(lines, provider, remaining);
     }
+}
+
+fn append_model(
+    lines: &mut Vec<String>,
+    provider: &Provider,
+    model: &str,
+    remaining: &mut Environment,
+) {
+    let tail = model.rsplit('/').next().unwrap_or(model);
+    let display = if provider.id == ProviderId::Azure {
+        format!("azure-{tail}")
+    } else {
+        tail.to_owned()
+    };
+    lines.extend([
+        format!("  - model_name: {display}"),
+        "    litellm_params:".to_owned(),
+        format!("      model: {model}"),
+    ]);
+    parameters(lines, provider, remaining);
 }

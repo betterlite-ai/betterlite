@@ -71,14 +71,8 @@ fn azure(
     Ok(())
 }
 fn prompt(io: &mut WizardIo<'_>, provider: &Provider) -> Result<SecretString, WizardError> {
-    loop {
-        let key = SecretString::from(io.ask(
-            &format!("{} API key", bold(provider.name, io.colors)),
-            provider.key_hint.unwrap_or_default(),
-        )?);
-        if !key.expose_secret().is_empty() {
-            return Ok(key);
-        }
+    let mut key = read_key(io, provider)?;
+    while key.expose_secret().is_empty() {
         writeln!(
             io.writer,
             "{}",
@@ -94,9 +88,11 @@ fn prompt(io: &mut WizardIo<'_>, provider: &Provider) -> Result<SecretString, Wi
             io.writer,
         )?;
         if answer.eq_ignore_ascii_case("y") {
-            return Ok(key);
+            break;
         }
+        key = read_key(io, provider)?;
     }
+    Ok(key)
 }
 fn validate(
     io: &mut WizardIo<'_>,
@@ -123,10 +119,7 @@ fn validate(
         if !io.ask("Re-enter key?", "(y/N)")?.eq_ignore_ascii_case("y") {
             return Ok(key);
         }
-        let replacement = SecretString::from(io.ask(
-            &format!("{} API key", bold(provider.name, io.colors)),
-            provider.key_hint.unwrap_or_default(),
-        )?);
+        let replacement = read_key(io, provider)?;
         if replacement.expose_secret().is_empty() {
             return Ok(key);
         }
@@ -187,20 +180,27 @@ fn introduction(io: &mut WizardIo<'_>) -> Result<(), WizardError> {
 }
 
 fn connected(io: &mut WizardIo<'_>, provider: &Provider, valid: bool) -> Result<bool, WizardError> {
-    if valid {
-        writeln!(
-            io.writer,
+    let report = if valid {
+        format!(
             "  {} {} connected successfully",
             green("✔", io.colors),
             bold(provider.name, io.colors)
-        )?;
-        return Ok(true);
-    }
-    writeln!(
-        io.writer,
-        "  ✘ {} {}",
-        bold(provider.name, io.colors),
-        grey("— invalid API key", io.colors)
-    )?;
-    Ok(false)
+        )
+    } else {
+        format!(
+            "  ✘ {} {}",
+            bold(provider.name, io.colors),
+            grey("— invalid API key", io.colors)
+        )
+    };
+    writeln!(io.writer, "{report}")?;
+    Ok(valid)
+}
+
+fn read_key(io: &mut WizardIo<'_>, provider: &Provider) -> Result<SecretString, WizardError> {
+    io.ask(
+        &format!("{} API key", bold(provider.name, io.colors)),
+        provider.key_hint.unwrap_or_default(),
+    )
+    .map(SecretString::from)
 }

@@ -63,7 +63,7 @@ pub(super) fn offer(
     launcher: &dyn Launcher,
 ) -> Result<WizardOutcome, WizardError> {
     let answer = io.ask("Start the proxy now?", "(Y/n)")?.to_lowercase();
-    if !matches!(answer.as_str(), "" | "y" | "yes") {
+    if !["", "y", "yes"].contains(&answer.as_str()) {
         writeln!(
             io.writer,
             "\n  Run {} whenever you're ready.\n",
