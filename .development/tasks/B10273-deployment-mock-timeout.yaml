@@ -1,0 +1,105 @@
+id: B10273
+title: A deployment's mock_timeout fails the gateway chat call with a timeout
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.16.litellm_params.mock_timeout, the bad-model deployment with mock_timeout True and timeout 60
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). In LiteLLM the router copies a deployment's
+  litellm_params into the call, and acompletion (main.py L519-L522) runs _handle_mock_timeout_async (L831-L842): when
+  mock_timeout is exactly True and the call has a timeout, it sleeps that timeout and raises litellm.Timeout "This is a
+  mock timeout error" with llm_provider openai, so the proxy answers 408 without calling the provider. The router pops
+  a request's own mock_timeout and hands it to every retry (router.py L7577-L7589).
+
+
+  betterlite-sdk does this step for a call's kwargs (crates/betterlite-sdk/src/completion_request.rs L101-L106, B5655),
+  but the gateway chat route runs betterlite-openai's ChatExecutor, and nothing there reads a deployment's mock_timeout.
+  B255's mock_response is the precedent for a deployment mock on that path: sections/mock_response.rs claims
+  litellm_params.mock_response per deployment, crates/betterlite-server/src/server/chat_setup/mock.rs turns it into
+  betterlite_openai::chat::MockSettings keyed by model id, ChatExecutor::send (chat/execution.rs) answers from it before
+  any provider call, and betterlite_openai::chat::mock_failure already maps MockError::Timeout to ChatError::Timeout.
+
+
+  Do the same for mock_timeout. The Raw view of crates/betterlite-config/src/sections/mock_response.rs gains
+  litellm_params.mock_timeout, and Settings gains the flag per deployment in file order next to `deployments`: a
+  boolean, with null and absent as false; any other type is a ConfigError naming the path. MockSettings gains the model
+  ids whose deployment has mock_timeout true, filled in chat_setup/mock.rs beside the responses. For such a deployment
+  ChatExecutor::send sleeps the deployment's resolved timeout (ChatDeployment.timeout) with tokio's sleep and then fails
+  with the outcome mock_failure(MockError::Timeout) gives, before mock_response and before any provider call. If that
+  step ends up the same code as the SDK's, move it into betterlite-openai, which betterlite-sdk depends on, and call it
+  from both.
+
+
+  Tests: `sections::mock_response::tests` for the claim, null and the type error; a betterlite-openai chat test under
+  tokio's paused clock showing that a mock_timeout deployment waits exactly its timeout, returns the timeout error and
+  sends nothing upstream, while a deployment without the flag is untouched; and a chat_setup test that the flag reaches
+  MockSettings under the deployment's model id. The oracle case tools/oracle/cases/chat/deployment-mock-timeout.yaml
+  sends a chat request to a deployment with `mock_timeout: true` and `timeout: 0.01` under `router_settings:
+  {num_retries: 0}` and compares the 408 answer, with /error/message in compare.ignore; copy the shape of
+  tools/oracle/cases/chat/openai-extra-param.yaml. Add config_yaml corpus seeds named mock-response-timeout-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/mock_response.rs
+    - crates/betterlite-config/src/sections/mock_response/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/mock-response-timeout-*"
+    - crates/betterlite-openai/src/chat.rs
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/**
+    - crates/betterlite-server/src/server/chat_setup/mock.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-sdk/src/completion_request.rs
+    - tools/oracle/cases/chat/deployment-mock-timeout.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.mock_timeout.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L817-L842
+    why: The mock timeout sleeps the call's timeout and raises litellm.Timeout.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L519-L522
+    why: acompletion runs the step when mock_timeout is True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7577-L7589
+    why: The router keeps a request's mock_timeout across its retries.
+dod:
+  - text: The mock_response section reads litellm_params.mock_timeout per deployment, null and absent are false, and another type stops loading with an error naming the path.
+    proof: [config-tests]
+  - text: A chat call to a deployment with mock_timeout true waits the deployment timeout and fails with the timeout error without calling the provider; other deployments are untouched.
+    proof: [chat-tests, setup-tests]
+  - text: The gateway answers a mock_timeout deployment the way LiteLLM does.
+    proof: [oracle]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-tests
+      why: the mock_timeout claim or its type check is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::mock_response::/) - test(replays_the_config_yaml_corpus)'
+    - id: chat-tests
+      why: the chat executor ignores the deployment mock timeout, waits the wrong time or calls the provider
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/)'
+    - id: setup-tests
+      why: the flag does not reach MockSettings under the deployment's model id
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/)'
+    - id: config-corpus
+      why: the new mock-response-timeout config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/mock-response-timeout-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases:
+  - tools/oracle/cases/chat/deployment-mock-timeout.yaml
+deviations: []
+out_of_scope:
+  - "A client's own mock_timeout in the request body, which the mock permission gates (B052, B057)."
+  - "Picking the chat deployment from the live router: B9946."
+pitfalls:
+  - LiteLLM compares with `is True`, so a string "true" never turns the mock on; the section refuses it as a wrong type.
+  - "Without a timeout LiteLLM skips the step, but on the proxy the router's timeout chain (router.py L4132-L4143, request, deployment, request_timeout, router timeout) fills one, and ChatDeployment.timeout already holds that resolved value."
+  - Use tokio's paused clock in the tests; a real 60-second sleep would hang the run.
+review_level: standard
+budget:
+  max_changed_lines: 900
+  max_new_expects: 0

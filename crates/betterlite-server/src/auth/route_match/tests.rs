@@ -196,6 +196,45 @@ fn organization_daily_activity_is_admitted() {
     admit("/organization/daily/activity", "GET").unwrap();
 }
 
+// LiteLLM's route tables carry the organization info and delete paths only in ORG_ADMIN_ONLY_ROUTES
+#[rstest]
+#[case::info("/organization/info", true)]
+#[case::delete("/organization/delete", true)]
+#[case::info_trailing_slash("/organization/info/", false)]
+#[case::delete_trailing_slash("/organization/delete/", false)]
+fn organization_admin_only_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "GET").is_ok(), expected);
+}
+
+// B2342's v2 patch route is a path template its own router registers
+#[rstest]
+#[case::uuid("/v2/organization/8f0e1d2c-0000-4000-8000-000000000000", true)]
+#[case::opaque("/v2/organization/org-1", true)]
+#[case::missing_id("/v2/organization/", false)]
+#[case::extra_segment("/v2/organization/org-1/extra", false)]
+fn organization_v2_patch_route_admission(#[case] path: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, "PATCH").is_ok(), expected);
+}
+
+#[rstest]
+#[case::info("GET", "/organization/info")]
+#[case::delete("DELETE", "/organization/delete")]
+#[case::v2("PATCH", "/v2/organization/8f0e1d2c-0000-4000-8000-000000000000")]
+#[tokio::test]
+async fn organization_paths_pass_the_route_match_stage(#[case] method: &str, #[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[rstest]
 #[case::ui("/team/filter/ui", true)]
 #[case::trailing_slash("/team/filter/ui/", false)]
