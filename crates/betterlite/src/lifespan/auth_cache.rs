@@ -13,9 +13,9 @@ use super::error::LifespanError;
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 pub struct GatewayAuthCache {
-    cache: AuthCache<DualCache<LocalMemoryOps>>,
-    memory_ttl: f64,
-    redis_ttl: Option<f64>,
+    pub(crate) cache: AuthCache<DualCache<LocalMemoryOps>>,
+    pub(crate) memory_ttl: f64,
+    pub(crate) redis_ttl: Option<f64>,
 }
 
 impl GatewayAuthCache {
@@ -42,21 +42,6 @@ impl GatewayAuthCache {
             memory_ttl: settings.gateway_memory_ttl,
             redis_ttl: settings.gateway_redis_ttl,
         })
-    }
-
-    #[must_use]
-    pub const fn memory_ttl(&self) -> f64 {
-        self.memory_ttl
-    }
-
-    #[must_use]
-    pub const fn redis_ttl(&self) -> Option<f64> {
-        self.redis_ttl
-    }
-
-    #[must_use]
-    pub const fn auth_cache(&self) -> &AuthCache<DualCache<LocalMemoryOps>> {
-        &self.cache
     }
 }
 

@@ -13,13 +13,8 @@ use serde::Deserialize;
 use super::error::LifespanError;
 
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
-const WORKER_CONFIG_VARIABLE: &str = "WORKER_CONFIG";
+pub(crate) const WORKER_CONFIG_VARIABLE: &str = "WORKER_CONFIG";
 const CONFIG_BUCKET_VARIABLE: &str = "LITELLM_CONFIG_BUCKET_NAME";
-
-// initialize()'s signature defaults, applied when the worker config omits a key
-const DEFAULT_REQUEST_TIMEOUT: f64 = 600.0;
-const DEFAULT_DROP_PARAMS: bool = true;
-const DEFAULT_ADD_FUNCTION_TO_PROMPT: bool = true;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -40,24 +35,6 @@ pub struct CliValues {
     pub use_queue: Option<bool>,
     pub save: Option<bool>,
     pub config: Option<String>,
-}
-
-impl CliValues {
-    #[must_use]
-    pub fn request_timeout_or_default(&self) -> f64 {
-        self.request_timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT)
-    }
-
-    #[must_use]
-    pub fn drop_params_or_default(&self) -> bool {
-        self.drop_params.unwrap_or(DEFAULT_DROP_PARAMS)
-    }
-
-    #[must_use]
-    pub fn function_to_prompt_or_default(&self) -> bool {
-        self.add_function_to_prompt
-            .unwrap_or(DEFAULT_ADD_FUNCTION_TO_PROMPT)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,10 +83,6 @@ pub fn resolve(environment: &BTreeMap<String, String>) -> Result<ConfigSource, C
         return Ok(ConfigSource::WorkerFile(raw.clone()));
     }
     worker_object(raw)
-}
-
-pub(crate) fn worker_config(environment: &BTreeMap<String, String>) -> Option<&str> {
-    environment.get(WORKER_CONFIG_VARIABLE).map(String::as_str)
 }
 
 pub fn load(path: &str, environment: &BTreeMap<String, String>) -> Result<Config, LifespanError> {

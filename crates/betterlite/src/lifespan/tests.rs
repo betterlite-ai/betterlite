@@ -339,8 +339,8 @@ impl StartupSteps for RecordingStartup {
         &'a self,
         cache: &'a Arc<GatewayAuthCache>,
     ) -> BoxFuture<'a, Result<(), StepError>> {
-        let memory = cache.memory_ttl();
-        let redis = cache.redis_ttl();
+        let memory = cache.memory_ttl;
+        let redis = cache.redis_ttl;
         self.log
             .push(&format!("jwt_auth memory={memory:?} redis={redis:?}"));
         Box::pin(async { Ok(()) })
@@ -819,7 +819,9 @@ fn feedback_box_prints_a_centered_litellm_message() {
     let message_line = format!("# {}{}{} #", " ".repeat(28), "abc", " ".repeat(28));
     assert!(feedback::box_text("abc").contains(&message_line));
     let mut output = OutputBuffer::default();
-    feedback::write_box(&mut output).unwrap();
+    output
+        .write_all(feedback::box_text(feedback::chosen_message()).as_bytes())
+        .unwrap();
     let text = output.text();
     assert!(MESSAGES.iter().any(|message| text.contains(*message)));
 }
@@ -844,10 +846,10 @@ async fn worker_config_debug_flags_plan_the_verbose_levels() {
 }
 
 #[test]
-fn the_auth_cache_accessors_share_one_cache() {
+fn the_gateway_cache_holds_one_auth_cache() {
     let settings = AuthCacheSettings::default();
     let cache = GatewayAuthCache::build(&settings).unwrap();
-    assert!(std::ptr::eq(cache.auth_cache(), cache.auth_cache()));
+    assert!(std::ptr::eq(&cache.cache, &cache.cache));
 }
 
 #[tokio::test]

@@ -1,5 +1,3 @@
-use std::io::{self, Write};
-
 use rand::RngExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -21,10 +19,6 @@ const MESSAGES: [&str; 8] = [
     "'This feature doesn't meet my needs because...'",
     "'I get frustrated when the product...'",
 ];
-
-pub fn write_box(output: &mut dyn Write) -> io::Result<()> {
-    output.write_all(box_text(chosen_message()).as_bytes())
-}
 
 #[must_use]
 pub fn box_text(message: &str) -> String {
@@ -65,7 +59,7 @@ fn centered(text: &str, width: usize) -> String {
     padded
 }
 
-fn chosen_message() -> &'static str {
+pub(crate) fn chosen_message() -> &'static str {
     let index = match StdRng::try_from_rng(&mut SysRng) {
         Ok(mut random) => random.random_range(0..MESSAGES.len()),
         Err(_) => 0,

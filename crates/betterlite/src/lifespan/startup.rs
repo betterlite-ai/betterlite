@@ -38,7 +38,33 @@ pub struct Started {
 }
 
 pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> {
-    Runner { inputs }.run().await
+    let mut runner = Runner { inputs };
+    let prometheus_directory = prometheus_directory(&runner.inputs.environment);
+    runner.early(prometheus_directory.as_deref()).await?;
+    let config_path = runner.configuration().await?;
+    let auth_cache = Arc::new(GatewayAuthCache::build(
+        &runner.inputs.config.sections.auth_cache,
+    )?);
+    boot::run(&mut runner, config_path.as_deref()).await?;
+    let database = runner.database().await?;
+    runner.inputs.startup.run(StartupStep::Migrations).await?;
+    if database {
+        migrations::run(runner.inputs.startup.as_ref()).await;
+    }
+    let coordination = runner.inputs.startup.coordination_settings();
+    let redis = redis::select_redis(&mut runner, &coordination).await?;
+    runner
+        .checks(&auth_cache, &coordination, redis, database)
+        .await?;
+    let model_info = runner.service_steps(database).await?;
+    let tracing = runner.tracing().await?;
+    Ok(Started {
+        database,
+        model_info,
+        tracing,
+        prometheus_directory,
+        auth_cache,
+    })
 }
 
 struct Runner<'a> {
@@ -46,34 +72,6 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
-    async fn run(&mut self) -> Result<Started, LifespanError> {
-        let prometheus_directory = prometheus_directory(&self.inputs.environment);
-        self.early(prometheus_directory.as_deref()).await?;
-        let config_path = self.configuration().await?;
-        let auth_cache = Arc::new(GatewayAuthCache::build(
-            &self.inputs.config.sections.auth_cache,
-        )?);
-        boot::run(self, config_path.as_deref()).await?;
-        let database = self.database().await?;
-        self.inputs.startup.run(StartupStep::Migrations).await?;
-        if database {
-            migrations::run(self.inputs.startup.as_ref()).await;
-        }
-        let coordination = self.inputs.startup.coordination_settings();
-        let redis = redis::select_redis(self, &coordination).await?;
-        self.checks(&auth_cache, &coordination, redis, database)
-            .await?;
-        let model_info = self.service_steps(database).await?;
-        let tracing = self.tracing().await?;
-        Ok(Started {
-            database,
-            model_info,
-            tracing,
-            prometheus_directory,
-            auth_cache,
-        })
-    }
-
     async fn early(&mut self, prometheus_directory: Option<&Path>) -> Result<(), LifespanError> {
         self.apply_verbose_levels();
         if let Some(directory) = prometheus_directory {
@@ -94,7 +92,11 @@ impl Runner<'_> {
     }
 
     fn apply_verbose_levels(&self) {
-        let worker_config = config_source::worker_config(&self.inputs.environment);
+        let worker_config = self
+            .inputs
+            .environment
+            .get(config_source::WORKER_CONFIG_VARIABLE)
+            .map(String::as_str);
         let is_file = worker_config.is_some_and(|raw| Path::new(raw).is_file());
         let litellm_log = self
             .inputs
@@ -130,9 +132,12 @@ impl Runner<'_> {
 
     // proxy_startup_event's config source branch, initialize included
     async fn configuration(&mut self) -> Result<Option<String>, LifespanError> {
-        match config_source::redact_worker_config(config_source::worker_config(
-            &self.inputs.environment,
-        )) {
+        match config_source::redact_worker_config(
+            self.inputs
+                .environment
+                .get(config_source::WORKER_CONFIG_VARIABLE)
+                .map(String::as_str),
+        ) {
             Some(text) => tracing::debug!("worker_config: {text}"),
             None => tracing::debug!("worker_config: None"),
         }

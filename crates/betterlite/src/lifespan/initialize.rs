@@ -15,6 +15,11 @@ const FEEDBACK_BOX_VARIABLE: &str = "LITELLM_DONT_SHOW_FEEDBACK_BOX";
 const AZURE_API_VERSION_VARIABLE: &str = "AZURE_API_VERSION";
 const LOG_LEVEL_VARIABLE: &str = "LITELLM_LOG";
 
+// initialize()'s signature defaults, applied when the worker config omits a key
+const DEFAULT_REQUEST_TIMEOUT: f64 = 600.0;
+const DEFAULT_DROP_PARAMS: bool = true;
+const DEFAULT_ADD_FUNCTION_TO_PROMPT: bool = true;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CliModelParams {
     pub alias: Option<String>,
@@ -42,7 +47,7 @@ pub struct CliModelConfig {
 impl CliModelConfig {
     #[must_use]
     pub fn from_values(values: &CliValues) -> Self {
-        let request_timeout = values.request_timeout_or_default();
+        let request_timeout = values.request_timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT);
         Self {
             model: values.model.clone(),
             params: CliModelParams {
@@ -56,8 +61,10 @@ impl CliModelConfig {
                 request_timeout: (request_timeout != 0.0_f64).then_some(request_timeout),
             },
             general: CliGeneralConfig {
-                drop_params: values.drop_params_or_default(),
-                add_function_to_prompt: values.function_to_prompt_or_default(),
+                drop_params: values.drop_params.unwrap_or(DEFAULT_DROP_PARAMS),
+                add_function_to_prompt: values
+                    .add_function_to_prompt
+                    .unwrap_or(DEFAULT_ADD_FUNCTION_TO_PROMPT),
                 max_budget: values.max_budget.filter(|budget| *budget != Decimal::ZERO),
             },
         }
@@ -73,7 +80,9 @@ pub async fn run(
 ) -> Result<Option<String>, LifespanError> {
     show_banner(output)?;
     if !feedback_suppressed(environment)? {
-        feedback::write_box(output).map_err(|source| LifespanError::Output { source })?;
+        output
+            .write_all(feedback::box_text(feedback::chosen_message()).as_bytes())
+            .map_err(|source| LifespanError::Output { source })?;
     }
     steps.apply_verbose_levels(level_plan(values, environment));
     let loaded = match values.config.clone().filter(|text| !text.is_empty()) {

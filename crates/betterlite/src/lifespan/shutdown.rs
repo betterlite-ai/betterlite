@@ -14,7 +14,22 @@ pub struct ShutdownInputs<'a> {
 
 pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), LifespanError> {
     let mut runner = Runner { inputs, started };
-    runner.run().await
+    let mut first = runner.sequence().await.err();
+    if let Some(tracing) = runner.started.tracing.take() {
+        match tracing.close().await {
+            Ok(()) => {}
+            Err(error) if first.is_none() => first = Some(LifespanError::Step(error)),
+            Err(error) => tracing::error!(
+                "closing the agent tracing session failed after another shutdown error: {error}"
+            ),
+        }
+    }
+    runner.inputs.python_hooks.shutdown().await;
+    mark_worker_exit(
+        std::process::id(),
+        runner.started.prometheus_directory.as_deref(),
+    );
+    first.map_or(Ok(()), Err)
 }
 
 struct Runner<'a> {
@@ -23,25 +38,6 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
-    async fn run(&mut self) -> Result<(), LifespanError> {
-        let mut first = self.sequence().await.err();
-        if let Some(tracing) = self.started.tracing.take() {
-            match tracing.close().await {
-                Ok(()) => {}
-                Err(error) if first.is_none() => first = Some(LifespanError::Step(error)),
-                Err(error) => tracing::error!(
-                    "closing the agent tracing session failed after another shutdown error: {error}"
-                ),
-            }
-        }
-        self.inputs.python_hooks.shutdown().await;
-        mark_worker_exit(
-            std::process::id(),
-            self.started.prometheus_directory.as_deref(),
-        );
-        first.map_or(Ok(()), Err)
-    }
-
     async fn sequence(&mut self) -> Result<(), LifespanError> {
         let database = self.started.database;
         if self.started.model_info {
