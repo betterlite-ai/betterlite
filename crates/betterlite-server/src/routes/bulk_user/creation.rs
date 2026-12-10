@@ -22,24 +22,26 @@ use betterlite_server_management::user_contracts::bulk_new::{
     BulkNewUserItem, BulkNewUserResponse,
 };
 use betterlite_server_spend::budget_api::values::BudgetResetClock;
-use chrono::Utc;
-use jiff::tz::TimeZoneDatabase;
 
-struct CreationCall<'call> {
+pub(super) struct CreationCall<'call> {
     context: &'call Creation<'call>,
     call: &'call Call<'call>,
     actor: CallerIdentity,
     access: TeamAccess,
-    timezone: TimeZoneDatabase,
+    clock: KeyClock<'call>,
     audits: Audits,
+    budgets: Budgets<'call>,
+    table: PostgresUserTable,
+    roster: PostgresTeamRoster,
+    labels: PrometheusLabelSettings,
 }
 
-impl Creation<'_> {
-    pub(super) async fn create_users(
-        &self,
-        users: &[BulkNewUserItem],
-        call: &Call<'_>,
-    ) -> Result<BulkNewUserResponse, Failure<BackendError>> {
+impl<'call> Creation<'call> {
+    pub(super) fn prepare(
+        &'call self,
+        call: &'call Call<'call>,
+        clock: KeyClock<'call>,
+    ) -> Result<CreationCall<'call>, Failure<BackendError>> {
         let access = self
             .backend
             .server
@@ -50,67 +52,43 @@ impl Creation<'_> {
         let actor = RemovalCaller::from_auth(call.auth)
             .map_err(|error| delete_error(UserBatchError::from(error)))?
             .identity();
-        let creation = CreationCall {
+        let budgets = Budgets {
+            actor: actor
+                .user_id
+                .clone()
+                .unwrap_or_else(|| LITELLM_PROXY_ADMIN_NAME.to_owned()),
+            clock: BudgetResetClock {
+                now: clock.now,
+                settings: clock.reset,
+                database: clock.database,
+            },
+        };
+        Ok(CreationCall {
             context: self,
             call,
             actor,
             access,
-            timezone: TimeZoneDatabase::from_env(),
+            clock,
             audits: build(self.backend, call.tasks),
-        };
-        creation.write(users).await
+            budgets,
+            table: PostgresUserTable {
+                store: self.backend.store.as_ref().clone(),
+            },
+            roster: PostgresTeamRoster {
+                store: self.backend.store.as_ref().clone(),
+            },
+            labels: PrometheusLabelSettings::with_defaults(),
+        })
     }
 }
 
 impl CreationCall<'_> {
-    async fn write(
+    pub(super) async fn run(
         &self,
         users: &[BulkNewUserItem],
-    ) -> Result<BulkNewUserResponse, Failure<BackendError>> {
-        let labels = PrometheusLabelSettings::with_defaults();
-        let budgets = Budgets {
-            actor: self
-                .actor
-                .user_id
-                .as_deref()
-                .unwrap_or(LITELLM_PROXY_ADMIN_NAME),
-            clock: BudgetResetClock {
-                now: Utc::now(),
-                settings: &self.context.backend.server.config.sections.budget_reset,
-                database: &self.timezone,
-            },
-        };
-        let table = PostgresUserTable {
-            store: self.context.backend.store.as_ref().clone(),
-        };
-        let roster = PostgresTeamRoster {
-            store: self.context.backend.store.as_ref().clone(),
-        };
-        self.persist(
-            users,
-            Writes {
-                users: &table,
-                rosters: &roster,
-                budgets: &budgets,
-                metadata: self.context,
-                invalidation: self.context,
-                gauge: None,
-                labels: LabelSource::Values {
-                    settings: &labels,
-                    end_user_settings: EndUserCostTrackingSettings::default(),
-                },
-            },
-        )
-        .await
-    }
-
-    async fn persist(
-        &self,
-        users: &[BulkNewUserItem],
-        writes: Writes<'_, NoOpMetric>,
     ) -> Result<BulkNewUserResponse, Failure<BackendError>> {
         let sections = &self.context.backend.server.config.sections;
-        let service = Service {
+        let service = Service::<_, NoOpMetric> {
             backend: self.context,
             caller: self.call.auth,
             access: &self.access,
@@ -119,12 +97,19 @@ impl CreationCall<'_> {
                 .auth_user_lookup
                 .default_internal_user_params
                 .as_ref(),
-            clock: KeyClock {
-                now: Utc::now(),
-                reset: &sections.budget_reset,
-                database: &self.timezone,
+            clock: self.clock,
+            writes: Writes {
+                users: &self.table,
+                rosters: &self.roster,
+                budgets: &self.budgets,
+                metadata: self.context,
+                invalidation: self.context,
+                gauge: None,
+                labels: LabelSource::Values {
+                    settings: &self.labels,
+                    end_user_settings: EndUserCostTrackingSettings::default(),
+                },
             },
-            writes,
             audit: AuditContext {
                 sink: &self.audits.users,
                 caller: &self.actor,

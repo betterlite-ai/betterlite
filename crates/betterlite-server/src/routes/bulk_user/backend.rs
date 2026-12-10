@@ -26,6 +26,10 @@ use betterlite_server_management::user_contracts::bulk_new::{
     BulkNewUserItem, BulkNewUserResponse,
 };
 
+use betterlite_server_management::key_policy_fields::KeyClock;
+use chrono::Utc;
+use jiff::tz::TimeZoneDatabase;
+
 use super::Backend;
 use super::collaborators::Creation;
 use super::error::BackendError;
@@ -39,7 +43,9 @@ impl Backend {
             .ok_or(Failure::Exception(BackendError::Unavailable))?;
         self.server
             .auth_key_lookup
-            .invalidation()
+            .invalidation
+            .get()
+            .map(Arc::clone)
             .ok_or(Failure::Exception(BackendError::Unavailable))
     }
 }
@@ -58,7 +64,14 @@ impl BulkUsers for Backend {
             backend: self,
             invalidation: &invalidation,
         };
-        context.create_users(users, call).await
+        let timezone = TimeZoneDatabase::from_env();
+        let clock = KeyClock {
+            now: Utc::now(),
+            reset: &self.server.config.sections.budget_reset,
+            database: &timezone,
+        };
+        let creation = context.prepare(call, clock)?;
+        creation.run(users).await
     }
 
     async fn delete(

@@ -18,7 +18,7 @@ use betterlite_server_spend::member_budget_patch::resolve::{
 };
 
 pub(super) struct Budgets<'call> {
-    pub actor: &'call str,
+    pub actor: String,
     pub clock: BudgetResetClock<'call>,
 }
 
@@ -38,7 +38,7 @@ impl MemberBudgetResolver for Budgets<'_> {
             budget_duration: request.budget_duration,
             default_team_budget_id: request.default_team_budget_id,
         };
-        resolve_member_budget_id(&table, None, &wanted, self.actor, &self.clock)
+        resolve_member_budget_id(&table, None, &wanted, &self.actor, &self.clock)
             .await
             .map_err(|error| BulkWriteError::Payload {
                 source: serde_json::Error::io(io::Error::other(error)),

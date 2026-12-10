@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
@@ -22,6 +22,7 @@ mod tests;
 pub struct Slot {
     pub(crate) tasks: TaskTracker,
     installed: Mutex<Installed>,
+    pub(crate) invalidation: OnceLock<Arc<AuthInvalidation>>,
     building: AsyncMutex<()>,
 }
 
@@ -33,7 +34,7 @@ pub(crate) struct InstalledPorts {
 enum Installed {
     Unbuilt,
     Failed,
-    Ready(Arc<InstalledPorts>),
+    Ready(Arc<dyn KeyAuthenticator>),
 }
 
 impl Slot {
@@ -42,6 +43,7 @@ impl Slot {
         Self {
             tasks: TaskTracker::new(),
             installed: Mutex::new(Installed::Unbuilt),
+            invalidation: OnceLock::new(),
             building: AsyncMutex::new(()),
         }
     }
@@ -53,19 +55,8 @@ impl Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
         {
-            Installed::Ready(authenticator) => Some(Arc::clone(&authenticator.authenticator)),
+            Installed::Ready(authenticator) => Some(Arc::clone(authenticator)),
             Installed::Failed | Installed::Unbuilt => None,
-        }
-    }
-
-    pub(crate) fn invalidation(&self) -> Option<Arc<AuthInvalidation>> {
-        match &*self
-            .installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Installed::Ready(ports) => Some(Arc::clone(&ports.invalidation)),
-            Installed::Unbuilt | Installed::Failed => None,
         }
     }
 
@@ -80,7 +71,7 @@ impl Slot {
                 .unwrap_or_else(PoisonError::into_inner);
             match &*installed {
                 Installed::Ready(authenticator) => {
-                    return Some(Arc::clone(&authenticator.authenticator));
+                    return Some(Arc::clone(authenticator));
                 }
                 Installed::Failed => return None,
                 Installed::Unbuilt => {}
@@ -93,7 +84,10 @@ impl Slot {
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
         let outcome = match built {
-            Ok(Ok(authenticator)) => Some(Arc::new(authenticator)),
+            Ok(Ok(ports)) => {
+                slot.invalidation.get_or_init(|| ports.invalidation);
+                Some(ports.authenticator)
+            }
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
                 None

@@ -27,64 +27,94 @@ use crate::management_effects::wrapper::{
 };
 use crate::management_envelopes::{ProblemDetail, ResourceResponse};
 use crate::proxy_request_contracts::ContractError;
-use crate::user_contracts::bulk_delete::BulkDeleteUserRequest;
-use crate::user_contracts::bulk_new::BulkNewUserRequest;
+use crate::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
+use crate::user_contracts::bulk_new::{BulkNewUserRequest, BulkNewUserResponse};
 use crate::user_contracts::decode_bulk_user_request;
 
-pub(super) async fn create<B: BulkUsers>(
-    State(backend): State<Arc<Option<B>>>,
-    caller: Option<Extension<AuthContext>>,
-    Extension(tasks): Extension<TaskTracker>,
-    body: Bytes,
-) -> Response {
-    let (auth, request) = match prepare(caller, &body, BulkNewUserRequest::from_value) {
-        Ok(prepared) => prepared,
-        Err(response) => return *response,
-    };
-    managed("bulk_create_users_route", &auth, async {
-        let service = connected(backend.as_ref().as_ref())?;
-        service
-            .create(
-                &request.users,
-                &Call {
-                    auth: &auth,
-                    tasks: &tasks,
-                },
-            )
-            .await
-            .map_err(|error| caught(error, "create"))
-    })
-    .await
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Create,
+    Delete,
 }
 
-pub(super) async fn delete<B: BulkUsers>(
+enum Request {
+    Create(BulkNewUserRequest),
+    Delete(BulkDeleteUserRequest),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reply {
+    Created(BulkNewUserResponse),
+    Deleted(ResourceResponse<Vec<UserDeleteResult>>),
+}
+
+impl Operation {
+    fn prepare(
+        self,
+        caller: Option<Extension<AuthContext>>,
+        body: &[u8],
+        uri: &Uri,
+    ) -> Result<(UserAPIKeyAuth, Request), Box<Response>> {
+        match self {
+            Self::Create => prepare(caller, body, BulkNewUserRequest::from_value)
+                .map(|(auth, data)| (auth, Request::Create(data))),
+            Self::Delete => {
+                prepare_delete(caller, body, uri).map(|(auth, data)| (auth, Request::Delete(data)))
+            }
+        }
+    }
+}
+
+impl Request {
+    fn names(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Create(_) => ("bulk_create_users_route", "create"),
+            Self::Delete(_) => ("bulk_delete_users_action", "delete"),
+        }
+    }
+
+    async fn execute<B: BulkUsers>(
+        &self,
+        backend: &B,
+        call: &Call<'_>,
+        changed_by: Option<&str>,
+    ) -> Result<Reply, Failure<B::Error>> {
+        match self {
+            Self::Create(data) => backend.create(&data.users, call).await.map(Reply::Created),
+            Self::Delete(data) => backend
+                .delete(data, call, changed_by)
+                .await
+                .map(|results| Reply::Deleted(ResourceResponse { data: results })),
+        }
+    }
+}
+
+pub(super) async fn endpoint<B: BulkUsers>(
     State(backend): State<Arc<Option<B>>>,
     caller: Option<Extension<AuthContext>>,
     (uri, headers): (Uri, HeaderMap),
-    Extension(tasks): Extension<TaskTracker>,
+    (Extension(operation), Extension(tasks)): (Extension<Operation>, Extension<TaskTracker>),
     body: Bytes,
 ) -> Response {
-    let (auth, request) = match prepare_delete(caller, &body, &uri) {
+    let (auth, request) = match operation.prepare(caller, &body, &uri) {
         Ok(prepared) => prepared,
         Err(response) => return *response,
     };
+    let (name, action) = request.names();
     let changed_by = headers
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok());
-    managed("bulk_delete_users_action", &auth, async {
+    managed(name, &auth, async {
         let service = connected(backend.as_ref().as_ref())?;
-        let data = service
-            .delete(
-                &request,
-                &Call {
-                    auth: &auth,
-                    tasks: &tasks,
-                },
-                changed_by,
-            )
+        let call = Call {
+            auth: &auth,
+            tasks: &tasks,
+        };
+        request
+            .execute(service, &call, changed_by)
             .await
-            .map_err(|error| caught(error, "delete"))?;
-        Ok(ResourceResponse { data })
+            .map_err(|error| caught(error, action))
     })
     .await
 }

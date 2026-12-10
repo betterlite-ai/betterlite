@@ -44,7 +44,7 @@ async fn bulk_delete_evicts_live_auth_cache() {
     client.execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('target','internal_user')"#, &[]).await.unwrap();
     client.execute(r#"INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ($1,'target','{}')"#, &[&hash]).await.unwrap();
     let state = application(&fixture);
-    assert!(state.auth_key_lookup.invalidation().is_none());
+    assert!(state.auth_key_lookup.invalidation.get().is_none());
     let auth = Slot::install(&state).await.unwrap();
     assert_eq!(
         key_identity(&auth.authenticate(token).await.unwrap().auth)
@@ -52,9 +52,9 @@ async fn bulk_delete_evicts_live_auth_cache() {
             .as_deref(),
         Some("target")
     );
-    let first = state.auth_key_lookup.invalidation().unwrap();
-    let second = state.auth_key_lookup.invalidation().unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
+    let first = state.auth_key_lookup.invalidation.get().unwrap();
+    let second = state.auth_key_lookup.invalidation.get().unwrap();
+    assert!(Arc::ptr_eq(first, second));
     let response = request(&state, r#"{"user_ids":["target"]}"#, None, None).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();

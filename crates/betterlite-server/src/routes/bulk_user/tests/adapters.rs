@@ -23,7 +23,7 @@ async fn production_collaborators() {
     client.batch_execute(r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_email) VALUES ('one','ONE@example.com'),('two','two@example.com')"#).await.unwrap();
     let state = application(&fixture);
     Slot::install(&state).await.unwrap();
-    let live = state.auth_key_lookup.invalidation().unwrap();
+    let live = state.auth_key_lookup.invalidation.get().unwrap();
     let backend = Backend {
         server: Arc::clone(&state),
         store: cli_writer_store(&state).unwrap(),
@@ -31,10 +31,10 @@ async fn production_collaborators() {
     };
     let creation = Creation {
         backend: &backend,
-        invalidation: &live,
+        invalidation: live,
     };
     verify_collaborators(&creation).await;
-    invalidate_membership(&backend, &live).await;
+    invalidate_membership(&backend, live).await;
     drop(client);
     drop(connections);
     fixture.close_async().await.unwrap();

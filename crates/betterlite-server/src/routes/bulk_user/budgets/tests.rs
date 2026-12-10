@@ -17,6 +17,7 @@ use betterlite_server_spend::budget_api::values::BudgetResetClock;
 use betterlite_server_spend::member_budget_patch::ports::BudgetTable as _;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::{Budgets, Table};
@@ -58,8 +59,11 @@ impl RosterTransaction for Roster {
     }
 }
 
+#[rstest]
+#[case::private(Some(Amount(Decimal::ZERO)), "private")]
+#[case::shared(None, "shared")]
 #[tokio::test]
-async fn member_budget_adapters() {
+async fn member_budget_adapters(#[case] max: Option<Amount>, #[case] expected: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -67,7 +71,7 @@ async fn member_budget_adapters() {
     .unwrap();
     let timezone = TimeZoneDatabase::from_env();
     let resolver = Budgets {
-        actor: "caller",
+        actor: "caller".to_owned(),
         clock: BudgetResetClock {
             now: Utc::now(),
             settings: &config.sections.budget_reset,
@@ -75,45 +79,44 @@ async fn member_budget_adapters() {
         },
     };
     let roster = Roster::default();
-    verify_private(&resolver, &roster).await;
-    verify_shared(&resolver, &roster).await;
-}
-
-async fn verify_private(resolver: &Budgets<'_>, roster: &Roster) {
     let request = NewMemberBudget {
-        max_budget_in_team: Some(Amount(Decimal::ZERO)),
+        max_budget_in_team: max,
         allowed_models: None,
         budget_duration: None,
         default_team_budget_id: Some("shared"),
     };
     assert_eq!(
-        resolver.resolve(roster, &request).await.unwrap().as_deref(),
-        Some("private")
+        resolver
+            .resolve(&roster, &request)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(expected)
     );
-    let written = roster.0.lock().unwrap().clone();
-    let fields = written.first().unwrap();
-    assert_eq!(
-        fields.get("created_by"),
-        Some(&JsonData::String("caller".to_owned()))
-    );
-    assert_eq!(
-        fields.get("max_budget"),
-        Some(&serde_json::from_str::<JsonData>("0.0").unwrap())
-    );
+    verify_budget_writes(&roster, max);
 }
 
-async fn verify_shared(resolver: &Budgets<'_>, roster: &Roster) {
-    let shared = NewMemberBudget {
-        max_budget_in_team: None,
-        allowed_models: None,
-        budget_duration: None,
-        default_team_budget_id: Some("shared"),
-    };
-    assert_eq!(
-        resolver.resolve(roster, &shared).await.unwrap().as_deref(),
-        Some("shared")
-    );
-    let table = Table(roster);
+fn verify_budget_writes(roster: &Roster, max: Option<Amount>) {
+    let written = roster.0.lock().unwrap();
+    if max.is_some() {
+        let fields = written.first().unwrap();
+        assert_eq!(
+            fields.get("created_by"),
+            Some(&JsonData::String("caller".to_owned()))
+        );
+        assert_eq!(
+            fields.get("max_budget"),
+            Some(&serde_json::from_str::<JsonData>("0.0").unwrap())
+        );
+    } else {
+        assert!(written.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn shared_budget_records() {
+    let roster = Roster::default();
+    let table = Table(&roster);
     assert_eq!(
         table
             .find_unique("shared")

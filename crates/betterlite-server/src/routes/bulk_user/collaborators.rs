@@ -42,6 +42,27 @@ impl Creation<'_> {
             .map_err(backend::<Infallible>)?)
     }
 
+    async fn json_rows<T, E, F>(
+        &self,
+        sql: &str,
+        values: &[String],
+        decode: F,
+    ) -> Result<Vec<T>, CollaboratorError>
+    where
+        T: Send,
+        F: Fn(&str) -> Result<T, E> + Send + Sync,
+        CollaboratorError: From<E>,
+    {
+        self.rows(sql, values)
+            .await?
+            .iter()
+            .map(|row| {
+                let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
+                decode(&text).map_err(CollaboratorError::from)
+            })
+            .collect()
+    }
+
     async fn identities(
         &self,
         sql: &str,
@@ -93,14 +114,14 @@ impl Collaborators for Creation<'_> {
     }
 
     async fn teams(&self, ids: &[String]) -> Result<Vec<LiteLLMTeamTable>, Self::Error> {
-        let rows = self.rows(r#"SELECT row_to_json(t)::text FROM "LiteLLM_TeamTable" t WHERE team_id = ANY($1::TEXT[])"#, ids).await?;
-        rows.iter()
-            .map(|row| {
-                let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
+        self.json_rows(
+            r#"SELECT row_to_json(t)::text FROM "LiteLLM_TeamTable" t WHERE team_id = ANY($1::TEXT[])"#,
+            ids,
+            |text| {
                 let record = TeamRecord::parse(text.as_bytes())?;
                 decode_team_record(record.as_ref())?.ok_or(CollaboratorError::MissingRow)
-            })
-            .collect()
+            },
+        ).await
     }
 
     async fn billable_count(&self) -> Result<u64, Self::Error> {
@@ -165,12 +186,10 @@ impl Collaborators for Creation<'_> {
     }
 
     async fn audit_rows(&self, ids: &[String]) -> Result<Vec<AuditRow>, Self::Error> {
-        let rows = self.rows(r#"SELECT row_to_json(u)::text FROM "LiteLLM_UserTable" u WHERE user_id = ANY($1::TEXT[]) ORDER BY user_id"#, ids).await?;
-        rows.iter()
-            .map(|row| {
-                let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
-                Ok(serde_json::from_str(&text)?)
-            })
-            .collect()
+        self.json_rows(
+            r#"SELECT row_to_json(u)::text FROM "LiteLLM_UserTable" u WHERE user_id = ANY($1::TEXT[]) ORDER BY user_id"#,
+            ids,
+            serde_json::from_str::<AuditRow>,
+        ).await
     }
 }

@@ -2,8 +2,8 @@ use std::error::Error;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::routing::post;
+use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use tokio_util::task::TaskTracker;
 
@@ -50,11 +50,11 @@ pub fn routes<B: BulkUsers>(backend: Option<B>) -> Router {
     Router::new()
         .route(
             &format!("{MANAGEMENT_V1_PREFIX}/users/bulk"),
-            post(handlers::create::<B>),
+            post(handlers::endpoint::<B>).layer(Extension(handlers::Operation::Create)),
         )
         .route(
             &format!("{MANAGEMENT_V1_PREFIX}/users/bulk_delete"),
-            post(handlers::delete::<B>),
+            post(handlers::endpoint::<B>).layer(Extension(handlers::Operation::Delete)),
         )
         .with_state(Arc::new(backend))
 }
