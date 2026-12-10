@@ -13,7 +13,7 @@ pub async fn proxy_admin_info<Store>(
     request: &UserInfoRequest,
 ) -> Result<UserInfoResponse, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
 {
     let rows = store.admin_rows().await?;
     tracing::debug!("results_keys: {}", redacted_results_summary(&rows));

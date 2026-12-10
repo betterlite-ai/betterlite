@@ -33,8 +33,8 @@ const USER_PERMISSION_SQL: &str = r#"SELECT row_to_json(x)::text FROM (SELECT u.
 // the one admin query for all teams and all non-dashboard keys, still shaped like query_raw's row list
 const ADMIN_SQL: &str = r#"SELECT COALESCE(json_agg(x), '[]'::json)::text FROM (SELECT (SELECT json_agg(t.*) FROM "LiteLLM_TeamTable" t) AS teams, (SELECT json_agg(k.*) FROM "LiteLLM_VerificationToken" k WHERE k."team_id" != 'litellm-dashboard' OR k."team_id" IS NULL) AS keys) x"#;
 
-pub struct PostgresUserInfoStore<'store> {
-    pub store: &'store PostgresStore,
+pub struct PostgresUserInfoStore {
+    pub store: PostgresStore,
 }
 
 const fn client(store: &PostgresStore) -> StoreTableClient<'_> {
@@ -63,7 +63,7 @@ where
     }
 }
 
-impl PostgresUserInfoStore<'_> {
+impl PostgresUserInfoStore {
     async fn text_row(
         &self,
         sql: &str,
@@ -79,9 +79,9 @@ impl PostgresUserInfoStore<'_> {
 }
 
 #[async_trait]
-impl UserInfoStore for PostgresUserInfoStore<'_> {
+impl UserInfoStore for PostgresUserInfoStore {
     async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, UserInfoStoreError> {
-        let client = client(self.store);
+        let client = client(&self.store);
         let operations = operations(&client);
         Ok(operations.user_unique(user_id).await?)
     }
@@ -100,7 +100,7 @@ impl UserInfoStore for PostgresUserInfoStore<'_> {
         &self,
         user_id: &str,
     ) -> Result<Vec<LiteLLMVerificationToken>, UserInfoStoreError> {
-        let client = client(self.store);
+        let client = client(&self.store);
         let operations = operations(&client);
         Ok(operations.keys_for_user(user_id).await?)
     }
@@ -109,7 +109,7 @@ impl UserInfoStore for PostgresUserInfoStore<'_> {
         &self,
         team_ids: &[String],
     ) -> Result<Vec<LiteLLMTeamTable>, UserInfoStoreError> {
-        let client = client(self.store);
+        let client = client(&self.store);
         let operations = operations(&client);
         Ok(operations.teams_by_ids(team_ids).await?)
     }

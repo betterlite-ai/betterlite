@@ -38,7 +38,7 @@ pub async fn user_info<Store, Service, Cache>(
     request: &UserInfoRequest,
 ) -> Result<UserInfoResponse, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
     Service: UserInfoTeamList,
     Cache: SpendCache<Error = Infallible> + Sync,
 {

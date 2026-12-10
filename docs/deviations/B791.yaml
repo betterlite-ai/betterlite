@@ -17,6 +17,16 @@ deviations:
       LiteLLM branches produce the same dictionary of declared fields, which is what betterlite
       emits.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1263-L1267
+  - what: >-
+      Both projections read the model-budget spend counters through B8481's shared services, the
+      spend counter reader BudgetServices hands out, and fall back to the route's own empty spend
+      cache when that cell holds no services; LiteLLM reads model_max_budget_limiter.dual_cache.
+    why: >-
+      BudgetServices keeps the limiter's dual cache private and this task cannot change it, while
+      the counter reader sits over the same spend_counter_cache the limiter enforces on. With a
+      settlement backend installed the report carries the limiter's values; a deployment without
+      one reports zero spend instead of the limiter's counters.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L992-L998
 kept_bugs:
   - what: >-
       disable_master_key_return only hides the master key when the setting is the literal boolean

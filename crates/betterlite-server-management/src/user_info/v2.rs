@@ -24,7 +24,7 @@ pub async fn user_info_v2<Store, Cache>(
     request: &UserInfoRequest,
 ) -> Result<UserInfoV2Response, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
     Cache: SpendCache<Error = Infallible> + Sync,
 {
     let db = store.ok_or(UserInfoError::DatabaseNotConnectedV2(
@@ -73,7 +73,7 @@ async fn target_row<Store>(
     user_id: &str,
 ) -> Result<Option<LiteLLMUserTable>, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
 {
     if request.admin_view || request.caller_id.as_deref() == Some(user_id) {
         return Ok(store.user_with_object_permission(user_id).await?);

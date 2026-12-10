@@ -1,4 +1,5 @@
 mod support;
+mod usage;
 
 use std::sync::Arc;
 
@@ -21,6 +22,8 @@ use betterlite_server_management::key_info::spend::OwnedDurations;
 use betterlite_server_management::proxy_request_contracts::user::info::{
     UserInfoResponse, UserInfoV2Response,
 };
+use betterlite_server_management::user_info::source::UserInfoStore;
+use betterlite_server_management::user_info::source::postgres::PostgresUserInfoStore;
 use jiff::tz::TimeZoneDatabase;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
@@ -33,6 +36,8 @@ use crate::management_effects::wrapper::{
 };
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
 use crate::state::ServerState;
+
+use self::usage::{BudgetCounters, CountersSource};
 
 const V1_PATH: &str = "/user/info";
 const V2_PATH: &str = "/v2/user/info";
@@ -72,7 +77,9 @@ enum RouteResponse {
 struct RouteState {
     server: Arc<ServerState>,
     database: Option<Arc<PostgresStore>>,
+    store: Option<Arc<dyn UserInfoStore>>,
     lookup: Option<Arc<UserLookup>>,
+    counters: Arc<dyn CountersSource>,
     clock: Arc<dyn InvalidationClock>,
     durations: Arc<dyn DurationParser + Send + Sync>,
 }
@@ -80,13 +87,23 @@ struct RouteState {
 // The environment-dependent timezone set resolves once, when the router is built, not per request.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let database = cli_writer_store(state);
+    let store = database.as_ref().map(|writer| -> Arc<dyn UserInfoStore> {
+        Arc::new(PostgresUserInfoStore {
+            store: writer.as_ref().clone(),
+        })
+    });
     Router::new()
         .route(V1_PATH, get(user_info))
         .route(V2_PATH, get(user_info))
         .with_state(RouteState {
             server: Arc::clone(state),
-            database: cli_writer_store(state),
+            database,
+            store,
             lookup: state.auth_key_validation.user_lookup(state, None),
+            counters: Arc::new(BudgetCounters {
+                budget: Arc::clone(&state.virtual_key_auth.central_ports.budget),
+            }),
             clock: Arc::new(InvalidationSystemClock),
             durations: Arc::new(OwnedDurations {
                 zones: TimeZoneDatabase::from_env(),
@@ -129,7 +146,9 @@ async fn user_info(
     let outcome = support::Outcome {
         server: state.server.as_ref(),
         database: state.database.as_ref(),
+        store: state.store.as_deref(),
         lookup: state.lookup.as_deref(),
+        counters: state.counters.counters(),
         auth: &auth,
         tasks: &tasks,
         durations: &state.durations,
@@ -147,3 +166,5 @@ async fn user_info(
         Err(response) => response,
     }
 }
+
+mod tests;

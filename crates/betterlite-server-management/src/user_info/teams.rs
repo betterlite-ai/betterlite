@@ -102,7 +102,7 @@ pub async fn merge_teams<Store, Service>(
     caller_id: Option<&str>,
 ) -> Result<MergedTeams, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
     Service: UserInfoTeamList,
 {
     let answer = service.list_team(user_id).await?;
@@ -144,7 +144,7 @@ async fn appended_rows<Store>(
     caller_id: Option<&str>,
 ) -> Result<Vec<LiteLLMTeamTable>, UserInfoError>
 where
-    Store: UserInfoStore,
+    Store: UserInfoStore + ?Sized,
 {
     if !target_team_ids.is_empty() {
         return Ok(store.teams(target_team_ids).await?);

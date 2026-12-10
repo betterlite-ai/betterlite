@@ -16,11 +16,10 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server_management::key_info::spend::DatabaseSpend;
 use betterlite_server_management::user_contracts::decode_user_info_query;
 use betterlite_server_management::user_info::UserInfoRequest;
-use betterlite_server_management::user_info::error::{UserInfoBuildError, UserInfoError};
-use betterlite_server_management::user_info::source::postgres::PostgresUserInfoStore;
+use betterlite_server_management::user_info::error::UserInfoError;
+use betterlite_server_management::user_info::source::UserInfoStore;
 use betterlite_server_management::user_info::teams::LegacyTeamList;
 use betterlite_server_management::user_info::{v1, v2};
 use chrono::{DateTime, Utc};
@@ -29,6 +28,7 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
+use super::usage;
 use super::{Projection, RouteResponse};
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
@@ -36,6 +36,7 @@ use crate::api::proxy_endpoint_support::{
 use crate::error_body::denial_response;
 use crate::management_effects::wrapper::{ManagementCall, ManagementFailure};
 use crate::mcp_toolsets_and_sessions::RequestParentSpan;
+use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::state::ServerState;
 
 // Starlette binds the query parameter with a plus read as a space, then B2334 reparses only a space-bearing value.
@@ -82,7 +83,9 @@ pub(super) fn management_call<'call>(
 pub(super) struct Outcome<'route> {
     pub(super) server: &'route ServerState,
     pub(super) database: Option<&'route Arc<PostgresStore>>,
+    pub(super) store: Option<&'route dyn UserInfoStore>,
     pub(super) lookup: Option<&'route UserLookup>,
+    pub(super) counters: Option<Arc<dyn JobSpendReader>>,
     pub(super) auth: &'route UserAPIKeyAuth,
     pub(super) tasks: &'route TaskTracker,
     pub(super) durations: &'route Arc<dyn DurationParser + Send + Sync>,
@@ -113,18 +116,20 @@ pub(super) async fn projection_outcome(
     outcome: &Outcome<'_>,
     projection: Projection,
 ) -> Result<RouteResponse, UserInfoError> {
-    let store = outcome.database.map(|database| PostgresUserInfoStore {
-        store: database.as_ref(),
-    });
     let runtime = BudgetRuntime {
         durations: outcome.durations.as_ref(),
         now: outcome.now,
     };
-    let spend = spend_cache(outcome.database, outcome.durations, outcome.tasks)?;
+    let spend = usage::spend_cache(
+        outcome.database,
+        outcome.counters.clone(),
+        outcome.durations,
+        outcome.tasks,
+    )?;
     let response = match projection {
         Projection::V1 => RouteResponse::V1(
             v1::user_info(
-                store.as_ref(),
+                outcome.store,
                 &outcome.team_service(),
                 spend.as_ref(),
                 runtime,
@@ -133,25 +138,10 @@ pub(super) async fn projection_outcome(
             .await?,
         ),
         Projection::V2 => RouteResponse::V2(Box::new(
-            v2::user_info_v2(store.as_ref(), spend.as_ref(), runtime, outcome.request).await?,
+            v2::user_info_v2(outcome.store, spend.as_ref(), runtime, outcome.request).await?,
         )),
     };
     Ok(response)
-}
-
-// B3005 reads the limiter's dual cache; the route's DatabaseSpend is that cache.
-#[cfg_attr(test, mutants::skip)]
-fn spend_cache(
-    database: Option<&Arc<PostgresStore>>,
-    durations: &Arc<dyn DurationParser + Send + Sync>,
-    tasks: &TaskTracker,
-) -> Result<Option<DatabaseSpend>, UserInfoError> {
-    let Some(pool) = database else {
-        return Ok(None);
-    };
-    let spend = DatabaseSpend::new(pool.as_ref().clone(), Arc::clone(durations), tasks.clone())
-        .map_err(UserInfoBuildError::from)?;
-    Ok(Some(spend))
 }
 
 // Every user-info error keeps LiteLLM's classes: an HTTPException detail, or an ordinary exception text.
