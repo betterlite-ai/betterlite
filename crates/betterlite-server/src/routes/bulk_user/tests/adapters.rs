@@ -169,9 +169,8 @@ fn a_configured_tzdir_is_used() {
 fn an_unreadable_tzdir_is_reported() {
     let environment = BTreeMap::from([("TZDIR".to_owned(), "/nonexistent/zoneinfo".to_owned())]);
     let dependencies = Dependencies::from_environment(&environment);
-    let failure = match &dependencies.timezone {
-        Ok(_) => panic!("the unreadable TZDIR fell back to the bundled data"),
-        Err(failure) => failure,
+    let Err(failure) = &dependencies.timezone else {
+        panic!("the unreadable TZDIR fell back to the bundled data");
     };
     assert_eq!(failure.directory, "/nonexistent/zoneinfo");
     assert_eq!(

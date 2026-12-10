@@ -85,7 +85,10 @@ async fn cancelled_install_retries_into_the_live_invalidation() {
             .await
             .is_err()
     );
-    state.auth_key_lookup.tasks.wait().await;
+    state.auth_key_lookup.tasks.close();
+    timeout(Duration::from_secs(30), state.auth_key_lookup.tasks.wait())
+        .await
+        .expect("the cancelled composition did not finish");
     let published = Arc::clone(state.auth_key_lookup.invalidation.get().unwrap());
     let auth = Slot::install(&state).await.unwrap();
     assert!(Arc::ptr_eq(
