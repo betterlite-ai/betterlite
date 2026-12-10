@@ -6,6 +6,7 @@ use betterlite_openai::deepinfra::rerank;
 use betterlite_openai::deepinfra::rerank::response::error::decode_deepinfra_error;
 use betterlite_openai::host_rerank::{self, HostProvider};
 use betterlite_openai::openai_base_config::Headers;
+use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::FamilyRerankConfig;
@@ -31,15 +32,34 @@ fn map_family_params(config: RerankConfig, request: &MapCohereRerankParams<'_>) 
         RerankConfig::CohereV2 => {
             cohere_rerank::map_rerank_params(RerankVersion::V2, options, options)
         }
-        RerankConfig::Infinity => host_rerank::map_params(HostProvider::Infinity, options, options),
-        RerankConfig::JinaAi => host_rerank::map_params(HostProvider::Jina, options, options),
-        RerankConfig::Deepinfra => rerank::map_cohere_rerank_params(&rerank::MapRequest {
-            non_default_params: request.non_default_params,
-            query: request.query,
-            documents: request.documents,
-        }),
+        RerankConfig::Infinity => map_host_params(HostProvider::Infinity, options),
+        RerankConfig::JinaAi => map_host_params(HostProvider::Jina, options),
+        RerankConfig::Deepinfra => {
+            let non_default_params = indexmap_params(request.non_default_params);
+            rerank::map_cohere_rerank_params(&rerank::MapRequest {
+                non_default_params: &non_default_params,
+                query: request.query,
+                documents: request.documents,
+            })
+            .into_iter()
+            .collect()
+        }
         RerankConfig::Voyage => voyage_params(request),
     }
+}
+
+fn map_host_params(provider: HostProvider, params: &Params) -> Params {
+    let options = indexmap_params(params);
+    host_rerank::map_params(provider, &options, &options)
+        .into_iter()
+        .collect()
+}
+
+fn indexmap_params(params: &Params) -> IndexMap<String, Json> {
+    params
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 impl BaseRerankConfig for FamilyRerankConfig<'_> {
