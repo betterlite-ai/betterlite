@@ -523,7 +523,7 @@ async fn patch_preflight() {
 #[tokio::test]
 async fn storage_db_enable_or_debug_failure() {
     let lookup: BTreeMap<String, String> =
-        [("STORE_MODEL_IN_DB".to_owned(), "true".to_owned())].into();
+        BTreeMap::from([("STORE_MODEL_IN_DB".to_owned(), "true".to_owned())]);
     let enabled = ConfigLoader { lookup }
         .load("")
         .expect("the config loads")
