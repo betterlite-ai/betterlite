@@ -8,7 +8,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use crate::team_request_contracts::create::NewTeamRequest;
 
 use super::SSO_HANDLER_KEY_ALIAS;
-use super::defaults::{TeamDefaults, base_team_request, cast_default_team_params};
+use super::defaults::{TeamDefaults, cast_default_team_params};
 use super::error::GraphSyncError;
 
 // new_team as the SSO path reaches it: B804's service behind a port, so a test can watch what it writes
@@ -25,8 +25,7 @@ pub trait SsoTeamService: Send + Sync {
     ) -> Result<(), GraphSyncError>;
 }
 
-// ast-grep-ignore: no-long-names - LiteLLM names this method
-pub async fn create_litellm_teams_from_service_principal_team_ids(
+pub async fn create_assigned_teams(
     service_principal_teams: &[MicrosoftServicePrincipalTeam],
     service: &dyn SsoTeamService,
     defaults: Option<TeamDefaults<'_>>,
@@ -43,7 +42,7 @@ pub async fn create_litellm_teams_from_service_principal_team_ids(
             );
             continue;
         };
-        create_litellm_team_from_sso_group(
+        create_sso_team(
             team_id,
             team.principal_display_name.as_deref(),
             defaults,
@@ -54,8 +53,7 @@ pub async fn create_litellm_teams_from_service_principal_team_ids(
     Ok(())
 }
 
-// ast-grep-ignore: no-long-names - LiteLLM names this method
-pub async fn create_litellm_team_from_sso_group(
+pub async fn create_sso_team(
     team_id: &str,
     team_name: Option<&str>,
     defaults: Option<TeamDefaults<'_>>,
@@ -83,10 +81,7 @@ async fn create_team_inside_catch(
         tracing::debug!(team_id, team_name = ?team_name, "Team already exists");
         return Ok(());
     }
-    let request = match defaults {
-        Some(defaults) => cast_default_team_params(team_id, team_name, defaults)?,
-        None => base_team_request(team_id, team_name)?,
-    };
+    let request = cast_default_team_params(team_id, team_name, defaults)?;
     let caller = sso_handler_caller()?;
     service.create_team(&request, &caller).await
 }

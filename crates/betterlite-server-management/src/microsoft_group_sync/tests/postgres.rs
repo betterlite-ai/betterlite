@@ -149,24 +149,28 @@ fn user_lookup() -> UserLookup {
 
 struct UnusedBudgetWrites;
 
+impl UnusedBudgetWrites {
+    fn reject() -> TeamMemberBudgetError {
+        TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
+            detail: String::from("an SSO team create writes no member budget"),
+        })
+    }
+}
+
 #[async_trait]
 impl MemberBudgetWrites for UnusedBudgetWrites {
     async fn new_budget(
         &self,
         _request: BudgetNewRequest,
     ) -> Result<String, TeamMemberBudgetError> {
-        Err(TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
-            detail: String::from("an SSO team create writes no member budget"),
-        }))
+        Err(Self::reject())
     }
 
     async fn update_budget(
         &self,
         _request: BudgetNewRequest,
     ) -> Result<String, TeamMemberBudgetError> {
-        Err(TeamMemberBudgetError::Budget(BudgetWriteError::Rejected {
-            detail: String::from("an SSO team create writes no member budget"),
-        }))
+        Err(Self::reject())
     }
 }
 

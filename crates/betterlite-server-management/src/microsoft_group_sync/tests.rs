@@ -29,9 +29,9 @@ use super::MAX_GRAPH_API_PAGES;
 use super::decode::{
     decode_microsoft_graph_page, decode_service_principal_page, directory_group_ids,
 };
-use super::defaults::{TeamDefaults, base_team_request, cast_default_team_params};
+use super::defaults::{TeamDefaults, cast_default_team_params};
 use super::error::GraphSyncError;
-use super::service::{GraphSync, get_group_ids_from_service_principal};
+use super::service::{GraphSync, read_assignments};
 use super::teams::{SsoTeamService, sso_handler_caller};
 
 mod postgres;
@@ -343,7 +343,7 @@ fn dictionary_defaults_are_copied_and_the_group_id_wins() {
     let request = cast_default_team_params(
         "group-1",
         Some("Group One"),
-        TeamDefaults::Dictionary(&defaults),
+        Some(TeamDefaults::Dictionary(&defaults)),
     )
     .unwrap();
     assert_eq!(request.team.team_id.as_deref(), Some("group-1"));
@@ -379,9 +379,12 @@ fn typed_defaults_overlay_every_declared_field_after_the_dump() {
         team_member_permissions: Some(vec![String::from("/key/generate")]),
         organization_id: Some(String::from("org-1")),
     };
-    let request =
-        cast_default_team_params("group-2", Some("Group Two"), TeamDefaults::Typed(&defaults))
-            .unwrap();
+    let request = cast_default_team_params(
+        "group-2",
+        Some("Group Two"),
+        Some(TeamDefaults::Typed(&defaults)),
+    )
+    .unwrap();
     let JsonData::Object(fields) = &request.raw else {
         panic!("a team request document");
     };
@@ -407,7 +410,7 @@ fn typed_defaults_overlay_every_declared_field_after_the_dump() {
 fn typed_defaults_keep_an_explicit_null_duration_key() {
     let defaults = DefaultTeamSsoParams::default();
     let request =
-        cast_default_team_params("group-3", None, TeamDefaults::Typed(&defaults)).unwrap();
+        cast_default_team_params("group-3", None, Some(TeamDefaults::Typed(&defaults))).unwrap();
     let JsonData::Object(fields) = &request.raw else {
         panic!("a team request document");
     };
@@ -418,7 +421,7 @@ fn typed_defaults_keep_an_explicit_null_duration_key() {
 
 #[test]
 fn a_request_without_defaults_names_only_the_group() {
-    let request = base_team_request("group-4", None).unwrap();
+    let request = cast_default_team_params("group-4", None, None).unwrap();
     let JsonData::Object(fields) = &request.raw else {
         panic!("a team request document");
     };
@@ -541,10 +544,9 @@ async fn the_assignment_traversal_stops_after_two_hundred_pages() {
     let server = peer(replies).await;
     let transport = transport();
     let token = SecretString::from(String::from("token-1"));
-    let (group_ids, teams) =
-        get_group_ids_from_service_principal(&transport, &server.base, "sp-1", Some(&token))
-            .await
-            .unwrap();
+    let (group_ids, teams) = read_assignments(&transport, &server.base, "sp-1", Some(&token))
+        .await
+        .unwrap();
     assert_eq!(group_ids.len(), MAX_GRAPH_API_PAGES);
     assert_eq!(teams.len(), MAX_GRAPH_API_PAGES);
     assert_eq!(

@@ -15,7 +15,7 @@ use super::decode::{
 };
 use super::defaults::TeamDefaults;
 use super::error::GraphSyncError;
-use super::teams::{SsoTeamService, create_litellm_teams_from_service_principal_team_ids};
+use super::teams::{SsoTeamService, create_assigned_teams};
 
 // one Microsoft SSO sign-in's Graph reads and the teams they create, with the configured endpoint and defaults
 pub struct GraphSync<'sync> {
@@ -46,7 +46,7 @@ impl GraphSync<'_> {
     ) -> Result<Vec<String>, GraphSyncError> {
         let mut assigned_ids = Vec::new();
         if let Some(service_principal_id) = self.settings.service_principal_id.as_deref() {
-            let (group_ids, teams) = get_group_ids_from_service_principal(
+            let (group_ids, teams) = read_assignments(
                 self.transport,
                 &self.settings.graph_api_base_url,
                 service_principal_id,
@@ -56,12 +56,7 @@ impl GraphSync<'_> {
             tracing::debug!(?group_ids, "Service principal group IDs");
             assigned_ids = group_ids;
             if !assigned_ids.is_empty() {
-                create_litellm_teams_from_service_principal_team_ids(
-                    &teams,
-                    self.teams,
-                    self.defaults,
-                )
-                .await?;
+                create_assigned_teams(&teams, self.teams, self.defaults).await?;
             }
         }
         let mut group_ids = self.membership_group_ids(access_token).await?;
@@ -126,8 +121,7 @@ pub async fn fetch_and_parse_groups(
     Ok((group_ids, response.odata_next_link))
 }
 
-// ast-grep-ignore: no-long-names - LiteLLM names this method
-pub async fn get_group_ids_from_service_principal(
+pub async fn read_assignments(
     transport: &ProxiedClient,
     base_url: &str,
     service_principal_id: &str,
