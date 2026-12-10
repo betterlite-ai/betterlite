@@ -14,6 +14,9 @@ use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use betterlite_auth::auth_invalidation::clock::SystemClock as InvalidationSystemClock;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::Config;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -36,6 +39,7 @@ use tower::ServiceExt as _;
 
 use super::usage::{BudgetCounters, CountersSource};
 use super::{RouteState, SpanTransport, V1_PATH, V2_PATH, user_info};
+use crate::app::callbacks::telemetry;
 use crate::auth_context::testing::master_caller;
 use crate::budget_services::tests::support::{cache, disabled_services, seed_spend};
 use crate::management_payload::otel_span::ManagementSpanTransport;
@@ -357,4 +361,75 @@ async fn management_failure_emits_a_span_with_the_callers_parent() {
         Some(trace_id)
     );
     assert!(span.exception.is_some());
+}
+
+const OTEL_CALLBACK: &str = "litellm_settings:\n  callbacks: [\"otel\"]\n";
+
+fn callback_config(source: &str) -> Config {
+    let lookup = BTreeMap::<String, String>::new();
+    let loader = ConfigLoader { lookup };
+    loader.load(source).expect("the callback config loads")
+}
+
+fn policy() -> Arc<ProxyPolicy> {
+    let primary = BTreeMap::new();
+    let fallback = BTreeMap::new();
+    Arc::new(ProxyPolicy {
+        no_proxy: String::new(),
+        primary,
+        fallback,
+        warnings: Vec::new(),
+    })
+}
+
+// The B3842 switch reads the environment once, and an unreadable value counts as off.
+#[test]
+fn v2_flag_reads_the_environment() {
+    let enabled = BTreeMap::from([(String::from("LITELLM_OTEL_V2"), String::from("true"))]);
+    assert!(telemetry::otel_v2_enabled(&enabled));
+    let absent = BTreeMap::<String, String>::new();
+    assert!(!telemetry::otel_v2_enabled(&absent));
+    let broken = BTreeMap::from([(String::from("LITELLM_OTEL_V2"), String::from("maybe"))]);
+    assert!(!telemetry::otel_v2_enabled(&broken));
+}
+
+// A listed otel callback with V2 off builds the span transport the routes then hand to the wrapper.
+#[test]
+fn otel_listed_builds_transport() {
+    let environment = BTreeMap::<String, String>::new();
+    let proxy = policy();
+    let transport = telemetry::management_transport(
+        &callback_config(OTEL_CALLBACK),
+        &environment,
+        &proxy,
+        false,
+    )
+    .expect("the management transport builds");
+    assert!(transport.is_some());
+}
+
+// Without an otel callback the legacy logger LiteLLM imports is absent, so no transport exists.
+#[test]
+fn absent_without_otel_callback() {
+    let environment = BTreeMap::<String, String>::new();
+    let proxy = policy();
+    let transport =
+        telemetry::management_transport(&callback_config(""), &environment, &proxy, false)
+            .expect("the management transport resolves");
+    assert!(transport.is_none());
+}
+
+// Under LITELLM_OTEL_V2 the v2 span path owns management spans, so the legacy transport stays absent.
+#[test]
+fn absent_under_otel_v2() {
+    let environment = BTreeMap::<String, String>::new();
+    let proxy = policy();
+    let transport = telemetry::management_transport(
+        &callback_config(OTEL_CALLBACK),
+        &environment,
+        &proxy,
+        true,
+    )
+    .expect("the management transport resolves");
+    assert!(transport.is_none());
 }
