@@ -53,9 +53,9 @@ pub(crate) trait ExistingWriteBody: Sized + Send {
 }
 
 // Which store call a body makes: a replace for PUT, a patch for PATCH.
-pub(crate) enum Persist<'a> {
-    Replace(&'a AgentConfig),
-    Patch(&'a PatchAgentRequest),
+pub(crate) enum Persist<'request> {
+    Replace(&'request AgentConfig),
+    Patch(&'request PatchAgentRequest),
 }
 
 impl ExistingWriteBody for AgentConfig {

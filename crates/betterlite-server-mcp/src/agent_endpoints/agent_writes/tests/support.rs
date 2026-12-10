@@ -122,24 +122,25 @@ pub(crate) struct StoreRecords {
     pub(crate) deleted: Vec<String>,
 }
 
-enum FakeCall<'a> {
+#[derive(Clone, Copy)]
+enum FakeCall<'call> {
     Add {
-        agent: &'a AgentConfig,
-        created_by: &'a str,
-        agent_id: Option<&'a str>,
+        agent: &'call AgentConfig,
+        created_by: &'call str,
+        agent_id: Option<&'call str>,
     },
     Update {
-        agent_id: &'a str,
-        agent: &'a AgentConfig,
-        updated_by: &'a str,
+        agent_id: &'call str,
+        agent: &'call AgentConfig,
+        updated_by: &'call str,
     },
     Patch {
-        agent_id: &'a str,
-        agent: &'a PatchAgentRequest,
-        updated_by: &'a str,
+        agent_id: &'call str,
+        agent: &'call PatchAgentRequest,
+        updated_by: &'call str,
     },
     Delete {
-        agent_id: &'a str,
+        agent_id: &'call str,
     },
 }
 
