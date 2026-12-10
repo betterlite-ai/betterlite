@@ -21,6 +21,8 @@ use betterlite_config::sections::jwt_settings::Settings;
 use betterlite_config::sections::jwt_team_authorization::Settings as Policy;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 #[path = "ports.rs"]
@@ -92,21 +94,25 @@ impl Scenario {
     pub(crate) fn events(&self) -> Vec<String> {
         self.world.events.lock().unwrap().clone()
     }
-    pub(crate) async fn run(&self) -> Result<Authorization, AuthorizationError> {
-        let world = Arc::new(self.world.clone());
-        let (lookup, memberships) = world::lookups(&world);
-        let aliases = BTreeMap::new();
-        let models = ModelAccessContext {
-            view: None,
-            global_model_aliases: &aliases,
-            compaction: None,
-            provider: &UnresolvedProviderInference,
-            max_recurse_depth: 100,
-        };
-        let result = execute(self, &world, &lookup, &memberships, &models).await;
-        memberships.tasks.close();
-        memberships.tasks.wait().await;
-        result
+    pub(crate) fn run(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Authorization, AuthorizationError>> + Send + '_>> {
+        Box::pin(async move {
+            let world = Arc::new(self.world.clone());
+            let (lookup, memberships) = world::lookups(&world);
+            let aliases = BTreeMap::new();
+            let models = ModelAccessContext {
+                view: None,
+                global_model_aliases: &aliases,
+                compaction: None,
+                provider: &UnresolvedProviderInference,
+                max_recurse_depth: 100,
+            };
+            let result = execute(self, &world, &lookup, &memberships, &models).await;
+            memberships.tasks.close();
+            memberships.tasks.wait().await;
+            result
+        })
     }
 }
 

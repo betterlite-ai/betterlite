@@ -13,6 +13,7 @@ use axum::http::Request;
 use betterlite_auth::jwt_team_authorization::selection::RequestFacts;
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -107,8 +108,10 @@ fn request_facts(facts: StageRequest) -> RequestFacts {
         .body
         .get("model")
         .or_else(|| facts.query.get("model"))
-        .and_then(|value| value.as_str())
-        .map(str::to_owned);
+        .and_then(|value| match value {
+            Json::Text(text) => Some(text.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        });
     let headers = facts
         .headers
         .iter()

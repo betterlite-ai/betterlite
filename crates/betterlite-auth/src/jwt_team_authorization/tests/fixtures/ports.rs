@@ -120,10 +120,10 @@ impl MembershipCache for World {
 impl TeamMembershipRows for World {
     async fn find_membership(
         &self,
-        user: &str,
-        team: &str,
+        user_id: &str,
+        team_id: &str,
     ) -> Result<Option<LiteLLMTeamMembership>, MembershipReadFailure> {
-        Ok(Some(member(user, team)))
+        Ok(Some(member(user_id, team_id)))
     }
 }
 #[async_trait]

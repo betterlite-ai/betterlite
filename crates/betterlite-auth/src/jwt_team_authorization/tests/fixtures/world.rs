@@ -75,22 +75,23 @@ impl Default for World {
 }
 #[async_trait]
 impl TeamStore for World {
-    async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_team(&self, team_id: &str, use_writer: bool) -> StoreAnswer<Option<JsonData>> {
         let mut events = self.events.lock().unwrap();
         let reads = events
             .iter()
             .filter(|event| event.starts_with("read:"))
             .count();
-        events.push(format!("read:{id}:{writer}"));
+        events.push(format!("read:{team_id}:{use_writer}"));
+        drop(events);
         Ok(if self.fail_second_read && reads > 0 {
             None
         } else {
-            self.teams.get(id).cloned()
+            self.teams.get(team_id).cloned()
         })
     }
-    async fn find_by_alias(&self, alias: &str) -> StoreAnswer<Vec<JsonData>> {
-        Ok(if alias == "alias-a" {
-            vec![self.teams.get("a").unwrap().clone()]
+    async fn find_by_alias(&self, team_alias: &str) -> StoreAnswer<Vec<JsonData>> {
+        Ok(if team_alias == "alias-a" {
+            self.teams.get("a").cloned().into_iter().collect()
         } else {
             Vec::new()
         })
@@ -151,7 +152,7 @@ impl OrgReader for World {
 }
 #[async_trait]
 impl ProvisioningWrites for World {
-    async fn update_user_role(&self, id: &str, role: &str) -> Result<(), ProvisioningError> {
+    async fn update_user_role(&self, user_id: &str, role: &str) -> Result<(), ProvisioningError> {
         self.events.lock().unwrap().push(String::from("sync:role"));
         if let Some(pool) = &self.pool {
             pool.get()
@@ -159,7 +160,7 @@ impl ProvisioningWrites for World {
                 .unwrap()
                 .execute(
                     r#"UPDATE "LiteLLM_UserTable" SET user_role=$2 WHERE user_id=$1"#,
-                    &[&id, &role],
+                    &[&user_id, &role],
                 )
                 .await
                 .unwrap();

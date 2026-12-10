@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use axum::body::to_bytes;
-use axum::http::StatusCode;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{Request, StatusCode};
 use betterlite_auth as auth;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,28 @@ mod application;
 mod fixtures;
 #[path = "../../../../betterlite-auth/src/jwt_team_authorization/tests/fixtures/postgres.rs"]
 mod postgres;
+use crate::auth::stage_request::StageRequest;
 use fixtures::Scenario;
+
+#[rstest::rstest]
+#[case::body(r#"{"model":"body"}"#, Some("body"))]
+#[case::query("{}", Some("query"))]
+#[case::empty(r#"{"model":""}"#, Some(""))]
+#[case::null(r#"{"model":null}"#, None)]
+#[case::boolean(r#"{"model":true}"#, None)]
+#[case::number(r#"{"model":1}"#, None)]
+#[case::list(r#"{"model":[]}"#, None)]
+#[case::object(r#"{"model":{}}"#, None)]
+fn request_model_precedence(#[case] body: &'static str, #[case] expected: Option<&str>) {
+    let request = Request::builder()
+        .uri("/v1/chat/completions?model=query")
+        .header("content-type", "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let bytes = Bytes::from_static(body.as_bytes());
+    let facts = super::request_facts(StageRequest::read(&request, Some(&bytes)));
+    assert_eq!(facts.requested_model.as_deref(), expected);
+}
 
 #[tokio::test]
 async fn stage_is_registered() {

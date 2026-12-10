@@ -199,8 +199,14 @@ async fn managed_claim_scope() {
     scene.managed();
     scene.claims(r#"{"teams":["b","a"]}"#);
     scene.run().await.unwrap();
-    let calls = scene.world.delegations.lock().unwrap();
-    let call = calls.last().unwrap();
+    let call = scene
+        .world
+        .delegations
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     let ids: Vec<&str> = call
         .allowed_team_ids
         .as_ref()
@@ -218,8 +224,14 @@ async fn managed_alias_scope() {
     scene.managed();
     scene.claims(r#"{"alias":"alias-a"}"#);
     scene.run().await.unwrap();
-    let calls = scene.world.delegations.lock().unwrap();
-    let call = calls.last().unwrap();
+    let call = scene
+        .world
+        .delegations
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(
         call.allowed_team_ids
             .as_ref()
@@ -244,9 +256,16 @@ async fn managed_fallback_unscoped() {
     scene.claims(r#"{"teams":["a"]}"#);
     scene.header("a");
     scene.run().await.unwrap();
-    let calls = scene.world.delegations.lock().unwrap();
-    assert!(calls.last().unwrap().allowed_team_ids.is_none());
-    assert!(calls.last().unwrap().explicit_team);
+    let call = scene
+        .world
+        .delegations
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(call.allowed_team_ids.is_none());
+    assert!(call.explicit_team);
 }
 
 #[tokio::test]
