@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_key_budgets::spend::SpendReadFailure;
 use betterlite_auth::current_spend::CurrentSpendError;
-use betterlite_auth::spend_reseed::cache::ReseedCache;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_auth::spend_reseed::values::cache_amount;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_cache::backend::memory::MemoryCacheOps;

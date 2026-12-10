@@ -212,15 +212,15 @@ where
         if reservations_enabled {
             return Err(BudgetServicesError::MissingSettlementBackend);
         }
-        let settlement = Arc::new(NoSettlement);
+        let no_settlement = Arc::new(NoSettlement);
         return Ok(SettlementPorts {
-            settlement: Arc::<NoSettlement>::clone(&settlement),
-            releaser: Arc::<NoSettlement>::clone(&settlement),
+            settlement: Arc::<NoSettlement>::clone(&no_settlement),
+            releaser: Arc::<NoSettlement>::clone(&no_settlement),
             spend: Some(SpendCounters {
                 reader: Arc::new(SpendCounterCache {
                     cache: spend_counter_cache,
                 }),
-                writer: Arc::<NoSettlement>::clone(&settlement),
+                writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
         });
     };
