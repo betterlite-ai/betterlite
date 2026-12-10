@@ -25,7 +25,9 @@ impl UpdateDetail {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Text(text) | Self::Error(text) => text.clone(),
+            Self::Text(text) => text.clone(),
+            // ProxyException stores str(detail), and Python renders a one-entry dict as its repr.
+            Self::Error(text) => format!("{{'error': '{text}'}}"),
         }
     }
 }
