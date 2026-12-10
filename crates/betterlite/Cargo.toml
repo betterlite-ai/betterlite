@@ -11,6 +11,7 @@ saml = ["betterlite-server/saml"]
 [dependencies]
 async-trait = "0.1.92"
 axum.workspace = true
+base64 = "0.23.1"
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-cache = { path = "../betterlite-cache" }
@@ -25,11 +26,13 @@ betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-provider = { path = "../betterlite-provider" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
 betterlite-server-base = { path = "../betterlite-server-base" }
@@ -53,6 +56,7 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json = "1.0.145"
 sha2.workspace = true
+tempfile = "3.27.0"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
@@ -75,7 +79,6 @@ mutants = "0.0.4"
 rstest = "=0.27.0"
 serde.workspace = true
 serde_json = "1.0.145"
-tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }
 tokio-postgres.workspace = true
 
