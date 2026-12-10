@@ -42,7 +42,7 @@ use crate::team_member_add_service::MEMBER_ADD_TX_TIMEOUT;
 use crate::team_member_budgets::error::{BudgetWriteError, TeamMemberBudgetError};
 use crate::team_member_budgets::ports::{BudgetIdGenerator, MemberBudgetWrites};
 
-use super::{Run, failure, page, peer, run_membership};
+use super::{Peer, Run, failure, page, peer, run_membership};
 
 #[derive(Parser)]
 struct Environment {
