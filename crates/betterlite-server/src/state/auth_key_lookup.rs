@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_config::types::Config;
@@ -24,10 +25,15 @@ pub struct Slot {
     building: AsyncMutex<()>,
 }
 
+pub(crate) struct InstalledPorts {
+    pub(crate) authenticator: Arc<dyn KeyAuthenticator>,
+    pub(crate) invalidation: Arc<AuthInvalidation>,
+}
+
 enum Installed {
     Unbuilt,
     Failed,
-    Ready(Arc<dyn KeyAuthenticator>),
+    Ready(Arc<InstalledPorts>),
 }
 
 impl Slot {
@@ -47,8 +53,19 @@ impl Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
         {
-            Installed::Ready(authenticator) => Some(Arc::clone(authenticator)),
+            Installed::Ready(authenticator) => Some(Arc::clone(&authenticator.authenticator)),
             Installed::Failed | Installed::Unbuilt => None,
+        }
+    }
+
+    pub(crate) fn invalidation(&self) -> Option<Arc<AuthInvalidation>> {
+        match &*self
+            .installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            Installed::Ready(ports) => Some(Arc::clone(&ports.invalidation)),
+            Installed::Unbuilt | Installed::Failed => None,
         }
     }
 
@@ -62,7 +79,9 @@ impl Slot {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             match &*installed {
-                Installed::Ready(authenticator) => return Some(Arc::clone(authenticator)),
+                Installed::Ready(authenticator) => {
+                    return Some(Arc::clone(&authenticator.authenticator));
+                }
                 Installed::Failed => return None,
                 Installed::Unbuilt => {}
             }
@@ -74,7 +93,7 @@ impl Slot {
             .spawn_blocking(move || compose(&server, &tasks))
             .await;
         let outcome = match built {
-            Ok(Ok(authenticator)) => Some(authenticator),
+            Ok(Ok(authenticator)) => Some(Arc::new(authenticator)),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the database key authentication did not install");
                 None

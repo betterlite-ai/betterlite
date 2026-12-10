@@ -18,6 +18,7 @@ use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
+use super::InstalledPorts;
 use super::error::InstallError;
 use super::failure_hook::AlertsKeyFailureHook;
 use super::master_sink::CachedMasterKey;
@@ -31,7 +32,7 @@ use crate::state::end_user_identity::production_cache;
 pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
-) -> Result<Arc<dyn KeyAuthenticator>, InstallError> {
+) -> Result<InstalledPorts, InstallError> {
     let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
@@ -41,14 +42,18 @@ pub(super) fn compose(
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
-    Ok(Arc::new(HashedKeyAuthenticator {
+    let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(HashedKeyAuthenticator {
         lookups: Arc::new(KeyLookups {
             reader: Some(reader),
             cache: key_cache,
             writer,
             permissions: Some(permissions),
         }),
-    }))
+    });
+    Ok(InstalledPorts {
+        authenticator,
+        invalidation,
+    })
 }
 
 fn permission_source(
