@@ -2,16 +2,11 @@ use self::configuration::{Prepared, prepare};
 use super::{DebugFlow, error::Error, projection::Claims};
 
 mod configuration;
+mod raw;
 use crate::generic_sso_callback::{
     GenericSsoCallback, SsoExchangeResult, get_generic_sso_response,
 };
-use crate::google_sso::{
-    GoogleCallback, GoogleSsoConfig, GoogleSsoResponse, get_google_callback_response,
-};
-use crate::microsoft_group_sync::defaults::TeamDefaults;
-use crate::microsoft_group_sync::service::GraphSync;
 use crate::microsoft_group_sync::teams::SsoTeamService;
-use crate::microsoft_login::{LoginConfig, LoginContext, LoginResponse, microsoft_callback};
 use crate::sso_callback_input::{groups::sso_jwt_handler, query::decode_oauth_callback_query};
 use crate::sso_login_entry::oauth::{LoginProvider, authorize};
 use crate::sso_login_entry::state::SsoLoginEntryState;
@@ -29,10 +24,8 @@ use betterlite_config::microsoft_group_sync::Settings as GraphSettings;
 use betterlite_config::microsoft_login::Settings as MicrosoftAttributes;
 use betterlite_config::sections::sso_callback_input::Settings as GroupSettings;
 use betterlite_config::sso_claims::ClaimAttributes;
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_server_base::request_host::RequestHost;
 use cookie::Cookie;
-use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -117,51 +110,6 @@ where
     Redis: VerifierCache,
     User: VerifierCache,
 {
-    async fn google(
-        &self,
-        config: &GoogleSsoConfig,
-        callback: CallbackRequest<'_>,
-    ) -> Result<Claims, Error> {
-        match get_google_callback_response(
-            &self.login.transport,
-            config,
-            &GoogleCallback {
-                url: callback.url,
-                sso_state_cookie: callback.sso_state_cookie,
-            },
-            true,
-        )
-        .await?
-        {
-            GoogleSsoResponse::Raw(raw) => raw_claims(&raw),
-            GoogleSsoResponse::Converted(identity) => raw_claims(&identity),
-        }
-    }
-
-    async fn microsoft(
-        &self,
-        config: &LoginConfig<'_>,
-        callback: CallbackRequest<'_>,
-    ) -> Result<Claims, Error> {
-        let graph = GraphSync {
-            transport: &self.login.transport,
-            settings: &self.graph,
-            defaults: self
-                .graph
-                .default_team_params
-                .as_ref()
-                .map(TeamDefaults::Dictionary),
-            teams: self.teams.as_ref(),
-        };
-        let result =
-            microsoft_callback(&graph, config, callback, &mut LoginContext::default(), true)
-                .await?;
-        match result {
-            LoginResponse::Raw(raw) => raw_claims(&raw),
-            LoginResponse::Converted(identity) => raw_claims(&identity),
-        }
-    }
-
     async fn run_exchange(
         &self,
         provider: LoginProvider,
@@ -173,8 +121,7 @@ where
             None
         };
         match prepare(self, provider, &exchange, handler.as_ref()) {
-            Prepared::Google(config) => self.google(&config, exchange.callback).await,
-            Prepared::Microsoft(config) => self.microsoft(&config, exchange.callback).await,
+            Prepared::Raw(config) => raw::exchange(self, config, exchange.callback).await,
             Prepared::Generic(config) => get_generic_sso_response(
                 &self.login.transport,
                 &GenericSsoCallback {
@@ -205,14 +152,6 @@ fn generic_claims(result: SsoExchangeResult) -> Result<Claims, Error> {
         parsed_by_proxy: serde_json::from_value(serde_json::to_value(result.identity)?)?,
         raw_claims: serde_json::from_value(serde_json::to_value(result.received_response)?)?,
         access_token_claims,
-    })
-}
-
-fn raw_claims<T: Serialize>(value: &T) -> Result<Claims, Error> {
-    Ok(Claims {
-        parsed_by_proxy: serde_json::from_value(serde_json::to_value(value)?)?,
-        raw_claims: BTreeMap::new(),
-        access_token_claims: BTreeMap::new(),
     })
 }
 
