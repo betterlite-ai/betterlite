@@ -18,6 +18,7 @@ use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
 
 use crate::model_block::reload::WriteReload;
+use crate::model_capability_slot::SlotGrant;
 use crate::model_team_assignment::types::{
     PatchSources, StoredDeployment, TeamAssignment, UpdateDeployment,
 };
@@ -93,6 +94,7 @@ impl Harness {
     ) -> Result<StoredRow, PatchFailure>
     where
         H: MemberRouterWrite<Patch = UpdateDeployment, Stored = StoredDeployment>,
+        H::Grant: SlotGrant,
     {
         let request = decode(body.as_bytes()).expect("the request decodes");
         let write_access = ModelWriteAccess {
