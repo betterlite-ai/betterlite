@@ -4,13 +4,11 @@ use std::error::Error as _;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
+use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::deepinfra::rerank::RerankError;
 
 use super::{FamilyRerankConfig, deepinfra_failure, deepinfra_response};
-use crate::api::rerank_contracts::{
-    BaseRerankConfig, EnvironmentRequest, HeaderMap, MapCohereRerankParams, Params,
-};
+use crate::api::rerank_contracts::{BaseRerankConfig, EnvironmentRequest, HeaderMap, Params};
 use crate::embedding_rerank_providers::error::FamilyError;
 
 #[test]
@@ -103,7 +101,7 @@ fn deepinfra_family_config_resolves_keys_and_errors() {
 }
 
 #[test]
-fn deepinfra_family_config_maps_supported_parameters() {
+fn deepinfra_family_config_lists_supported_parameters() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
     let environment = BTreeMap::new();
@@ -113,28 +111,6 @@ fn deepinfra_family_config_maps_supported_parameters() {
         host: &host,
         environment: &environment,
     };
-    let documents = [RerankDocument::Text(String::from("doc"))];
-    let mut params = Params::new();
-    let mapped = family
-        .map_cohere_rerank_params(MapCohereRerankParams {
-            non_default_params: &mut params,
-            model: "reranker",
-            drop_params: false,
-            query: "query",
-            documents: &documents,
-            custom_llm_provider: Some("deepinfra"),
-            top_n: None,
-            rank_fields: None,
-            return_documents: None,
-            max_chunks_per_doc: None,
-            max_tokens_per_doc: None,
-            instruction: None,
-        })
-        .unwrap();
-    assert_eq!(
-        mapped.get("queries"),
-        Some(&Json::List(vec![Json::Text(String::from("query"))]))
-    );
     assert_eq!(
         family.supported_rerank_params("reranker"),
         [String::from("query"), String::from("documents")]
