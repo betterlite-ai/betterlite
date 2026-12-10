@@ -1,0 +1,24 @@
+task: B775
+deviations:
+  - what: general_settings.custom_key_update and general_settings.custom_key_policy are imported on the first /key/update request and the result is kept, not while the proxy starts.
+    why: betterlite's Python hook runtime starts lazily, so a broken hook module fails the updates that need it instead of refusing to boot.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6785-L6791
+  - what: The async_key_updated_hook event is not enqueued; the route logs the litellm-changed-by value instead.
+    why: no key event sink is composed into this server state yet, so there is no task owner to enqueue onto.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3586-L3594
+  - what: Every failure the route converts to an auth_error carries the fixed message "Authentication Error: key update failed" instead of the source exception's text.
+    why: betterlite does not put internal exception text on the wire; the response type, param and code follow the source.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3601-L3617
+  - what: The model-access context handed to validate_key_team_change carries no deployment snapshot, while LiteLLM passes llm_router.
+    why: the route does not build the router deployment view; configured model aliases are still read from pre_call.model_alias_map.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4024-L4028
+  - what: The MCP server registry the grant checks read is empty; only the database's MCP server rows are consulted.
+    why: no MCP server catalog is composed into ServerState at this commit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2939-L2976
+  - what: The spend counter and the object-permission and access-group cache effects are skipped when the live key runtime is not installed.
+    why: without a database the update already fails its prisma requirement, so the runtime is absent only on a server that cannot update keys at all.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3546-L3568
+kept_bugs:
+  - what: A write that returns no row still enqueues the updated event before the route fails with ValueError.
+    why: the enqueue has no observable sink here yet, and the ordering is copied so the sequence matches the source once a sink exists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3586-L3597
