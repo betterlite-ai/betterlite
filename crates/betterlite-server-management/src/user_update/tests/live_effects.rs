@@ -149,7 +149,7 @@ impl AuditLogRepository for NoAuditRows {
 }
 
 fn audit_sink(spawner: &Arc<RecordingSpawner>) -> AuditEventSink {
-    let tasks: Arc<dyn AuditTaskSpawner> = Arc::clone(spawner);
+    let tasks: Arc<dyn AuditTaskSpawner> = Arc::<RecordingSpawner>::clone(spawner);
     AuditEventSink {
         settings: Arc::new(DisabledAuditSettings),
         callbacks: Arc::new(AuditCallbackDispatcher::new(Arc::new(NoCallbacks), tasks)),
@@ -176,8 +176,8 @@ fn invalidation(
     auth: &Arc<RecordingAuthCache>,
     transport: &Arc<RecordingTransport>,
 ) -> AuthInvalidation {
-    let auth_cache: Arc<dyn AuthInvalidationCache> = Arc::clone(auth);
-    let publisher: Arc<dyn InvalidationTransport> = Arc::clone(transport);
+    let auth_cache: Arc<dyn AuthInvalidationCache> = Arc::<RecordingAuthCache>::clone(auth);
+    let publisher: Arc<dyn InvalidationTransport> = Arc::<RecordingTransport>::clone(transport);
     let spend: Arc<dyn SpendCounterCache> = memory_cache();
     AuthInvalidation {
         auth: auth_cache,
@@ -202,7 +202,7 @@ async fn audit_scheduling_reaches_the_spawner() {
     let spawner = Arc::new(RecordingSpawner::default());
     let mut effects = postgres_effects(None);
     effects.audit = Some(Arc::new(audit_sink(&spawner)));
-    let tasks: Arc<dyn AuditTaskSpawner> = Arc::clone(&spawner);
+    let tasks: Arc<dyn AuditTaskSpawner> = Arc::<RecordingSpawner>::clone(&spawner);
     effects.audit_spawner = tasks;
     effects
         .schedule_audit(UserUpdateAudit {
