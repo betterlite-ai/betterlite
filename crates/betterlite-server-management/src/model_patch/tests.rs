@@ -509,6 +509,12 @@ fn model_info_id_validation() {
         .model_info
         .expect("the patch keeps its model_info");
     assert_eq!(info.get("id"), Some(&text("12")));
+    let negative = decode(br#"{"model_info":{"id":-1}}"#).expect("a negative id decodes");
+    let negative_info = negative
+        .patch
+        .model_info
+        .expect("the patch keeps its model_info");
+    assert_eq!(negative_info.get("id"), Some(&text("-1")));
     let fractional = decode(br#"{"model_info":{"id":1.5}}"#);
     assert!(fractional.is_err(), "a fractional id is refused");
 }
