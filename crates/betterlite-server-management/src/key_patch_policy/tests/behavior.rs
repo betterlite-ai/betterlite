@@ -660,3 +660,105 @@ async fn organization_assignment_alone_triggers_org_limits() {
             .contains(&String::from("org_key_limits:org-1"))
     );
 }
+
+#[tokio::test]
+async fn spend_only_change_uses_the_budget_route() {
+    let harness = Harness::new(Some("caller"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","spend":0.5}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("a supplied spend is a budget change");
+    assert!(harness.script.events().contains(&String::from(
+        "key_admin_access:/key/update (max_budget/spend):hashed"
+    )));
+}
+
+#[tokio::test]
+async fn budget_limits_presence_uses_the_budget_route() {
+    let harness = Harness::new(Some("caller"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data =
+        body(r#"{"key":"hashed","budget_limits":[{"budget_duration":"1d","max_budget":2.5}]}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("supplied budget limits are a budget change");
+    assert!(harness.script.events().contains(&String::from(
+        "key_admin_access:/key/update (max_budget/spend):hashed"
+    )));
+}
+
+#[tokio::test]
+async fn same_project_id_is_not_a_reassignment() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed","project_id":"p1"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("re-sending the stored project keeps the key");
+}
+
+#[tokio::test]
+async fn omitted_project_on_a_project_key_skips_the_admin_route() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the creator patches without the admin route");
+    assert!(
+        !harness
+            .script
+            .events()
+            .iter()
+            .any(|event| event.starts_with("key_admin_access"))
+    );
+}
+
+#[tokio::test]
+async fn proxy_admin_with_a_team_key_does_not_act_as_team_admin() {
+    let harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    harness
+        .script
+        .teams
+        .insert(String::from("team-1"), team("team-1", Some("admin")));
+    let existing = token(r#"{"token":"hashed","user_id":"owner","team_id":"team-1"}"#);
+    let mut data = body(r#"{"key":"hashed","max_budget":50}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("a proxy admin needs no team grant");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("common_access:owner"))
+    );
+}
+
+#[tokio::test]
+async fn key_without_user_id_does_not_act_as_team_admin() {
+    let harness = Harness::new(Some("caller"), None);
+    harness
+        .script
+        .teams
+        .insert(String::from("team-1"), team("team-1", Some("caller")));
+    let existing = token(r#"{"token":"hashed","team_id":"team-1"}"#);
+    let mut data = body(r#"{"key":"hashed"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("a key without an owner has no team grant");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("common_access:"))
+    );
+}

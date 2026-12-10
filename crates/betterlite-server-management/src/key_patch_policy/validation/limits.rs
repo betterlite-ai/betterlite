@@ -133,29 +133,8 @@ async fn check_org_limits(
     deps: &PatchDeps<'_>,
 ) -> Result<(), CaughtFailure> {
     let request_org = optional_str(&data.update.organization_id);
-    let tpm_limit = data.base.base.tpm_limit.as_ref().and_then(Option::as_ref);
-    let rpm_limit = data.base.base.rpm_limit.as_ref().and_then(Option::as_ref);
-    let tpm_type = data
-        .base
-        .key_fields
-        .tpm_limit_type
-        .as_ref()
-        .and_then(Option::as_ref);
-    let rpm_type = data
-        .base
-        .key_fields
-        .rpm_limit_type
-        .as_ref()
-        .and_then(Option::as_ref);
-    let throughput_changed = request_org.is_some()
-        || tpm_limit.is_some()
-        || rpm_limit.is_some()
-        || tpm_type.is_some()
-        || rpm_type.is_some();
     let existing_org_id: Option<&str> = None;
-    if let Some(organization_id) = request_org.or(existing_org_id)
-        && throughput_changed
-    {
+    if let Some(organization_id) = request_org.or(existing_org_id) {
         let Some(organization) = deps.checks.fresh_org(organization_id).await? else {
             return Err(http_text(
                 400,

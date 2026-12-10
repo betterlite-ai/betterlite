@@ -18,10 +18,7 @@ pub async fn acting_team_admin(
 ) -> Result<bool, CaughtFailure> {
     let is_proxy_admin = deps.caller.is_proxy_admin();
     let caller_user_id = deps.caller.user_id.as_deref();
-    if is_proxy_admin
-        || existing.team_id.is_none()
-        || existing.user_id.is_none()
-        || existing.user_id.as_deref() == caller_user_id
+    if is_proxy_admin || existing.user_id.is_none() || existing.user_id.as_deref() == caller_user_id
     {
         return Ok(false);
     }
