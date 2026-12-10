@@ -73,82 +73,80 @@ pub struct Settings {
     pub bytez_api_key_environment: Option<SecretString>,
 }
 
+// Which compatible dispatcher resolves its request, and so which litellm globals it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompatibleIdentity {
+    Cometapi,
+    Compactifai,
+    Gdc,
+    Bytez,
+}
+
 impl Settings {
-    // explicit, litellm.cometapi_key, COMETAPI_KEY, litellm.api_key; an empty value falls through
+    // LiteLLM's dispatcher chains, each value falling through when empty or absent:
+    // explicit, litellm global or the leaf's own section, environment alias, litellm.api_key.
     #[must_use]
-    pub fn resolve_cometapi(
+    pub fn resolve_identity(
         &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (String, Option<SecretString>) {
-        let base = first_text([
-            api_base,
-            self.api_base.as_deref(),
-            self.cometapi_api_base.as_deref(),
-        ])
-        .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned());
-        let key = first_secret([
-            api_key,
-            self.cometapi_key.as_ref(),
-            self.cometapi_credentials.api_key.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (base, key)
-    }
-
-    // the host identity leaf covers explicit and COMPACTIFAI_API_KEY; litellm.api_key follows
-    #[must_use]
-    pub fn resolve_compactifai(
-        &self,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> (String, Option<SecretString>) {
-        let (base, key) = self.host_identity.resolve_compactifai(api_base, api_key);
-        let key = Some(key)
-            .filter(|key| !key.expose_secret().is_empty())
-            .or_else(|| self.api_key.clone());
-        (base, key)
-    }
-
-    // explicit, gdc_key, GDC_API_KEY, api_key; then explicit, gdc_api_base, GDC_API_BASE, api_base
-    #[must_use]
-    pub fn resolve_gdc(
-        &self,
+        identity: CompatibleIdentity,
         api_base: Option<&str>,
         api_key: Option<&SecretString>,
     ) -> (Option<String>, Option<SecretString>) {
-        let configured_base =
-            self.gdc_api_base
-                .as_deref()
-                .or(self.gdc.global.gdc_api_base.as_deref());
-        let base = first_text([
-            api_base,
-            configured_base,
-            self.gdc_api_base_environment.as_deref(),
-        ])
-        .or_else(|| self.api_base.clone());
-        let key = first_secret([
-            api_key,
-            self.gdc_key.as_ref(),
-            self.gdc_api_key_environment.as_ref(),
-            self.api_key.as_ref(),
-        ]);
-        (base, key)
-    }
-
-    // explicit, litellm.bytez_key, BYTEZ_API_KEY, litellm.api_key
-    #[must_use]
-    pub fn resolve_bytez_key(&self, api_key: Option<&SecretString>) -> Option<SecretString> {
-        first_secret([
-            api_key,
-            self.bytez_key.as_ref(),
-            self.bytez_api_key_environment.as_ref(),
-            self.api_key.as_ref(),
-        ])
+        match identity {
+            CompatibleIdentity::Cometapi => {
+                let base = first_text([
+                    api_base,
+                    self.api_base.as_deref(),
+                    self.cometapi_api_base.as_deref(),
+                    None,
+                ])
+                .unwrap_or_else(|| DEFAULT_COMETAPI_API_BASE.to_owned());
+                let key = first_secret([
+                    api_key,
+                    self.cometapi_key.as_ref(),
+                    self.cometapi_credentials.api_key.as_ref(),
+                    self.api_key.as_ref(),
+                ]);
+                (Some(base), key)
+            }
+            CompatibleIdentity::Compactifai => {
+                let (base, host_key) = self.host_identity.resolve_compactifai(api_base, api_key);
+                let key = first_secret([Some(&host_key), self.api_key.as_ref(), None, None]);
+                (Some(base), key)
+            }
+            CompatibleIdentity::Gdc => {
+                let configured_base =
+                    self.gdc_api_base
+                        .as_deref()
+                        .or(self.gdc.global.gdc_api_base.as_deref());
+                let base = first_text([
+                    api_base,
+                    configured_base,
+                    self.gdc_api_base_environment.as_deref(),
+                    self.api_base.as_deref(),
+                ]);
+                let key = first_secret([
+                    api_key,
+                    self.gdc_key.as_ref(),
+                    self.gdc_api_key_environment.as_ref(),
+                    self.api_key.as_ref(),
+                ]);
+                (base, key)
+            }
+            CompatibleIdentity::Bytez => {
+                let key = first_secret([
+                    api_key,
+                    self.bytez_key.as_ref(),
+                    self.bytez_api_key_environment.as_ref(),
+                    self.api_key.as_ref(),
+                ]);
+                (None, key)
+            }
+        }
     }
 }
 
-fn first_text<'text>(values: [Option<&'text str>; 3]) -> Option<String> {
+fn first_text<'text>(values: [Option<&'text str>; 4]) -> Option<String> {
     values
         .into_iter()
         .flatten()
