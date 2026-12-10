@@ -51,6 +51,9 @@ async fn early(
     if let Some(status) = positional(cli, ports).await? {
         return Ok(Some(status));
     }
+    if cli.setup > 0 {
+        return super::setup::run(environment, ports.io).await.map(Some);
+    }
     if let Some(status) = informational(cli, environment, ports.io)? {
         return Ok(Some(status));
     }
@@ -83,10 +86,6 @@ fn informational(
     environment: &BTreeMap<String, String>,
     io: &CliIo,
 ) -> Result<Option<u8>, RunError> {
-    if cli.setup > 0 {
-        writeln!(io.stderr.clone(), "the setup wizard is not installed").map_err(RunError::Io)?;
-        return Ok(Some(1));
-    }
     if cli.version > 0 {
         version_command(env!("CARGO_PKG_VERSION"), &mut io.output.clone())?;
         return Ok(Some(0));
