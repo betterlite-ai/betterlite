@@ -154,7 +154,7 @@ impl RecordingOrgStore {
 
     #[must_use]
     pub fn with_org(self, row: Option<String>) -> Self {
-        *self.org.lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
+        *self.org.lock().unwrap_or_else(PoisonError::into_inner) = row;
         self
     }
 
