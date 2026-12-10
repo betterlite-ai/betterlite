@@ -188,7 +188,7 @@ impl Launch<'_> {
     }
 
     fn configure_worker_options(
-        &self,
+        &mut self,
         config: &mut Config,
         port: u16,
         output: &mut SharedWriter,
