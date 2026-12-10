@@ -9,7 +9,6 @@ use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_auth::identity_grants::loaders::{MembershipLoader, TeamLoader, UserLoader};
-use betterlite_auth::identity_grants::resolver::GrantResolver;
 use betterlite_auth::jwt_provisioning::error::ProvisioningError;
 use betterlite_auth::jwt_provisioning::objects::OrgReader;
 use betterlite_auth::jwt_provisioning::ports::{EndUserRead, ProvisioningWrites};
@@ -56,16 +55,6 @@ impl Script {
 
     pub(crate) const fn team(&self) -> Option<&LiteLLMTeamTable> {
         self.team.as_ref()
-    }
-
-    // B871's resolver over this script, the identity read get_objects performs.
-    #[must_use]
-    pub(crate) const fn resolver(&self) -> GrantResolver<'_, Self, Self, Self> {
-        GrantResolver {
-            users: self,
-            teams: self,
-            memberships: self,
-        }
     }
 
     pub(crate) fn events(&self) -> Vec<String> {

@@ -2,9 +2,12 @@ mod fixtures;
 
 use std::fmt::Display;
 
+use betterlite_auth::identity_grants::resolver::GrantResolver;
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_auth::jwt_provisioning::objects::{ObjectReads, Objects};
-use betterlite_auth::jwt_provisioning::{ProvisioningDeps, ProvisioningRequest, provision};
+use betterlite_auth::jwt_provisioning::{
+    ProvisioningDeps, ProvisioningError, ProvisioningRequest, provision,
+};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::proxy_exception::ProxyException;
@@ -34,7 +37,11 @@ impl Helper for Op {
 // authorize_jwt's provisioning half over scripted reads and writes, answered as the events and objects it produced.
 async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
     let script = Script::new(scenario)?;
-    let identity = script.resolver();
+    let identity = GrantResolver {
+        users: &script,
+        teams: &script,
+        memberships: &script,
+    };
     let claims_settings = scenario.fields.auth_settings();
     let settings = scenario.fields.settings();
     let claims = JwtClaims {
@@ -60,14 +67,20 @@ async fn answer(scenario: &Scenario) -> Result<Value, Box<HelperError>> {
         cache: &script,
         database_connected: scenario.database,
     };
-    let outcome = provision(&claims, &request, deps).await;
-    let events = script.events();
+    Ok(outcome_value(
+        provision(&claims, &request, deps).await,
+        script.events(),
+    ))
+}
+
+// The report a case compares: the recorded events beside the objects read or the public error shape.
+fn outcome_value(outcome: Result<Objects, ProvisioningError>, events: Vec<String>) -> Value {
     match outcome {
-        Ok(objects) => Ok(json!({"events": events, "objects": objects_value(&objects)})),
-        Err(error) => Ok(json!({
+        Ok(objects) => json!({"events": events, "objects": objects_value(&objects)}),
+        Err(error) => json!({
             "events": events,
             "error": error_fields(&error.into_proxy_exception()),
-        })),
+        }),
     }
 }
 
