@@ -83,6 +83,37 @@ litellm_settings:
 }
 
 #[test]
+fn loads_graph_settings_reads_env_defaults_as_their_declared_types() {
+    let source = "
+litellm_settings:
+  default_team_params:
+    tpm_limit: os.environ/TEAM_TPM
+    rpm_limit: os.environ/TEAM_RPM
+    max_budget: os.environ/TEAM_BUDGET
+    budget_duration: os.environ/TEAM_WINDOW
+    organization_id: os.environ/TEAM_EMPTY
+";
+    let lookup = environment(&[
+        ("TEAM_TPM", "120"),
+        ("TEAM_RPM", "60"),
+        ("TEAM_BUDGET", "40.5"),
+        ("TEAM_WINDOW", "30d"),
+        ("TEAM_EMPTY", ""),
+    ]);
+    let settings = load_graph_settings(source, &lookup).expect("the settings load");
+    let params = settings.default_team_params.expect("the defaults");
+    let expected = object(
+        r#"{
+            "tpm_limit": 120,
+            "rpm_limit": 60,
+            "max_budget": 40.5,
+            "budget_duration": "30d"
+        }"#,
+    );
+    assert_eq!(params, expected);
+}
+
+#[test]
 fn loads_graph_settings_names_the_missing_environment_variable() {
     let source =
         "litellm_settings:\n  default_team_params:\n    budget_duration: os.environ/ABSENT\n";

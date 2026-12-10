@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::de::Error as DeserializeError;
+use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::resolve::resolve_string;
@@ -14,6 +16,22 @@ pub const MICROSOFT_GRAPH_ENDPOINT_ENV: &str = "MICROSOFT_GRAPH_ENDPOINT";
 pub const SERVICE_PRINCIPAL_ID_ENV: &str = "MICROSOFT_SERVICE_PRINCIPAL_ID";
 pub const DEFAULT_GRAPH_API_BASE_URL: &str = "https://graph.microsoft.com/v1.0";
 pub const TEAM_PARAMS_PATH: &str = "litellm_settings.default_team_params";
+
+#[derive(Debug, Clone, Copy)]
+enum Scalar {
+    Money,
+    Text,
+    Whole,
+}
+
+// the scalar fields of litellm.default_team_params with a declared type to read an env string into
+const TYPED_DEFAULTS: [(&str, Scalar); 5] = [
+    ("budget_duration", Scalar::Text),
+    ("max_budget", Scalar::Money),
+    ("organization_id", Scalar::Text),
+    ("rpm_limit", Scalar::Whole),
+    ("tpm_limit", Scalar::Whole),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -74,7 +92,45 @@ fn team_params(
     let JsonData::Object(fields) = value else {
         return Err(invalid(TEAM_PARAMS_PATH, "the value must be a mapping"));
     };
-    resolve_object(fields, TEAM_PARAMS_PATH, lookup)
+    let mut references = Vec::new();
+    for (key, scalar) in TYPED_DEFAULTS {
+        let Some(JsonData::String(reference)) = fields.get(key) else {
+            continue;
+        };
+        if let Some(variable) = reference.strip_prefix("os.environ/") {
+            references.push((key, scalar, variable.to_owned()));
+        }
+    }
+    let mut fields = resolve_object(fields, TEAM_PARAMS_PATH, lookup)?;
+    read_typed_defaults(&mut fields, &references)?;
+    Ok(fields)
+}
+
+// pydantic coerces the resolved env text into the field's type in LiteLLM; docs/compatibility.md parses it instead, empty as unset
+fn read_typed_defaults(
+    fields: &mut BTreeMap<String, JsonData>,
+    references: &[(&'static str, Scalar, String)],
+) -> Result<(), ConfigError> {
+    for (key, scalar, variable) in references {
+        let Some(JsonData::String(text)) = fields.get(*key) else {
+            continue;
+        };
+        let resolved = match *scalar {
+            Scalar::Money => betterlite_env::number::<Decimal>(variable, text)?
+                .and_then(|amount| amount.to_f64())
+                .and_then(Number::from_f64)
+                .map(JsonData::Number),
+            Scalar::Text => (!text.is_empty()).then_some(JsonData::String(text.clone())),
+            Scalar::Whole => betterlite_env::number::<i64>(variable, text)?
+                .map(|limit| JsonData::Number(Number::from(limit))),
+        };
+        if let Some(value) = resolved {
+            fields.insert((*key).to_owned(), value);
+        } else {
+            fields.remove(*key);
+        };
+    }
+    Ok(())
 }
 
 // proxy_server.py resolves os.environ/ in mapping values and in mappings inside lists; strings under a plain list stay text

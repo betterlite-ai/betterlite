@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
-use betterlite_config::microsoft_group_sync::Settings as GraphSettings;
+use betterlite_config::microsoft_group_sync::{Settings as GraphSettings, load_graph_settings};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -366,6 +366,21 @@ fn dictionary_defaults_are_copied_and_the_group_id_wins() {
         defaults.get("team_alias"),
         Some(&JsonData::String(String::from("Configured")))
     );
+}
+
+#[test]
+fn numeric_env_defaults_reach_the_team_request() {
+    let source = "litellm_settings:\n  default_team_params:\n    tpm_limit: os.environ/TEAM_TPM\n";
+    let lookup = BTreeMap::from([(String::from("TEAM_TPM"), String::from("120"))]);
+    let settings = load_graph_settings(source, &lookup).expect("the settings load");
+    let defaults = settings.default_team_params.expect("the defaults");
+    let request = cast_default_team_params(
+        "group-5",
+        Some("Group Five"),
+        Some(TeamDefaults::Dictionary(&defaults)),
+    )
+    .unwrap();
+    assert_eq!(request.team.tpm_limit, Some(120));
 }
 
 #[test]
