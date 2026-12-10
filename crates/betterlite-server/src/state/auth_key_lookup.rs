@@ -50,13 +50,9 @@ impl Slot {
 
     #[must_use]
     pub fn authenticator(&self) -> Option<Arc<dyn KeyAuthenticator>> {
-        match &*self
-            .installed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Installed::Ready(runtime) => Some(Arc::clone(&runtime.authenticator)),
-            Installed::Failed | Installed::Unbuilt => None,
+        match self.runtime() {
+            Some(runtime) => Some(runtime.authenticator.clone()),
+            None => None,
         }
     }
 

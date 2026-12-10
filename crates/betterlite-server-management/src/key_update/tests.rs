@@ -357,10 +357,7 @@ fn ambiguous_alias() {
 
 #[tokio::test]
 async fn unauthorized_update() {
-    let harness = Harness {
-        fail: Some("authorize"),
-        ..Harness::default()
-    };
+    let harness = Harness::failing("authorize");
     let error = run(&harness, request(r#"{"key":"sk-original","max_budget":1}"#))
         .await
         .unwrap_err();
@@ -386,10 +383,7 @@ fn nonfinite_max_budget() {
 
 #[tokio::test]
 async fn policy_hook_rejection() {
-    let harness = Harness {
-        fail: Some("policy"),
-        ..Harness::default()
-    };
+    let harness = Harness::failing("policy");
     let error = run(&harness, request(r#"{"key":"sk-original","spend":1}"#))
         .await
         .unwrap_err();

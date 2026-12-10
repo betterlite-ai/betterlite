@@ -217,17 +217,20 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let raw = self.settings;
-        let general = self.general;
+        let alias_format_validation = format_validation(self.settings.format_validation, lookup)?;
+        let alias_pattern = self
+            .settings
+            .alias_pattern
+            .map(|value| configured_pattern(value, lookup))
+            .transpose()?
+            .flatten();
+        let update_hook = hook_string(self.general.update_hook, UPDATE_HOOK_PATH, lookup)?;
+        let policy_hook = hook_string(self.general.policy_hook, POLICY_HOOK_PATH, lookup)?;
         Ok(Settings {
-            alias_format_validation: format_validation(raw.format_validation, lookup)?,
-            alias_pattern: raw
-                .alias_pattern
-                .map(|value| configured_pattern(value, lookup))
-                .transpose()?
-                .flatten(),
-            update_hook: hook_string(general.update_hook, UPDATE_HOOK_PATH, lookup)?,
-            policy_hook: hook_string(general.policy_hook, POLICY_HOOK_PATH, lookup)?,
+            alias_format_validation,
+            alias_pattern,
+            update_hook,
+            policy_hook,
         })
     }
 }

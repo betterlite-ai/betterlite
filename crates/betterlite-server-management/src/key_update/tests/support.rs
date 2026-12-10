@@ -39,6 +39,17 @@ impl Default for Harness {
 }
 
 impl Harness {
+    pub(super) fn failing(stage: &'static str) -> Self {
+        Self {
+            fail: Some(stage),
+            response: Some(Row::new()),
+            existing: serde_json::from_str(r#"{"token":"stored-hash","key_alias":"old"}"#).unwrap(),
+            events: Mutex::new(Vec::new()),
+            spend: Mutex::new(Vec::new()),
+            redis: true,
+        }
+    }
+
     fn record(&self, stage: &'static str) -> Result<(), CaughtFailure> {
         self.events.lock().unwrap().push(stage);
         if self.fail == Some(stage) {

@@ -22,8 +22,12 @@ pub async fn run<E: UpdateEffects>(
     effects: &E,
     data: UpdateKeyRequest,
 ) -> Result<Row, ProxyException> {
-    let prepared = prepare(effects, data).await.map_err(error::caught)?;
-    apply(effects, prepared).await.map_err(error::caught)
+    apply(
+        effects,
+        prepare(effects, data).await.map_err(error::caught)?,
+    )
+    .await
+    .map_err(error::caught)
 }
 
 fn validate_budgets(data: &UpdateKeyRequest) -> Result<(), CaughtFailure> {
