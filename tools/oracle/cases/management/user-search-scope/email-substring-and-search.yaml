@@ -1,0 +1,35 @@
+# The individual filters and the combined search are case-insensitive contains conditions that AND
+# together, and the response keeps a null email instead of dropping the field.
+kind: helper
+name: user-search-scope-email-substring-and-search
+call:
+  b1203:
+    steps:
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: [{organization_id: org-a}]
+        teams: []
+        rows:
+          - {user_id: u1, user_email: ann@example.com}
+          - {user_id: u2, user_email: null}
+        params: {search: ann, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: [{organization_id: org-a}]
+        teams: []
+        rows:
+          - {user_id: u3, user_email: ann@example.com}
+        params: {user_email: example.com, page: 1, page_size: 50}
+      - caller: {user_id: alice}
+        settings: {scope_user_search_to_org: true}
+        memberships: []
+        teams:
+          - team_id: team-a
+            organization_id: org-a
+            members_with_roles:
+              - {user_id: alice, role: admin}
+        rows:
+          - {user_id: u4, user_email: ann@example.org}
+        params: {user_id: u, user_email: example, search: ann, team_id: team-a, page: 1, page_size: 50}
+env: {}
+compare: {ignore: []}
