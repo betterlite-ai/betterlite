@@ -338,6 +338,45 @@ fn environment_flags_fill_the_worker_config() {
 }
 
 #[test]
+fn ignored_flags_are_accepted_with_a_warning() {
+    let recorder = Recorder::default();
+    let outcome = run(
+        &[
+            "--log_config",
+            "logging.ini",
+            "--use_queue",
+            "--test_async",
+            "--num_requests",
+            "3",
+            "--skip_server_startup",
+        ],
+        &[],
+        &skipping_parts(&recorder),
+    );
+    assert_eq!(outcome.code, ExitCode::from(0));
+    assert!(
+        outcome
+            .stderr
+            .contains("warning: --log_config is accepted but has no effect")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("warning: --use_queue is accepted but has no effect")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("warning: --test_async is accepted but has no effect")
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("warning: --num_requests is accepted but has no effect")
+    );
+}
+
+#[test]
 fn invalid_headers_value_exits_one() {
     let recorder = Recorder::default();
     let outcome = run(
