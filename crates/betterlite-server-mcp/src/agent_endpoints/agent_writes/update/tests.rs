@@ -3,9 +3,13 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_auth::agent_identity::legacy::LEGACY_IDENTITY_MESSAGE;
 use betterlite_core::agents::json::AgentJson;
+use betterlite_core::agents::{AgentConfig, PatchAgentRequest};
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use rstest::rstest;
+
+use super::ExistingWriteBody;
 
 use crate::agent_endpoints::agent_writes::tests::support::FakeFeature;
 use crate::agent_endpoints::agent_writes::tests::support::FakeReads;
@@ -29,6 +33,8 @@ const RENAME_CARD_BODY: &str = r#"{"agent_name":"new-name","agent_card_params":{
 const RENAME_BODY: &str = r#"{"agent_name":"renamed"}"#;
 const NAMELESS_CARD_BODY: &str =
     r#"{"agent_card_params":{"protocolVersion":"1.0","url":"http://upstream.test/"}}"#;
+const LEGACY_BODY: &str =
+    r#"{"agent_name":"new-name","litellm_params":{"identity":{"provider":"microsoft_entra"}}}"#;
 
 fn store(result: &str) -> Arc<FakeStore> {
     Arc::new(FakeStore::answering(serde_json::from_str(result).unwrap()))
@@ -239,4 +245,38 @@ async fn a_failed_registry_write_answers_500_after_the_deregistration() {
         *lock(&fake_registry.deregistered),
         vec![String::from("old-name")]
     );
+}
+
+#[test]
+fn the_legacy_identity_is_the_litellm_params_map_on_both_bodies() {
+    let config: AgentConfig = serde_json::from_str(LEGACY_BODY).unwrap();
+    assert!(config.legacy_identity().unwrap().contains_key("identity"));
+    let patch: PatchAgentRequest = serde_json::from_str(LEGACY_BODY).unwrap();
+    assert!(patch.legacy_identity().unwrap().contains_key("identity"));
+    let plain_config: AgentConfig = serde_json::from_str(RENAME_BODY).unwrap();
+    assert!(plain_config.legacy_identity().is_none());
+    let plain_patch: PatchAgentRequest = serde_json::from_str(RENAME_BODY).unwrap();
+    assert!(plain_patch.legacy_identity().is_none());
+}
+
+#[rstest]
+#[case::put("PUT")]
+#[case::patch("PATCH")]
+#[tokio::test]
+async fn put_and_patch_reject_the_legacy_identity_after_the_stored_identity_check(
+    #[case] method: &str,
+) {
+    let fake_store = store(OLD_AGENT);
+    let reply = write(
+        method,
+        LEGACY_BODY,
+        reads(Some(OLD_AGENT)),
+        Arc::clone(&fake_store),
+        registry(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{method}");
+    assert_eq!(detail(&reply), LEGACY_IDENTITY_MESSAGE, "{method}");
+    assert!(fake_store.records().updated.is_empty(), "{method}");
+    assert!(fake_store.records().patched.is_empty(), "{method}");
 }
