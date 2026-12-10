@@ -50,7 +50,6 @@ struct Executed {
     changed_by: Option<String>,
 }
 
-#[derive(Default)]
 struct FakeEffects {
     connected: bool,
     stored: Option<JsonData>,
@@ -59,6 +58,20 @@ struct FakeEffects {
     merge_result: Mutex<Option<Result<JsonData, TeamMergePatchError>>>,
     executed: Mutex<Option<Executed>>,
     execute_result: Mutex<Option<Result<TeamUpdateResponse, TeamMergePatchError>>>,
+}
+
+impl FakeEffects {
+    fn new(connected: bool) -> Self {
+        Self {
+            connected,
+            stored: None,
+            lookups: AtomicUsize::new(0),
+            merge_inputs: Mutex::new(Vec::new()),
+            merge_result: Mutex::new(None),
+            executed: Mutex::new(None),
+            execute_result: Mutex::new(None),
+        }
+    }
 }
 
 #[async_trait]
@@ -123,10 +136,7 @@ async fn database_before_id_mismatch() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: false,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(false);
     let request = patch(r#"{"team_id":"team-other","team_alias":"Renamed"}"#);
     let (status, message) = http_error(
         patch_team("team-1", request, &caller, &fake)
@@ -146,10 +156,7 @@ async fn body_id_mismatch() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(true);
     let request = patch(r#"{"team_id":"team-other","team_alias":"Renamed"}"#);
     let (status, message) = http_error(
         patch_team("team-1", request, &caller, &fake)
@@ -170,10 +177,7 @@ async fn body_id_matching_path() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(true);
     let request = patch(r#"{"team_id":"team-1","team_alias":"Renamed"}"#);
     let table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     assert_eq!(table.fields.base.team_alias.as_deref(), Some("Team One"));
@@ -190,10 +194,7 @@ async fn metadata_team_missing() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(true);
     let request = patch(r#"{"metadata":{"cost_center":"1234"}}"#);
     let (status, message) = http_error(
         patch_team("team-1", request, &caller, &fake)
@@ -213,10 +214,7 @@ async fn metadata_absent() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(true);
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     assert_eq!(table.fields.base.team_alias.as_deref(), Some("Team One"));
@@ -236,12 +234,9 @@ async fn metadata_recursive_null() {
     };
     let stored = json(r#"{"keep":"v","nested":{"a":1,"b":2}}"#);
     let merged = json(r#"{"keep":"v","nested":{"b":2}}"#);
-    let fake = FakeEffects {
-        connected: true,
-        stored: Some(stored.clone()),
-        merge_result: Mutex::new(Some(Ok(merged.clone()))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.stored = Some(stored.clone());
+    fake.merge_result = Mutex::new(Some(Ok(merged.clone())));
     let request = patch(r#"{"metadata":{"nested":{"a":null}}}"#);
     let _table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     let inputs = fake.merge_inputs.lock().unwrap();
@@ -263,11 +258,8 @@ async fn metadata_replaces_non_object() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        stored: Some(json("[1,2,3]")),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.stored = Some(json("[1,2,3]"));
     let request = patch(r#"{"metadata":{"x":1}}"#);
     let _table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     let inputs = fake.merge_inputs.lock().unwrap();
@@ -289,15 +281,12 @@ async fn merge_depth_error() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        stored: Some(json("{}")),
-        merge_result: Mutex::new(Some(Err(TeamMergePatchError::failure(
-            None,
-            "JSON merge patch nesting exceeds the maximum depth of 64",
-        )))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.stored = Some(json("{}"));
+    fake.merge_result = Mutex::new(Some(Err(TeamMergePatchError::failure(
+        None,
+        "JSON merge patch nesting exceeds the maximum depth of 64",
+    ))));
     let request = patch(r#"{"metadata":{"a":{"b":1}}}"#);
     let error = patch_team("team-1", request, &caller, &fake)
         .await
@@ -324,11 +313,8 @@ async fn executor_data_unwrapped() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        execute_result: Mutex::new(Some(Ok(response("wrapper-id", "Inner")))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.execute_result = Mutex::new(Some(Ok(response("wrapper-id", "Inner"))));
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     assert_eq!(table.fields.base.team_id, "team-1");
@@ -342,10 +328,7 @@ async fn changed_by_forwarded() {
         principal: &principal,
         litellm_changed_by: Some("admin@example.com"),
     };
-    let fake = FakeEffects {
-        connected: true,
-        ..FakeEffects::default()
-    };
+    let fake = FakeEffects::new(true);
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let _table = patch_team("team-1", request, &caller, &fake).await.unwrap();
     let recorded = fake.executed.lock().unwrap();
@@ -361,14 +344,11 @@ async fn executor_permission_denied() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        execute_result: Mutex::new(Some(Err(TeamMergePatchError::http(
-            403,
-            "You do not have access to this team",
-        )))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.execute_result = Mutex::new(Some(Err(TeamMergePatchError::http(
+        403,
+        "You do not have access to this team",
+    ))));
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let (status, message) = http_error(
         patch_team("team-1", request, &caller, &fake)
@@ -396,13 +376,10 @@ async fn executor_error_passthrough() {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     });
-    let fake = FakeEffects {
-        connected: true,
-        execute_result: Mutex::new(Some(Err(TeamMergePatchError::Proxy(Box::new(
-            exception.clone(),
-        ))))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.execute_result = Mutex::new(Some(Err(TeamMergePatchError::Proxy(Box::new(
+        exception.clone(),
+    )))));
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let error = patch_team("team-1", request, &caller, &fake)
         .await
@@ -420,14 +397,11 @@ async fn generic_carried_status_and_null_param() {
         principal: &principal,
         litellm_changed_by: None,
     };
-    let fake = FakeEffects {
-        connected: true,
-        execute_result: Mutex::new(Some(Err(TeamMergePatchError::failure(
-            Some(418),
-            "simulated upstream failure",
-        )))),
-        ..FakeEffects::default()
-    };
+    let mut fake = FakeEffects::new(true);
+    fake.execute_result = Mutex::new(Some(Err(TeamMergePatchError::failure(
+        Some(418),
+        "simulated upstream failure",
+    ))));
     let request = patch(r#"{"team_alias":"Renamed"}"#);
     let error = patch_team("team-1", request, &caller, &fake)
         .await
