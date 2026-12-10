@@ -1,0 +1,21 @@
+# A metadata patch is the only field that reads the team row first, so a missing team
+# is the endpoint's 404 instead of the update's own access answer.
+name: team-merge-patch-metadata-missing-team
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-missing
+env: {}
+upstream: []
+database:
+  seed: {}
+request:
+  method: PATCH
+  path: /team/team-absent
+  headers: {authorization: Bearer oracle-team-merge-patch-missing, content-type: application/json}
+  body: {metadata: {cost_center: "1234"}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}

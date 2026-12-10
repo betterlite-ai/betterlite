@@ -1,0 +1,56 @@
+kind: helper
+name: key-patch-policy-team-move-errors
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed, team_id: team-2}
+    existing: {token: hashed, user_id: owner, team_id: team-1}
+    caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+    settings: null
+    teams:
+      - {team_id: team-2}
+    orgs: []
+    router: false
+    database: null
+    denies: []
+    normalize_mcp: null
+calls:
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, team_id: team-2}
+      existing: {token: hashed, user_id: owner, team_id: team-1}
+      caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: true
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, team_id: team-9}
+      existing: {token: hashed, user_id: owner, created_by: owner}
+      caller: {user_id: caller, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, team_id: team-2}
+      existing: {token: hashed, user_id: owner, team_id: team-1}
+      caller: {user_id: admin, user_role: proxy_admin, team_id: null}
+      settings: null
+      teams:
+        - {team_id: team-2}
+      orgs: []
+      router: true
+      database: null
+      denies: []
+      normalize_mcp: null
+env: {}
+compare: {ignore: []}
