@@ -151,5 +151,14 @@ path = "tests/logging_integration.rs"
 name = "ptu_job"
 path = "tests/ptu_job.rs"
 
+# B4784's model list agent rows live next to the handlers they extend; autotests is off, so each suite is declared
+[[test]]
+name = "model_management_agent_rows"
+path = "src/routes/model_management/model_list_agent_rows.rs"
+
+[[test]]
+name = "model_info_v2_agent_rows"
+path = "src/routes/model_info_v2/model_list_agent_rows.rs"
+
 [lints]
 workspace = true
