@@ -54,11 +54,14 @@ impl PermissionGrants for Script {
         scope: Option<&TeamFields>,
         admin: bool,
     ) -> Result<(), CaughtFailure> {
-        let admin = u8::from(admin);
         if let Some(fields) = scope {
-            self.note(format!("vector_stores:{}:{admin}", fields.base.team_id));
+            self.note(format!(
+                "vector_stores:{}:{}",
+                fields.base.team_id,
+                u8::from(admin)
+            ));
         } else {
-            self.note(format!("vector_stores::{admin}"));
+            self.note(format!("vector_stores::{}", u8::from(admin)));
         }
         self.deny("vector_stores", 403)
     }
