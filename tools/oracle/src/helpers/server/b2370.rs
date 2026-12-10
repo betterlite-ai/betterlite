@@ -18,7 +18,7 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let mut results = Vec::with_capacity(input.depths.len());
         for depth in &input.depths {
-            let mut patch = json!(1);
+            let mut patch = json!(1_u32);
             for _ in 0..*depth {
                 patch = json!({"a": patch});
             }
