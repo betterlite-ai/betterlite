@@ -192,7 +192,7 @@ async fn enrollment_persists_through_the_membership_service() {
         store: harness.store.clone(),
         availability: Availability::default(),
         settings: Settings::default(),
-        budget: budget.clone(),
+        budget: Arc::clone(&budget),
     });
     let port = ConfiguredDefaultTeams { settings, adder };
     let auth = support::auth(&[("user_id", "enroll-admin"), ("user_role", "proxy_admin")]);

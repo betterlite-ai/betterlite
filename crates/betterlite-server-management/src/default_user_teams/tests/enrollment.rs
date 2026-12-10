@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::DefaultTeamEnrollment as _;
 use betterlite_config::sections::default_user_teams::DefaultTeam;
 use betterlite_db::team_rows::member::MemberRole;
+use futures_util::future::{Either, select};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tempfile::NamedTempFile;
@@ -25,7 +26,7 @@ async fn enrollment_forwards_email_and_auth() {
     let auth = support::auth(&[("user_id", "enrolling-admin"), ("user_role", "proxy_admin")]);
     let port = ConfiguredDefaultTeams {
         settings,
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     port.enroll("user-1", Some("user-1@example.com"), &auth)
         .await
@@ -54,7 +55,7 @@ async fn invalid_team_prevents_gather() {
     let adder = Arc::new(RecordingAdder::default());
     let port = ConfiguredDefaultTeams {
         settings,
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     port.enroll("user-1", None, &support::proxy_admin())
         .await
@@ -95,14 +96,15 @@ async fn enrollment_waits_for_all() {
     );
     let port = ConfiguredDefaultTeams {
         settings,
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     let auth = support::proxy_admin();
-    let mut enrollment = port.enroll("user-1", None, &auth);
-    tokio::select! {
-        result = &mut enrollment => panic!("enrollment finished before team-slow was released: {result:?}"),
-        team = started.recv() => assert_eq!(team, Some("team-slow".to_owned())),
-    }
+    let enrollment = Box::pin(port.enroll("user-1", None, &auth));
+    let started_recv = Box::pin(started.recv());
+    let Either::Right((team, enrollment)) = select(enrollment, started_recv).await else {
+        panic!("enrollment finished before team-slow was released");
+    };
+    assert_eq!(team, Some("team-slow".to_owned()));
     adder.release.notify_one();
     enrollment.await.unwrap();
     assert_eq!(
@@ -123,7 +125,7 @@ async fn enrollment_partial_failure_retains_success() {
     );
     let port = ConfiguredDefaultTeams {
         settings,
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     port.enroll("user-1", None, &support::proxy_admin())
         .await
@@ -146,7 +148,7 @@ async fn enrollment_does_not_add_failure_logging() {
     );
     let port = ConfiguredDefaultTeams {
         settings,
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     let log = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
@@ -174,7 +176,7 @@ async fn port_skips_enrollment_without_default_teams(#[case] source: &str) {
     let adder = Arc::new(RecordingAdder::default());
     let port = ConfiguredDefaultTeams {
         settings: support::load(source),
-        adder: adder.clone(),
+        adder: Arc::clone(&adder),
     };
     port.enroll("user-1", None, &support::proxy_admin())
         .await
