@@ -1,0 +1,711 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_user_lookup::error::UserLookupError;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
+use betterlite_config::sections::settings::settings_rules::JsonValue;
+use betterlite_config::ui_settings::UiSettingsDict;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
+use betterlite_db::database_replica::availability::Availability;
+
+use crate::key_query_plan::sql::SqlValue;
+use crate::ui_settings_state::cache::UI_SETTINGS_CACHE_KEY;
+use crate::ui_settings_state::repository::DatabaseUiSettingsRepository;
+use crate::ui_settings_state::values::decision_object;
+use crate::user_contracts::search::UserSearchTerm;
+use crate::user_search_predicate::{user_search_sql, user_search_where, user_term_sql};
+use crate::user_search_scope::answer::answer;
+use crate::user_search_scope::error::{ScopeRejection, UserSearchError};
+use crate::user_search_scope::postgres::{CachedScopeSettings, PostgresScopeSearch};
+use crate::user_search_scope::search::UserQuery;
+use crate::user_search_scope::{
+    FilteredUser, SearchDeps, SearchParams, ui_search,
+};
+use betterlite_server_base::key_fields::values::{InsensitiveContains, MatchMode};
+use support::{
+    FakeSearch, FakeSettings, FakeTeams, FakeUsers, SearchMode, SettingsMode, TeamMode, UserMode,
+    filtered_user, principal, settings_with_flag, team_row, user_in,
+};
+
+mod postgres_support;
+mod support;
+
+async fn run(
+    settings: &FakeSettings,
+    users: &FakeUsers,
+    teams: &FakeTeams,
+    search: &FakeSearch,
+    caller: &Principal,
+    params: &SearchParams,
+) -> Result<Vec<FilteredUser>, UserSearchError> {
+    let deps = SearchDeps {
+        database_connected: true,
+        settings,
+        users,
+        teams,
+        search,
+    };
+    ui_search(&deps, caller, params).await
+}
+
+fn detail_error(message: &str) -> serde_json::Value {
+    serde_json::json!({ "detail": { "error": message } })
+}
+
+#[tokio::test]
+async fn flag_absent_or_false_allows_authenticated_search() {
+    for settings in [FakeSettings::value(UiSettingsDict::new()), FakeSettings::flag(false)] {
+        let users = FakeUsers::failing(UserMode::NoDatabase);
+        let teams = FakeTeams::failing(TeamMode::NoDatabase);
+        let search = FakeSearch::rows(vec![filtered_user("u1", Some("u1@example.com"))]);
+        let caller = principal(Some("caller"), None, &[]);
+        let found = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+            .await
+            .unwrap();
+        assert_eq!(found, vec![filtered_user("u1", Some("u1@example.com"))]);
+        assert!(users.calls().is_empty());
+        assert_eq!(search.queries()[0].organization_ids, None);
+    }
+}
+
+#[tokio::test]
+async fn cached_truthy_flag_consumed() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&["org-a"]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = FakeSearch::rows(vec![filtered_user("u1", None)]);
+    let caller = principal(Some("caller"), None, &[]);
+    let found = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        search.queries()[0].organization_ids,
+        Some(vec!["org-a".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn admin_and_viewer_bypass_scope() {
+    for roles in [&["platform_admin"][..], &["platform_viewer"][..]] {
+        let settings = FakeSettings::flag(true);
+        let users = FakeUsers::failing(UserMode::NoDatabase);
+        let teams = FakeTeams::failing(TeamMode::NoDatabase);
+        let search = FakeSearch::rows(vec![filtered_user("u1", None)]);
+        let caller = principal(Some("caller"), None, roles);
+        let found = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(users.calls().is_empty());
+        assert_eq!(search.queries()[0].organization_ids, None);
+    }
+}
+
+#[tokio::test]
+async fn any_membership_role_scopes_all_orgs() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&["org-a", "org-b", "org-a"]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), None, &[]);
+    run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        search.queries()[0].organization_ids,
+        Some(vec![
+            "org-a".to_owned(),
+            "org-b".to_owned(),
+            "org-a".to_owned()
+        ])
+    );
+}
+
+#[tokio::test]
+async fn memberships_precede_query_team() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&["org-a"]));
+    let teams = FakeTeams::failing(TeamMode::HttpError);
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), None, &[]);
+    let params = SearchParams {
+        team_id: Some("team-9".to_owned()),
+        ..SearchParams::default()
+    };
+    run(&settings, &users, &teams, &search, &caller, &params)
+        .await
+        .unwrap();
+    assert!(teams.calls().is_empty());
+    assert_eq!(
+        search.queries()[0].organization_ids,
+        Some(vec!["org-a".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn user_value_error_falls_back_to_team() {
+    for mode in [UserMode::NotFound, UserMode::MissingValue] {
+        let settings = FakeSettings::flag(true);
+        let users = FakeUsers::failing(mode);
+        let teams = FakeTeams::teams(vec![team_row("team-1", Some("org-t"), &["caller"])]);
+        let search = FakeSearch::rows(Vec::new());
+        let caller = principal(Some("caller"), None, &[]);
+        let params = SearchParams {
+            team_id: Some("team-1".to_owned()),
+            ..SearchParams::default()
+        };
+        run(&settings, &users, &teams, &search, &caller, &params)
+            .await
+            .unwrap();
+        assert_eq!(
+            search.queries()[0].organization_ids,
+            Some(vec!["org-t".to_owned()])
+        );
+    }
+}
+
+#[tokio::test]
+async fn other_user_error_propagates() {
+    for mode in [
+        UserMode::Unavailable,
+        UserMode::NoDatabase,
+    ] {
+        let settings = FakeSettings::flag(true);
+        let users = FakeUsers::failing(mode);
+        let teams = FakeTeams::teams(vec![team_row("team-1", Some("org-t"), &["caller"])]);
+        let search = FakeSearch::rows(Vec::new());
+        let caller = principal(Some("caller"), None, &[]);
+        let params = SearchParams {
+            team_id: Some("team-1".to_owned()),
+            ..SearchParams::default()
+        };
+        let error = run(&settings, &users, &teams, &search, &caller, &params)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UserSearchError::User(_)));
+        assert!(search.queries().is_empty());
+        assert!(teams.calls().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn query_team_before_key_team() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::teams(vec![
+        team_row("query-team", Some("org-q"), &["caller"]),
+        team_row("key-team", Some("org-k"), &["caller"]),
+    ]);
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), Some("key-team"), &[]);
+    let params = SearchParams {
+        team_id: Some("query-team".to_owned()),
+        ..SearchParams::default()
+    };
+    run(&settings, &users, &teams, &search, &caller, &params)
+        .await
+        .unwrap();
+    assert_eq!(teams.calls(), vec!["query-team".to_owned()]);
+    assert_eq!(
+        search.queries()[0].organization_ids,
+        Some(vec!["org-q".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn empty_query_team_uses_key_team() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::teams(vec![team_row("key-team", Some("org-k"), &["caller"])]);
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), Some("key-team"), &[]);
+    let params = SearchParams {
+        team_id: Some(String::new()),
+        ..SearchParams::default()
+    };
+    run(&settings, &users, &teams, &search, &caller, &params)
+        .await
+        .unwrap();
+    assert_eq!(teams.calls(), vec!["key-team".to_owned()]);
+    assert_eq!(
+        search.queries()[0].organization_ids,
+        Some(vec!["org-k".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn four_exact_scope_forbidden_details() {
+    let caller = principal(Some("caller"), None, &[]);
+    let cases: Vec<(FakeUsers, FakeTeams, SearchParams, &str)> = vec![
+        (
+            FakeUsers::found(user_in(&[])),
+            FakeTeams::failing(TeamMode::NoDatabase),
+            SearchParams::default(),
+            "scope_user_search_to_org is enabled. Only proxy admins, organization admins, or team admins can search users.",
+        ),
+        (
+            FakeUsers::found(user_in(&[])),
+            FakeTeams::failing(TeamMode::HttpError),
+            SearchParams {
+                team_id: Some("gone".to_owned()),
+                ..SearchParams::default()
+            },
+            "scope_user_search_to_org is enabled but team 'gone' was not found.",
+        ),
+        (
+            FakeUsers::found(user_in(&[])),
+            FakeTeams::teams(vec![team_row("team-1", Some("org-t"), &["someone-else"])]),
+            SearchParams {
+                team_id: Some("team-1".to_owned()),
+                ..SearchParams::default()
+            },
+            "scope_user_search_to_org is enabled. You must be an admin of this team to search users.",
+        ),
+        (
+            FakeUsers::found(user_in(&[])),
+            FakeTeams::teams(vec![team_row("team-1", None, &["caller"])]),
+            SearchParams {
+                team_id: Some("team-1".to_owned()),
+                ..SearchParams::default()
+            },
+            "scope_user_search_to_org is enabled and this team is not part of an organization. Contact your proxy admin to adjust this setting.",
+        ),
+    ];
+    for (users, teams, params, message) in cases {
+        let settings = FakeSettings::flag(true);
+        let search = FakeSearch::rows(Vec::new());
+        let error = run(&settings, &users, &teams, &search, &caller, &params)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UserSearchError::Scope(_)));
+        let response = answer(Err(error));
+        assert_eq!(response.status, 403);
+        assert_eq!(serde_json::to_value(response.body).unwrap(), detail_error(message));
+    }
+}
+
+#[tokio::test]
+async fn team_http_error_maps_to_not_found() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::found(user_in(&[]));
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), None, &[]);
+    let params = SearchParams {
+        team_id: Some("gone".to_owned()),
+        ..SearchParams::default()
+    };
+    let http = FakeTeams::failing(TeamMode::HttpError);
+    let error = run(&settings, &users, &http, &search, &caller, &params)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        UserSearchError::Scope(ScopeRejection::TeamNotFound { .. })
+    ));
+    assert_eq!(
+        error.to_string(),
+        "scope_user_search_to_org is enabled but team 'gone' was not found."
+    );
+    let no_database = FakeTeams::failing(TeamMode::NoDatabase);
+    let error = run(&settings, &users, &no_database, &search, &caller, &params)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        UserSearchError::Team(TeamLookupError::NoDatabase)
+    ));
+}
+
+#[tokio::test]
+async fn missing_database_before_scope() {
+    let settings = FakeSettings::flag(true);
+    let users = FakeUsers::failing(UserMode::NoDatabase);
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = FakeSearch::rows(Vec::new());
+    let deps = SearchDeps {
+        database_connected: false,
+        settings: &settings,
+        users: &users,
+        teams: &teams,
+        search: &search,
+    };
+    let caller = principal(Some("caller"), None, &[]);
+    let error = ui_search(&deps, &caller, &SearchParams::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, UserSearchError::DatabaseNotConnected));
+    assert_eq!(settings.calls(), 0);
+    assert!(search.queries().is_empty());
+}
+
+#[tokio::test]
+async fn no_match_empty_array() {
+    let settings = FakeSettings::flag(false);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = FakeSearch::rows(Vec::new());
+    let caller = principal(Some("caller"), None, &[]);
+    let found = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+        .await
+        .unwrap();
+    let response = answer(Ok(found));
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test]
+async fn contains_insensitive_and_combined_or() {
+    let params = SearchParams {
+        user_id: Some("Ab".to_owned()),
+        user_email: Some("cd".to_owned()),
+        search: Some("xy".to_owned()),
+        ..SearchParams::default()
+    };
+    let query = UserQuery::from_params(&params, None);
+    let mut params_sql = Vec::new();
+    let predicate = query.predicate_sql(&mut params_sql);
+    let mut expected_params = Vec::new();
+    let term = UserSearchTerm {
+        user_id: Some(InsensitiveContains {
+            contains: "Ab".to_owned(),
+            mode: MatchMode::Insensitive,
+        }),
+        user_email: Some(InsensitiveContains {
+            contains: "cd".to_owned(),
+            mode: MatchMode::Insensitive,
+        }),
+    };
+    let term_sql = user_term_sql(&term, &mut expected_params);
+    let search_where = user_search_where(Some("xy"));
+    let search_sql = search_where
+        .as_ref()
+        .map(|search| user_search_sql(search, &mut expected_params))
+        .unwrap();
+    assert_eq!(predicate, format!("{term_sql} AND {search_sql}"));
+    assert_eq!(params_sql, expected_params);
+    assert!(search_sql.starts_with('('));
+    assert!(search_sql.contains(" OR "));
+    assert!(search_sql.matches("%xy%").count() >= 2);
+    let empty = SearchParams {
+        user_id: Some(String::new()),
+        user_email: Some(String::new()),
+        ..SearchParams::default()
+    };
+    let empty_query = UserQuery::from_params(&empty, None);
+    assert_eq!(empty_query.user_id, None);
+    assert_eq!(empty_query.user_email, None);
+    assert!(empty_query.predicate_sql(&mut Vec::new()).is_empty());
+}
+
+#[tokio::test]
+async fn page_defaults_bounds_and_offset() {
+    let default = UserQuery::from_params(&SearchParams::default(), None);
+    assert_eq!((default.skip, default.take), (0, 50));
+    let cases = [
+        (1_i64, 1_i64, 0_i64, 1_i64),
+        (2, 100, 100, 100),
+        (3, 50, 100, 50),
+    ];
+    for (page, page_size, skip, take) in cases {
+        let params = SearchParams {
+            page,
+            page_size,
+            ..SearchParams::default()
+        };
+        let query = UserQuery::from_params(&params, None);
+        assert_eq!((query.skip, query.take), (skip, take));
+        let rendered = query.rendered_sql();
+        assert!(rendered.sql.ends_with(&format!("OFFSET ${} LIMIT ${}", 1, 2)));
+        assert!(rendered.sql.contains(&format!("OFFSET ${} LIMIT ${}", 1, 2)));
+        assert_eq!(
+            rendered.params,
+            vec![SqlValue::BigInt(skip), SqlValue::BigInt(take)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn created_desc_without_tiebreaker() {
+    let query = UserQuery::from_params(&SearchParams::default(), None);
+    let rendered = query.rendered_sql();
+    assert!(rendered.sql.contains("ORDER BY \"created_at\" DESC OFFSET"));
+    assert!(!rendered.sql.contains("DESC,"));
+    assert_eq!(rendered.sql.matches("ORDER BY").count(), 1);
+    assert!(!rendered.sql.to_ascii_lowercase().contains("count("));
+    assert!(rendered.sql.starts_with(
+        "SELECT \"user_id\", \"user_email\" FROM \"LiteLLM_UserTable\""
+    ));
+}
+
+#[tokio::test]
+async fn response_only_id_and_nullable_email() {
+    assert_eq!(
+        serde_json::to_value(filtered_user("u1", None)).unwrap(),
+        serde_json::json!({ "user_id": "u1", "user_email": null })
+    );
+    assert_eq!(
+        serde_json::to_value(filtered_user("u2", Some("u2@example.com"))).unwrap(),
+        serde_json::json!({ "user_id": "u2", "user_email": "u2@example.com" })
+    );
+    assert_eq!(
+        serde_json::to_value(vec![filtered_user("u1", None)]).unwrap(),
+        serde_json::json!([{ "user_id": "u1", "user_email": null }])
+    );
+}
+
+#[tokio::test]
+async fn outage_chain_503() {
+    let transient = serde_json::json!({
+        "error": {
+            "message": TRANSIENT_MESSAGE,
+            "type": "no_db_connection",
+            "param": "None",
+            "code": "503",
+        }
+    });
+    let settings = FakeSettings::flag(false);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
+    let search = FakeSearch::failing(SearchMode::Unavailable);
+    let error = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+        .await
+        .unwrap_err();
+    let response = answer(Err(error));
+    assert_eq!(response.status, 503);
+    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+
+    let scoped = FakeSettings::flag(true);
+    let unavailable = FakeUsers::failing(UserMode::Unavailable);
+    let error = run(
+        &scoped,
+        &unavailable,
+        &teams,
+        &FakeSearch::rows(Vec::new()),
+        &caller,
+        &SearchParams::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, UserSearchError::User(_)));
+    let response = answer(Err(error));
+    assert_eq!(response.status, 503);
+    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+
+    let failing_settings = FakeSettings::failure(SettingsMode::Outage);
+    let error = run(
+        &failing_settings,
+        &users,
+        &teams,
+        &FakeSearch::rows(Vec::new()),
+        &caller,
+        &SearchParams::default(),
+    )
+    .await
+    .unwrap_err();
+    let response = answer(Err(error));
+    assert_eq!(response.status, 503);
+    assert_eq!(serde_json::to_value(response.body).unwrap(), transient);
+}
+
+#[tokio::test]
+async fn other_exception_500() {
+    let settings = FakeSettings::flag(false);
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let caller = principal(Some("caller"), None, &[]);
+    let search = FakeSearch::failing(SearchMode::Other);
+    let error = run(&settings, &users, &teams, &search, &caller, &SearchParams::default())
+        .await
+        .unwrap_err();
+    let response = answer(Err(error));
+    assert_eq!(response.status, 500);
+    assert_eq!(
+        serde_json::to_value(response.body).unwrap(),
+        serde_json::json!({ "detail": "Error searching users: create returned no model" })
+    );
+
+    for value in [
+        JsonValue::String("maybe".to_owned()),
+        JsonValue::Array(Vec::new()),
+    ] {
+        let settings = FakeSettings::value(
+            [("scope_user_search_to_org".to_owned(), value)]
+                .into_iter()
+                .collect(),
+        );
+        let error = run(
+            &settings,
+            &users,
+            &teams,
+            &FakeSearch::rows(Vec::new()),
+            &caller,
+            &SearchParams::default(),
+        )
+        .await
+        .unwrap_err();
+        let response = answer(Err(error));
+        assert_eq!(response.status, 500);
+        assert_eq!(
+            serde_json::to_value(response.body).unwrap(),
+            serde_json::json!({
+                "detail": "Error searching users: scope_user_search_to_org must be a boolean"
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn postgres_stored_flag_scopes_org_members() {
+    let harness = postgres_support::Harness::open().await;
+    harness.seed_user("bob", Some("bob@example.com")).await;
+    harness.seed_user("carol", None).await;
+    harness.seed_user("dave", None).await;
+    harness
+        .seed_membership("bob", "org-a")
+        .await;
+    harness.seed_membership("carol", "org-b").await;
+    harness
+        .set_scope_flag(true)
+        .await;
+    let store = harness.store();
+    let cache = cache();
+    let availability = Availability::default();
+    let repository = DatabaseUiSettingsRepository {
+        store: &store,
+        availability: &availability,
+    };
+    let settings = CachedScopeSettings {
+        cache: &cache,
+        repository: Some(&repository),
+    };
+    let users = FakeUsers::found(user_in(&["org-a"]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = PostgresScopeSearch {
+        store: Some(&store),
+    };
+    let deps = SearchDeps {
+        database_connected: true,
+        settings: &settings,
+        users: &users,
+        teams: &teams,
+        search: &search,
+    };
+    let found = ui_search(
+        &deps,
+        &principal(Some("alice"), None, &[]),
+        &SearchParams::default(),
+    )
+    .await
+    .unwrap();
+    harness.close().await;
+    assert_eq!(found, vec![filtered_user("bob", Some("bob@example.com"))]);
+}
+
+#[tokio::test]
+async fn postgres_cached_truthy_flag_wins_over_stored_row() {
+    let harness = postgres_support::Harness::open().await;
+    harness.seed_user("bob", None).await;
+    harness.seed_user("carol", None).await;
+    harness.seed_membership("bob", "org-a").await;
+    harness.seed_membership("carol", "org-b").await;
+    harness.set_scope_flag(false).await;
+    let store = harness.store();
+    let cache = cache();
+    cache
+        .async_set_cache(
+            UI_SETTINGS_CACHE_KEY,
+            &decision_object(&settings_with_flag(true)),
+            CacheOptions::default(),
+        )
+        .await;
+    let availability = Availability::default();
+    let repository = DatabaseUiSettingsRepository {
+        store: &store,
+        availability: &availability,
+    };
+    let settings = CachedScopeSettings {
+        cache: &cache,
+        repository: Some(&repository),
+    };
+    let users = FakeUsers::found(user_in(&["org-a"]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = PostgresScopeSearch {
+        store: Some(&store),
+    };
+    let deps = SearchDeps {
+        database_connected: true,
+        settings: &settings,
+        users: &users,
+        teams: &teams,
+        search: &search,
+    };
+    let found = ui_search(
+        &deps,
+        &principal(Some("alice"), None, &[]),
+        &SearchParams::default(),
+    )
+    .await
+    .unwrap();
+    harness.close().await;
+    assert_eq!(found, vec![filtered_user("bob", None)]);
+}
+
+#[tokio::test]
+async fn postgres_page_offset_and_created_desc() {
+    let harness = postgres_support::Harness::open().await;
+    harness.seed_user_at("u1", "2024-01-01").await;
+    harness.seed_user_at("u2", "2024-01-02").await;
+    harness.seed_user_at("u3", "2024-01-03").await;
+    harness.seed_user_at("u4", "2024-01-04").await;
+    let store = harness.store();
+    let cache = cache();
+    let availability = Availability::default();
+    let repository = DatabaseUiSettingsRepository {
+        store: &store,
+        availability: &availability,
+    };
+    let settings = CachedScopeSettings {
+        cache: &cache,
+        repository: Some(&repository),
+    };
+    let users = FakeUsers::found(user_in(&[]));
+    let teams = FakeTeams::failing(TeamMode::NoDatabase);
+    let search = PostgresScopeSearch {
+        store: Some(&store),
+    };
+    let deps = SearchDeps {
+        database_connected: true,
+        settings: &settings,
+        users: &users,
+        teams: &teams,
+        search: &search,
+    };
+    let params = SearchParams {
+        page: 2,
+        page_size: 2,
+        ..SearchParams::default()
+    };
+    let found = ui_search(&deps, &principal(Some("caller"), None, &[]), &params)
+        .await
+        .unwrap();
+    harness.close().await;
+    let ids: Vec<String> = found.into_iter().map(|user| user.user_id).collect();
+    assert_eq!(ids, vec!["u2".to_owned(), "u1".to_owned()]);
+}
+
+fn cache() -> DualCache<LocalMemoryOps> {
+    let memory = LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap();
+    DualCache::new(
+        Arc::new(memory),
+        None,
+        DualCacheSettings::from_environment(&BTreeMap::<String, String>::new()),
+    )
+}
