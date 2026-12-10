@@ -1,15 +1,4 @@
-use std::sync::Arc;
-
-use axum::Router;
-
-use crate::state::ServerState;
-
-mod deps;
+pub(in crate::routes) mod deps;
 mod failure;
-mod http;
+pub(in crate::routes) mod http;
 mod tests;
-
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    http::mount(deps::build(state))
-}

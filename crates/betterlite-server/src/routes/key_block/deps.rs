@@ -33,7 +33,7 @@ use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 
-pub(super) struct KeyBlockState {
+pub(in crate::routes) struct KeyBlockState {
     pub(super) database: Option<Arc<PostgresStore>>,
     pub(super) teams: TeamTable,
     pub(super) access: Arc<TeamAccess>,
@@ -119,7 +119,7 @@ impl AuditCallbackRegistry for NoCallbacks {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
+pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
     let database = cli_writer_store(state);
     let teams = team_table(state, database.as_deref());
     let access = team_access(state);

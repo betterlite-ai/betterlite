@@ -42,7 +42,7 @@ const CHANGED_BY_HEADER: &str = "litellm-changed-by";
 const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn mount(state: Arc<KeyDeleteState>) -> Router {
+pub(in crate::routes) fn mount(state: Arc<KeyDeleteState>) -> Router {
     Router::new()
         .route(KEY_DELETE_PATH, post(delete))
         .with_state(state)

@@ -22,7 +22,7 @@ pub(crate) struct KeyDeleteState {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn build(state: &Arc<ServerState>) -> Arc<KeyDeleteState> {
+pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyDeleteState> {
     let invalidation = Slot::invalidation(state);
     let database = cli_writer_store(state);
     let jwt = database.as_ref().map(|store| mappings(state, store));
