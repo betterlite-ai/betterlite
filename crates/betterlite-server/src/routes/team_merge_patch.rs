@@ -87,7 +87,8 @@ async fn merge_patch(
     };
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
-        Err(response) => return *response,
+        Err(request::BodyError::Validation(response)) => return *response,
+        Err(request::BodyError::Failure(error)) => return failure_response(&state, error),
     };
     let changed_by = headers
         .get(CHANGED_BY_HEADER)
