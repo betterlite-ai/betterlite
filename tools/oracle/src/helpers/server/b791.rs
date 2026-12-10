@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::panic::Location;
 use std::path::PathBuf;
 
+use axum::body::to_bytes;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -162,7 +163,6 @@ fn caller_key(caller: &Caller) -> Result<UserAPIKeyAuth, Box<HelperError>> {
 // the two projections' errors travel through the production B2400 conversion the route applies
 async fn raised(error: &UserInfoError) -> HelperResult {
     let message = error.to_string();
-    let location = Location::caller();
     let caught = error.http_status().map_or_else(
         || {
             CaughtException::Failure(FailureFacts {
@@ -171,7 +171,7 @@ async fn raised(error: &UserInfoError) -> HelperResult {
                 status_code: None,
                 param: None,
                 database_error: None,
-                location,
+                location: Location::caller(),
             })
         },
         |status_code| {
@@ -189,7 +189,7 @@ async fn raised(error: &UserInfoError) -> HelperResult {
     let exception = handle_exception_on_proxy(caught, None, &notices, None);
     let response = denial_response(&exception);
     let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .or_value_error()?;
     let body: Value = serde_json::from_slice(&bytes)?;
