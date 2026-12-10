@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::io::Write as _;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
@@ -21,8 +22,9 @@ use tokio::task::JoinSet;
 use super::args::Cli;
 use super::deps::{CliParts, Ports};
 use super::error::RunError;
-use super::style::{YELLOW, write_line};
+use super::style::YELLOW;
 use crate::lifespan::config_source;
+use crate::terminal_styling::{color, supports_color};
 
 mod url;
 
@@ -201,20 +203,12 @@ fn notices(
     ports: &Ports<'_>,
 ) -> Result<(), RunError> {
     if cli.use_v2_migration_resolver > 0 && settings.use_v2_migration_resolver.0 {
-        write_line(
-            &mut ports.io.output.clone(),
-            YELLOW,
-            V2_DEPRECATED,
-            environment,
-        )?;
+        let line = color(YELLOW, V2_DEPRECATED, supports_color(environment));
+        writeln!(&mut ports.io.output.clone(), "{line}")?;
     }
     if !settings.use_v2_migration_resolver.0 {
-        write_line(
-            &mut ports.io.output.clone(),
-            YELLOW,
-            LEGACY_RESOLVER,
-            environment,
-        )?;
+        let line = color(YELLOW, LEGACY_RESOLVER, supports_color(environment));
+        writeln!(&mut ports.io.output.clone(), "{line}")?;
     }
     Ok(())
 }

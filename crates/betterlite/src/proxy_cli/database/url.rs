@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write as _;
 
 use betterlite_config::sections::database_urls::Settings as DatabaseSettings;
 use betterlite_config::sections::database_urls::policy::QueryTarget;
@@ -14,7 +15,8 @@ use betterlite_db::database_url_policy::query::{
 use super::failure;
 use crate::proxy_cli::deps::Ports;
 use crate::proxy_cli::error::RunError;
-use crate::proxy_cli::style::{RED, write_line};
+use crate::proxy_cli::style::RED;
+use crate::terminal_styling::{color, supports_color};
 
 pub(super) fn existing(environment: &BTreeMap<String, String>, name: &str) -> Option<String> {
     environment
@@ -35,7 +37,8 @@ pub(super) fn check_schemes(
             continue;
         };
         let message = unsupported_db_scheme_message(name, &scheme);
-        write_line(&mut ports.io.stderr.clone(), RED, &message, environment)?;
+        let line = color(RED, &message, supports_color(environment));
+        writeln!(&mut ports.io.stderr.clone(), "{line}")?;
         return Err(RunError::Reported { exit_code: 1 });
     }
     Ok(())
@@ -48,9 +51,13 @@ pub(super) fn rewrite_urls(
     let connection = settings.writer_connection_params();
     let lifetime = settings.cli_idle_lifetime_params();
     rewrite_writer(settings, environment, &connection, &lifetime)?;
-    rewrite_direct(environment, &connection, &lifetime)?;
-    rewrite_reader(settings, environment, &lifetime)?;
-    Ok(())
+    if let Some(url) = existing(environment, "DIRECT_URL") {
+        let appended = append(Some(url.as_str()), &connection)
+            .map_err(failure)?
+            .url;
+        apply_lifetime_and_ssl(environment, "DIRECT_URL", &appended, &lifetime)?;
+    }
+    rewrite_reader(settings, environment, &lifetime)
 }
 
 fn rewrite_writer(
@@ -66,23 +73,7 @@ fn rewrite_writer(
     let appended = append(Some(base.as_str()), connection)
         .map_err(failure)?
         .url;
-    let added = add_missing(&appended, lifetime).map_err(failure)?;
-    environment.insert("DATABASE_URL".to_owned(), translated(&added)?);
-    Ok(())
-}
-
-fn rewrite_direct(
-    environment: &mut BTreeMap<String, String>,
-    connection: &[(String, AppendQueryParam)],
-    lifetime: &[(String, QueryValue)],
-) -> Result<(), RunError> {
-    let Some(url) = existing(environment, "DIRECT_URL") else {
-        return Ok(());
-    };
-    let appended = append(Some(url.as_str()), connection).map_err(failure)?.url;
-    let added = add_missing(&appended, lifetime).map_err(failure)?;
-    environment.insert("DIRECT_URL".to_owned(), translated(&added)?);
-    Ok(())
+    apply_lifetime_and_ssl(environment, "DATABASE_URL", &appended, lifetime)
 }
 
 fn rewrite_reader(
@@ -90,17 +81,26 @@ fn rewrite_reader(
     environment: &mut BTreeMap<String, String>,
     lifetime: &[(String, QueryValue)],
 ) -> Result<(), RunError> {
-    let Some(url) = existing(environment, "DATABASE_URL_READ_REPLICA") else {
-        return Ok(());
-    };
-    let base = with_options(settings, QueryTarget::Reader, &url)?;
-    let shared = reader_values(&settings.reader_connection_params());
-    let pool_added = add_missing(&base, &shared).map_err(failure)?;
-    let lifetime_added = add_missing(&pool_added, lifetime).map_err(failure)?;
-    environment.insert(
-        "DATABASE_URL_READ_REPLICA".to_owned(),
-        translated(&lifetime_added)?,
-    );
+    match existing(environment, "DATABASE_URL_READ_REPLICA") {
+        None => Ok(()),
+        Some(url) => {
+            let pooled = with_options(settings, QueryTarget::Reader, &url)?;
+            let shared = reader_values(&settings.reader_connection_params());
+            let added = add_missing(&pooled, &shared).map_err(failure)?;
+            apply_lifetime_and_ssl(environment, "DATABASE_URL_READ_REPLICA", &added, lifetime)
+        }
+    }
+}
+
+fn apply_lifetime_and_ssl(
+    environment: &mut BTreeMap<String, String>,
+    name: &str,
+    url: &str,
+    lifetime: &[(String, QueryValue)],
+) -> Result<(), RunError> {
+    let added = add_missing(url, lifetime).map_err(failure)?;
+    let ssl = translate_ssl(&added, |path, _host, _port| path.to_owned()).map_err(failure)?;
+    environment.insert(name.to_owned(), ssl);
     Ok(())
 }
 
@@ -130,8 +130,4 @@ fn reader_values(params: &[(String, AppendQueryParam)]) -> Vec<(String, QueryVal
             AppendQueryParam::List(_) => None,
         })
         .collect()
-}
-
-fn translated(url: &str) -> Result<String, RunError> {
-    translate_ssl(url, |path, _host, _port| path.to_owned()).map_err(failure)
 }

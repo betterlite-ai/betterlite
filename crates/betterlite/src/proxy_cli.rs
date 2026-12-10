@@ -25,18 +25,9 @@ pub async fn run_cli(
     io: &CliIo,
     parts: &CliParts,
 ) -> ExitCode {
-    ExitCode::from(run_cli_status(args, environment, io, parts).await)
-}
-
-pub async fn run_cli_status(
-    args: &[String],
-    environment: &mut BTreeMap<String, String>,
-    io: &CliIo,
-    parts: &CliParts,
-) -> u8 {
     let cli = match parse(args, io) {
         Ok(cli) => cli,
-        Err(status) => return status,
+        Err(status) => return ExitCode::from(status),
     };
     let ports = Ports { io, parts };
     let outcome = async {
@@ -56,10 +47,10 @@ pub async fn run_cli_status(
     }
     .await;
     match outcome {
-        Ok(status) => status,
+        Ok(status) => ExitCode::from(status),
         Err(error) => {
             let _reported = error.report(io);
-            error.exit_code()
+            ExitCode::from(error.exit_code())
         }
     }
 }

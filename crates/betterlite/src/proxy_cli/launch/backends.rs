@@ -27,7 +27,7 @@ pub(super) async fn launch(
             .max_requests_before_restart
             .and_then(|value| u32::try_from(value).ok()),
         max_requests_jitter: worker
-            .max_requests_before_restart_jitter
+            .max_requests_jitter
             .and_then(|value| u32::try_from(value).ok()),
         metrics_port: resolved.server.prometheus_metrics_port,
         prometheus_dir: directory.map(Path::to_path_buf),

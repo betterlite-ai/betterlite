@@ -22,8 +22,9 @@ use super::deps::ports::{LifespanRunner, RealLifespanRunner};
 use super::deps::{Ports, SharedWriter};
 use super::error::RunError;
 use super::options::{Resolved, ServerKind, server_kind};
-use super::style::{GREEN, YELLOW, write_line};
+use super::style::{GREEN, YELLOW};
 use crate::startup_input::{LocalPortProber, PortProber, check_metrics_port, choose_port};
+use crate::terminal_styling::{color, supports_color};
 
 const SKIP_MESSAGE: &str = "LiteLLM: Setup complete. Skipping server startup as requested.";
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
@@ -164,7 +165,8 @@ impl Launch<'_> {
             })?;
         let message =
             format!("LiteLLM: Serving Prometheus metrics on {host}:{port}/metrics (pid {pid})");
-        write_line(output, GREEN, &message, self.environment)?;
+        let line = color(GREEN, &message, supports_color(self.environment));
+        writeln!(output, "{line}")?;
         Ok(())
     }
 
@@ -201,7 +203,7 @@ impl Launch<'_> {
             keepalive_timeout: self.resolved.worker.keepalive_timeout,
             timeout_worker_healthcheck: self.resolved.worker.timeout_worker_healthcheck,
             max_requests: self.resolved.worker.max_requests_before_restart,
-            max_requests_jitter: self.resolved.worker.max_requests_before_restart_jitter,
+            max_requests_jitter: self.resolved.worker.max_requests_jitter,
         };
         let settings = resolve_uvicorn_settings(
             &config.sections.worker_options_reload.worker_options,
@@ -212,10 +214,10 @@ impl Launch<'_> {
             message: source.to_string(),
         })?;
         for warning in &warnings {
-            write_line(output, YELLOW, warning, self.environment)?;
+            let line = color(YELLOW, warning, supports_color(self.environment));
+            writeln!(output, "{line}")?;
         }
         config.sections.worker_options_reload.worker_options = settings;
-        self.promote();
         Ok(())
     }
 
@@ -231,32 +233,10 @@ impl Launch<'_> {
             certfile.display(),
             keyfile.display()
         );
-        write_line(output, GREEN, &message, self.environment)?;
+        let line = color(GREEN, &message, supports_color(self.environment));
+        writeln!(output, "{line}")?;
         writeln!(output)?;
         Ok(())
-    }
-
-    fn promote(&mut self) {
-        let values = [
-            ("KEEPALIVE_TIMEOUT", self.resolved.worker.keepalive_timeout),
-            (
-                "TIMEOUT_WORKER_HEALTHCHECK",
-                self.resolved.worker.timeout_worker_healthcheck,
-            ),
-            (
-                "MAX_REQUESTS_BEFORE_RESTART",
-                self.resolved.worker.max_requests_before_restart,
-            ),
-            (
-                "MAX_REQUESTS_BEFORE_RESTART_JITTER",
-                self.resolved.worker.max_requests_before_restart_jitter,
-            ),
-        ];
-        for (name, value) in values {
-            if let Some(value) = value {
-                self.environment.insert(name.to_owned(), value.to_string());
-            }
-        }
     }
 
     fn configure_reload(&mut self, config: &mut Config) -> Result<(), RunError> {

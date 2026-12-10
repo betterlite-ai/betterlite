@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write as _};
 
 use betterlite_config::sections::database_startup::job::{SetupFailure, classify};
 use betterlite_db::migration_recovery::RecoveryError;
@@ -10,7 +10,8 @@ use crate::startup_input::StartupInputError;
 
 use super::deps::CliIo;
 use super::deps::ports::PortError;
-use super::style::{RED, write_line};
+use super::style::RED;
+use crate::terminal_styling::{color, supports_color};
 
 const SETUP_FAILED: &str = "LiteLLM Proxy: Database setup failed after multiple retries. The proxy cannot start safely. Please check your database connection and migration status.";
 
@@ -95,7 +96,7 @@ impl RunError {
         environment: &BTreeMap<String, String>,
         io: &CliIo,
     ) -> io::Result<Self> {
-        write_line(&mut io.output.clone(), RED, SETUP_FAILED, environment)?;
+        red_line(&mut io.output.clone(), SETUP_FAILED, environment)?;
         Ok(Self::Reported { exit_code: 1 })
     }
 
@@ -109,9 +110,21 @@ impl RunError {
             SetupFailure::RetriesExhausted => Self::setup_failed(environment, io),
             SetupFailure::Unrecoverable => {
                 let message = format!("LiteLLM Proxy: Database migration cannot proceed. {error}");
-                write_line(&mut io.stderr.clone(), RED, &message, environment)?;
+                red_line(&mut io.stderr.clone(), &message, environment)?;
                 Ok(Self::Reported { exit_code: 2 })
             }
         }
     }
+}
+
+fn red_line<W>(
+    writer: &mut W,
+    message: &str,
+    environment: &BTreeMap<String, String>,
+) -> io::Result<()>
+where
+    W: Write + ?Sized,
+{
+    let painted = color(RED, message, supports_color(environment));
+    writeln!(writer, "{painted}")
 }

@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::health_probe::{HEALTH_TIMEOUT, ReqwestHealth};
+use rust_decimal::Decimal;
 use serde::Serialize;
 
 use super::args::Cli;
 use super::deps::{CliIo, Ports};
 use super::error::RunError;
 use super::options::Resolved;
-use super::style::{YELLOW, write_line};
+use super::style::YELLOW;
 use crate::diagnostic_commands::{
     DiagnosticError, ProcessLauncher, SilentLauncher, config_validation_command, health_command,
     needs_ollama, ollama_serve, test_command, version_command,
@@ -19,6 +20,7 @@ use crate::diagnostic_commands::{
 use crate::startup_input::{
     PositionalCommand, classify_positional, decode_headers, xai_login_lines,
 };
+use crate::terminal_styling::{color, supports_color};
 
 const ENFORCE_NOTICE: &str = "LiteLLM Proxy: --enforce_prisma_migration_check is deprecated and has no effect, because the proxy always exits when database setup fails at startup. You can safely remove it.";
 
@@ -93,36 +95,18 @@ fn informational(
         return validate_config(cli, environment, io).map(Some);
     }
     if cli.enforce_prisma_migration_check > 0 {
-        write_line(&mut io.output.clone(), YELLOW, ENFORCE_NOTICE, environment)?;
+        let line = color(YELLOW, ENFORCE_NOTICE, supports_color(environment));
+        writeln!(io.output.clone(), "{line}").map_err(RunError::Io)?;
     }
     Ok(None)
 }
 
 fn probes(cli: &Cli, resolved: &Resolved, ports: &Ports<'_>) -> Result<Option<u8>, RunError> {
     if needs_ollama(cli.model.as_deref(), cli.api_base.as_deref()) {
-        let silent = SilentLauncher;
-        let launcher: &(dyn ProcessLauncher + Send + Sync) = match &ports.parts.processes {
-            Some(processes) => processes.as_ref(),
-            None => &silent,
-        };
-        ollama_serve(launcher, &mut ports.io.output.clone())?;
+        serve_ollama(ports)?;
     }
     if cli.health > 0 {
-        let transport = match ports.parts.health.as_ref() {
-            Some(transport) => Arc::clone(transport),
-            None => Arc::new(ReqwestHealth::new(HEALTH_TIMEOUT).map_err(|source| {
-                RunError::Failure {
-                    message: source.to_string(),
-                }
-            })?),
-        };
-        health_command(
-            &resolved.server.host,
-            resolved.server.port,
-            transport.as_ref(),
-            &mut ports.io.output.clone(),
-        )?;
-        return Ok(Some(0));
+        return run_health(resolved, ports).map(Some);
     }
     if cli.test > 0 {
         test_command(
@@ -134,6 +118,35 @@ fn probes(cli: &Cli, resolved: &Resolved, ports: &Ports<'_>) -> Result<Option<u8
         return Ok(Some(0));
     }
     Ok(None)
+}
+
+fn serve_ollama(ports: &Ports<'_>) -> Result<(), RunError> {
+    let silent = SilentLauncher;
+    let launcher: &(dyn ProcessLauncher + Send + Sync) = match &ports.parts.processes {
+        Some(processes) => processes.as_ref(),
+        None => &silent,
+    };
+    ollama_serve(launcher, &mut ports.io.output.clone())?;
+    Ok(())
+}
+
+fn run_health(resolved: &Resolved, ports: &Ports<'_>) -> Result<u8, RunError> {
+    let transport =
+        match ports.parts.health.as_ref() {
+            Some(transport) => Arc::clone(transport),
+            None => Arc::new(ReqwestHealth::new(HEALTH_TIMEOUT).map_err(|source| {
+                RunError::Failure {
+                    message: source.to_string(),
+                }
+            })?),
+        };
+    health_command(
+        &resolved.server.host,
+        resolved.server.port,
+        transport.as_ref(),
+        &mut ports.io.output.clone(),
+    )?;
+    Ok(0)
 }
 
 fn validate_config(
@@ -172,7 +185,8 @@ struct WorkerConfig<'config> {
     temperature: Option<f64>,
     max_tokens: Option<i64>,
     request_timeout: Option<i64>,
-    max_budget: Option<f64>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option")]
+    max_budget: Option<Decimal>,
     drop_params: Flag,
     add_function_to_prompt: Flag,
     headers: Option<&'config BTreeMap<String, String>>,

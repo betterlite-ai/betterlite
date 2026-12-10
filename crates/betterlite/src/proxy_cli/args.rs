@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use clap::builder::BoolishValueParser;
 use clap::{ArgAction, Parser};
+use rust_decimal::Decimal;
 
-// LiteLLM's click names keep their underscores, so the command renames every field in snake case instead of clap's kebab.
-// Click flags are counted here because the workspace caps a struct at two bool fields; any count above zero is true.
+// click flags are counted because the workspace caps a struct at two bool fields; any count above zero is true
 #[derive(Debug, Parser)]
 #[command(
     name = "litellm",
@@ -39,7 +39,7 @@ pub struct Cli {
     #[arg(long)]
     pub request_timeout: Option<i64>,
     #[arg(long)]
-    pub max_budget: Option<f64>,
+    pub max_budget: Option<Decimal>,
     #[arg(long)]
     pub num_requests: Option<i64>,
     #[arg(long, action = ArgAction::Count)]
@@ -92,7 +92,7 @@ pub struct Cli {
     pub ssl_certfile_path: Option<PathBuf>,
     #[arg(long, action = ArgAction::Count)]
     pub use_prisma_db_push: u8,
-    #[arg(long, action = ArgAction::Count)]
+    #[arg(long, hide = true, action = ArgAction::Count)]
     pub enforce_prisma_migration_check: u8,
     #[arg(long, action = ArgAction::Count)]
     pub use_v2_migration_resolver: u8,
@@ -108,8 +108,8 @@ pub struct Cli {
     pub timeout_worker_healthcheck: Option<i64>,
     #[arg(long)]
     pub max_requests_before_restart: Option<i64>,
-    #[arg(long)]
-    pub max_requests_before_restart_jitter: Option<i64>,
+    #[arg(long = "max_requests_before_restart_jitter")]
+    pub max_requests_jitter: Option<i64>,
     #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
     pub limit_concurrency: Option<i64>,
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]

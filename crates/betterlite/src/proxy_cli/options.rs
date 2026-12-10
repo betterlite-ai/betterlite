@@ -31,7 +31,7 @@ pub(crate) struct WorkerOptions {
     pub(crate) keepalive_timeout: Option<i64>,
     pub(crate) timeout_worker_healthcheck: Option<i64>,
     pub(crate) max_requests_before_restart: Option<i64>,
-    pub(crate) max_requests_before_restart_jitter: Option<i64>,
+    pub(crate) max_requests_jitter: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,16 +68,23 @@ pub(crate) fn resolve(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
 ) -> Result<Resolved, RunError> {
-    validate_limit_concurrency(cli, environment)?;
+    // B4176 has no concurrency limit to hand the server, so the value is checked and dropped
+    let concurrency = flag_then_env(cli.limit_concurrency, environment, "LIMIT_CONCURRENCY")?;
+    let _checked = positive(concurrency, "--limit_concurrency")?;
+    let server = server_options(cli, environment)?;
+    let worker = worker_options(cli, environment)?;
+    let api_version = cli
+        .api_version
+        .clone()
+        .unwrap_or_else(|| DEFAULT_API_VERSION.to_owned());
+    let debug = cli.debug > 0 || env_bool(environment, "DEBUG")?;
+    let detailed_debug = cli.detailed_debug > 0 || env_bool(environment, "DETAILED_DEBUG")?;
     Ok(Resolved {
-        server: server_options(cli, environment)?,
-        worker: worker_options(cli, environment)?,
-        api_version: cli
-            .api_version
-            .clone()
-            .unwrap_or_else(|| DEFAULT_API_VERSION.to_owned()),
-        debug: cli.debug > 0 || env_bool(environment, "DEBUG")?,
-        detailed_debug: cli.detailed_debug > 0 || env_bool(environment, "DETAILED_DEBUG")?,
+        server,
+        worker,
+        api_version,
+        debug,
+        detailed_debug,
     })
 }
 
@@ -85,37 +92,44 @@ fn server_options(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
 ) -> Result<ServerOptions, RunError> {
+    let host = cli
+        .host
+        .clone()
+        .or_else(|| env_text(environment, "HOST"))
+        .unwrap_or_else(|| DEFAULT_HOST.to_owned());
+    let port = flag_then_env(cli.port, environment, "PORT")?.unwrap_or(DEFAULT_PORT);
+    let num_workers = resolve_num_workers(cli, environment)?;
+    let granian_threads = positive(
+        flag_then_env(cli.granian_threads, environment, "GRANIAN_RUNTIME_THREADS")?,
+        "--granian_threads",
+    )?;
+    let ssl_keyfile_path = optional_path(
+        cli.ssl_keyfile_path.as_ref(),
+        environment,
+        "SSL_KEYFILE_PATH",
+    );
+    let ssl_certfile_path = optional_path(
+        cli.ssl_certfile_path.as_ref(),
+        environment,
+        "SSL_CERTFILE_PATH",
+    );
+    let prometheus_metrics_port = positive(
+        flag_then_env(
+            cli.prometheus_metrics_port,
+            environment,
+            "PROMETHEUS_METRICS_PORT",
+        )?,
+        "--prometheus_metrics_port",
+    )?;
     Ok(ServerOptions {
-        host: cli
-            .host
-            .clone()
-            .or_else(|| env_text(environment, "HOST"))
-            .unwrap_or_else(|| DEFAULT_HOST.to_owned()),
-        port: flag_then_env(cli.port, environment, "PORT")?.unwrap_or(DEFAULT_PORT),
-        num_workers: resolve_num_workers(cli, environment)?,
-        granian_threads: positive(
-            flag_then_env(cli.granian_threads, environment, "GRANIAN_RUNTIME_THREADS")?,
-            "--granian_threads",
-        )?,
-        ssl_keyfile_path: optional_path(
-            cli.ssl_keyfile_path.as_ref(),
-            environment,
-            "SSL_KEYFILE_PATH",
-        ),
-        ssl_certfile_path: optional_path(
-            cli.ssl_certfile_path.as_ref(),
-            environment,
-            "SSL_CERTFILE_PATH",
-        ),
+        host,
+        port,
+        num_workers,
+        granian_threads,
+        ssl_keyfile_path,
+        ssl_certfile_path,
         ciphers: cli.ciphers.clone(),
-        prometheus_metrics_port: positive(
-            flag_then_env(
-                cli.prometheus_metrics_port,
-                environment,
-                "PROMETHEUS_METRICS_PORT",
-            )?,
-            "--prometheus_metrics_port",
-        )?,
+        prometheus_metrics_port,
     })
 }
 
@@ -123,36 +137,28 @@ fn worker_options(
     cli: &Cli,
     environment: &BTreeMap<String, String>,
 ) -> Result<WorkerOptions, RunError> {
-    Ok(WorkerOptions {
-        keepalive_timeout: flag_then_env(cli.keepalive_timeout, environment, "KEEPALIVE_TIMEOUT")?,
-        timeout_worker_healthcheck: flag_then_env(
-            cli.timeout_worker_healthcheck,
-            environment,
-            "TIMEOUT_WORKER_HEALTHCHECK",
-        )?,
-        max_requests_before_restart: flag_then_env(
-            cli.max_requests_before_restart,
-            environment,
-            "MAX_REQUESTS_BEFORE_RESTART",
-        )?,
-        max_requests_before_restart_jitter: flag_then_env(
-            cli.max_requests_before_restart_jitter,
-            environment,
-            "MAX_REQUESTS_BEFORE_RESTART_JITTER",
-        )?,
-    })
-}
-
-// B4176 has no concurrency limit to hand the server, so the value is checked and dropped
-fn validate_limit_concurrency(
-    cli: &Cli,
-    environment: &BTreeMap<String, String>,
-) -> Result<(), RunError> {
-    let _validated = positive(
-        flag_then_env(cli.limit_concurrency, environment, "LIMIT_CONCURRENCY")?,
-        "--limit_concurrency",
+    let keepalive_timeout = flag_then_env(cli.keepalive_timeout, environment, "KEEPALIVE_TIMEOUT")?;
+    let timeout_worker_healthcheck = flag_then_env(
+        cli.timeout_worker_healthcheck,
+        environment,
+        "TIMEOUT_WORKER_HEALTHCHECK",
     )?;
-    Ok(())
+    let max_requests_before_restart = flag_then_env(
+        cli.max_requests_before_restart,
+        environment,
+        "MAX_REQUESTS_BEFORE_RESTART",
+    )?;
+    let max_requests_jitter = flag_then_env(
+        cli.max_requests_jitter,
+        environment,
+        "MAX_REQUESTS_BEFORE_RESTART_JITTER",
+    )?;
+    Ok(WorkerOptions {
+        keepalive_timeout,
+        timeout_worker_healthcheck,
+        max_requests_before_restart,
+        max_requests_jitter,
+    })
 }
 
 fn resolve_num_workers(cli: &Cli, environment: &BTreeMap<String, String>) -> Result<u32, RunError> {
