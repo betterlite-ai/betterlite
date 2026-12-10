@@ -3,7 +3,7 @@
 mod backend;
 
 use super::diagnostic::CaptureDiagnostic;
-use super::error::Error;
+use super::error::SsoDebugError;
 use super::projection::Claims;
 use super::{DebugFlow, State, routes};
 use crate::generic_sso_callback::exchange::CallbackGuardError;
@@ -52,13 +52,13 @@ impl DebugFlow for Fake {
         _request: Request,
         provider: LoginProvider,
         redirect: &str,
-    ) -> Result<Option<Claims>, Error> {
+    ) -> Result<Option<Claims>, SsoDebugError> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("callback {provider:?} {redirect}"));
         if self.fails {
-            return Err(Error::Google(GoogleSsoError::MissingClientSecret));
+            return Err(SsoDebugError::Google(GoogleSsoError::MissingClientSecret));
         }
         Ok(self.claims.clone().map(|fields| Claims {
             parsed_by_proxy: fields.clone(),
@@ -144,6 +144,29 @@ async fn readiness_reports_ordered_missing(
     assert!(text.contains(&format!("\"provider\":\"{provider}\"")));
     assert!(text.contains(&serde_json::to_string(missing).unwrap()));
     assert!(text.contains("\"status\":\"unhealthy\",\"sso_configured\":true"));
+}
+
+#[rstest]
+#[case::google(&[("GOOGLE_CLIENT_ID", ""), ("MICROSOFT_CLIENT_ID", "m"), ("GENERIC_CLIENT_ID", "o")], Some(LoginProvider::Google))]
+#[case::microsoft(&[("MICROSOFT_CLIENT_ID", ""), ("GENERIC_CLIENT_ID", "o")], Some(LoginProvider::Microsoft))]
+#[case::generic(&[("GENERIC_CLIENT_ID", "")], Some(LoginProvider::Generic))]
+#[case::saml(&[("SAML_IDP_METADATA_XML", "<xml/>")], None)]
+#[case::absent(&[], None)]
+fn shares_login_provider_selection(
+    #[case] env: &[(&str, &str)],
+    #[case] expected: Option<LoginProvider>,
+) {
+    use super::status::provider;
+    use crate::sso_login_entry::oauth::select_provider;
+    use betterlite_config::sso_identity_bridge::load_bridge_settings;
+    let lookup = env
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let login_settings = load_bridge_settings(&lookup);
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
+    assert_eq!(select_provider(&login_settings), expected);
+    assert_eq!(provider(&config), expected);
 }
 
 #[tokio::test]
@@ -316,18 +339,25 @@ async fn diagnostic_failure_is_nonblocking() {
     use super::diagnostic::Capture;
     use crate::sso_identity_bridge::warnings::RetentionCheck;
     use betterlite_config::sso_identity_bridge::SsoIdentityBridgeSettings;
+    use std::future::{Future, ready};
+    use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Retention(Arc<AtomicUsize>);
     impl RetentionCheck for Retention {
-        type Error = std::io::Error;
-        async fn retention_enabled(&self) -> Result<bool, Self::Error> {
+        type Error = io::Error;
+        fn retention_enabled(&self) -> impl Future<Output = Result<bool, Self::Error>> + Send {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Err(std::io::Error::other("offline"))
+            ready(Err(io::Error::other("offline")))
         }
     }
     let called = Arc::new(AtomicUsize::new(0));
-    let mut providers = SsoIdentityBridgeSettings::default();
-    providers.google_client_id = Some("google".to_owned());
+    let providers = SsoIdentityBridgeSettings {
+        google_client_id: Some("google".to_owned()),
+        microsoft_client_id: None,
+        generic_client_id: None,
+        saml_idp_metadata_url: None,
+        saml_idp_metadata_xml: None,
+    };
     Capture {
         providers,
         retention: Retention(Arc::clone(&called)),
@@ -339,22 +369,22 @@ async fn diagnostic_failure_is_nonblocking() {
 
 #[rstest]
 #[case::google(
-    Error::Google(GoogleSsoError::MissingClientSecret),
+    SsoDebugError::Google(GoogleSsoError::MissingClientSecret),
     500,
     "GOOGLE_CLIENT_SECRET"
 )]
 #[case::microsoft(
-    Error::Microsoft(MicrosoftLoginError::MissingTenant),
+    SsoDebugError::Microsoft(MicrosoftLoginError::MissingTenant),
     500,
     "MICROSOFT_TENANT"
 )]
 #[case::generic(
-    Error::Generic(GenericSsoError::Guard(CallbackGuardError::State)),
+    SsoDebugError::Generic(GenericSsoError::Guard(CallbackGuardError::State)),
     400,
     "state"
 )]
 #[tokio::test]
-async fn error_contract(#[case] error: Error, #[case] status: u16, #[case] param: &str) {
+async fn error_contract(#[case] error: SsoDebugError, #[case] status: u16, #[case] param: &str) {
     use axum::response::IntoResponse as _;
     let response = error.into_response();
     assert_eq!(response.status().as_u16(), status);

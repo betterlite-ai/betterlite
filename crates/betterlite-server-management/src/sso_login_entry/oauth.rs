@@ -43,14 +43,28 @@ pub enum LoginProvider {
 
 // should_use_sso_handler: presence selects the provider, so an empty client id still wins over the next one
 #[must_use]
-pub const fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
-    if providers.google_client_id.is_some() {
+pub fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
+    select_oauth_provider(
+        providers.google_client_id.as_deref(),
+        providers.microsoft_client_id.as_deref(),
+        providers.generic_client_id.as_deref(),
+    )
+}
+
+// Unlike active_sso_provider, readiness and OAuth dispatch deliberately ignore SAML.
+#[must_use]
+pub const fn select_oauth_provider(
+    google_client_id: Option<&str>,
+    microsoft_client_id: Option<&str>,
+    generic_client_id: Option<&str>,
+) -> Option<LoginProvider> {
+    if google_client_id.is_some() {
         return Some(LoginProvider::Google);
     }
-    if providers.microsoft_client_id.is_some() {
+    if microsoft_client_id.is_some() {
         return Some(LoginProvider::Microsoft);
     }
-    if providers.generic_client_id.is_some() {
+    if generic_client_id.is_some() {
         return Some(LoginProvider::Generic);
     }
     None

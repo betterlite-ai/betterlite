@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{DebugFlow, LoginProvider};
+use super::{DebugFlow as _, LoginProvider};
 use crate::admin_setup::ProxyAvailability;
 use crate::microsoft_group_sync::error::GraphSyncError;
 use crate::microsoft_group_sync::teams::SsoTeamService;

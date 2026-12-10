@@ -76,7 +76,7 @@ fn loads_status_debug_settings_rejects_bad_types(
         ]),
     }
     .load(yaml);
-    assert!(result.is_err());
+    result.unwrap_err();
 }
 
 #[rstest]

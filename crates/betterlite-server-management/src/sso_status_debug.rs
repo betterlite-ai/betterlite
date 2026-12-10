@@ -6,7 +6,7 @@ mod status;
 mod tests;
 
 use self::diagnostic::CaptureDiagnostic;
-use self::error::Error;
+use self::error::SsoDebugError;
 use self::projection::Claims;
 use crate::sso_login_entry::oauth::LoginProvider;
 use crate::sso_login_entry::response::detail;
@@ -48,7 +48,7 @@ pub trait DebugFlow: Send + Sync {
         request: Request,
         provider: LoginProvider,
         redirect: &str,
-    ) -> Result<Option<Claims>, Error>;
+    ) -> Result<Option<Claims>, SsoDebugError>;
 }
 
 #[derive(Clone, Copy)]

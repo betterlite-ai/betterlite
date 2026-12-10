@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum SsoDebugError {
     #[error(transparent)]
     Google(#[from] GoogleSsoError),
     #[error(transparent)]
@@ -23,7 +23,7 @@ pub enum Error {
     Format(#[from] FormatError),
 }
 
-impl IntoResponse for Error {
+impl IntoResponse for SsoDebugError {
     fn into_response(self) -> Response {
         match &self {
             Self::Google(error) => oauth_shape(error.response(), &error.to_string()),

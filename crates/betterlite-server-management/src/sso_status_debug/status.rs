@@ -1,5 +1,5 @@
 use super::State;
-use crate::sso_login_entry::oauth::LoginProvider;
+use crate::sso_login_entry::oauth::{LoginProvider, select_oauth_provider};
 use crate::sso_login_entry::response::oauth_shape;
 use axum::Json;
 use axum::extract::{Request, State as AxumState};
@@ -73,17 +73,13 @@ struct Unready {
     detail: Readiness,
 }
 
-pub(super) const fn provider(config: &Config) -> Option<LoginProvider> {
+pub(super) fn provider(config: &Config) -> Option<LoginProvider> {
     let sources = &config.sections.auth_context_sources;
-    if sources.google_client_id.is_some() {
-        Some(LoginProvider::Google)
-    } else if sources.microsoft_client_id.is_some() {
-        Some(LoginProvider::Microsoft)
-    } else if sources.generic_client_id.is_some() {
-        Some(LoginProvider::Generic)
-    } else {
-        None
-    }
+    select_oauth_provider(
+        sources.google_client_id.as_deref(),
+        sources.microsoft_client_id.as_deref(),
+        sources.generic_client_id.as_deref(),
+    )
 }
 
 pub(super) async fn readiness(AxumState(state): AxumState<State>) -> Response {

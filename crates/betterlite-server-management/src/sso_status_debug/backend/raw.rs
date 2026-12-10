@@ -4,7 +4,7 @@ use crate::google_sso::{GoogleCallback, GoogleSsoResponse, get_google_callback_r
 use crate::microsoft_group_sync::defaults::TeamDefaults;
 use crate::microsoft_group_sync::service::GraphSync;
 use crate::microsoft_login::{LoginContext, LoginResponse, microsoft_callback};
-use crate::sso_status_debug::{error::Error, projection::Claims};
+use crate::sso_status_debug::{error::SsoDebugError, projection::Claims};
 use betterlite_auth::oauth_client::exchange::CallbackRequest;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -18,7 +18,12 @@ pub(super) async fn exchange<Rows, Redis, User>(
     backend: &Backend<Rows, Redis, User>,
     config: RawConfig<'_>,
     callback: CallbackRequest<'_>,
-) -> Result<Claims, Error> {
+) -> Result<Claims, SsoDebugError>
+where
+    Rows: Sync,
+    Redis: Sync,
+    User: Sync,
+{
     let response = match config {
         RawConfig::Google(google) => ProviderResponse::Google(
             get_google_callback_response(
@@ -55,7 +60,7 @@ pub(super) async fn exchange<Rows, Redis, User>(
     project(response)
 }
 
-fn project(response: ProviderResponse) -> Result<Claims, Error> {
+fn project(response: ProviderResponse) -> Result<Claims, SsoDebugError> {
     match response {
         ProviderResponse::Google(GoogleSsoResponse::Raw(raw))
         | ProviderResponse::Microsoft(LoginResponse::Raw(raw)) => claims(&raw),
@@ -64,7 +69,10 @@ fn project(response: ProviderResponse) -> Result<Claims, Error> {
     }
 }
 
-fn claims<T: Serialize>(value: &T) -> Result<Claims, Error> {
+fn claims<T>(value: &T) -> Result<Claims, SsoDebugError>
+where
+    T: Serialize,
+{
     Ok(Claims {
         parsed_by_proxy: serde_json::from_value(serde_json::to_value(value)?)?,
         raw_claims: BTreeMap::new(),

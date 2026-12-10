@@ -34,7 +34,7 @@ fn selects_browser_cookie(
 
 #[rstest]
 #[case::quotes("a%22b", "sso_state=\"a\\\"b\"", "a\"b")]
-#[case::octal("%C3%A9", "sso_state=\"\\351\"", "é")]
+#[case::octal("%C3%A9", "sso_state=\"\\351\"", "\u{e9}")]
 #[case::percent("a%2520b", "sso_state=a%20b", "a%20b")]
 fn keeps_generated_cookie_escapes(
     #[case] state: &str,

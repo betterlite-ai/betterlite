@@ -1,5 +1,5 @@
 use self::configuration::{Prepared, prepare};
-use super::{DebugFlow, error::Error, projection::Claims};
+use super::{DebugFlow, error::SsoDebugError, projection::Claims};
 
 mod configuration;
 mod raw;
@@ -8,6 +8,7 @@ use crate::generic_sso_callback::{
 };
 use crate::microsoft_group_sync::teams::SsoTeamService;
 use crate::sso_callback_input::{groups::sso_jwt_handler, query::decode_oauth_callback_query};
+use crate::sso_login_entry::cookie::{OAUTH_STATE_COOKIE, SSO_STATE_COOKIE};
 use crate::sso_login_entry::oauth::{LoginProvider, authorize};
 use crate::sso_login_entry::state::SsoLoginEntryState;
 use crate::sso_pkce::verifier_cache::{PkceCaches, VerifierCache};
@@ -74,7 +75,7 @@ where
         request: Request,
         provider: LoginProvider,
         redirect: &str,
-    ) -> Result<Option<Claims>, Error> {
+    ) -> Result<Option<Claims>, SsoDebugError> {
         let host = RequestHost::read(request.uri(), request.headers());
         let url = format!(
             "{}://{}{}",
@@ -114,7 +115,7 @@ where
         &self,
         provider: LoginProvider,
         exchange: Exchange<'_>,
-    ) -> Result<Claims, Error> {
+    ) -> Result<Claims, SsoDebugError> {
         let handler = if matches!(provider, LoginProvider::Generic) {
             sso_jwt_handler(&self.groups)
         } else {
@@ -136,13 +137,13 @@ where
                 },
             )
             .await
-            .map_err(Error::from)
+            .map_err(SsoDebugError::from)
             .and_then(generic_claims),
         }
     }
 }
 
-fn generic_claims(result: SsoExchangeResult) -> Result<Claims, Error> {
+fn generic_claims(result: SsoExchangeResult) -> Result<Claims, SsoDebugError> {
     // The assertion is dropped with the exchange result; debug has no session or assertion store port.
     let access_token_claims = match result.access_token_payload {
         Some(payload) => serde_json::from_value(serde_json::to_value(payload)?)?,
@@ -157,8 +158,10 @@ fn generic_claims(result: SsoExchangeResult) -> Result<Claims, Error> {
 
 fn callback_cookie(request: &Request, provider: LoginProvider, pkce: bool) -> Option<String> {
     let name = match provider {
-        LoginProvider::Generic if pkce => "litellm_oauth_state",
-        LoginProvider::Google | LoginProvider::Microsoft | LoginProvider::Generic => "sso_state",
+        LoginProvider::Generic if pkce => OAUTH_STATE_COOKIE,
+        LoginProvider::Google | LoginProvider::Microsoft | LoginProvider::Generic => {
+            SSO_STATE_COOKIE
+        }
     };
     let query = decode_oauth_callback_query(request.uri().query().unwrap_or_default().as_bytes());
     let state = query.state.as_deref()?;

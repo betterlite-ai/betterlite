@@ -1,4 +1,4 @@
-use super::error::Error;
+use super::error::SsoDebugError;
 use crate::jwt_display::{SsoDebugClaims, render as render_template};
 use betterlite_auth::sso_types::identity::OAUTH_TOKEN_FIELDS;
 use betterlite_logging::analytics::python::repr;
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 pub type Claims = SsoDebugClaims<BTreeMap<String, JsonValue>, BTreeMap<String, JsonValue>>;
 
-pub fn render(mut claims: Claims) -> Result<String, Error> {
+pub fn render(mut claims: Claims) -> Result<String, SsoDebugError> {
     claims
         .parsed_by_proxy
         .retain(|name, value| !name.starts_with('_') && !matches!(value, JsonValue::Null));
