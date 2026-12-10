@@ -153,11 +153,7 @@ async fn unblocking_flips_only_the_boolean_marker_and_strips_it() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].token, "key-scim");
     assert!(!writes[0].blocked);
-    assert_eq!(
-        writes[0].metadata.0.get("owner"),
-        Some(&JsonData::String(String::from("ops")))
-    );
-    assert!(!writes[0].metadata.0.contains_key(SCIM_BLOCKED_METADATA_KEY));
+    assert_eq!(writes[0].metadata, payload(r#"{"owner": "ops"}"#));
     drop(writes);
     assert_eq!(
         log.events(),
