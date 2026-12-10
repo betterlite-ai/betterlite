@@ -27,7 +27,6 @@ pub struct GraphSync<'sync> {
 
 impl GraphSync<'_> {
     // get_user_groups_from_graph_api: any failure logs and answers an empty membership, team writes included
-    #[must_use]
     pub async fn get_user_groups_from_graph_api(
         &self,
         access_token: Option<&SecretString>,
