@@ -5,6 +5,7 @@ use super::super::{
     testing::{Fixture, Observations},
 };
 use betterlite_db::postgres_store::session::PostgresStore;
+use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -34,7 +35,8 @@ async fn failed_middle_update_and_save_retain_database_writes() {
         500
     );
     let budgets = stored_budgets(&pool).await;
-    assert_eq!(budgets, [Some("1".to_owned()), None, Some("3".to_owned())]);
+    let expected = [Some(Decimal::ONE), None, Some(Decimal::from(3_u32))];
+    assert_eq!(budgets, expected);
     assert!(fake.observed.runtime.lock().unwrap().as_ref().unwrap()["teams"].is_array());
     assert!(fake.observed.audits.lock().unwrap().is_empty());
     assert!(fake.observed.saved.lock().unwrap().is_none());

@@ -8,6 +8,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
+use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -43,7 +44,7 @@ pub(crate) async fn database() -> (PostgresFixture, Pool) {
     (database, pool)
 }
 
-pub(crate) async fn stored_budgets(pool: &Pool) -> Vec<Option<String>> {
+pub(crate) async fn stored_budgets(pool: &Pool) -> Vec<Option<Decimal>> {
     let client = pool.get().await.unwrap();
     let rows = client
         .query(
@@ -52,7 +53,12 @@ pub(crate) async fn stored_budgets(pool: &Pool) -> Vec<Option<String>> {
         )
         .await
         .unwrap();
-    rows.iter().map(|row| row.get(0)).collect()
+    rows.iter()
+        .map(|row| {
+            row.get::<usize, Option<String>>(0)
+                .map(|amount| amount.parse::<Decimal>().unwrap())
+        })
+        .collect()
 }
 
 pub(crate) fn attach_budgets(routes: &mut SignupState, store: PostgresStore, fake: &Arc<Fixture>) {
