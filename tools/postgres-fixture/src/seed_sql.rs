@@ -8,7 +8,7 @@ use crate::{
     daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
-    seed::{CallerRole, FixtureSeed},
+    seed::{CallerRole, FixtureSeed, TeamRow},
     sql::BASELINE,
 };
 
@@ -74,18 +74,24 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     seed_organization_memberships(client, seed).await
 }
 
-// the rows every other table's foreign keys point at come first, and the team insert writes NULL for every list column the seed has no value for
+// the rows every other table's foreign keys point at come first
 #[rustfmt::skip]
 async fn seed_base_rows(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
     insert_rows!(client, &seed.users, USERS_INSERT, user_id, user_email, models);
     insert_rows!(client, &seed.projects, PROJECTS_SQL, project_id, models, created_by, updated_by);
     for row in &seed.teams {
-        let models = (!row.models.is_empty()).then_some(row.models.as_slice());
-        let no_lists: Option<&[String]> = None;
-        execute(client, TEAMS_INSERT, &[&row.team_id, &row.team_alias, &models, &no_lists, &no_lists]).await?;
-        set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await?;
+        seed_team(client, row).await?;
     }
     Ok(())
+}
+
+// a team seed carries no admins or members, and a team with no models leaves every list column NULL
+#[rustfmt::skip]
+async fn seed_team(client: &Client, row: &TeamRow) -> Result<(), FixtureError> {
+    let models = (!row.models.is_empty()).then_some(row.models.as_slice());
+    let no_lists: Option<&[String]> = None;
+    execute(client, TEAMS_INSERT, &[&row.team_id, &row.team_alias, &models, &no_lists, &no_lists]).await?;
+    set_metadata(client, TEAM_METADATA_UPDATE, &row.team_id, &row.metadata).await
 }
 
 async fn execute(
