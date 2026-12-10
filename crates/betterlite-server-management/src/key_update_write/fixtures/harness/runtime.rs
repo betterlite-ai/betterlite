@@ -10,7 +10,7 @@ use crate::key_patch_fields::Row;
 use crate::key_patch_policy::deps::PatchDeps;
 use crate::key_policy_fields::KeyClock;
 use crate::key_reassignment::team_change::TeamChangeDeps;
-use crate::key_update_write::effects::{SupervisedUpdateEvents, UpdateEffects};
+use crate::key_update_write::effects::SupervisedUpdateEvents;
 use crate::key_update_write::teams::TeamChecks;
 use crate::key_update_write::{
     UpdateContext, error::UpdateError, process, server::ServerEffects, teams::TeamServices,
@@ -37,6 +37,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
 
+const FLAGS: FeatureFlags = FeatureFlags {
+    otel_v2_enabled: false,
+};
+
 struct EffectPorts<'deps> {
     invalidation: &'deps AuthInvalidation,
     groups: PostgresKeyMembership<'deps>,
@@ -44,51 +48,11 @@ struct EffectPorts<'deps> {
     event_tasks: TaskTracker,
     registry: Vec<&'deps MCPServer>,
     cipher: StoredCipher<OsNonces, TracingDiagnostics>,
+    writes: WritePorts<'deps>,
+    clock: KeyClock<'deps>,
 }
 
 impl Harness {
-    pub(super) async fn run_teams(
-        &self,
-        data: &UpdateKeyRequest,
-        deps: &PatchDeps<'_>,
-    ) -> Result<Row, UpdateError> {
-        let invalidation = Arc::new(AuthInvalidation {
-            auth: Arc::<MemoryAuth>::clone(&self.cache),
-            usage: None,
-            spend: Arc::<Recording>::clone(&self.recording),
-            transport: Arc::<Recording>::clone(&self.recording),
-            clock: Arc::new(SystemClock),
-            access_group_ttl: 60.0_f64,
-        });
-        let lookup = self.team_lookup(&invalidation);
-        let access = TeamAccess {
-            org_roles: Arc::<Recording>::clone(&self.recording),
-        };
-        let aliases = BTreeMap::new();
-        let model_context = ModelAccessContext {
-            view: None,
-            global_model_aliases: &aliases,
-            compaction: None,
-            provider: &UnresolvedProviderInference,
-            max_recurse_depth: 100,
-        };
-        let team_services = TeamServices {
-            lookup: &lookup,
-            reads: self.recording.as_ref(),
-            change: TeamChangeDeps {
-                access: &access,
-                teams: Some(&lookup),
-                context: &model_context,
-            },
-        };
-        let teams = ObservedTeams {
-            native: &team_services,
-            recording: &self.recording,
-            missing: self.missing_team,
-        };
-        self.run_effects(data, deps, &teams, &invalidation).await
-    }
-
     fn team_lookup(&self, invalidation: &Arc<AuthInvalidation>) -> TeamLookup {
         let rows = Arc::new(TeamRows {
             row: self.team.clone(),
@@ -110,22 +74,77 @@ impl Harness {
             in_memory_ttl: 60,
         }
     }
+}
+
+pub(super) struct PendingUpdate<'request> {
+    pub(super) harness: &'request Harness,
+    pub(super) data: &'request UpdateKeyRequest,
+    pub(super) deps: &'request PatchDeps<'request>,
+}
+
+impl PendingUpdate<'_> {
+    pub(super) async fn run_teams(&self) -> Result<Row, UpdateError> {
+        let invalidation = Arc::new(AuthInvalidation {
+            auth: Arc::<MemoryAuth>::clone(&self.harness.cache),
+            usage: None,
+            spend: Arc::<Recording>::clone(&self.harness.recording),
+            transport: Arc::<Recording>::clone(&self.harness.recording),
+            clock: Arc::new(SystemClock),
+            access_group_ttl: 60.0_f64,
+        });
+        let lookup = self.harness.team_lookup(&invalidation);
+        let access = TeamAccess {
+            org_roles: Arc::<Recording>::clone(&self.harness.recording),
+        };
+        let aliases = BTreeMap::new();
+        let model_context = ModelAccessContext {
+            view: None,
+            global_model_aliases: &aliases,
+            compaction: None,
+            provider: &UnresolvedProviderInference,
+            max_recurse_depth: 100,
+        };
+        let team_services = TeamServices {
+            lookup: &lookup,
+            reads: self.harness.recording.as_ref(),
+            change: TeamChangeDeps {
+                access: &access,
+                teams: Some(&lookup),
+                context: &model_context,
+            },
+        };
+        let teams = ObservedTeams {
+            native: &team_services,
+            recording: &self.harness.recording,
+            missing: self.harness.missing_team,
+        };
+        self.run_effects(&teams, &invalidation).await
+    }
 
     async fn run_effects(
         &self,
-        data: &UpdateKeyRequest,
-        deps: &PatchDeps<'_>,
         teams: &dyn TeamChecks,
         invalidation: &AuthInvalidation,
     ) -> Result<Row, UpdateError> {
         let ports = EffectPorts {
             invalidation,
             groups: PostgresKeyMembership {
-                client: Some(self.database.prisma()),
+                client: Some(self.harness.database.prisma()),
             },
             tasks: PublishTasks::default(),
             event_tasks: TaskTracker::new(),
-            registry: self.servers.iter().collect(),
+            registry: self.harness.servers.iter().collect(),
+            writes: WritePorts {
+                clock: &SystemWriteClock,
+                jitter: self.harness.recording.as_ref(),
+                pause: &TokioPause,
+                sink: self.harness.recording.as_ref(),
+            },
+            clock: KeyClock {
+                now: self.deps.clocks.reset_now,
+                reset: self.deps.reset,
+                database: self.deps.timezones,
+            },
             cipher: StoredCipher {
                 settings: CipherSettings {
                     signing_key: Some(SecretString::from("b1220-test-key")),
@@ -135,7 +154,11 @@ impl Harness {
                 diagnostics: TracingDiagnostics,
             },
         };
-        let result = self.run_native(data, deps, teams, &ports).await;
+        let events = SupervisedUpdateEvents {
+            tasks: &ports.event_tasks,
+            delivery: Arc::<Recording>::clone(&self.harness.recording),
+        };
+        let result = self.run_native(teams, &ports, &events).await;
         ports.tasks.shutdown().await;
         ports.event_tasks.close();
         ports.event_tasks.wait().await;
@@ -144,32 +167,16 @@ impl Harness {
 
     async fn run_native(
         &self,
-        data: &UpdateKeyRequest,
-        deps: &PatchDeps<'_>,
         teams: &dyn TeamChecks,
         ports: &EffectPorts<'_>,
+        events: &SupervisedUpdateEvents<'_>,
     ) -> Result<Row, UpdateError> {
-        let events = SupervisedUpdateEvents {
-            tasks: &ports.event_tasks,
-            delivery: Arc::<Recording>::clone(&self.recording),
-        };
         let native = ServerEffects {
-            store: self.database.prisma().writer,
-            writes: WritePorts {
-                clock: &SystemWriteClock,
-                jitter: self.recording.as_ref(),
-                pause: &TokioPause,
-                sink: self.recording.as_ref(),
-            },
+            store: self.harness.database.prisma().writer,
+            writes: &ports.writes,
             cipher: &ports.cipher,
-            clock: KeyClock {
-                now: deps.clocks.reset_now,
-                reset: deps.reset,
-                database: deps.timezones,
-            },
-            flags: FeatureFlags {
-                otel_v2_enabled: false,
-            },
+            clock: ports.clock,
+            flags: FLAGS,
             models: None,
             configured: None,
             registry: &ports.registry,
@@ -178,36 +185,26 @@ impl Harness {
             endpoint: None::<&Arc<RedisAuthPubSub>>,
             groups: &ports.groups,
             group_cache: ports.invalidation,
-            events: &events,
+            events,
         };
-        self.invoke(data, deps, teams, &native).await
-    }
-
-    async fn invoke(
-        &self,
-        data: &UpdateKeyRequest,
-        deps: &PatchDeps<'_>,
-        teams: &dyn TeamChecks,
-        native: &dyn UpdateEffects,
-    ) -> Result<Row, UpdateError> {
         let observed = Observed {
-            native,
-            recording: &self.recording,
-            mode: self.mode,
+            native: &native,
+            recording: &self.harness.recording,
+            mode: self.harness.mode,
         };
         process(
-            data,
+            self.data,
             UpdateContext {
-                deps,
+                deps: self.deps,
                 teams,
-                hooks: &self.hooks,
-                upperbound: self.upperbound.as_ref(),
+                hooks: &self.harness.hooks,
+                upperbound: self.harness.upperbound.as_ref(),
                 time: TimeContext {
-                    now: deps.clocks.reset_now,
+                    now: self.deps.clocks.reset_now,
                     timezone: None,
-                    database: deps.timezones,
+                    database: self.deps.timezones,
                 },
-                existing: self.existing.clone(),
+                existing: self.harness.existing.clone(),
                 effects: &observed,
                 changed_by: Some("operator"),
             },

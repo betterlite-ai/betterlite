@@ -10,7 +10,9 @@ use betterlite_server_base::team_access::caller::TeamCaller;
 use crate::key_create_caller::CreateCaller;
 use crate::key_limit_policy::request::KeyLimitRequest;
 use crate::key_management::error::CaughtFailure;
+use crate::key_regenerate::error::{exception, http_error};
 use crate::resource_delegation::ObjectPermissionGrants;
+use crate::resource_delegation::gates::{GateError, validate_search_tools, validate_vector_stores};
 
 use crate::key_patch_policy::deps::{Grant, PatchPolicyChecks, PermissionGrants};
 
@@ -121,11 +123,18 @@ impl PermissionGrants for Grants {
     }
     async fn validate_grant(
         &self,
-        _grant: Grant,
-        _permission: Option<&JsonData>,
-        _team: Option<&TeamFields>,
-        _is_proxy_admin: bool,
+        grant: Grant,
+        permission: Option<&JsonData>,
+        team: Option<&TeamFields>,
+        is_proxy_admin: bool,
     ) -> Result<(), CaughtFailure> {
-        Ok(())
+        let checked = match grant {
+            Grant::SearchTools => validate_search_tools(permission, team, is_proxy_admin),
+            Grant::VectorStores => validate_vector_stores(permission, team, is_proxy_admin),
+        };
+        checked.map_err(|error| match error {
+            GateError::Denied(denial) => http_error(403, denial.detail),
+            GateError::Requested(source) => exception(source.to_string()),
+        })
     }
 }

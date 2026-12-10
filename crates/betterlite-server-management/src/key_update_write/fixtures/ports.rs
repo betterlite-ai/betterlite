@@ -2,6 +2,7 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use crate::key_events::types::{KeyEventCaller, UpdatedEvent};
+use crate::key_patch_fields::Row;
 use crate::key_update_write::effects::{UpdateEvents, UpdatedDelivery};
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::ports::{RedisMarker, SpendCounterCache};
@@ -18,6 +19,7 @@ use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
 pub(crate) struct Recording {
     pub(crate) calls: Mutex<Vec<String>>,
     pub(crate) events: Mutex<Vec<(UpdatedEvent, KeyEventCaller, Option<String>)>>,
+    pub(crate) team_moves: Mutex<Vec<Row>>,
     pub(crate) retries: Mutex<Vec<String>>,
 }
 

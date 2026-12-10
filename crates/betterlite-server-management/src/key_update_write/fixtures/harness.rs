@@ -1,5 +1,7 @@
 mod runtime;
 
+use self::runtime::PendingUpdate;
+
 use super::{observed::ResponseMode, policy::Grants, ports::Recording};
 use crate::key_create_caller::CreateCaller;
 use crate::key_patch_fields::{
@@ -117,7 +119,12 @@ impl Harness {
             timezones: &timezones,
             llm_router_present: self.router,
         };
-        self.run_teams(&data, &deps).await
+        let pending = PendingUpdate {
+            harness: self,
+            data: &data,
+            deps: &deps,
+        };
+        pending.run_teams().await
     }
 
     fn identity(&self) -> (UserAPIKeyAuth, CreateCaller, Principal) {

@@ -11,6 +11,7 @@ use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamStore};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_server_base::key_fields::decode::to_object;
 use betterlite_server_base::team_access::access::OrgRoles;
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
@@ -123,6 +124,11 @@ impl TeamChecks for ObservedTeams<'_> {
             .lock()
             .unwrap()
             .push(String::from("team-change:"));
+        self.recording
+            .team_moves
+            .lock()
+            .unwrap()
+            .push(to_object(key).unwrap());
         self.native.change(key, team, caller).await
     }
 }

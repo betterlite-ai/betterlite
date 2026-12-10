@@ -99,6 +99,7 @@ use crate::key_policy_fields::hooks::{DEFAULT_DENIAL, HookPolicyError};
 use axum::http::StatusCode;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
+use betterlite_server_base::key_fields::decode::to_object;
 
 const RENAME: &str = r#"{"key":"stored-hash","key_alias":"after"}"#;
 
@@ -325,6 +326,10 @@ async fn old_key_limits_checked(#[case] old: &str, #[case] denied: bool) {
         serde_json::from_str(r#"{"team_id":"new","models":["allowed"],"tpm_limit":10}"#).unwrap();
     let result = harness.run(r#"{"key":"stored-hash","team_id":"new","tpm_limit":1,"models":["allowed"],"user_id":null}"#).await;
     harness.database.close().await;
+    assert_eq!(
+        harness.recording.team_moves.lock().unwrap().as_slice(),
+        [to_object(harness.existing.as_ref().unwrap()).unwrap()]
+    );
     if denied {
         assert!(matches!(result.unwrap_err(), UpdateError::Existing(_)));
         assert_eq!(
@@ -442,13 +447,20 @@ async fn permission_then_key_eviction() {
     let mut harness = Harness::new().await;
     harness.database.seed_permission("old").await;
     harness.existing.as_mut().unwrap().object_permission_id = Some(String::from("old"));
-    for key in ["object_permission_id:old", "stored-hash"] {
-        harness
-            .cache
-            .async_set(Some(key), &"stale", WriteOptions::default())
-            .await
-            .unwrap();
-    }
+    harness
+        .cache
+        .async_set(
+            Some("object_permission_id:old"),
+            &"stale",
+            WriteOptions::default(),
+        )
+        .await
+        .unwrap();
+    harness
+        .cache
+        .async_set(Some("stored-hash"), &"stale", WriteOptions::default())
+        .await
+        .unwrap();
     let result = harness
         .run(r#"{"key":"stored-hash","object_permission":{"models":["new"]}}"#)
         .await;

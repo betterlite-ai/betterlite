@@ -31,7 +31,7 @@ use crate::object_permissions::cache::invalidate_cached_object_permissions as ev
 
 pub struct ServerEffects<'deps, N, D, E, G, C> {
     pub store: &'deps PostgresStore,
-    pub writes: WritePorts<'deps>,
+    pub writes: &'deps WritePorts<'deps>,
     pub cipher: &'deps StoredCipher<N, D>,
     pub clock: KeyClock<'deps>,
     pub flags: FeatureFlags,
