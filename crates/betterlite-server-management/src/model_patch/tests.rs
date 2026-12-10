@@ -198,6 +198,22 @@ async fn rejected(
         .expect_err("the patch is refused")
 }
 
+// A stored general_settings row as the DB reader returns it; the config flag stays off so only the row decides.
+fn stored_settings(world: Harness, row: &str) -> Harness {
+    Harness {
+        store_model_in_db: false,
+        settings: Some(Ok(
+            serde_json::from_str(row).expect("the settings row is JSON")
+        )),
+        ..world
+    }
+}
+
+async fn rejected_storage_disabled(world: &Harness) {
+    let failure = rejected(world, "{}", None).await;
+    assert_eq!(proxy_error(&failure).message, STORAGE_DISABLED);
+}
+
 fn assert_proxy_error(
     failure: &PatchFailure,
     message: &str,
@@ -589,9 +605,9 @@ async fn patch_preflight() {
     unexpected_error_500().await;
 }
 
-// B8372 resolves the flag from YAML and the environment, then from a stored general_settings row; a failed row read is debug-logged and ignored.
+// STORE_MODEL_IN_DB is OR-ed into the config flag, and the resolved value reaches the PATCH gate.
 #[tokio::test]
-async fn storage_db_enable_or_debug_failure() {
+async fn storage_env_flag_reaches_gate() {
     let lookup: BTreeMap<String, String> =
         BTreeMap::from([("STORE_MODEL_IN_DB".to_owned(), "true".to_owned())]);
     let enabled = ConfigLoader { lookup }
@@ -601,80 +617,36 @@ async fn storage_db_enable_or_debug_failure() {
         .cost_adjustments
         .store_model_in_db;
     assert!(enabled, "the environment turns storage on");
-    let env_world = Harness {
+    let world = Harness {
         store_model_in_db: enabled,
         ..Harness::with_row()
     };
-    let mut env_reload = FakeReload::live(&["m-1"]);
-    env_world
-        .patch("{}", &mut env_reload, None::<&TestRouter>)
+    let mut reload = FakeReload::live(&["m-1"]);
+    world
+        .patch("{}", &mut reload, None::<&TestRouter>)
         .await
         .expect("the environment flag reaches the gate and lets the patch through");
-
-    let stored_true = Harness {
+    let off = Harness {
         store_model_in_db: false,
-        settings: Some(Ok(serde_json::from_str(r#"{"store_model_in_db":true}"#)
-            .expect("the settings row is JSON"))),
         ..Harness::with_row()
     };
-    let mut stored_true_reload = FakeReload::live(&["m-1"]);
-    stored_true
-        .patch("{}", &mut stored_true_reload, None::<&TestRouter>)
-        .await
-        .expect("a stored true lets the patch through");
+    rejected_storage_disabled(&off).await;
+}
 
-    let text_true = Harness {
-        store_model_in_db: false,
-        settings: Some(Ok(serde_json::from_str(r#"{"store_model_in_db":"TRUE"}"#)
-            .expect("the settings row is JSON"))),
-        ..Harness::with_row()
-    };
-    let mut text_true_reload = FakeReload::live(&["m-1"]);
-    text_true
-        .patch("{}", &mut text_true_reload, None::<&TestRouter>)
-        .await
-        .expect("the stored text true counts in any case");
-
-    let other_text = Harness {
-        store_model_in_db: false,
-        settings: Some(Ok(serde_json::from_str(r#"{"store_model_in_db":"yes"}"#)
-            .expect("the settings row is JSON"))),
-        ..Harness::with_row()
-    };
-    let other_text_failure = rejected(&other_text, "{}", None).await;
-    assert_eq!(proxy_error(&other_text_failure).message, STORAGE_DISABLED);
-
-    let numeric = Harness {
-        store_model_in_db: false,
-        settings: Some(Ok(
-            serde_json::from_str(r#"{"store_model_in_db":1}"#).expect("the settings row is JSON")
-        )),
-        ..Harness::with_row()
-    };
-    let numeric_failure = rejected(&numeric, "{}", None).await;
-    assert_eq!(proxy_error(&numeric_failure).message, STORAGE_DISABLED);
-
-    let not_an_object = Harness {
-        store_model_in_db: false,
-        settings: Some(Ok(
-            serde_json::from_str(r#"[true]"#).expect("the settings row is JSON")
-        )),
-        ..Harness::with_row()
-    };
-    let not_an_object_failure = rejected(&not_an_object, "{}", None).await;
-    assert_eq!(
-        proxy_error(&not_an_object_failure).message,
-        STORAGE_DISABLED
-    );
-
-    let absent = Harness {
-        store_model_in_db: false,
-        settings: Some(Ok(None)),
-        ..Harness::with_row()
-    };
-    let absent_failure = rejected(&absent, "{}", None).await;
-    assert_eq!(proxy_error(&absent_failure).message, STORAGE_DISABLED);
-
+// B8372 turns storage on from a stored general_settings row and debug-logs a failed read without failing the patch.
+#[tokio::test]
+async fn storage_db_enable_or_debug_failure() {
+    for row in [
+        r#"{"store_model_in_db":true}"#,
+        r#"{"store_model_in_db":"TRUE"}"#,
+    ] {
+        let world = stored_settings(Harness::with_row(), row);
+        let mut reload = FakeReload::live(&["m-1"]);
+        world
+            .patch("{}", &mut reload, None::<&TestRouter>)
+            .await
+            .expect("a stored true lets the patch through");
+    }
     let failing = Harness {
         store_model_in_db: false,
         settings: Some(Err(ConfigError::Json(
@@ -682,8 +654,29 @@ async fn storage_db_enable_or_debug_failure() {
         ))),
         ..Harness::with_row()
     };
-    let failing_failure = rejected(&failing, "{}", None).await;
-    assert_eq!(proxy_error(&failing_failure).message, STORAGE_DISABLED);
+    rejected_storage_disabled(&failing).await;
+}
+
+// Only a stored true or "true" enables storage: other strings, numbers and non-object rows keep it off.
+#[tokio::test]
+async fn storage_db_non_true_values_keep_storage_off() {
+    for row in [
+        r#"{"store_model_in_db":"yes"}"#,
+        r#"{"store_model_in_db":1}"#,
+        "[true]",
+    ] {
+        rejected_storage_disabled(&stored_settings(Harness::with_row(), row)).await;
+    }
+}
+
+#[tokio::test]
+async fn storage_db_missing_row_keeps_storage_off() {
+    let absent = Harness {
+        store_model_in_db: false,
+        settings: Some(Ok(None)),
+        ..Harness::with_row()
+    };
+    rejected_storage_disabled(&absent).await;
 }
 
 #[tokio::test]
