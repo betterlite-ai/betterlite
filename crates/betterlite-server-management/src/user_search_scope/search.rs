@@ -27,7 +27,10 @@ impl UserQuery {
             user_email: contains(params.user_email.as_deref()),
             organization_ids,
             search: user_search_where(params.search.as_deref()),
-            skip: params.page.saturating_sub(1).saturating_mul(params.page_size),
+            skip: params
+                .page
+                .saturating_sub(1)
+                .saturating_mul(params.page_size),
             take: params.page_size,
         }
     }

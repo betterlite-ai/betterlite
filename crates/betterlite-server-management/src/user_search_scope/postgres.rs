@@ -52,7 +52,10 @@ impl ScopeUsers for LookupScopeUsers<'_> {
         };
         let request = UserLookupRequest {
             user_id: Some(user_id),
-            ..UserLookupRequest::default()
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
+            check_db_only: None,
         };
         lookup
             .get_user_object(request)
@@ -119,8 +122,7 @@ impl ScopeSearch for PostgresScopeSearch<'_> {
         let mut users = Vec::with_capacity(rows.len());
         for row in &rows {
             let user_id: String = row.try_get(0_usize).map_err(backend::<Infallible>)?;
-            let user_email: Option<String> =
-                row.try_get(1_usize).map_err(backend::<Infallible>)?;
+            let user_email: Option<String> = row.try_get(1_usize).map_err(backend::<Infallible>)?;
             users.push(FilteredUser {
                 user_id,
                 user_email,

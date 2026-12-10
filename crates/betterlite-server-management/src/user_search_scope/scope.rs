@@ -18,29 +18,33 @@ pub async fn resolve_scope(
     params: &SearchParams,
 ) -> Result<Option<Vec<String>>, UserSearchError> {
     let settings = deps.settings.ui_settings().await?;
-    if !scope_enabled(&settings)? {
+    if !scope_enabled(&settings)? || caller_has_admin_view(principal) {
         return Ok(None);
     }
-    if caller_has_admin_view(principal) {
-        return Ok(None);
-    }
-    let memberships = match principal.user.as_ref() {
-        Some(user) => match deps.users.get_user(&user.id).await {
-            // UserNotFoundError and _user_read_failure's ValueError both read as "no user".
-            Ok(found) => found.map_or_else(Vec::new, |found| found.memberships),
-            Err(UserLookupError::NotFound(_) | UserLookupError::UserMissing(_)) => Vec::new(),
-            Err(error) => return Err(UserSearchError::User(error)),
-        },
-        None => Vec::new(),
-    };
-    let member_org_ids: Vec<String> = memberships
-        .into_iter()
-        .map(|membership| membership.organization_id)
-        .collect();
-    if !member_org_ids.is_empty() {
-        return Ok(Some(member_org_ids));
+    let org_ids = member_org_ids(deps, principal).await?;
+    if !org_ids.is_empty() {
+        return Ok(Some(org_ids));
     }
     resolve_team_scope(deps, principal, params).await
+}
+
+// get_user_object(user_id_upsert=False): ValueError and a missing row both read as "no user".
+async fn member_org_ids(
+    deps: &SearchDeps<'_>,
+    principal: &Principal,
+) -> Result<Vec<String>, UserSearchError> {
+    let Some(user) = principal.user.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let memberships = match deps.users.get_user(&user.id).await {
+        Ok(found) => found.map_or_else(Vec::new, |found| found.memberships),
+        Err(UserLookupError::NotFound(_) | UserLookupError::UserMissing(_)) => Vec::new(),
+        Err(error) => return Err(UserSearchError::User(error)),
+    };
+    Ok(memberships
+        .into_iter()
+        .map(|membership| membership.organization_id)
+        .collect())
 }
 
 async fn resolve_team_scope(
@@ -49,19 +53,21 @@ async fn resolve_team_scope(
     params: &SearchParams,
 ) -> Result<Option<Vec<String>>, UserSearchError> {
     // team_id or user_api_key_dict.team_id: an empty query value falls through, an empty key team is used.
-    let query_team = params.team_id.as_deref().filter(|team_id| !team_id.is_empty());
+    let query_team = params
+        .team_id
+        .as_deref()
+        .filter(|team_id| !team_id.is_empty());
     let key_team = principal.teams.first().map(|team| team.id.as_str());
     let Some(team_id) = query_team.or(key_team) else {
-        return Err(ScopeRejection::OnlyAdmins.into());
+        return Err(UserSearchError::from(ScopeRejection::OnlyAdmins));
     };
     let team = match deps.teams.get_team(team_id).await {
         Ok(team) => team,
         // _resolve_team_org_filter catches HTTPException and rewrites it as the team-not-found 403.
         Err(error) if error.http().is_some() => {
-            return Err(ScopeRejection::TeamNotFound {
+            return Err(UserSearchError::from(ScopeRejection::TeamNotFound {
                 team_id: team_id.to_owned(),
-            }
-            .into());
+            }));
         }
         // NoDatabase and a cache read that failed are plain exceptions, so they leave the try block.
         Err(error) => return Err(UserSearchError::Team(error)),
@@ -73,11 +79,11 @@ async fn resolve_team_scope(
         team_service_account: false,
     };
     if !is_team_admin(&caller, &team) {
-        return Err(ScopeRejection::TeamAdminRequired.into());
+        return Err(UserSearchError::from(ScopeRejection::TeamAdminRequired));
     }
     match team.organization_id.as_deref().filter(|id| !id.is_empty()) {
         Some(organization_id) => Ok(Some(vec![organization_id.to_owned()])),
-        None => Err(ScopeRejection::TeamNotInOrganization.into()),
+        None => Err(UserSearchError::from(ScopeRejection::TeamNotInOrganization)),
     }
 }
 

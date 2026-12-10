@@ -18,9 +18,7 @@ use betterlite_server_management::user_search_scope::error::UserSearchError;
 use betterlite_server_management::user_search_scope::postgres::{
     CachedScopeSettings, LookupScopeTeams, LookupScopeUsers, PostgresScopeSearch,
 };
-use betterlite_server_management::user_search_scope::{
-    SearchDeps, SearchParams, ui_search,
-};
+use betterlite_server_management::user_search_scope::{SearchDeps, SearchParams, ui_search};
 use tokio_util::task::TaskTracker;
 
 use self::query::decode_query;
@@ -46,7 +44,9 @@ struct UserSearchState {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let Some(cache) = settings_cache(state) else {
-        tracing::error!("the UI settings cache tier cannot be built, so GET /user/filter/ui is not mounted");
+        tracing::error!(
+            "the UI settings cache tier cannot be built, so GET /user/filter/ui is not mounted"
+        );
         return Router::new();
     };
     Router::new()
@@ -116,9 +116,7 @@ async fn search(
     let team_scope = LookupScopeTeams {
         lookup: Some(&team),
     };
-    let database = PostgresScopeSearch {
-        store: Some(store),
-    };
+    let database = PostgresScopeSearch { store: Some(store) };
     let deps = SearchDeps {
         database_connected: true,
         settings: &settings,
@@ -132,7 +130,6 @@ async fn search(
 // the two HTTPException branches keep their detail objects; the outage carries B1217's ProxyException
 #[cfg_attr(test, mutants::skip)]
 fn render(response: SearchResponse) -> Response {
-    let status =
-        StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(response.body)).into_response()
 }

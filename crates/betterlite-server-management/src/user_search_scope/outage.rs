@@ -7,7 +7,9 @@ use betterlite_auth::auth_user_lookup::rows::UserRowError;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_availability::chain::{Chain, Failure, Origin};
 use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
-use betterlite_db::database_availability::projection::{ServiceUnavailable, service_unavailable_error};
+use betterlite_db::database_availability::projection::{
+    ServiceUnavailable, service_unavailable_error,
+};
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{
@@ -153,9 +155,7 @@ fn permanent_fault(error: &(dyn Error + 'static)) -> Option<DatabaseFault> {
 
 fn lookup_permanent(lookup: &DbLookupError) -> Option<DatabaseFault> {
     match lookup {
-        DbLookupError::Database(fault) => {
-            is_permanent_database_fault(fault).then(|| fault.clone())
-        }
+        DbLookupError::Database(fault) => is_permanent_database_fault(fault).then(|| fault.clone()),
         DbLookupError::Deadline(exceeded) => exceeded.cause.as_deref().and_then(lookup_permanent),
         DbLookupError::Elapsed(_) | DbLookupError::Task(_) => None,
     }
