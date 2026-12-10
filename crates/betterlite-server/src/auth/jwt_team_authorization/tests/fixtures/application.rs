@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::fixtures::Scenario;
-use super::fixtures::world::{World, lookup, memberships};
+use super::fixtures::world::{World, lookups};
 use super::postgres;
 use crate::auth::auth_model_patterns::ModelPatternRule;
 use crate::auth::jwt_team_authorization::rule::{JwtTeamAuthorizationRule, VerifiedIdentity};
@@ -109,7 +109,8 @@ fn application(scene: &Scenario, seen: &Arc<AtomicBool>) -> (Router, Arc<Members
 
 fn services(scene: &Scenario) -> (Arc<Services>, Arc<MembershipLookup>) {
     let world = Arc::new(scene.world.clone());
-    let membership_lookup = Arc::new(memberships(&world));
+    let (teams, memberships) = lookups(&world);
+    let membership_lookup = Arc::new(memberships);
     let identity = Arc::new(IdentityServices {
         orgs: Arc::<World>::clone(&world),
         identity: Arc::<World>::clone(&world),
@@ -119,7 +120,7 @@ fn services(scene: &Scenario) -> (Arc<Services>, Arc<MembershipLookup>) {
         database_connected: true,
     });
     let installed = Arc::new(Services {
-        lookup: Arc::new(lookup(&world)),
+        lookup: Arc::new(teams),
         memberships: Arc::clone(&membership_lookup),
         registry: scene.registry.clone(),
         identity,

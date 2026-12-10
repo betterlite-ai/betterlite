@@ -59,14 +59,25 @@ pub(super) async fn select(
 ) -> Result<Selection, AuthorizationError> {
     let (mut selected, candidates) = prepare(input, request, claims, deps).await?;
     initial_team(&mut selected, claims, deps).await?;
-    candidate_team(
-        &mut selected.team,
-        &candidates,
-        request,
-        deps,
-        selected.upsert,
-    )
-    .await?;
+    if selected.team.team_id.is_none() && selected.team.team.is_none() {
+        let query = CandidateRequest {
+            team_ids: &candidates,
+            requested_model: request.requested_model.as_deref(),
+            route: &request.route,
+            request_method: request.method.as_deref(),
+        };
+        if let Some((id, row)) = find_team_with_model_access(
+            &query,
+            &deps.candidates,
+            &SelectionSettings::from(deps.settings),
+        )
+        .await?
+        {
+            selected.team.team_id = Some(id);
+            selected.team.team = Some(row);
+        }
+    }
+    load_passthrough_team(&mut selected.team, request, deps, selected.upsert).await?;
     managed::select(&mut selected, input, claims, request, deps).await?;
     check_passthrough(&selected.team, request, deps)?;
     Ok(selected)
@@ -163,34 +174,6 @@ async fn initial_team(
         selected.team.team = team;
     }
     Ok(())
-}
-
-async fn candidate_team(
-    team: &mut ResolvedTeam,
-    candidates: &BTreeSet<String>,
-    request: &RequestFacts,
-    deps: &Dependencies<'_>,
-    upsert: bool,
-) -> Result<(), AuthorizationError> {
-    if team.team_id.is_none() && team.team.is_none() {
-        let query = CandidateRequest {
-            team_ids: candidates,
-            requested_model: request.requested_model.as_deref(),
-            route: &request.route,
-            request_method: request.method.as_deref(),
-        };
-        if let Some((id, row)) = find_team_with_model_access(
-            &query,
-            &deps.candidates,
-            &SelectionSettings::from(deps.settings),
-        )
-        .await?
-        {
-            team.team_id = Some(id);
-            team.team = Some(row);
-        }
-    }
-    load_passthrough_team(team, request, deps, upsert).await
 }
 
 async fn load_passthrough_team(

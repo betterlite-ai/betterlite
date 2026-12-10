@@ -192,8 +192,8 @@ impl ManagedAgentTeam for World {
 pub(crate) fn member(user: &str, team: &str) -> LiteLLMTeamMembership {
     serde_json::from_str(&format!(r#"{{"user_id":"{user}","team_id":"{team}"}}"#)).unwrap()
 }
-pub(crate) fn lookup(world: &Arc<World>) -> TeamLookup {
-    TeamLookup {
+pub(crate) fn lookups(world: &Arc<World>) -> (TeamLookup, MembershipLookup) {
+    let teams = TeamLookup {
         cache: Arc::<World>::clone(world),
         permission_cache: Arc::<World>::clone(world),
         database: Some(TeamDatabase {
@@ -204,15 +204,14 @@ pub(crate) fn lookup(world: &Arc<World>) -> TeamLookup {
         provisioner: Some(Arc::<World>::clone(world)),
         cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
         in_memory_ttl: 0,
-    }
-}
-pub(crate) fn memberships(world: &Arc<World>) -> MembershipLookup {
-    MembershipLookup {
+    };
+    let memberships = MembershipLookup {
         cache: Arc::<World>::clone(world),
         rows: Some(Arc::<World>::clone(world)),
         index: Arc::new(SharedMembershipIndex::new(Arc::new(MembershipInflight::<
             MembershipLoad,
         >::default()))),
         tasks: TaskTracker::new(),
-    }
+    };
+    (teams, memberships)
 }

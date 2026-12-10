@@ -94,8 +94,7 @@ impl Scenario {
     }
     pub(crate) async fn run(&self) -> Result<Authorization, AuthorizationError> {
         let world = Arc::new(self.world.clone());
-        let lookup = world::lookup(&world);
-        let memberships = world::memberships(&world);
+        let (lookup, memberships) = world::lookups(&world);
         let aliases = BTreeMap::new();
         let models = ModelAccessContext {
             view: None,
