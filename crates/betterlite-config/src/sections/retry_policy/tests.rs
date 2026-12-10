@@ -408,6 +408,8 @@ fn a_deployment_num_retries_reads_the_environment() {
     let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      num_retries: os.environ/DEPLOYMENT_RETRIES\n";
     let loaded = settings(source, &[("DEPLOYMENT_RETRIES", "6")]).unwrap();
     assert_eq!(loaded.deployment_num_retries, vec![Some(6_u32)]);
+    let empty = settings(source, &[("DEPLOYMENT_RETRIES", "")]).unwrap();
+    assert_eq!(empty.deployment_num_retries, vec![None]);
     let missing = settings(source, &[]).unwrap_err();
     assert!(
         missing.contains("model_list.0.litellm_params.num_retries"),
