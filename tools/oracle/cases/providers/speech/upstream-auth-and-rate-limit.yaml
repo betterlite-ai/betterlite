@@ -1,0 +1,16 @@
+kind: http_scenario
+name: upstream-auth-and-rate-limit
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {ELEVENLABS_API_KEY: xi-key}
+steps:
+  - request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    upstream: [{status: 401, headers: {content-type: application/json}, body: {detail: unauthorized}}]
+    compare: {headers: [], headers_present: [], upstream_headers: [xi-api-key], ignore: []}
+  - request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    upstream: [{status: 429, headers: {content-type: application/json}, body: {detail: rate limited}}]
+    compare: {headers: [], headers_present: [], upstream_headers: [xi-api-key], ignore: []}

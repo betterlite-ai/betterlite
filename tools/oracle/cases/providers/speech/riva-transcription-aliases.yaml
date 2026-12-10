@@ -1,0 +1,16 @@
+kind: http_scenario
+name: riva-transcription-aliases
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: nvidia_nim/riva-asr, api_base: "{{upstream}}", api_key: riva-key}
+  general_settings: {master_key: sk-test}
+  litellm_settings: {callbacks: [riva_sdk.proxy_handler_instance]}
+env: {NVIDIA_RIVA_API_BASE: "{{upstream}}", NVIDIA_RIVA_API_KEY: riva-key, PYTHONPATH: tools/oracle/fixtures/speech}
+steps:
+  - request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {results: [{transcript: partial, is_final: false}, {transcript: hello, is_final: true}]}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {results: [{transcript: partial, is_final: false}, {transcript: hello, is_final: true}]}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [], ignore: []}

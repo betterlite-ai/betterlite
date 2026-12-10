@@ -1,0 +1,11 @@
+kind: http_scenario
+name: transcription-file-required
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: deepgram/nova-2, api_key: dg-key}
+  general_settings: {master_key: sk-test}
+env: {DEEPGRAM_API_KEY: dg-key}
+steps:
+  - request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: audio_url, text: https://audio.example/a.wav}]}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
