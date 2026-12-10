@@ -1,0 +1,42 @@
+# The proxy admin who creates the team joins its roster as admin, after the requested members.
+name: team-create-creator-membership
+config: |
+  general_settings:
+    master_key: oracle-master
+# its own gateway boot: its fixture seeds a second user the shared group's seed does not have
+env: {ORACLE_CASE_GROUP: team-create-creator-membership}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: creator-team
+    members_with_roles:
+      - {user_id: member-user, role: user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+  ignore:
+    - pointer: /team_id
+      why: both sides mint a fresh uuid for the created team
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+      - {user_id: member-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
