@@ -1,0 +1,78 @@
+kind: http_scenario
+name: image-generation-hooks
+config: |-
+  model_list:
+    - model_name: image-model
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: trusted-header-call-id-overrides-the-forged-body-id
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: call_image
+      body: {model: image-model, prompt: old, litellm_call_id: forged}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: a-messages-only-body-supplies-the-prompt
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: image-model
+        messages:
+          - {role: user, content: hello world}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: an-absent-prompt-fails-before-the-provider
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the handler's own message words the missing positional argument}
+  - name: a-null-prompt-reaches-the-provider-as-null
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: null}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
