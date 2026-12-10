@@ -140,7 +140,8 @@ async fn read_back(
 }
 
 // Prisma's generated client reads a NULL required array column as [], and LiteLLM reads every team through it
-fn required_arrays_as_lists(mut record: TeamRecord) -> TeamRecord {
+#[must_use]
+pub fn required_arrays_as_lists(mut record: TeamRecord) -> TeamRecord {
     for field in ["admins", "members", "models"] {
         if matches!(record.fields.get(field), Some(JsonData::Null)) {
             record
