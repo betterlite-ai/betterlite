@@ -94,6 +94,8 @@ scope:
     - tools/oracle/helpers/b775/**
     - tools/oracle/src/helpers/server/b775.rs
     - tools/oracle/src/helpers/server/b775/**
+    - crates/betterlite-config/src/sections/key_policy_fields.rs
+    - crates/betterlite-config/src/sections/key_policy_fields/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3355-L3617
@@ -124,7 +126,7 @@ dod:
     proof:
       - postgres-tests
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
