@@ -14,9 +14,29 @@ pub(super) async fn after_write(
     context: &AfterWrite<'_>,
 ) -> Result<JsonData, UserUpdateError> {
     revoke_after_password(&written, context).await;
-    schedule_written_audit(&written, context).await;
-    invalidate_spend_after(&written, context).await?;
-    evict_after(&written, context).await?;
+    let changed_by = context
+        .caller
+        .changed_by
+        .or(context.caller.caller.user_id.as_deref());
+    schedule_update_audit(
+        context.effects,
+        context.existing,
+        &WrittenUser {
+            user_id: &written.user_id,
+            bare_model: written.bare_model,
+        },
+        changed_by,
+    )
+    .await;
+    if context.values.contains_key("spend") {
+        context.effects.invalidate_spend(&written.user_id).await?;
+    }
+    if context.values.contains_key("max_budget")
+        || context.values.contains_key("model_max_budget")
+        || context.metadata_sent
+    {
+        context.effects.evict_user(&written.user_id).await?;
+    }
     invalidate_entitlements(&written, context).await;
     Ok(strip_written_response(written))
 }
@@ -41,43 +61,6 @@ async fn revoke_after_password(written: &Written, context: &AfterWrite<'_>) {
             );
         }
     }
-}
-
-async fn schedule_written_audit(written: &Written, context: &AfterWrite<'_>) {
-    let changed_by = context
-        .caller
-        .changed_by
-        .or(context.caller.caller.user_id.as_deref());
-    schedule_update_audit(
-        context.effects,
-        context.existing,
-        &WrittenUser {
-            user_id: &written.user_id,
-            bare_model: written.bare_model,
-        },
-        changed_by,
-    )
-    .await;
-}
-
-async fn invalidate_spend_after(
-    written: &Written,
-    context: &AfterWrite<'_>,
-) -> Result<(), UserUpdateError> {
-    if context.values.contains_key("spend") {
-        context.effects.invalidate_spend(&written.user_id).await?;
-    }
-    Ok(())
-}
-
-async fn evict_after(written: &Written, context: &AfterWrite<'_>) -> Result<(), UserUpdateError> {
-    if context.values.contains_key("max_budget")
-        || context.values.contains_key("model_max_budget")
-        || context.metadata_sent
-    {
-        context.effects.evict_user(&written.user_id).await?;
-    }
-    Ok(())
 }
 
 async fn invalidate_entitlements(written: &Written, context: &AfterWrite<'_>) {

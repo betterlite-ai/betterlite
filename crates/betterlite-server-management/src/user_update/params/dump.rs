@@ -9,9 +9,7 @@ use crate::user_update::error::UserUpdateError;
 // data.model_dump(exclude_unset=True): every field the caller sent, with an explicit null kept as null.
 pub(crate) fn request_dump(request: &UpdateUserRequest) -> Result<Row, UserUpdateError> {
     let mut data = to_object(&request.fields.base)?;
-    dump_account_fields(request, &mut data)?;
-    dump_label_fields(request, &mut data)?;
-    dump_selector_fields(request, &mut data)?;
+    dump_supplied_fields(request, &mut data)?;
     Ok(data)
 }
 
@@ -22,75 +20,56 @@ pub(crate) fn request_projection(request: &UpdateUserRequest) -> Result<Row, Use
     Ok(projection)
 }
 
-fn dump_account_fields(request: &UpdateUserRequest, data: &mut Row) -> Result<(), UserUpdateError> {
-    let fields = &request.fields;
-    dump_extra(
-        data,
-        fields.supplied.contains("password"),
-        "password",
-        &password_json(fields.password.as_ref()),
-    );
-    dump_extra(
-        data,
-        fields.supplied.contains("spend"),
-        "spend",
-        &to_json(&fields.spend)?,
-    );
-    dump_extra(
-        data,
-        fields.supplied.contains("metadata"),
-        "metadata",
-        &to_json(&fields.metadata)?,
-    );
-    Ok(())
-}
-
-fn dump_label_fields(request: &UpdateUserRequest, data: &mut Row) -> Result<(), UserUpdateError> {
-    let fields = &request.fields;
-    dump_extra(
-        data,
-        fields.supplied.contains("user_alias"),
-        "user_alias",
-        &to_json(&fields.user_alias)?,
-    );
-    dump_extra(
-        data,
-        fields.supplied.contains("user_role"),
-        "user_role",
-        &to_json(&fields.user_role)?,
-    );
-    dump_extra(
-        data,
-        fields.supplied.contains("max_budget"),
-        "max_budget",
-        &to_json(&fields.max_budget)?,
-    );
-    Ok(())
-}
-
-fn dump_selector_fields(
+fn dump_supplied_fields(
     request: &UpdateUserRequest,
     data: &mut Row,
 ) -> Result<(), UserUpdateError> {
-    dump_extra(
-        data,
-        request.user_id.is_some(),
-        "user_id",
-        &to_json(&request.user_id)?,
-    );
-    dump_extra(
-        data,
-        request.user_email.is_some(),
-        "user_email",
-        &to_json(&request.user_email)?,
-    );
-    Ok(())
-}
-
-fn dump_extra(data: &mut Row, supplied: bool, field: &str, value: &JsonData) {
-    if supplied {
-        data.insert(field.to_owned(), value.clone());
+    let fields = &request.fields;
+    let supplied = &fields.supplied;
+    let values: [(&str, bool, JsonData); 8] = [
+        (
+            "password",
+            supplied.contains("password"),
+            password_json(fields.password.as_ref()),
+        ),
+        ("spend", supplied.contains("spend"), to_json(&fields.spend)?),
+        (
+            "metadata",
+            supplied.contains("metadata"),
+            to_json(&fields.metadata)?,
+        ),
+        (
+            "user_alias",
+            supplied.contains("user_alias"),
+            to_json(&fields.user_alias)?,
+        ),
+        (
+            "user_role",
+            supplied.contains("user_role"),
+            to_json(&fields.user_role)?,
+        ),
+        (
+            "max_budget",
+            supplied.contains("max_budget"),
+            to_json(&fields.max_budget)?,
+        ),
+        (
+            "user_id",
+            request.user_id.is_some(),
+            to_json(&request.user_id)?,
+        ),
+        (
+            "user_email",
+            request.user_email.is_some(),
+            to_json(&request.user_email)?,
+        ),
+    ];
+    for (field, was_supplied, value) in values {
+        if was_supplied {
+            data.insert(field.to_owned(), value);
+        }
     }
+    Ok(())
 }
 
 fn password_json(password: Option<&secrecy::SecretString>) -> JsonData {

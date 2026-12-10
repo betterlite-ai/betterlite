@@ -10,28 +10,6 @@ use crate::user_update::tests::fixtures::{Scripted, Step};
 
 use super::support::{admin, row, run, run_changed_by};
 
-fn deleted_keys(effects: &Scripted) -> Vec<String> {
-    effects
-        .steps()
-        .into_iter()
-        .filter_map(|step| match step {
-            Step::DeleteKey { key } => Some(key),
-            Step::Hash { .. }
-            | Step::FindFirst { .. }
-            | Step::PrepareMetadata { .. }
-            | Step::UpsertPermission { .. }
-            | Step::Update { .. }
-            | Step::Insert { .. }
-            | Step::Revoke { .. }
-            | Step::Audit { .. }
-            | Step::InvalidateSpend { .. }
-            | Step::Evict { .. }
-            | Step::EmailMatches { .. }
-            | Step::Reread { .. } => None,
-        })
-        .collect()
-}
-
 fn position(effects: &Scripted, name: &str) -> Option<usize> {
     effects.order().iter().position(|step| *step == name)
 }
@@ -308,7 +286,7 @@ async fn entitlement_both_ids_and_link() {
     .expect("the new entitlement is linked");
 
     assert_eq!(
-        deleted_keys(&effects),
+        effects.deleted_keys(),
         vec![
             String::from("object_permission_id:perm-old"),
             String::from("object_permission_id:perm-new"),
@@ -345,7 +323,7 @@ async fn entitlement_dedup_and_null_user() {
     .await
     .expect("the unchanged id is invalidated once");
     assert_eq!(
-        deleted_keys(&effects),
+        effects.deleted_keys(),
         vec![
             String::from("object_permission_id:perm-a"),
             String::from("user_object_permission_id:u-1"),
@@ -373,7 +351,7 @@ async fn entitlement_failure_continues() {
     .expect("one failed deletion does not stop the others");
 
     assert_eq!(
-        deleted_keys(&effects),
+        effects.deleted_keys(),
         vec![
             String::from("object_permission_id:perm-old"),
             String::from("object_permission_id:perm-new"),

@@ -73,7 +73,7 @@ async fn respond(
 ) -> Response {
     let presented = context.principal.source_key.0.clone();
     let Some(parts) = read_caller(context, presented.as_ref()) else {
-        return internal_error();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let (auth, caller, identity) = parts;
     let effects = update_effects(state, &auth, identity);
@@ -106,11 +106,6 @@ async fn respond(
         RouteCache,
     >(call, deps, future)))
     .await
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn internal_error() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }
 
 #[cfg_attr(test, mutants::skip)]

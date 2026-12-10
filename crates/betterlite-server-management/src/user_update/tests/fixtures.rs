@@ -79,6 +79,30 @@ impl Step {
             Self::Reread { .. } => "reread",
         }
     }
+
+    #[must_use]
+    pub(crate) fn into_delete_key(self) -> Option<String> {
+        if let Self::DeleteKey { key } = self {
+            return Some(key);
+        }
+        None
+    }
+
+    #[must_use]
+    pub(crate) fn into_selector(self) -> Option<(Option<String>, Option<String>)> {
+        if let Self::FindFirst { user_id, email } = self {
+            return Some((user_id, email));
+        }
+        None
+    }
+
+    #[must_use]
+    pub(crate) fn into_upserted_permission(self) -> Option<Option<String>> {
+        if let Self::UpsertPermission { existing_id } = self {
+            return Some(existing_id);
+        }
+        None
+    }
 }
 
 // The scripted effects of one update call: every answer a case needs to steer and every step it reads.
@@ -108,8 +132,15 @@ pub(crate) struct Scripted {
 
 impl Default for Scripted {
     fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl Scripted {
+    #[must_use]
+    fn new(connected: bool) -> Self {
         Self {
-            connected: false,
+            connected,
             rows: Vec::new(),
             second_read: None,
             reread: None,
@@ -130,15 +161,10 @@ impl Default for Scripted {
             steps: Mutex::new(Vec::new()),
         }
     }
-}
 
-impl Scripted {
     #[must_use]
     pub(crate) fn connected() -> Self {
-        Self {
-            connected: true,
-            ..Self::default()
-        }
+        Self::new(true)
     }
 
     #[must_use]
@@ -184,6 +210,15 @@ impl Scripted {
     #[must_use]
     pub(crate) fn order(&self) -> Vec<&'static str> {
         self.steps().iter().map(Step::name).collect()
+    }
+
+    // The cache keys the run deleted, in call order.
+    #[must_use]
+    pub(crate) fn deleted_keys(&self) -> Vec<String> {
+        self.steps()
+            .into_iter()
+            .filter_map(Step::into_delete_key)
+            .collect()
     }
 }
 

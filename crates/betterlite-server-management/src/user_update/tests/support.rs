@@ -295,17 +295,13 @@ fn timestamp_value(field: &str, text: &str) -> Result<TokenValue, String> {
 }
 
 fn text_array_value(field: &str, items: &[JsonData]) -> Result<TokenValue, String> {
-    let texts = items
-        .iter()
-        .map(|item| match item {
-            JsonData::String(text) => Ok(text.clone()),
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_) => Err(format!("the {field} value does not fit its column")),
-        })
-        .collect::<Result<Vec<String>, String>>()?;
+    let mut texts = Vec::with_capacity(items.len());
+    for item in items {
+        let JsonData::String(text) = item else {
+            return Err(format!("the {field} value does not fit its column"));
+        };
+        texts.push(text.clone());
+    }
     Ok(TokenValue::TextArray(texts))
 }
 

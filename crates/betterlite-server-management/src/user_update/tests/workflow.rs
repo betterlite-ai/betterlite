@@ -17,28 +17,6 @@ fn http_failure(failure: UserUpdateError) -> (u16, UpdateDetail) {
     (status, detail)
 }
 
-fn deleted_keys(effects: &Scripted) -> Vec<String> {
-    effects
-        .steps()
-        .into_iter()
-        .filter_map(|step| match step {
-            Step::DeleteKey { key } => Some(key),
-            Step::Hash { .. }
-            | Step::FindFirst { .. }
-            | Step::PrepareMetadata { .. }
-            | Step::UpsertPermission { .. }
-            | Step::Update { .. }
-            | Step::Insert { .. }
-            | Step::Revoke { .. }
-            | Step::Audit { .. }
-            | Step::InvalidateSpend { .. }
-            | Step::Evict { .. }
-            | Step::EmailMatches { .. }
-            | Step::Reread { .. } => None,
-        })
-        .collect()
-}
-
 fn update_count(effects: &Scripted) -> usize {
     effects
         .steps()
@@ -94,21 +72,7 @@ async fn empty_id_falls_back_to_email() {
 }
 
 fn first_selector(effects: &Scripted) -> Option<(Option<String>, Option<String>)> {
-    effects.steps().into_iter().find_map(|step| match step {
-        Step::FindFirst { user_id, email } => Some((user_id, email)),
-        Step::Hash { .. }
-        | Step::PrepareMetadata { .. }
-        | Step::UpsertPermission { .. }
-        | Step::Update { .. }
-        | Step::Insert { .. }
-        | Step::Revoke { .. }
-        | Step::Audit { .. }
-        | Step::InvalidateSpend { .. }
-        | Step::Evict { .. }
-        | Step::DeleteKey { .. }
-        | Step::EmailMatches { .. }
-        | Step::Reread { .. } => None,
-    })
+    effects.steps().into_iter().find_map(Step::into_selector)
 }
 
 #[tokio::test]
@@ -176,21 +140,10 @@ fn assert_permission_link(effects: &Scripted) {
 }
 
 fn upsert_existing(effects: &Scripted) -> Option<Option<String>> {
-    effects.steps().into_iter().find_map(|step| match step {
-        Step::UpsertPermission { existing_id } => Some(existing_id),
-        Step::Hash { .. }
-        | Step::FindFirst { .. }
-        | Step::PrepareMetadata { .. }
-        | Step::Update { .. }
-        | Step::Insert { .. }
-        | Step::Revoke { .. }
-        | Step::Audit { .. }
-        | Step::InvalidateSpend { .. }
-        | Step::Evict { .. }
-        | Step::DeleteKey { .. }
-        | Step::EmailMatches { .. }
-        | Step::Reread { .. } => None,
-    })
+    effects
+        .steps()
+        .into_iter()
+        .find_map(Step::into_upserted_permission)
 }
 
 #[rstest]
@@ -212,7 +165,7 @@ async fn assert_omitted_permission_preserved() {
     assert!(!omitted.executed("upsert_permission"));
     let omitted_values = omitted.values().expect("the update payload");
     assert!(!omitted_values.contains_key("object_permission_id"));
-    assert!(deleted_keys(&omitted).is_empty());
+    assert!(omitted.deleted_keys().is_empty());
 }
 
 async fn assert_cleared_permission_drops_link(body: &str) {
@@ -228,7 +181,7 @@ async fn assert_cleared_permission_drops_link(body: &str) {
         Some(&JsonData::Null)
     );
     assert_eq!(
-        deleted_keys(&cleared),
+        cleared.deleted_keys(),
         vec![
             String::from("object_permission_id:perm-1"),
             String::from("user_object_permission_id:u-1"),
@@ -255,7 +208,7 @@ async fn assert_listed_empty_model_upserts() {
         Some(&JsonData::String(String::from("perm-2")))
     );
     assert_eq!(
-        deleted_keys(&listed),
+        listed.deleted_keys(),
         vec![
             String::from("object_permission_id:perm-1"),
             String::from("object_permission_id:perm-2"),
