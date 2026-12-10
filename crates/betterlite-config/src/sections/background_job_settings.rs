@@ -4,8 +4,10 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::resolve::resolve_string;
 use crate::sections::Section;
 
+const ENV_MARKER: &str = "os.environ/";
 const MIN_TIME_PATH: &str = "general_settings.proxy_budget_rescheduler_min_time";
 const MAX_TIME_PATH: &str = "general_settings.proxy_budget_rescheduler_max_time";
 const BATCH_WRITE_PATH: &str = "general_settings.proxy_batch_write_at";
@@ -40,6 +42,7 @@ enum RawInteger {
 #[serde(untagged)]
 enum RawFlag {
     Boolean(bool),
+    Text(String),
     Other(IgnoredAny),
 }
 
@@ -57,14 +60,29 @@ pub struct Settings {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, _lookup: &L) -> Result<Self::Settings, ConfigError>
+    fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
         let general = self.general_settings;
+        // LiteLLM resolves an os.environ/ reference before the switch reads the flag, and the shared parser reads its text
         let disable_reset_budget = match general.disable_reset_budget {
             None => None,
             Some(RawFlag::Boolean(enabled)) => Some(enabled),
+            Some(RawFlag::Text(text)) if !text.starts_with(ENV_MARKER) => {
+                return Err(ConfigError::InvalidScalar {
+                    path: DISABLE_RESET_PATH.to_owned(),
+                    value: false,
+                });
+            }
+            Some(RawFlag::Text(text)) => {
+                let name = text
+                    .strip_prefix(ENV_MARKER)
+                    .unwrap_or(DISABLE_RESET_PATH)
+                    .to_owned();
+                let resolved = resolve_string(text, DISABLE_RESET_PATH, lookup)?;
+                betterlite_env::flag(&name, &resolved)?
+            }
             Some(RawFlag::Other(_)) => {
                 return Err(ConfigError::InvalidScalar {
                     path: DISABLE_RESET_PATH.to_owned(),
