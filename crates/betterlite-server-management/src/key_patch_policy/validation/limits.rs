@@ -132,19 +132,19 @@ async fn check_org_limits(
     data: &UpdateKeyRequest,
     deps: &PatchDeps<'_>,
 ) -> Result<(), CaughtFailure> {
-    let request_org = optional_str(&data.update.organization_id);
     let existing_org_id: Option<&str> = None;
-    if let Some(organization_id) = request_org.or(existing_org_id) {
-        let Some(organization) = deps.checks.fresh_org(organization_id).await? else {
-            return Err(http_text(
-                400,
-                format!("Organization not found for organization_id={organization_id}"),
-            ));
-        };
-        let limits = KeyLimitRequest::from(data);
-        deps.checks.org_key_limits(&organization, &limits).await?;
-    }
-    Ok(())
+    let Some(organization_id) = optional_str(&data.update.organization_id).or(existing_org_id)
+    else {
+        return Ok(());
+    };
+    let Some(organization) = deps.checks.fresh_org(organization_id).await? else {
+        return Err(http_text(
+            400,
+            format!("Organization not found for organization_id={organization_id}"),
+        ));
+    };
+    let limits = KeyLimitRequest::from(data);
+    deps.checks.org_key_limits(&organization, &limits).await
 }
 
 async fn check_team_move(
