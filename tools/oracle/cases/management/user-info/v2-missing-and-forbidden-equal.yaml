@@ -1,38 +1,92 @@
-kind: helper
-name: v2-missing-and-forbidden-equal
-call:
-  b791:
-    calls:
-      - endpoint: v2
-        caller: {user_id: alice, user_role: internal_user}
-        query: "user_id=erin"
-        database: true
-        users:
-          - {user_id: alice, user_email: alice@example.com, teams: [team-a]}
-          - {user_id: bob, user_email: bob@example.com, teams: []}
-        keys: []
-        teams:
-          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
-        admin_rows: null
-        listed_teams: []
-        listed_failure: null
-        master_key_hash: null
-        disable_master_key_return: false
-      - endpoint: v2
-        caller: {user_id: alice, user_role: internal_user}
-        query: "user_id=bob"
-        database: true
-        users:
-          - {user_id: alice, user_email: alice@example.com, teams: [team-a]}
-          - {user_id: bob, user_email: bob@example.com, teams: []}
-        keys: []
-        teams:
-          - {team_id: team-a, team_alias: Alpha, members_with_roles: [{user_id: alice, role: admin}], models: []}
-        admin_rows: null
-        listed_teams: []
-        listed_failure: null
-        master_key_hash: null
-        disable_master_key_return: false
-env: {}
-compare:
-  ignore: []
+# One seeded database pins the HTTP permission boundary both projections answer: a missing key gets
+# 401, V1 refuses another user with 403, and V2 words a missing, an unrelated and an out-of-team
+# org_admin user as the same 404, while the user-scoped read answers 200.
+name: user-info-http-v2-missing-and-forbidden-equal
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-info-http-v2-missing-and-forbidden-equal}
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}, {user_id: org-admin}]
+    keys:
+      - {token: sk-alice-token, user_id: alice, role: internal_user}
+      - {token: sk-org-admin-token, user_id: org-admin, role: org_admin}
+upstream: []
+steps:
+  # no Authorization header: the auth layer refuses before the projection runs
+  - request:
+      method: GET
+      path: /user/info
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: the missing-key answer is B052's own auth body; this step pins the status and content type
+  # V1 refuses another user before it reads the target row
+  - request:
+      method: GET
+      path: /user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: v1-other-forbidden pins the exact detail; this step pins the status, type, param and code over HTTP
+  # an unrelated existing user reads as the same 404 a missing user gets
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=erin
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # an org_admin key without a team membership is an ordinary user to V2
+  - request:
+      method: GET
+      path: /v2/user/info?user_id=bob
+      headers:
+        authorization: Bearer sk-org-admin-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the authorized user-scoped read
+  - request:
+      method: GET
+      path: /v2/user/info
+      headers:
+        authorization: Bearer sk-alice-token
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: the two gateways read separate seeded databases, so created_at and updated_at differ; v2-projection-defaults pins the projected fields
