@@ -22,7 +22,9 @@ pub fn app_roles_from_id_token(token: Option<&SecretString>) -> Vec<String> {
                 && value.as_i64() != Some(0)
                 && value.as_str() != Some("")
                 && !value.as_array().is_some_and(Vec::is_empty)
-                && !value.as_object().is_some_and(|fields| fields.is_empty())
+                && !value
+                    .as_object()
+                    .is_some_and(|fields| fields.keys().next().is_none())
         })
         .or_else(|| claims.json.get("roles"));
     let Some(members) = selected.and_then(|value| value.as_array()) else {

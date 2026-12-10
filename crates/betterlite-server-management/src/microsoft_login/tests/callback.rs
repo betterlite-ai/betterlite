@@ -58,10 +58,15 @@ impl SsoTeamService for NoTeams {
     }
 }
 
+struct SeenRequest {
+    path: String,
+    authorization: Option<String>,
+}
+
 #[derive(Clone, Default)]
 struct Peer {
     replies: Arc<Mutex<VecDeque<String>>>,
-    seen: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    seen: Arc<Mutex<Vec<SeenRequest>>>,
 }
 
 async fn answer(State(peer): State<Peer>, request: Request) -> String {
@@ -69,10 +74,10 @@ async fn answer(State(peer): State<Peer>, request: Request) -> String {
         .headers()
         .get(header::AUTHORIZATION)
         .map(|value| value.to_str().unwrap().to_owned());
-    peer.seen
-        .lock()
-        .unwrap()
-        .push((request.uri().path().to_owned(), bearer));
+    peer.seen.lock().unwrap().push(SeenRequest {
+        path: request.uri().path().to_owned(),
+        authorization: bearer,
+    });
     peer.replies.lock().unwrap().pop_front().unwrap()
 }
 
@@ -194,11 +199,11 @@ async fn empty_tenant_reaches_common_and_exchange() {
     let seen = fixture.peer.seen.lock().unwrap();
     assert_eq!(
         seen.iter()
-            .map(|(path, _)| path.as_str())
+            .map(|request| request.path.as_str())
             .collect::<Vec<_>>(),
         ["/token", "/userinfo", "/me/memberOf"]
     );
-    assert_eq!(seen[2].1.as_deref(), Some("Bearer access"));
+    assert_eq!(seen[2].authorization.as_deref(), Some("Bearer access"));
 }
 
 #[tokio::test]

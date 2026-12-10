@@ -42,7 +42,7 @@ fn token(payload: &str) -> SecretString {
 #[case::number_masks(r#"{"app_roles":1,"roles":["internal_user"]}"#, &[])]
 #[case::bad_roles(r#"{"roles":"proxy_admin"}"#, &[])]
 #[case::heterogeneous(r#"{"app_roles":[null,4,true,{},["proxy_admin"],"internal_user"]}"#, &["internal_user"])]
-#[case::empty(r#"{}"#, &[])]
+#[case::empty("{}", &[])]
 fn selects_roles(#[case] payload: &str, #[case] expected: &[&str]) {
     assert_eq!(app_roles_from_id_token(Some(&token(payload))), expected);
 }
@@ -99,7 +99,7 @@ fn profile_fields_and_role_are_projected() {
     Some("fallback@example.com"),
     None
 )]
-#[case::no_mail(r#"{}"#, None, None)]
+#[case::no_mail("{}", None, None)]
 #[case::empty_mail(r#"{"mail":""}"#, Some(""), None)]
 #[case::null_mail(r#"{"mail":null}"#, None, None)]
 #[case::custom(r#"{"custom":"VALUE","mail":"ignored"}"#, Some("value"), Some("VALUE"))]
