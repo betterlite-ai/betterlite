@@ -125,10 +125,10 @@ fn default_claims() -> Value {
     json!({})
 }
 
-fn default_database() -> bool {
+const fn default_database() -> bool {
     true
 }
 
-fn default_cache_ttl() -> f64 {
+const fn default_cache_ttl() -> f64 {
     60.0_f64
 }

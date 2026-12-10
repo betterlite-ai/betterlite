@@ -71,10 +71,10 @@ fn decode<Row>(row: Option<&Value>) -> Result<Option<Row>, Box<HelperError>>
 where
     Row: DeserializeOwned,
 {
-    match row {
-        Some(value) => Ok(Some(serde_json::from_value(value.clone())?)),
-        None => Ok(None),
-    }
+    let Some(value) = row else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_value(value.clone())?))
 }
 
 #[async_trait]
@@ -93,10 +93,10 @@ impl OrgReader for Script {
     }
 }
 
-// B2318's resolve_identity over scripted rows: the loader call, the canonical id, then the membership call.
+// B2318's identity read over scripted rows: the loader call, the canonical id, then the membership call.
 #[async_trait]
 impl IdentityReader for Script {
-    async fn resolve_identity(
+    async fn read_identity(
         &self,
         query: &UserQuery,
         team_id: Option<&str>,
@@ -105,31 +105,25 @@ impl IdentityReader for Script {
             .user_id
             .as_deref()
             .filter(|user_id| !user_id.is_empty());
-        let user = match lookup_user {
-            Some(_) => {
-                self.record(format!(
-                    "user:{}:{}:{}:{}",
-                    text(query.user_id.as_deref()),
-                    text(query.user_email.as_deref()),
-                    text(query.sso_user_id.as_deref()),
-                    query.upsert,
-                ));
-                self.user.clone()
-            }
-            None => None,
-        };
+        if lookup_user.is_some() {
+            self.record(format!(
+                "user:{}:{}:{}:{}",
+                query.user_id.as_deref().unwrap_or("None"),
+                query.user_email.as_deref().unwrap_or("None"),
+                query.sso_user_id.as_deref().unwrap_or("None"),
+                query.upsert,
+            ));
+        }
+        let user = lookup_user.and(self.user.clone());
         let effective_user_id = canonical(user.as_ref(), query.user_id.as_deref());
-        let membership = match effective_user_id
+        let lookup_membership = effective_user_id
             .as_deref()
             .filter(|user_id| !user_id.is_empty())
-            .zip(team_id.filter(|team_id| !team_id.is_empty()))
-        {
-            Some((user_id, team_id)) => {
-                self.record(format!("membership:{user_id}:{team_id}"));
-                self.membership.clone()
-            }
-            None => None,
-        };
+            .zip(team_id.filter(|team_id| !team_id.is_empty()));
+        if let Some((member, team)) = lookup_membership {
+            self.record(format!("membership:{member}:{team}"));
+        }
+        let membership = lookup_membership.and(self.membership.clone());
         Ok(ResolvedIdentity {
             user,
             membership,
@@ -144,7 +138,10 @@ impl EndUserRead for Script {
         &self,
         request: &EndUserRequest<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
-        self.record(format!("end_user:{}", text(request.end_user_id)));
+        self.record(format!(
+            "end_user:{}",
+            request.end_user_id.unwrap_or("None")
+        ));
         Ok(self.end_user.clone())
     }
 }
@@ -215,18 +212,10 @@ impl UserCache for Script {
 
 // canonical_user_id: the matched row's id when it is truthy, and the credential's own id otherwise.
 fn canonical(user: Option<&LiteLLMUserTable>, fallback: Option<&str>) -> Option<String> {
-    match user
-        .map(|row| row.user_id.as_str())
+    user.map(|row| row.user_id.as_str())
         .filter(|user_id| !user_id.is_empty())
-    {
-        Some(user_id) => Some(user_id.to_owned()),
-        None => fallback.map(str::to_owned),
-    }
-}
-
-// A missing value renders as LiteLLM's own "None" in the event it is recorded in.
-fn text(value: Option<&str>) -> &str {
-    value.unwrap_or("None")
+        .map(str::to_owned)
+        .or_else(|| fallback.map(str::to_owned))
 }
 
 // Set-derived team lists are recorded in sorted order: CPython's set iteration order is arbitrary.
