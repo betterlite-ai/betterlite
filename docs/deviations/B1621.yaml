@@ -17,6 +17,16 @@ deviations:
       reads the literal "Bearer None" as a credential.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4481
+  - what: >-
+      An os.environ/ reference under litellm_settings.default_team_params that names an unset variable fails the
+      config load with MissingEnvironment naming the variable. LiteLLM's loader replaces the reference with None, so
+      the proxy starts with that key set to null.
+    why: >-
+      The shared config resolution (B002) refuses a reference it cannot resolve, so a typo cannot silently send a null
+      budget or model list; a deployment whose referenced variable is always set loads the same default_team_params as
+      LiteLLM.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
 kept_bugs:
   - what: >-
       A Group assignment whose principalId is null or the empty string still makes the assignment list non-empty.
