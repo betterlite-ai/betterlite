@@ -21,6 +21,7 @@ use betterlite_server_management::key_policy_fields::hooks::KeyHooks;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::python_hooks::slots::{HookSlot, LoadedHook};
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
+use betterlite_server_management::team_logging_controls::access::team_access;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
@@ -28,7 +29,7 @@ use tokio_util::task::TaskTracker;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
-use super::support::{NoOrgCache, NoOrgRoles};
+use super::support::NoOrgCache;
 
 // The collaborators one /key/update request reads, resolved once when the router is built.
 pub(super) struct UpdateState {
@@ -56,17 +57,9 @@ impl UpdateState {
         let teams = database.as_deref().map_or_else(empty_team_lookup, |store| {
             team_lookup(store, deadline, TaskTracker::new())
         });
-        let access = state
-            .auth_key_validation
-            .user_lookup(state, None)
-            .map_or_else(
-                || {
-                    Arc::new(TeamAccess {
-                        org_roles: Arc::new(NoOrgRoles),
-                    })
-                },
-                |users| Arc::new(TeamAccess::from(users)),
-            );
+        let access = Arc::new(team_access(
+            state.auth_key_validation.user_lookup(state, None),
+        ));
         let mut entries = BTreeMap::new();
         if let Some(value) = state
             .config

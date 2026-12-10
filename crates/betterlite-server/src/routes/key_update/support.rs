@@ -9,8 +9,6 @@ use betterlite_auth::auth_prefetch::rows::CachedProject;
 use betterlite_db::key_user_writes::retry::{FailureEvent, FailureFuture, FailureSink};
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_server_base::key_fields::decode::DecodeError;
-use betterlite_server_base::team_access::access::OrgRoles;
-use betterlite_server_base::team_access::error::TeamAccessError;
 use betterlite_server_management::access_group_sync::cache::AccessGroupCache;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_limit_policy::error::KeyLimitError;
@@ -104,21 +102,6 @@ pub(super) fn column_decode(error: ColumnError) -> DecodeError {
         ColumnError::Utf8(_column, source) => DecodeError::Document(serde_json::Error::io(
             std::io::Error::other(source.to_string()),
         )),
-    }
-}
-
-// no user lookup is installed without a database, so no organization role can be proven and the roster decides
-pub(super) struct NoOrgRoles;
-
-#[async_trait]
-impl OrgRoles for NoOrgRoles {
-    #[cfg_attr(test, mutants::skip)]
-    async fn is_org_admin(
-        &self,
-        _user_id: &str,
-        _organization_id: &str,
-    ) -> Result<bool, TeamAccessError> {
-        Ok(false)
     }
 }
 

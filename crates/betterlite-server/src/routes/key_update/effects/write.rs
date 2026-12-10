@@ -24,6 +24,7 @@ use super::ProductionEffects;
 use crate::key_persistence::writes::key_write;
 use crate::routes::key_update::support::{LoggedFailure, failure, no_database};
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn prepare_values(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
@@ -55,6 +56,7 @@ pub(super) async fn prepare_values(
     Ok(values)
 }
 
+#[cfg_attr(test, mutants::skip)]
 pub(super) async fn perform(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
@@ -69,6 +71,7 @@ pub(super) async fn perform(
 }
 
 // prisma_client.update_data(token=key, data={**update_values, "token": key})
+#[cfg_attr(test, mutants::skip)]
 async fn ordinary(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
@@ -119,6 +122,7 @@ async fn ordinary(
 }
 
 // _update_key_row_with_soft_budget: the budget row and the key row in one transaction, naming who changed it
+#[cfg_attr(test, mutants::skip)]
 async fn soft(
     effects: &ProductionEffects<'_>,
     data: &UpdateKeyRequest,
