@@ -466,6 +466,22 @@ async fn membership_pages_are_followed_and_duplicate_ids_are_kept() {
 }
 
 #[tokio::test]
+async fn an_absent_token_sends_no_authorization_header() {
+    let server = peer(vec![page(r#"{"value":[{"id":"g1"}]}"#)]).await;
+    let service = teams_with_database();
+    let groups = run_membership(Run {
+        base: &server.base,
+        service_principal_id: None,
+        defaults: None,
+        service: &service,
+        token: None,
+    })
+    .await;
+    assert_eq!(groups, vec!["g1"]);
+    assert_eq!(server.handle.seen.lock().unwrap()[0].authorization, None);
+}
+
+#[tokio::test]
 async fn the_membership_traversal_stops_after_two_hundred_pages() {
     let replies: Vec<Reply> = (0..MAX_GRAPH_API_PAGES)
         .map(|index| {
