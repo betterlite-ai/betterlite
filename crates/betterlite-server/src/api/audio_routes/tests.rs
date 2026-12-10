@@ -13,18 +13,16 @@ use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::decode_speech_request;
 use tower::ServiceExt as _;
 
-use crate::routes::audio::routes as audio_route_table;
-use crate::routes::tests::state_for;
-
 use super::production;
 use super::transcription_form::UPLOAD_SAFETY_LIMITS;
 use support::{
-    FakeCalls, SPEECH_BODY, SPEECH_CONFIG, audio_state, config_with, header_text, key_caller, post,
-    speech_deployment,
+    AUTH_CONFIG, FakeCalls, SPEECH_BODY, SPEECH_CONFIG, audio_state, body_json, config_with,
+    full_router, header_text, key_caller, post, speech_deployment,
 };
 
 #[tokio::test]
@@ -57,19 +55,25 @@ async fn compatibility_deviations() {
     deviations::run().await;
 }
 
-// the server's audio route table answers the speech aliases itself: a body that cannot decode is a 400, never a 404
+// an authenticated speech body with no input reaches the audio handler through the server router: its own 500, never a 404
 #[tokio::test]
 async fn server_audio_route_table() {
-    let application = audio_route_table(&state_for(&config_with(SPEECH_CONFIG, &[])));
+    let application = full_router(&config_with(AUTH_CONFIG, &[]));
     let request = Request::post("/v1/audio/speech")
         .header("content-type", "application/json")
-        .body(Body::from("{\"model\":"))
+        .header("authorization", "Bearer sk-test")
+        .body(Body::from(r#"{"model":"tts"}"#))
         .expect("the request builds");
     let response = application
         .oneshot(request)
         .await
         .expect("the router answers");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/message").and_then(JsonValue::as_str),
+        Some("the speech request has no input")
+    );
 }
 
 // the source key's limits answer on the response, read through the caller the auth middleware installs
