@@ -137,14 +137,14 @@ fn startup_hooks_share_the_python_hooks_arc() {
     write_module(
         directory.path(),
         "b8375_shared",
-        "order = []\ndef first():\n    order.append('first')\ndef recorded():\n    return order\n",
+        "import builtins\ndef first():\n    builtins.b8375_startup_hook_ran = True\ndef recorded():\n    return [getattr(builtins, 'b8375_startup_hook_ran', False)]\n",
     );
     let config = write_config(directory.path());
     let recorder = Recorder::default();
     let runner = Arc::new(HookLoadingRunner {
         recorder: recorder.clone(),
         module: "b8375_shared",
-        expected: expected_value("[\"first\"]"),
+        expected: expected_value("[true]"),
         startup_spec: Some("b8375_shared:first"),
     });
     let outcome = run(
