@@ -59,6 +59,7 @@ impl Script {
     }
 
     // B871's resolver over this script, the identity read get_objects performs.
+    #[must_use]
     pub(crate) const fn resolver(&self) -> GrantResolver<'_, Self, Self, Self> {
         GrantResolver {
             users: self,
