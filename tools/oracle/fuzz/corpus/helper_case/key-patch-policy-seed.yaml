@@ -1,0 +1,17 @@
+kind: helper
+name: key-patch-policy-seed
+call:
+  key_patch_policy:
+    calls:
+      - body:
+          key: hashed-key
+          key_alias: seed
+        existing:
+          token: hashed-key
+          user_id: owner
+          created_by: owner
+        caller:
+          user_id: owner
+        script: {}
+env: {}
+compare: {ignore: []}

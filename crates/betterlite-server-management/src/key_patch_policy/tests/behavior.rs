@@ -1,0 +1,379 @@
+use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
+
+use super::super::object_permission::with_validated_object_permission;
+use super::support::{Harness, body, http_status, org, team, token};
+use crate::key_management::error::{CaughtFailure, DetailValue};
+use crate::team_fields::rows::GeneralSettingsMap;
+
+fn member_budget_settings() -> GeneralSettingsMap {
+    let value: JsonData =
+        serde_json::from_str(r#"{"team_admin_editable_team_fields":["member_key_budgets"]}"#)
+            .expect("the setting fixture is JSON data");
+    GeneralSettingsMap::from_value(&value).expect("the setting fixture is a general settings map")
+}
+
+fn text_detail(failure: &CaughtFailure) -> Option<&str> {
+    match failure {
+        CaughtFailure::Http {
+            detail: DetailValue::Text(text),
+            ..
+        } => Some(text),
+        CaughtFailure::Http {
+            detail: DetailValue::Error(_),
+            ..
+        }
+        | CaughtFailure::Proxy(_)
+        | CaughtFailure::Failure { .. } => None,
+    }
+}
+
+fn error_detail(failure: &CaughtFailure) -> Option<&str> {
+    match failure {
+        CaughtFailure::Http {
+            detail: DetailValue::Error(error),
+            ..
+        } => Some(error),
+        CaughtFailure::Http {
+            detail: DetailValue::Text(_),
+            ..
+        }
+        | CaughtFailure::Proxy(_)
+        | CaughtFailure::Failure { .. } => None,
+    }
+}
+
+#[tokio::test]
+async fn validation_sequence_reads_in_source_order() {
+    let harness = Harness::new(Some("caller"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the patch is allowed");
+    assert_eq!(
+        harness.script.events(),
+        vec![
+            String::from("common_access:owner"),
+            String::from("team_route:"),
+            String::from("end_user_budget::"),
+            String::from("key_admin_access:/key/update:hashed"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mcp_grant_denied() {
+    let mut harness = Harness::new(Some("owner"), None);
+    harness.script.mcp_denied = true;
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("the denied grant stops the update");
+    assert_eq!(http_status(&failure), Some(403));
+    assert_eq!(error_detail(&failure), Some("MCP access denied"));
+    assert_eq!(
+        harness.script.events().last(),
+        Some(&String::from("mcp_servers:0"))
+    );
+}
+
+#[tokio::test]
+async fn permission_normalization_replaces_the_stored_servers() {
+    let mut harness = Harness::new(Some("owner"), None);
+    harness.script.normalize_mcp = true;
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the patch is allowed");
+    let permission = data
+        .base
+        .object_permission()
+        .expect("the normalized permission stays on the request");
+    let json = serde_json::to_value(permission).expect("the permission serializes");
+    assert_eq!(
+        json["mcp_servers"],
+        serde_json::json!(["normalized-server"])
+    );
+}
+
+#[tokio::test]
+async fn with_validated_object_permission_returns_the_normalized_request() {
+    let mut harness = Harness::new(Some("owner"), None);
+    harness.script.normalize_mcp = true;
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let data = body(r#"{"key":"hashed","object_permission":{"mcp_servers":["srv"]}}"#);
+    let deps = harness.deps();
+    let updated = with_validated_object_permission(&data, None, &existing, &deps)
+        .await
+        .expect("the permission validates");
+    assert_eq!(
+        serde_json::to_value(
+            updated
+                .base
+                .object_permission()
+                .expect("the permission is set")
+        )
+        .expect("the permission serializes")["mcp_servers"],
+        serde_json::json!(["normalized-server"])
+    );
+}
+
+#[tokio::test]
+async fn with_validated_object_permission_keeps_a_request_without_one() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let data = body(r#"{"key":"hashed"}"#);
+    let deps = harness.deps();
+    let updated = with_validated_object_permission(&data, None, &existing, &deps)
+        .await
+        .expect("the request is passed through");
+    assert!(updated.base.object_permission().is_none());
+    assert!(harness.script.events().is_empty());
+}
+
+#[tokio::test]
+async fn team_admin_requires_the_opt_in_setting() {
+    let mut harness = Harness::new(Some("caller"), None);
+    harness
+        .script
+        .teams
+        .insert(String::from("team-1"), team("team-1", Some("caller")));
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","team_id":"team-1","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","max_budget":50}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("member budget editing is off");
+    assert_eq!(http_status(&failure), Some(403));
+    assert!(text_detail(&failure).is_some());
+    assert_eq!(harness.script.events(), vec![String::from("team:team-1")]);
+}
+
+#[tokio::test]
+async fn team_admin_opt_in_reaches_the_member_budget_route() {
+    let mut harness = Harness::new(Some("caller"), None);
+    harness.settings = member_budget_settings();
+    harness
+        .script
+        .teams
+        .insert(String::from("team-1"), team("team-1", Some("caller")));
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","team_id":"team-1","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","max_budget":50}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the team admin edits the budget");
+    let events = harness.script.events();
+    assert!(events.contains(&String::from("common_access:caller")));
+    assert!(events.contains(&String::from(
+        "key_admin_access:/key/update (max_budget/spend):hashed"
+    )));
+}
+
+#[tokio::test]
+async fn budget_change_gate_uses_the_budget_route() {
+    let harness = Harness::new(Some("owner"), Some(UserRole::Customer));
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","max_budget":10}"#);
+    let mut data = body(r#"{"key":"hashed","max_budget":50}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the owner changes the budget");
+    assert!(harness.script.events().contains(&String::from(
+        "key_admin_access:/key/update (max_budget/spend):hashed"
+    )));
+}
+
+#[tokio::test]
+async fn creator_after_reassignment_is_not_the_creator() {
+    let harness = Harness::new(Some("creator"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"creator"}"#);
+    let mut data = body(r#"{"key":"hashed"}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the admin access allows the patch");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("key_admin_access:/key/update:hashed"))
+    );
+}
+
+#[tokio::test]
+async fn project_detach_requires_the_admin_route() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed","project_id":null}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the detach is allowed");
+    assert!(
+        harness
+            .script
+            .events()
+            .contains(&String::from("key_admin_access:/key/update:hashed"))
+    );
+    assert!(
+        !harness
+            .script
+            .events()
+            .iter()
+            .any(|event| event.starts_with("project_key_limits"))
+    );
+}
+
+#[tokio::test]
+async fn project_reassignment_is_rejected() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing =
+        token(r#"{"token":"hashed","user_id":"owner","created_by":"owner","project_id":"p1"}"#);
+    let mut data = body(r#"{"key":"hashed","project_id":"p2"}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("a project move is not supported");
+    assert_eq!(http_status(&failure), Some(400));
+    assert_eq!(
+        text_detail(&failure),
+        Some("Project reassignment is not supported. Use null to detach the key.")
+    );
+}
+
+#[tokio::test]
+async fn org_throughput_triggers_org_limits() {
+    let mut harness = Harness::new(Some("caller"), None);
+    harness
+        .script
+        .orgs
+        .insert(String::from("org-1"), org("org-1"));
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","organization_id":"org-1","tpm_limit":5}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the org limits allow the patch");
+    let events = harness.script.events();
+    assert!(events.contains(&String::from("org_assignment:caller:org-1")));
+    assert!(events.contains(&String::from("org:org-1")));
+    assert!(events.contains(&String::from("org_key_limits:org-1")));
+}
+
+#[tokio::test]
+async fn missing_org_is_a_text_400() {
+    let harness = Harness::new(Some("caller"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","organization_id":"org-1","tpm_limit":5}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("the org does not exist");
+    assert_eq!(http_status(&failure), Some(400));
+    assert_eq!(
+        text_detail(&failure),
+        Some("Organization not found for organization_id=org-1")
+    );
+}
+
+#[tokio::test]
+async fn team_move_without_router_is_an_error_400() {
+    let mut harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    harness.router = false;
+    harness
+        .script
+        .teams
+        .insert(String::from("team-2"), team("team-2", None));
+    let existing = token(r#"{"token":"hashed","user_id":"owner","team_id":"team-1"}"#);
+    let mut data = body(r#"{"key":"hashed","team_id":"team-2"}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("a team move needs the router");
+    assert_eq!(http_status(&failure), Some(400));
+    assert_eq!(
+        error_detail(&failure),
+        Some(
+            "LLM router not found. Please set it up by passing in a valid config.yaml or adding models via the UI."
+        )
+    );
+}
+
+#[tokio::test]
+async fn team_move_without_team_object_is_an_error_500() {
+    let harness = Harness::new(Some("admin"), Some(UserRole::ProxyAdmin));
+    let existing = token(r#"{"token":"hashed","user_id":"owner","team_id":"team-1"}"#);
+    let mut data = body(r#"{"key":"hashed","team_id":"team-2"}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("a team move needs the team row");
+    assert_eq!(http_status(&failure), Some(500));
+    assert_eq!(
+        error_detail(&failure),
+        Some("Team object not found for team change validation")
+    );
+}
+
+#[tokio::test]
+async fn new_team_for_a_non_admin_is_a_text_400() {
+    let harness = Harness::new(Some("caller"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","team_id":"team-9"}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("only an admin assigns a missing team");
+    assert_eq!(http_status(&failure), Some(400));
+    assert_eq!(
+        text_detail(&failure),
+        Some(
+            "Team not found for team_id=team-9. Non-admin users cannot set keys to non-existent teams."
+        )
+    );
+}
+
+#[tokio::test]
+async fn zero_database_writes() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","max_budget":5}"#);
+    harness
+        .validate(&mut data, &existing)
+        .await
+        .expect("the patch is allowed");
+    assert!(
+        !harness
+            .script
+            .events()
+            .iter()
+            .any(|event| event.starts_with("write") || event.starts_with("create"))
+    );
+}
+
+#[tokio::test]
+async fn throttle_requires_a_proxy_admin() {
+    let harness = Harness::new(Some("owner"), None);
+    let existing = token(r#"{"token":"hashed","user_id":"owner","created_by":"owner"}"#);
+    let mut data = body(r#"{"key":"hashed","throttle_on_budget_exceeded":true}"#);
+    let failure = harness
+        .validate(&mut data, &existing)
+        .await
+        .expect_err("the throttle flag is admin only");
+    assert_eq!(http_status(&failure), Some(403));
+    assert_eq!(
+        error_detail(&failure),
+        Some("Only proxy admins can enable throttle_on_budget_exceeded on a key.")
+    );
+}

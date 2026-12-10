@@ -1,0 +1,386 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_core::budget_reset::ResetClocks;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::resource_rows::organization::OrganizationTable;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamFields};
+use betterlite_server_base::key_fields::base::KeyRequestBase;
+use betterlite_server_base::key_fields::decode::TypedValue;
+use betterlite_server_base::key_fields::update::UpdateKeyRequest;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use chrono::Utc;
+use jiff::tz::TimeZoneDatabase;
+use serde_json::{Value, json};
+
+use super::super::deps::{PatchDeps, PatchPolicyChecks, PermissionGrants};
+use super::super::validation::validate_update_key_data;
+use crate::key_create_caller::CreateCaller;
+use crate::key_limit_policy::request::KeyLimitRequest;
+use crate::key_management::error::CaughtFailure;
+use crate::key_regenerate::error::http_error;
+use crate::resource_delegation::ObjectPermissionGrants;
+use crate::team_fields::rows::GeneralSettingsMap;
+
+pub(super) fn body(text: &str) -> UpdateKeyRequest {
+    let value: Value = serde_json::from_str(text).expect("the request fixture is JSON");
+    let json: JsonData = serde_json::from_value(value).expect("the request fixture is JSON data");
+    UpdateKeyRequest::read(&TypedValue { json }).expect("the request fixture decodes")
+}
+
+pub(super) fn token(text: &str) -> LiteLLMVerificationToken {
+    serde_json::from_str(text).expect("the key fixture is a row")
+}
+
+pub(super) fn team(team_id: &str, admin: Option<&str>) -> LiteLLMTeamTableCachedObj {
+    let mut row = json!({"team_id": team_id});
+    if let Some(user) = admin {
+        row["members_with_roles"] = json!([{"user_id": user, "role": "admin"}]);
+    }
+    serde_json::from_value(row).expect("the team fixture is a row")
+}
+
+pub(super) fn org(organization_id: &str) -> OrganizationTable {
+    serde_json::from_value(json!({
+        "organization_id": organization_id,
+        "budget_id": format!("budget-{organization_id}"),
+        "created_by": "admin",
+        "updated_by": "admin"
+    }))
+    .expect("the org fixture is a row")
+}
+
+fn auth(role: Option<UserRole>) -> UserAPIKeyAuth {
+    let mut fields = BTreeMap::new();
+    if let Some(role) = role {
+        fields.insert(
+            String::from("user_role"),
+            JsonData::String(role.to_string()),
+        );
+    }
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the auth fixture constructs")
+}
+
+fn principal(auth: &UserAPIKeyAuth) -> Principal {
+    principal_from_key(
+        auth,
+        Projection {
+            auth_method: AuthMethod::ApiKey,
+            issuer: None,
+            subject_fallback: None,
+            scopes: &[],
+            credential_ref: None,
+            network: None,
+        },
+    )
+}
+
+pub(super) struct Script {
+    pub teams: BTreeMap<String, LiteLLMTeamTableCachedObj>,
+    pub orgs: BTreeMap<String, OrganizationTable>,
+    events: Mutex<Vec<String>>,
+    pub mcp_denied: bool,
+    pub normalize_mcp: bool,
+}
+
+impl Script {
+    fn new() -> Self {
+        Self {
+            teams: BTreeMap::new(),
+            orgs: BTreeMap::new(),
+            events: Mutex::new(Vec::new()),
+            mcp_denied: false,
+            normalize_mcp: false,
+        }
+    }
+
+    fn record(&self, event: String) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
+
+    pub(super) fn events(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl PatchPolicyChecks for Script {
+    async fn fresh_team(
+        &self,
+        team_id: &str,
+    ) -> Result<Option<LiteLLMTeamTableCachedObj>, CaughtFailure> {
+        self.record(format!("team:{team_id}"));
+        Ok(self.teams.get(team_id).cloned())
+    }
+
+    async fn fresh_org(
+        &self,
+        organization_id: &str,
+    ) -> Result<Option<OrganizationTable>, CaughtFailure> {
+        self.record(format!("org:{organization_id}"));
+        Ok(self.orgs.get(organization_id).cloned())
+    }
+
+    async fn common_access(
+        &self,
+        _caller: &TeamCaller,
+        _data: &KeyRequestBase,
+        user_id: Option<&str>,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!("common_access:{}", user_id.unwrap_or("")));
+        Ok(())
+    }
+
+    async fn team_route(
+        &self,
+        _caller: &TeamCaller,
+        key_team_id: Option<&str>,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!("team_route:{}", key_team_id.unwrap_or("")));
+        Ok(())
+    }
+
+    async fn key_admin_access(
+        &self,
+        _caller: &CreateCaller,
+        _team_caller: &TeamCaller,
+        hashed_token: Option<&str>,
+        route: &str,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "key_admin_access:{route}:{}",
+            hashed_token.unwrap_or("")
+        ));
+        Ok(())
+    }
+
+    async fn team_key_limits(
+        &self,
+        team: &LiteLLMTeamTableCachedObj,
+        _request: &KeyLimitRequest,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!("team_key_limits:{}", team.team.fields.base.team_id));
+        Ok(())
+    }
+
+    async fn project_key_limits(
+        &self,
+        project_id: &str,
+        _request: &KeyLimitRequest,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!("project_key_limits:{project_id}"));
+        Ok(())
+    }
+
+    async fn org_key_limits(
+        &self,
+        organization: &OrganizationTable,
+        _request: &KeyLimitRequest,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "org_key_limits:{}",
+            organization.organization_id.as_deref().unwrap_or("")
+        ));
+        Ok(())
+    }
+
+    async fn org_assignment(
+        &self,
+        caller_user_id: Option<&str>,
+        organization_id: &str,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "org_assignment:{}:{organization_id}",
+            caller_user_id.unwrap_or("")
+        ));
+        Ok(())
+    }
+
+    async fn end_user_budget(
+        &self,
+        requested: Option<&str>,
+        existing: Option<&str>,
+        _caller: &TeamCaller,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "end_user_budget:{}:{}",
+            requested.unwrap_or(""),
+            existing.unwrap_or("")
+        ));
+        Ok(())
+    }
+
+    async fn team_change(
+        &self,
+        _key: &LiteLLMVerificationToken,
+        team: &LiteLLMTeamTable,
+        _caller: &TeamCaller,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!("team_change:{}", team.fields.base.team_id));
+        Ok(())
+    }
+
+    fn access_groups(
+        &self,
+        _caller: &TeamCaller,
+        team: Option<&LiteLLMTeamTableCachedObj>,
+        access_group_ids: Option<&[String]>,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "access_groups:{}:{}",
+            team.map_or("", |team| team.team.fields.base.team_id.as_str()),
+            access_group_ids.map_or(0, <[String]>::len)
+        ));
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PermissionGrants for Script {
+    async fn mcp_servers(
+        &self,
+        permission: &mut JsonData,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+        existing_key_permission: Option<&ObjectPermissionGrants>,
+    ) -> Result<(), CaughtFailure> {
+        self.record(format!(
+            "mcp_servers:{}",
+            existing_key_permission.map_or(0, |grants| grants.mcp_servers.len())
+        ));
+        if self.mcp_denied {
+            return Err(http_error(403, String::from("MCP access denied")));
+        }
+        if self.normalize_mcp {
+            let JsonData::Object(fields) = permission else {
+                return Err(http_error(500, String::from("permission is not an object")));
+            };
+            fields.insert(
+                String::from("mcp_servers"),
+                JsonData::Array(vec![JsonData::String(String::from("normalized-server"))]),
+            );
+        }
+        Ok(())
+    }
+
+    async fn search_tools(
+        &self,
+        _permission: Option<&JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        self.record(String::from("search_tools"));
+        Ok(())
+    }
+
+    async fn vector_stores(
+        &self,
+        _permission: Option<&JsonData>,
+        _team: Option<&TeamFields>,
+        _is_proxy_admin: bool,
+    ) -> Result<(), CaughtFailure> {
+        self.record(String::from("vector_stores"));
+        Ok(())
+    }
+}
+
+pub(super) struct Harness {
+    pub caller: CreateCaller,
+    auth: UserAPIKeyAuth,
+    principal: Principal,
+    pub script: Script,
+    pub settings: GeneralSettingsMap,
+    reset: BudgetResetSettings,
+    timezones: TimeZoneDatabase,
+    writer: PostgresStore,
+    reader: PostgresStore,
+    availability: Availability,
+    pub router: bool,
+}
+
+impl Harness {
+    pub(super) fn new(user_id: Option<&str>, role: Option<UserRole>) -> Self {
+        let auth = auth(role);
+        let principal = principal(&auth);
+        Self {
+            caller: CreateCaller {
+                user_id: user_id.map(str::to_owned),
+                user_role: role,
+                ..CreateCaller::default()
+            },
+            auth,
+            principal,
+            script: Script::new(),
+            settings: GeneralSettingsMap::default(),
+            reset: BudgetResetSettings::default(),
+            timezones: TimeZoneDatabase::from_env(),
+            writer: PostgresStore { pool: None },
+            reader: PostgresStore { pool: None },
+            availability: Availability {
+                reader_unavailable: AtomicBool::new(false),
+                writer_unavailable: AtomicBool::new(false),
+            },
+            router: true,
+        }
+    }
+
+    pub(super) fn deps(&self) -> PatchDeps<'_> {
+        let now = Utc::now();
+        PatchDeps {
+            caller: &self.caller,
+            auth: &self.auth,
+            principal: &self.principal,
+            client: Some(PrismaClient {
+                writer: &self.writer,
+                reader: &self.reader,
+                availability: &self.availability,
+            }),
+            checks: &self.script,
+            grants: &self.script,
+            settings: &self.settings,
+            reset: &self.reset,
+            clocks: ResetClocks {
+                reset_now: now,
+                calendar_now: now,
+                calendar_timezone: None,
+            },
+            timezones: &self.timezones,
+            llm_router_present: self.router,
+        }
+    }
+
+    pub(super) async fn validate(
+        &self,
+        data: &mut UpdateKeyRequest,
+        existing: &LiteLLMVerificationToken,
+    ) -> Result<(), CaughtFailure> {
+        let deps = self.deps();
+        validate_update_key_data(data, existing, &deps).await
+    }
+}
+
+pub(super) fn http_status(failure: &CaughtFailure) -> Option<u16> {
+    match failure {
+        CaughtFailure::Http { status, .. } => Some(*status),
+        CaughtFailure::Proxy(_) | CaughtFailure::Failure { .. } => None,
+    }
+}
