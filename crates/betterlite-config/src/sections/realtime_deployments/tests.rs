@@ -10,7 +10,7 @@ use rstest::rstest;
 use crate::loader::{ConfigError, ConfigLoader};
 use crate::sections::realtime_deployments::Settings;
 
-fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String> {
+fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -18,7 +18,6 @@ fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, String
     ConfigLoader { lookup }
         .load(source)
         .map(|config| config.sections.realtime_deployments)
-        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -49,12 +48,13 @@ fn resolves_an_environment_reference() {
     let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: azure/probe\n      realtime_protocol: os.environ/REALTIME_PROTOCOL\n";
     let loaded = settings(source, &[("REALTIME_PROTOCOL", "GA")]).unwrap();
     assert_eq!(loaded.deployments, [Some("GA".to_owned())]);
-    let missing = settings(source, &[]).unwrap_err();
-    assert!(
-        missing.contains("model_list.0.litellm_params.realtime_protocol"),
-        "got {missing}"
-    );
-    assert!(missing.contains("REALTIME_PROTOCOL"), "got {missing}");
+    match settings(source, &[]) {
+        Err(ConfigError::MissingEnvironment { variable, path }) => {
+            assert_eq!(variable, "REALTIME_PROTOCOL");
+            assert_eq!(path, "model_list.0.litellm_params.realtime_protocol");
+        }
+        other => panic!("a missing variable should fail the load, got {other:?}"),
+    }
 }
 
 #[test]
@@ -98,11 +98,12 @@ fn a_protocol_that_is_not_a_string_names_its_path(#[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: azure/probe\n      realtime_protocol: {value}\n"
     );
-    let error = settings(&source, &[]).unwrap_err();
-    assert!(
-        error.contains("model_list.0.litellm_params.realtime_protocol"),
-        "got {error}"
-    );
+    match settings(&source, &[]) {
+        Err(ConfigError::InvalidScalar { path, .. }) => {
+            assert_eq!(path, "model_list.0.litellm_params.realtime_protocol");
+        }
+        other => panic!("a non-string protocol should be an invalid scalar, got {other:?}"),
+    }
 }
 
 #[test]
@@ -118,11 +119,12 @@ model_list:
       model: azure/second
       realtime_protocol: 1
 ";
-    let error = settings(source, &[]).unwrap_err();
-    assert!(
-        error.contains("model_list.1.litellm_params.realtime_protocol"),
-        "got {error}"
-    );
+    match settings(source, &[]) {
+        Err(ConfigError::InvalidScalar { path, .. }) => {
+            assert_eq!(path, "model_list.1.litellm_params.realtime_protocol");
+        }
+        other => panic!("a non-string protocol should be an invalid scalar, got {other:?}"),
+    }
 }
 
 #[test]
